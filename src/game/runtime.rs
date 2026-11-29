@@ -18,6 +18,10 @@ use uuid::Uuid;
 /// Prevents unbounded memory growth under packet bursts or lagging simulation.
 pub const GAME_INPUT_QUEUE_CAPACITY: usize = 4096;
 
+/// Bounded capacity of the outbound `OutputBatch` channel between
+/// `zcraft-game-loop` and `zcraft-output-sync` (32 ticks ≈ 1.6s of buffering).
+pub const OUTPUT_BATCH_QUEUE_CAPACITY: usize = 32;
+
 /// Maximum number of queued commands drained before re-checking the 20 TPS tick deadline.
 /// Prevents sustained input floods from starving periodic world/entity simulation ticks.
 pub const MAX_INPUT_BATCH_PER_TURN: usize = 256;
@@ -101,7 +105,7 @@ impl GameRuntime {
     where
         F: FnMut(Vec<GameOutput>) -> io::Result<()> + Send + 'static,
     {
-        let (output_tx, output_rx) = mpsc::channel::<OutputBatch>();
+        let (output_tx, output_rx) = mpsc::sync_channel::<OutputBatch>(OUTPUT_BATCH_QUEUE_CAPACITY);
         let sync_thread = match thread::Builder::new()
             .name("zcraft-output-sync".into())
             .spawn(move || {
@@ -114,7 +118,8 @@ impl GameRuntime {
             }
         };
 
-        let (tx, rx) = mpsc::sync_channel(capacity.max(1));
+        let bounded_capacity = capacity.max(1);
+        let (tx, rx) = mpsc::sync_channel(bounded_capacity);
         *loop_tx_slot.lock().expect("loop_tx poisoned") = Some(tx.clone());
 
         let loop_engine_slot = engine_slot.clone();
@@ -127,6 +132,7 @@ impl GameRuntime {
                     loop_engine_slot,
                     loop_tx_inner,
                     rx,
+                    bounded_capacity,
                     output_tx,
                     mspt_micros,
                     tick_notify,
@@ -236,15 +242,33 @@ where
     }
 }
 
+fn send_output_batch(output_tx: &SyncSender<OutputBatch>, batch: OutputBatch) {
+    match output_tx.try_send(batch) {
+        Ok(()) => {}
+        Err(TrySendError::Full(batch)) => {
+            tracing::warn!(
+                capacity = OUTPUT_BATCH_QUEUE_CAPACITY,
+                "outbound ECS sync queue saturated; applying backpressure"
+            );
+            let _ = output_tx.send(batch);
+        }
+        Err(TrySendError::Disconnected(_)) => {}
+    }
+}
+
 fn dispatch_tick_batch(
     engine: &mut GameEngine,
-    output_tx: &mpsc::Sender<OutputBatch>,
+    output_tx: &SyncSender<OutputBatch>,
     pending_inputs: &mut Vec<GameInput>,
     pending_barriers: &mut Vec<Reply<io::Result<()>>>,
     extra_barrier: Option<Reply<io::Result<()>>>,
+    max_pending: usize,
 ) {
     for input in pending_inputs.drain(..) {
         engine.push_input(input);
+    }
+    if pending_inputs.capacity() > max_pending.saturating_mul(2) {
+        pending_inputs.shrink_to(max_pending);
     }
     let mut barriers = std::mem::take(pending_barriers);
     if let Some(done) = extra_barrier {
@@ -252,13 +276,13 @@ fn dispatch_tick_batch(
     }
     let outputs = engine.tick();
     if !outputs.is_empty() || !barriers.is_empty() {
-        let _ = output_tx.send(OutputBatch { outputs, barriers });
+        send_output_batch(output_tx, OutputBatch { outputs, barriers });
     }
 }
 
 fn drain_shutdown_batch(
     engine: &mut GameEngine,
-    output_tx: &mpsc::Sender<OutputBatch>,
+    output_tx: &SyncSender<OutputBatch>,
     pending_inputs: &mut Vec<GameInput>,
     pending_barriers: &mut Vec<Reply<io::Result<()>>>,
 ) {
@@ -268,27 +292,30 @@ fn drain_shutdown_batch(
     let barriers = std::mem::take(pending_barriers);
     let outputs = engine.drain_inputs_only();
     if !outputs.is_empty() || !barriers.is_empty() {
-        let _ = output_tx.send(OutputBatch { outputs, barriers });
+        send_output_batch(output_tx, OutputBatch { outputs, barriers });
     }
 }
 
 /// Dedicated 20 TPS fixed-timestep game loop thread.
 ///
 /// Strict fixed-timestep contract:
-/// - All state-mutating inputs (`Input`, `InputSync`) are buffered and executed
-///   exclusively on 20 TPS tick boundaries inside `GameEngine::tick()`.
+/// - All state-mutating inputs (`Input`, `InputSync`) are buffered up to `max_pending`
+///   and executed exclusively on 20 TPS tick boundaries inside `GameEngine::tick()`.
+///   Once `pending_inputs` reaches `max_pending`, `rx` is no longer drained until the
+///   next tick boundary so the bounded channel enforces real inbound backpressure.
 /// - Read-only snapshot queries (`PlayerSnapshot`, `PlayerInventory`, `ExistingDrops`)
 ///   are served immediately between ticks from the last completed tick's authoritative
 ///   state without flushing or advancing buffered inputs.
-/// - Outbound synchronization runs asynchronously on `zcraft-output-sync` so
-///   network lock contention never stalls the simulation loop.
+/// - Outbound synchronization runs asynchronously on `zcraft-output-sync` behind a
+///   bounded `SyncSender<OutputBatch>` so memory stays bounded under network stalls.
 #[allow(clippy::too_many_arguments)]
 fn run_game_loop_thread(
     mut engine: GameEngine,
     engine_slot: Arc<Mutex<Option<GameEngine>>>,
     loop_tx_slot: Arc<Mutex<Option<SyncSender<EngineCommand>>>>,
     rx: mpsc::Receiver<EngineCommand>,
-    output_tx: mpsc::Sender<OutputBatch>,
+    max_pending: usize,
+    output_tx: SyncSender<OutputBatch>,
     mspt_micros: Arc<AtomicU64>,
     tick_notify: Option<tokio::sync::mpsc::Sender<()>>,
 ) {
@@ -319,6 +346,7 @@ fn run_game_loop_thread(
                             &mut pending_inputs,
                             &mut pending_barriers,
                             Some(done),
+                            max_pending,
                         );
                     }
                     EngineCommand::PlayerSnapshot { uuid, reply } => {
@@ -377,6 +405,7 @@ fn run_game_loop_thread(
                 &mut pending_inputs,
                 &mut pending_barriers,
                 None,
+                max_pending,
             );
             let tick_elapsed = tick_start.elapsed();
             let elapsed_us = tick_elapsed.as_micros() as u64;
@@ -410,6 +439,12 @@ fn run_game_loop_thread(
         }
 
         let wait = next_tick.saturating_duration_since(now_std);
+        // Stop draining `rx` once `pending_inputs` reaches `max_pending` so the
+        // bounded channel genuinely fills and enforces inbound backpressure.
+        if pending_inputs.len() >= max_pending {
+            thread::sleep(wait);
+            continue;
+        }
         match rx.recv_timeout(wait) {
             Ok(first) => {
                 let mut processed = 0usize;
@@ -429,6 +464,7 @@ fn run_game_loop_thread(
                                 &mut pending_inputs,
                                 &mut pending_barriers,
                                 Some(done),
+                                max_pending,
                             );
                         }
                         EngineCommand::PlayerSnapshot { uuid, reply } => {
@@ -446,6 +482,7 @@ fn run_game_loop_thread(
                         }
                     }
                     if processed >= MAX_INPUT_BATCH_PER_TURN
+                        || pending_inputs.len() >= max_pending
                         || std::time::Instant::now() >= next_tick
                     {
                         break;

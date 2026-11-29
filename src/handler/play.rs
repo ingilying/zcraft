@@ -461,22 +461,46 @@ pub fn packet_sent(
     packet: &Clientbound,
     now: Instant,
 ) -> io::Result<()> {
+    if let Some(tracked) = record_packet_sent(session, packet, now)? {
+        play_service.dispatch_input(tracked, players)?;
+    }
+    Ok(())
+}
+
+/// Async variant used by the network loop: delivers `PlayerChunkTracked` reliably
+/// via `enqueue_input_async` without silently dropping chunk tracking on bursts.
+pub(crate) async fn packet_sent_async(
+    session: &mut Session,
+    play_service: &PlayService,
+    players: &crate::players::Players,
+    packet: &Clientbound,
+    now: Instant,
+) -> io::Result<()> {
+    if let Some(tracked) = record_packet_sent(session, packet, now)? {
+        play_service.enqueue_input_async(tracked, players).await?;
+    }
+    Ok(())
+}
+
+fn record_packet_sent(
+    session: &mut Session,
+    packet: &Clientbound,
+    now: Instant,
+) -> io::Result<Option<GameInput>> {
     let Some(state) = session.play.as_mut() else {
-        return Ok(());
+        return Ok(None);
     };
     state.chunks.packet_sent(packet, now);
+    let mut tracked_input = None;
     if let Clientbound::ChunkData(chunk) = packet {
         if let Some(slot) = &session.reservation {
             slot.chunk_sent(chunk.0);
             state.blocks.chunk_sent(slot, chunk.0)?;
         }
-        let _ = play_service.dispatch_input(
-            GameInput::PlayerChunkTracked {
-                uuid: state.uuid,
-                chunk: chunk.0,
-            },
-            players,
-        );
+        tracked_input = Some(GameInput::PlayerChunkTracked {
+            uuid: state.uuid,
+            chunk: chunk.0,
+        });
     }
     match packet {
         Clientbound::PlayerPosition(packet) => {
@@ -492,7 +516,7 @@ pub fn packet_sent(
         }
         _ => {}
     }
-    Ok(())
+    Ok(tracked_input)
 }
 
 fn closed(reason: &str) -> Outcome {
@@ -624,7 +648,7 @@ pub async fn handle_keep_alive(
 }
 
 impl PlaySession {
-    fn update_view(
+    async fn update_view(
         &mut self,
         slot: &crate::players::Reservation,
         service: &PlayService,
@@ -635,19 +659,21 @@ impl PlaySession {
         let retired = self.chunks.retire_outside();
         if !retired.is_empty() {
             slot.retire_blocks(&retired);
-            service.dispatch_input(
-                GameInput::PlayerChunksUntracked {
-                    uuid: self.uuid,
-                    chunks: retired,
-                },
-                players,
-            )?;
+            service
+                .enqueue_input_async(
+                    GameInput::PlayerChunksUntracked {
+                        uuid: self.uuid,
+                        chunks: retired,
+                    },
+                    players,
+                )
+                .await?;
         }
         Ok(())
     }
 }
 
-fn movement(
+async fn movement(
     ctx: &mut Context<'_>,
     position: Option<[f64; 3]>,
     rotation: Option<[f32; 2]>,
@@ -674,7 +700,9 @@ fn movement(
         if let Some(slot) = slot
             && old_view != state.chunks.view()
         {
-            state.update_view(slot, &ctx.server.play, ctx.server.players())?;
+            state
+                .update_view(slot, &ctx.server.play, ctx.server.players())
+                .await?;
         }
     }
     ctx.server.play.dispatch_input(
@@ -690,7 +718,7 @@ fn movement(
 }
 
 pub async fn handle_position(ctx: &mut Context<'_>, p: Position) -> io::Result<Outcome> {
-    movement(ctx, Some([p.x, p.y, p.z]), None, p.on_ground)
+    movement(ctx, Some([p.x, p.y, p.z]), None, p.on_ground).await
 }
 pub async fn handle_position_look(ctx: &mut Context<'_>, p: PositionLook) -> io::Result<Outcome> {
     movement(
@@ -699,12 +727,13 @@ pub async fn handle_position_look(ctx: &mut Context<'_>, p: PositionLook) -> io:
         Some([p.yaw, p.pitch]),
         p.on_ground,
     )
+    .await
 }
 pub async fn handle_look(ctx: &mut Context<'_>, p: Look) -> io::Result<Outcome> {
-    movement(ctx, None, Some([p.yaw, p.pitch]), p.on_ground)
+    movement(ctx, None, Some([p.yaw, p.pitch]), p.on_ground).await
 }
 pub async fn handle_flying(ctx: &mut Context<'_>, p: Flying) -> io::Result<Outcome> {
-    movement(ctx, None, None, p.on_ground)
+    movement(ctx, None, None, p.on_ground).await
 }
 pub async fn handle_batch(ctx: &mut Context<'_>, p: ChunkBatchReceived) -> io::Result<Outcome> {
     play(ctx.session)?
@@ -781,7 +810,9 @@ pub async fn handle_information(
     if state.chunks.view().1 != distance {
         state.chunks.set_radius(distance);
         if let Some(slot) = &ctx.session.reservation {
-            state.update_view(slot, &ctx.server.play, ctx.server.players())?;
+            state
+                .update_view(slot, &ctx.server.play, ctx.server.players())
+                .await?;
         }
     }
     if let Some(slot) = &ctx.session.reservation {

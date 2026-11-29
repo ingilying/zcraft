@@ -1,27 +1,26 @@
 //! Declarative ECS systems for player entity lifecycle, view state, and
 //! server/world control commands.
 use crate::{
+    config::GameMode,
     game::{
-        Player,
+        Inventory, Item, Player,
         components::{
             EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
             PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
             PlayerViewState, Position, Rotation, entity_pose,
         },
-        events::{
-            PlayerControlMsg, PlayerJoinMsg, PlayerLeaveMsg, PlayerViewMsg, SpawnDropMsg,
-            WorldControlMsg,
-        },
+        events::SpawnDropMsg,
         io::{ContainerKind, GameOutput, OpenContainer},
         resources::{ChestViewers, EntityRegistry, OutputQueue, VoxelWorld},
     },
-    world::BlockPos,
+    world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
 use bevy_ecs::{
-    prelude::{Commands, MessageReader, MessageWriter, Query, Res, ResMut, With},
+    prelude::{Messages, Query, Res, ResMut, With, World},
     query::QueryData,
+    system::SystemParam,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, io, sync::mpsc::SyncSender};
 use uuid::Uuid;
 
 #[derive(QueryData)]
@@ -53,191 +52,202 @@ pub(crate) struct LeavingPlayer {
     container: &'static mut PlayerContainer,
 }
 
-/// Spawn online player entities from `PlayerJoinMsg`.
-pub(crate) fn player_join_system(
-    mut joins: MessageReader<PlayerJoinMsg>,
-    mut commands: Commands,
-    mut registry: ResMut<EntityRegistry>,
-) {
-    for PlayerJoinMsg::Join { player, inventory } in joins.read() {
-        let player = player.as_ref();
-        let uuid = player.uuid;
-        let entity_id = player.entity_id;
-        if let Some(existing) = registry.players.remove(&uuid) {
-            commands.entity(existing).despawn();
-        }
-        let eating = player
-            .eating
-            .map(|(hand, item, start_tick, required_ticks)| EatingState {
-                hand,
-                item,
-                start_tick,
-                required_ticks,
-            });
-        let entity = commands
-            .spawn((
-                PlayerMarker,
-                NetworkEntityId(entity_id),
-                EntityUuid(uuid),
-                PlayerProfile {
-                    name: player.name.clone(),
-                    game_mode: player.game_mode,
-                    respawn_point: player.respawn_point,
-                },
-                Position(player.position),
-                Rotation {
-                    yaw: player.yaw,
-                    pitch: player.pitch,
-                },
-                MovementState {
-                    on_ground: player.on_ground,
-                    sneaking: player.sneaking,
-                    sprinting: player.sprinting,
-                    fall_distance: player.fall_distance,
-                },
-                Health {
-                    current: player.health,
-                    last_hurt_tick: player.last_hurt_tick,
-                    dead: player.dead,
-                },
-                Hunger {
-                    food: player.food,
-                    saturation: player.saturation,
-                    exhaustion: player.exhaustion,
-                    tick_timer: player.food_tick_timer,
-                },
-                PlayerActivity {
-                    eating,
-                    mining: None,
-                },
-                PlayerInventory(inventory.as_ref().clone()),
-                PlayerContainer::default(),
-                PlayerViewState {
-                    tracked_chunks: HashSet::new(),
-                    pending_teleport: true,
-                },
-            ))
-            .id();
-        registry.players.insert(uuid, entity);
+#[derive(SystemParam)]
+pub(crate) struct ViewCtx<'w, 's> {
+    registry: Res<'w, EntityRegistry>,
+    players: Query<
+        'w,
+        's,
+        (&'static Position, &'static Rotation, &'static MovementState, &'static mut PlayerViewState),
+        With<PlayerMarker>,
+    >,
+    out: ResMut<'w, OutputQueue>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct PlayerControlCtx<'w, 's> {
+    registry: Res<'w, EntityRegistry>,
+    players: Query<'w, 's, ControlPlayer, With<PlayerMarker>>,
+    out: ResMut<'w, OutputQueue>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct WorldControlCtx<'w, 's> {
+    world: Res<'w, VoxelWorld>,
+    viewers: ResMut<'w, ChestViewers>,
+    registry: Res<'w, EntityRegistry>,
+    players: Query<'w, 's, (&'static mut PlayerContainer, &'static PlayerInventory), With<PlayerMarker>>,
+    out: ResMut<'w, OutputQueue>,
+}
+
+/// Immediately spawn an online player entity in `World` so subsequent inputs
+/// in the same tick observe the spawned entity in strict FIFO order.
+pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventory: Box<Inventory>) {
+    let player = player.as_ref();
+    let uuid = player.uuid;
+    let entity_id = player.entity_id;
+    let existing = world.resource_mut::<EntityRegistry>().players.remove(&uuid);
+    if let Some(existing) = existing {
+        let _ = world.despawn(existing);
+    }
+    let eating = player
+        .eating
+        .map(|(hand, item, start_tick, required_ticks)| EatingState {
+            hand,
+            item,
+            start_tick,
+            required_ticks,
+        });
+    let entity = world
+        .spawn((
+            PlayerMarker,
+            NetworkEntityId(entity_id),
+            EntityUuid(uuid),
+            PlayerProfile {
+                name: player.name.clone(),
+                game_mode: player.game_mode,
+                respawn_point: player.respawn_point,
+            },
+            Position(player.position),
+            Rotation {
+                yaw: player.yaw,
+                pitch: player.pitch,
+            },
+            MovementState {
+                on_ground: player.on_ground,
+                sneaking: player.sneaking,
+                sprinting: player.sprinting,
+                fall_distance: player.fall_distance,
+            },
+            Health {
+                current: player.health,
+                last_hurt_tick: player.last_hurt_tick,
+                dead: player.dead,
+            },
+            Hunger {
+                food: player.food,
+                saturation: player.saturation,
+                exhaustion: player.exhaustion,
+                tick_timer: player.food_tick_timer,
+            },
+            PlayerActivity {
+                eating,
+                mining: None,
+            },
+            PlayerInventory(inventory.as_ref().clone()),
+            PlayerContainer::default(),
+            PlayerViewState {
+                tracked_chunks: HashSet::new(),
+                pending_teleport: true,
+            },
+        ))
+        .id();
+    world
+        .resource_mut::<EntityRegistry>()
+        .players
+        .insert(uuid, entity);
+}
+
+/// Apply one transport-edge chunk tracking or teleport confirmation update.
+pub(crate) fn apply_chunk_tracked(ctx: &mut ViewCtx, uuid: Uuid, chunk: [i32; 2]) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    if let Ok((_, _, _, mut view)) = ctx.players.get_mut(entity) {
+        view.tracked_chunks.insert(chunk);
     }
 }
 
-/// Apply transport-edge chunk tracking and teleport confirmation updates.
-pub(crate) fn player_view_system(
-    mut views: MessageReader<PlayerViewMsg>,
-    registry: Res<EntityRegistry>,
-    mut players: Query<
-        (&Position, &Rotation, &MovementState, &mut PlayerViewState),
-        With<PlayerMarker>,
-    >,
-    mut out: ResMut<OutputQueue>,
-) {
-    for msg in views.read() {
-        match msg {
-            PlayerViewMsg::ChunkTracked { uuid, chunk } => {
-                let Some(&entity) = registry.players.get(uuid) else {
-                    continue;
-                };
-                if let Ok((_, _, _, mut view)) = players.get_mut(entity) {
-                    view.tracked_chunks.insert(*chunk);
-                }
-            }
-            PlayerViewMsg::ChunksUntracked { uuid, chunks } => {
-                let Some(&entity) = registry.players.get(uuid) else {
-                    continue;
-                };
-                if let Ok((_, _, _, mut view)) = players.get_mut(entity) {
-                    for chunk in chunks {
-                        view.tracked_chunks.remove(chunk);
-                    }
-                }
-            }
-            PlayerViewMsg::TeleportConfirmed { uuid } => {
-                let Some(&entity) = registry.players.get(uuid) else {
-                    continue;
-                };
-                if let Ok((&pos, &rot, &movement, mut view)) = players.get_mut(entity) {
-                    view.pending_teleport = false;
-                    let pose = entity_pose(pos, rot, movement);
-                    out.push(GameOutput::PlayerPoseUpdated { uuid: *uuid, pose });
-                }
-            }
+pub(crate) fn apply_chunks_untracked(ctx: &mut ViewCtx, uuid: Uuid, chunks: HashSet<[i32; 2]>) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    if let Ok((_, _, _, mut view)) = ctx.players.get_mut(entity) {
+        for chunk in chunks {
+            view.tracked_chunks.remove(&chunk);
         }
+    }
+}
+
+pub(crate) fn apply_teleport_confirmed(ctx: &mut ViewCtx, uuid: Uuid) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    if let Ok((&pos, &rot, &movement, mut view)) = ctx.players.get_mut(entity) {
+        view.pending_teleport = false;
+        let pose = entity_pose(pos, rot, movement);
+        ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
     }
 }
 
 /// Apply server/admin player controls (`/tp`, `/give`, `/gamemode`).
-pub(crate) fn player_control_system(
-    mut controls: MessageReader<PlayerControlMsg>,
-    registry: Res<EntityRegistry>,
-    mut players: Query<ControlPlayer, With<PlayerMarker>>,
-    mut out: ResMut<OutputQueue>,
+pub(crate) fn apply_control_teleport(
+    ctx: &mut PlayerControlCtx,
+    uuid: Uuid,
+    position: [f64; 3],
+    yaw: Option<f32>,
+    pitch: Option<f32>,
 ) {
-    for msg in controls.read() {
-        match *msg {
-            PlayerControlMsg::Teleport {
-                uuid,
-                position,
-                yaw,
-                pitch,
-            } => {
-                if !Player::position_in_bounds(position) {
-                    continue;
-                }
-                let Some(&entity) = registry.players.get(&uuid) else {
-                    continue;
-                };
-                let Ok(mut p) = players.get_mut(entity) else {
-                    continue;
-                };
-                p.pos.0 = position;
-                if let Some(y) = yaw {
-                    p.rot.yaw = y;
-                }
-                if let Some(pi) = pitch {
-                    p.rot.pitch = pi;
-                }
-                p.movement.on_ground = false;
-                p.view.pending_teleport = true;
-                out.push(GameOutput::PlayerTeleported {
-                    uuid,
-                    position,
-                    yaw: p.rot.yaw,
-                    pitch: p.rot.pitch,
-                });
-            }
-            PlayerControlMsg::Give { uuid, item, count } => {
-                let Some(&entity) = registry.players.get(&uuid) else {
-                    continue;
-                };
-                let Ok(mut p) = players.get_mut(entity) else {
-                    continue;
-                };
-                p.inv.0.give(item, count);
-                out.push(GameOutput::PlayerInventorySynced {
-                    uuid,
-                    inventory: p.inv.0.clone(),
-                });
-            }
-            PlayerControlMsg::SetGameMode { uuid, mode } => {
-                let Some(&entity) = registry.players.get(&uuid) else {
-                    continue;
-                };
-                let Ok(mut p) = players.get_mut(entity) else {
-                    continue;
-                };
-                p.profile.game_mode = mode;
-                out.push(GameOutput::PlayerGameModeChanged {
-                    uuid,
-                    mode,
-                    health: p.health.current,
-                    food: p.hunger.food,
-                    saturation: p.hunger.saturation,
-                    inventory: p.inv.0.clone(),
-                });
-            }
-        }
+    if !Player::position_in_bounds(position) {
+        return;
     }
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    let Ok(mut p) = ctx.players.get_mut(entity) else {
+        return;
+    };
+    p.pos.0 = position;
+    if let Some(y) = yaw {
+        p.rot.yaw = y;
+    }
+    if let Some(pi) = pitch {
+        p.rot.pitch = pi;
+    }
+    p.movement.on_ground = false;
+    p.view.pending_teleport = true;
+    ctx.out.push(GameOutput::PlayerTeleported {
+        uuid,
+        position,
+        yaw: p.rot.yaw,
+        pitch: p.rot.pitch,
+    });
+}
+
+pub(crate) fn apply_control_give(ctx: &mut PlayerControlCtx, uuid: Uuid, item: Item, count: u32) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    let Ok(mut p) = ctx.players.get_mut(entity) else {
+        return;
+    };
+    p.inv.0.give(item, count);
+    ctx.out.push(GameOutput::PlayerInventorySynced {
+        uuid,
+        inventory: p.inv.0.clone(),
+    });
+}
+
+pub(crate) fn apply_control_set_game_mode(
+    ctx: &mut PlayerControlCtx,
+    uuid: Uuid,
+    mode: GameMode,
+) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    let Ok(mut p) = ctx.players.get_mut(entity) else {
+        return;
+    };
+    p.profile.game_mode = mode;
+    ctx.out.push(GameOutput::PlayerGameModeChanged {
+        uuid,
+        mode,
+        health: p.health.current,
+        food: p.hunger.food,
+        saturation: p.hunger.saturation,
+        inventory: p.inv.0.clone(),
+    });
 }
 
 fn reconcile_container_at(
@@ -334,189 +344,191 @@ fn reconcile_container_at(
 }
 
 /// Apply authoritative world commands (`/setblock`, `/fill`, `/time`, `/weather`).
-pub(crate) fn world_control_system(
-    mut controls: MessageReader<WorldControlMsg>,
-    world: Res<VoxelWorld>,
-    mut viewers: ResMut<ChestViewers>,
-    registry: Res<EntityRegistry>,
-    mut players: Query<(&mut PlayerContainer, &PlayerInventory), With<PlayerMarker>>,
-    mut out: ResMut<OutputQueue>,
+pub(crate) fn apply_control_set_block(
+    ctx: &mut WorldControlCtx,
+    pos: BlockPos,
+    state: i32,
+    reply: Option<SyncSender<bool>>,
 ) {
-    for msg in controls.read() {
-        match msg {
-            WorldControlMsg::SetBlock { pos, state, reply } => {
-                let changed = if let Some(mutation) = world.0.set_block(*pos, *state) {
-                    reconcile_container_at(
-                        *pos,
-                        &world,
-                        &mut viewers,
-                        &registry,
-                        &mut players,
-                        &mut out,
-                    );
-                    out.push(GameOutput::WorldMutated(mutation));
-                    true
-                } else {
-                    false
-                };
-                if let Some(tx) = reply {
-                    let _ = tx.send(changed);
-                }
-            }
-            WorldControlMsg::FillBlocks {
-                from,
-                to,
-                state,
-                reply,
-            } => {
-                let result = match world.0.fill_blocks(*from, *to, *state) {
-                    Ok(mutation) => {
-                        let count = mutation.block_changes.len();
-                        if !viewers.0.is_empty() {
-                            for &(pos, _) in &mutation.block_changes {
-                                reconcile_container_at(
-                                    pos,
-                                    &world,
-                                    &mut viewers,
-                                    &registry,
-                                    &mut players,
-                                    &mut out,
-                                );
-                            }
-                        }
-                        out.push(GameOutput::WorldMutated(mutation));
-                        Ok(count)
-                    }
-                    Err(error) => Err(error),
-                };
-                if let Some(tx) = reply {
-                    let _ = tx.send(result);
-                }
-            }
-            WorldControlMsg::SetDayTime { day_time, reply } => {
-                let snap = world.0.set_day_time(*day_time);
-                out.push(GameOutput::TimeUpdated(snap));
-                if let Some(tx) = reply {
-                    let _ = tx.send(snap);
-                }
-            }
-            WorldControlMsg::SetWeather {
-                raining,
-                thundering,
-                duration,
-                reply,
-            } => {
-                let events = world.0.set_weather(*raining, *thundering, *duration);
-                for &event in &events {
-                    out.push(GameOutput::WeatherChanged(event));
-                }
-                if let Some(tx) = reply {
-                    let _ = tx.send(events);
-                }
-            }
-        }
+    let changed = if let Some(mutation) = ctx.world.0.set_block(pos, state) {
+        reconcile_container_at(
+            pos,
+            &ctx.world,
+            &mut ctx.viewers,
+            &ctx.registry,
+            &mut ctx.players,
+            &mut ctx.out,
+        );
+        ctx.out.push(GameOutput::WorldMutated(mutation));
+        true
+    } else {
+        false
+    };
+    if let Some(tx) = reply {
+        let _ = tx.send(changed);
     }
 }
 
-/// Despawn departing players, return crafting/cursor items, close chest viewers,
-/// and emit `PersistPlayer` events.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn player_leave_system(
-    mut leaves: MessageReader<PlayerLeaveMsg>,
-    mut commands: Commands,
-    world: Res<VoxelWorld>,
-    mut registry: ResMut<EntityRegistry>,
-    mut viewers: ResMut<ChestViewers>,
-    mut players: Query<LeavingPlayer, With<PlayerMarker>>,
-    mut drops: MessageWriter<SpawnDropMsg>,
-    mut out: ResMut<OutputQueue>,
+pub(crate) fn apply_control_fill_blocks(
+    ctx: &mut WorldControlCtx,
+    from: BlockPos,
+    to: BlockPos,
+    state: i32,
+    reply: Option<SyncSender<io::Result<usize>>>,
 ) {
-    for PlayerLeaveMsg::Leave {
-        uuid,
-        persist,
-        snapshot,
-    } in leaves.read()
+    let result = match ctx.world.0.fill_blocks(from, to, state) {
+        Ok(mutation) => {
+            let count = mutation.block_changes.len();
+            if !ctx.viewers.0.is_empty() {
+                for &(pos, _) in &mutation.block_changes {
+                    reconcile_container_at(
+                        pos,
+                        &ctx.world,
+                        &mut ctx.viewers,
+                        &ctx.registry,
+                        &mut ctx.players,
+                        &mut ctx.out,
+                    );
+                }
+            }
+            ctx.out.push(GameOutput::WorldMutated(mutation));
+            Ok(count)
+        }
+        Err(error) => Err(error),
+    };
+    if let Some(tx) = reply {
+        let _ = tx.send(result);
+    }
+}
+
+pub(crate) fn apply_control_set_day_time(
+    ctx: &mut WorldControlCtx,
+    day_time: i64,
+    reply: Option<SyncSender<TimeSnapshot>>,
+) {
+    let snap = ctx.world.0.set_day_time(day_time);
+    ctx.out.push(GameOutput::TimeUpdated(snap));
+    if let Some(tx) = reply {
+        let _ = tx.send(snap);
+    }
+}
+
+pub(crate) fn apply_control_set_weather(
+    ctx: &mut WorldControlCtx,
+    raining: bool,
+    thundering: bool,
+    duration: u32,
+    reply: Option<SyncSender<Vec<WeatherEvent>>>,
+) {
+    let events = ctx.world.0.set_weather(raining, thundering, duration);
+    for &event in &events {
+        ctx.out.push(GameOutput::WeatherChanged(event));
+    }
+    if let Some(tx) = reply {
+        let _ = tx.send(events);
+    }
+}
+
+/// Immediately despawn a departing player, return crafting/cursor items,
+/// close chest viewers, and emit `PersistPlayer` / snapshot replies.
+pub(crate) fn apply_player_leave(
+    world: &mut World,
+    uuid: Uuid,
+    persist: bool,
+    snapshot: Option<SyncSender<(Box<Player>, Box<Inventory>)>>,
+) {
+    let Some(entity) = world.resource_mut::<EntityRegistry>().players.remove(&uuid) else {
+        return;
+    };
+    let extracted = {
+        let mut query = world.query_filtered::<LeavingPlayer, With<PlayerMarker>>();
+        query.get_mut(world, entity).ok().map(|mut p| {
+            let player = Player {
+                entity_id: p.net_id.0,
+                uuid: p.uuid.0,
+                name: p.profile.name.clone(),
+                game_mode: p.profile.game_mode,
+                position: p.pos.0,
+                yaw: p.rot.yaw,
+                pitch: p.rot.pitch,
+                on_ground: p.movement.on_ground,
+                sneaking: p.movement.sneaking,
+                sprinting: p.movement.sprinting,
+                health: p.health.current,
+                food: p.hunger.food,
+                saturation: p.hunger.saturation,
+                exhaustion: p.hunger.exhaustion,
+                food_tick_timer: p.hunger.tick_timer,
+                eating: p
+                    .activity
+                    .eating
+                    .map(|e| (e.hand, e.item, e.start_tick, e.required_ticks)),
+                fall_distance: p.movement.fall_distance,
+                dead: p.health.dead,
+                last_hurt_tick: p.health.last_hurt_tick,
+                respawn_point: p.profile.respawn_point,
+            };
+            let inventory = p.inv.0.clone();
+            let open_container = p.container.open.take();
+            (player, inventory, open_container)
+        })
+    };
+    let _ = world.despawn(entity);
+    let Some((player, mut inventory, open_container)) = extracted else {
+        return;
+    };
+
+    let ppos = player.position;
+    let mut returned = Vec::new();
+    if let Some(carried) = inventory.take_carried() {
+        returned.push(carried);
+    }
+    returned.extend(inventory.drain_crafting_grid());
+    if let Some(open) = open_container
+        && let ContainerKind::CraftingTable { grid, .. } = open.kind
     {
-        let uuid = *uuid;
-        let persist = *persist;
-        let Some(entity) = registry.players.remove(&uuid) else {
-            continue;
-        };
-        let Ok(mut p) = players.get_mut(entity) else {
-            continue;
-        };
-
-        let player = Player {
-            entity_id: p.net_id.0,
-            uuid: p.uuid.0,
-            name: p.profile.name.clone(),
-            game_mode: p.profile.game_mode,
-            position: p.pos.0,
-            yaw: p.rot.yaw,
-            pitch: p.rot.pitch,
-            on_ground: p.movement.on_ground,
-            sneaking: p.movement.sneaking,
-            sprinting: p.movement.sprinting,
-            health: p.health.current,
-            food: p.hunger.food,
-            saturation: p.hunger.saturation,
-            exhaustion: p.hunger.exhaustion,
-            food_tick_timer: p.hunger.tick_timer,
-            eating: p
-                .activity
-                .eating
-                .map(|e| (e.hand, e.item, e.start_tick, e.required_ticks)),
-            fall_distance: p.movement.fall_distance,
-            dead: p.health.dead,
-            last_hurt_tick: p.health.last_hurt_tick,
-            respawn_point: p.profile.respawn_point,
-        };
-        let mut inventory = p.inv.0.clone();
-        let open_container = p.container.open.take();
-        commands.entity(entity).despawn();
-
-        let ppos = player.position;
-        let mut returned = Vec::new();
-        if let Some(carried) = inventory.take_carried() {
-            returned.push(carried);
+        returned.extend(grid.into_iter().flatten());
+    }
+    let mut overflow = Vec::new();
+    for mut stack in returned {
+        let added = inventory.give_stack(stack);
+        if added < stack.count {
+            stack.count -= added;
+            overflow.push(stack);
         }
-        returned.extend(inventory.drain_crafting_grid());
-        if let Some(open) = open_container
-            && let ContainerKind::CraftingTable { grid, .. } = open.kind
-        {
-            returned.extend(grid.into_iter().flatten());
+    }
+    if !overflow.is_empty() {
+        let mut drops = world.resource_mut::<Messages<SpawnDropMsg>>();
+        for stack in overflow {
+            drops.write(SpawnDropMsg::scatter(ppos, stack, 40));
         }
-        for mut stack in returned {
-            let added = inventory.give_stack(stack);
-            if added < stack.count {
-                stack.count -= added;
-                drops.write(SpawnDropMsg::scatter(ppos, stack, 40));
-            }
-        }
+    }
 
-        for (container_pos, count) in viewers.remove_player(uuid) {
-            if world.0.chest_items(container_pos).is_some() {
-                out.push(GameOutput::ChestLidUpdated {
-                    pos: container_pos,
-                    viewer_count: count,
-                });
-            }
-        }
-
-        if let Some(tx) = snapshot {
-            let _ = tx.send((Box::new(player.clone()), Box::new(inventory.clone())));
-        }
-
-        if persist {
-            tracing::info!(
-                player = %player.name,
-                uuid = %uuid,
-                "left the game"
-            );
-            out.push(GameOutput::PersistPlayer {
-                player: Box::new(player),
-                inventory: Box::new(inventory),
+    let voxel = world.resource::<VoxelWorld>().0.clone();
+    let closed_containers = world.resource_mut::<ChestViewers>().remove_player(uuid);
+    let mut out = world.resource_mut::<OutputQueue>();
+    for (container_pos, count) in closed_containers {
+        if voxel.chest_items(container_pos).is_some() {
+            out.push(GameOutput::ChestLidUpdated {
+                pos: container_pos,
+                viewer_count: count,
             });
         }
+    }
+
+    if let Some(tx) = snapshot {
+        let _ = tx.send((Box::new(player.clone()), Box::new(inventory.clone())));
+    }
+
+    if persist {
+        tracing::info!(
+            player = %player.name,
+            uuid = %uuid,
+            "left the game"
+        );
+        out.push(GameOutput::PersistPlayer {
+            player: Box::new(player),
+            inventory: Box::new(inventory),
+        });
     }
 }

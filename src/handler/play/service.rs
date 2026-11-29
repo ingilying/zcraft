@@ -294,6 +294,29 @@ impl PlayService {
         self.submit_input_inline(pending, players)
     }
 
+    /// Reliable async enqueue for server-generated transport state syncs
+    /// (`PlayerChunkTracked`, `PlayerChunksUntracked`) that must never be silently
+    /// dropped during transient bursts, without blocking Tokio async workers.
+    pub(crate) async fn enqueue_input_async(
+        &self,
+        input: GameInput,
+        players: &Players,
+    ) -> io::Result<()> {
+        let pending = if let Some(tx) = self.current_loop_tx() {
+            match send_command_async(tx, EngineCommand::Input(input)).await {
+                Ok(()) => return Ok(()),
+                Err(Some(EngineCommand::Input(unsent))) => unsent,
+                Err(None) => {
+                    return Err(io::Error::other("game loop command dispatch cancelled"));
+                }
+                Err(Some(_)) => unreachable!(),
+            }
+        } else {
+            input
+        };
+        self.submit_input_inline(pending, players)
+    }
+
     /// Submit a gameplay input with a synchronous FIFO completion barrier (used for
     /// Drop guards, commands, and headless tests).
     pub(crate) fn submit_input_sync(&self, input: GameInput, players: &Players) -> io::Result<()> {
@@ -916,6 +939,37 @@ mod tests {
             .dispatch_input(GameInput::PlayerSelectSlot { uuid, slot: 1 }, &players)
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn pending_inputs_cap_enforces_real_inbound_backpressure_on_running_loop() {
+        let service = PlayService::new().unwrap();
+        let players = Players::new(4);
+        let handle = service
+            .start_game_loop_with_capacity(players.clone(), 4, None)
+            .unwrap();
+
+        // Sync to just after a tick boundary so we have a fresh ~50ms window.
+        service.tick_engine(&players).unwrap();
+
+        // Pushing more than `pending_inputs (4) + sync_channel (4)` inputs inside one
+        // tick window must trigger WouldBlock instead of draining unboundedly into Vec.
+        let uuid = Uuid::from_u128(2003);
+        let mut saw_would_block = false;
+        for i in 0..32u8 {
+            if let Err(err) =
+                service.dispatch_input(GameInput::PlayerSelectSlot { uuid, slot: i % 9 }, &players)
+                && err.kind() == io::ErrorKind::WouldBlock
+            {
+                saw_would_block = true;
+                break;
+            }
+        }
+        assert!(
+            saw_would_block,
+            "running game loop must cap pending_inputs so bounded rx enforces WouldBlock"
+        );
+        handle.shutdown();
     }
 
     #[test]

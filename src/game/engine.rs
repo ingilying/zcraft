@@ -14,13 +14,7 @@ use super::{
     systems::{
         GamePhase,
         drops::spawn_item_drops_system,
-        ingress_inputs_system,
-        interaction::player_interaction_system,
-        lifecycle::{
-            player_control_system, player_join_system, player_leave_system, player_view_system,
-            world_control_system,
-        },
-        movement::player_movement_system,
+        process_inputs_system,
         world_tick::{
             drop_age_and_despawn_system, drop_merge_system, drop_network_sync_system,
             drop_physics_system, drop_pickup_system, tick_block_physics_system,
@@ -35,23 +29,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 fn add_input_phases(schedule: &mut Schedule) {
-    schedule.add_systems(ingress_inputs_system.in_set(GamePhase::InputIngress));
-    schedule.add_systems(
-        (player_join_system, player_view_system)
-            .chain()
-            .in_set(GamePhase::PlayerJoin),
-    );
-    schedule.add_systems(
-        (
-            player_control_system,
-            world_control_system,
-            player_movement_system,
-            player_interaction_system,
-            player_leave_system,
-        )
-            .chain()
-            .in_set(GamePhase::GameplayActions),
-    );
+    schedule.add_systems(process_inputs_system.in_set(GamePhase::GameplayInputs));
     schedule.add_systems(spawn_item_drops_system.in_set(GamePhase::DropSpawn));
 }
 
@@ -82,9 +60,7 @@ impl GameEngine {
         tick_schedule.configure_sets(
             (
                 GamePhase::WorldClock,
-                GamePhase::InputIngress,
-                GamePhase::PlayerJoin,
-                GamePhase::GameplayActions,
+                GamePhase::GameplayInputs,
                 GamePhase::DropSpawn,
                 GamePhase::WorldSimulation,
                 GamePhase::DropSimulation,
@@ -116,15 +92,7 @@ impl GameEngine {
         );
 
         let mut drain_schedule = Schedule::default();
-        drain_schedule.configure_sets(
-            (
-                GamePhase::InputIngress,
-                GamePhase::PlayerJoin,
-                GamePhase::GameplayActions,
-                GamePhase::DropSpawn,
-            )
-                .chain(),
-        );
+        drain_schedule.configure_sets((GamePhase::GameplayInputs, GamePhase::DropSpawn).chain());
         add_input_phases(&mut drain_schedule);
 
         Self {

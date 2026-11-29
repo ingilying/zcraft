@@ -6,18 +6,19 @@ mod containers;
 mod items;
 
 use crate::game::{
-    Hand, ItemStack, Player, UseContext,
+    Hand, InventoryClick, ItemStack, Player, UseContext,
     components::{
         EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId, PlayerActivity,
         PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position,
         Rotation, player_eye_position,
     },
-    events::{InteractionMsg, SpawnDropMsg},
+    events::SpawnDropMsg,
     io::GameOutput,
     resources::{ChestViewers, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
 };
+use crate::world::BlockPos;
 use bevy_ecs::{
-    prelude::{Entity, MessageReader, MessageWriter, Query, Res, ResMut, With},
+    prelude::{Entity, MessageWriter, Query, Res, ResMut, With},
     query::QueryData,
     system::SystemParam,
 };
@@ -181,50 +182,57 @@ impl InteractionCtx<'_, '_> {
     }
 }
 
-/// Pure declarative ECS system consuming `InteractionMsg` events for digging,
-/// placing, item use, hotbar selection, creative slots, and container clicks.
-pub(crate) fn player_interaction_system(
-    mut messages: MessageReader<InteractionMsg>,
-    mut ctx: InteractionCtx,
+pub(crate) fn apply_dig(
+    ctx: &mut InteractionCtx,
+    uuid: Uuid,
+    action: i32,
+    pos: BlockPos,
+    face: u8,
+    sequence: i32,
 ) {
     let tick = ctx.clock.tick;
-    for msg in messages.read() {
-        match *msg {
-            InteractionMsg::Dig {
-                uuid,
-                action,
-                pos,
-                face,
-                sequence,
-            } => blocks::handle_dig(&mut ctx, uuid, action, pos, face, sequence, tick),
-            InteractionMsg::Place {
-                uuid,
-                pos,
-                face,
-                hand,
-                hit,
-                sequence,
-            } => blocks::handle_place(&mut ctx, uuid, pos, face, hand, hit, sequence),
-            InteractionMsg::UseItem {
-                uuid,
-                hand,
-                sequence,
-            } => items::handle_use_item(&mut ctx, uuid, hand, sequence),
-            InteractionMsg::SelectSlot { uuid, slot } => {
-                items::handle_select_slot(&mut ctx, uuid, slot)
-            }
-            InteractionMsg::CreativeSlot { uuid, slot, item } => {
-                items::handle_creative_slot(&mut ctx, uuid, slot, item)
-            }
-            InteractionMsg::InventoryClick {
-                uuid,
-                window,
-                state_id,
-                click,
-            } => containers::handle_inventory_click(&mut ctx, uuid, window, state_id, click),
-            InteractionMsg::CloseWindow { uuid, window_id } => {
-                containers::handle_close_window(&mut ctx, uuid, window_id)
-            }
-        }
-    }
+    blocks::handle_dig(ctx, uuid, action, pos, face, sequence, tick);
+}
+
+pub(crate) fn apply_place(
+    ctx: &mut InteractionCtx,
+    uuid: Uuid,
+    pos: BlockPos,
+    face: i32,
+    hand: i32,
+    hit: [f32; 3],
+    sequence: i32,
+) {
+    blocks::handle_place(ctx, uuid, pos, face, hand, hit, sequence);
+}
+
+pub(crate) fn apply_use_item(ctx: &mut InteractionCtx, uuid: Uuid, hand: i32, sequence: i32) {
+    items::handle_use_item(ctx, uuid, hand, sequence);
+}
+
+pub(crate) fn apply_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8) {
+    items::handle_select_slot(ctx, uuid, slot);
+}
+
+pub(crate) fn apply_creative_slot(
+    ctx: &mut InteractionCtx,
+    uuid: Uuid,
+    slot: i16,
+    item: Option<Option<ItemStack>>,
+) {
+    items::handle_creative_slot(ctx, uuid, slot, item);
+}
+
+pub(crate) fn apply_inventory_click(
+    ctx: &mut InteractionCtx,
+    uuid: Uuid,
+    window: u8,
+    state_id: i32,
+    click: InventoryClick,
+) {
+    containers::handle_inventory_click(ctx, uuid, window, state_id, click);
+}
+
+pub(crate) fn apply_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_id: u8) {
+    containers::handle_close_window(ctx, uuid, window_id);
 }

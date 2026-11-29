@@ -511,13 +511,14 @@ async fn run_connection<S: AsyncRead + AsyncWrite + Unpin>(
             let body = reply.encode()?;
             write_until(&mut transport, &body, writing_until, inbox.as_ref()).await?;
             let sent = Instant::now();
-            crate::handler::play::packet_sent(
+            crate::handler::play::packet_sent_async(
                 &mut session,
                 &server.play,
                 server.players(),
                 &reply,
                 sent,
-            )?;
+            )
+            .await?;
             crate::handler::configuration::packet_sent(&mut session, &reply, sent);
         }
         if received_frame {

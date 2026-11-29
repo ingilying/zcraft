@@ -327,3 +327,84 @@ fn same_tick_mining_start_and_cancel_avoids_deferred_race() {
         GameOutput::BlockDestruction { pos, stage: 0xff, .. } if *pos == target
     )));
 }
+
+#[test]
+fn same_tick_causal_order_preserves_move_dig_move_untrack_and_leave_join() {
+    use std::collections::HashSet;
+
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let uuid = Uuid::from_u128(44);
+
+    // 1. Join + TeleportConfirm + ChunkTracked + Move(A) + Dig(at A) + Move(far away B)
+    //    + ChunksUntracked([0, 0]) ALL in the exact same tick!
+    //    Strict FIFO order must evaluate Dig while at A with [0, 0] still tracked.
+    let mut player = Player::at_spawn(1, uuid, "Causal".into(), GameMode::Creative);
+    player.position = [8.5, 64.0, 8.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    engine.push_input(GameInput::PlayerChunkTracked {
+        uuid,
+        chunk: [0, 0],
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    let target = BlockPos([8, 63, 8]);
+    engine.push_input(GameInput::PlayerDig {
+        uuid,
+        action: 0,
+        pos: target,
+        face: 1,
+        sequence: 10,
+    });
+    // Move far out of reach and untrack chunk [0, 0] later in the same tick.
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([200.5, 64.0, 200.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    engine.push_input(GameInput::PlayerChunksUntracked {
+        uuid,
+        chunks: HashSet::from([[0, 0]]),
+    });
+    let outputs = engine.tick();
+
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldMutatedWithAck { actor, sequence: 10, .. } if *actor == uuid
+    )));
+    assert_eq!(world.block_at(target), crate::game::AIR_STATE);
+    assert_eq!(
+        engine.player_snapshot(uuid).unwrap().position,
+        [200.5, 64.0, 200.5]
+    );
+
+    // 2. PlayerLeave(uuid) followed by PlayerJoin(uuid) in the same tick must keep the new entity alive!
+    let mut rejoined = Player::at_spawn(2, uuid, "CausalRejoined".into(), GameMode::Survival);
+    rejoined.position = [12.5, 64.0, 12.5];
+    engine.push_input(GameInput::PlayerLeave {
+        uuid,
+        persist: false,
+        snapshot: None,
+    });
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(rejoined),
+        inventory: Box::new(Inventory::default()),
+    });
+    let _ = engine.tick();
+
+    let snap = engine
+        .player_snapshot(uuid)
+        .expect("rejoined player must not be despawned by earlier leave in same tick");
+    assert_eq!(snap.entity_id, 2);
+    assert_eq!(snap.name, "CausalRejoined");
+    assert_eq!(snap.position, [12.5, 64.0, 12.5]);
+}

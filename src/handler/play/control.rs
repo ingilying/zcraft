@@ -62,13 +62,15 @@ pub(crate) async fn apply_control(
                     }
                 }
                 if !unloaded.is_empty() {
-                    service.dispatch_input(
-                        crate::game::GameInput::PlayerChunksUntracked {
-                            uuid: state.uuid,
-                            chunks: unloaded,
-                        },
-                        players,
-                    )?;
+                    service
+                        .enqueue_input_async(
+                            crate::game::GameInput::PlayerChunksUntracked {
+                                uuid: state.uuid,
+                                chunks: unloaded,
+                            },
+                            players,
+                        )
+                        .await?;
                 }
                 state
                     .blocks
@@ -81,7 +83,7 @@ pub(crate) async fn apply_control(
                 if let Some(slot) = slot
                     && old_view != state.chunks.view()
                 {
-                    state.update_view(slot, service, players)?;
+                    state.update_view(slot, service, players).await?;
                 }
             }
             replies.push(PlayerPosition::at(position, yaw, pitch, id).into());
