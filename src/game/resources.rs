@@ -62,6 +62,37 @@ impl EntityIdAllocator {
             state.active.remove(&id);
         }
     }
+
+    /// Allocate a protocol entity ID wrapped in an RAII lease that releases the
+    /// ID back to the allocator when dropped.
+    pub fn allocate_lease(self: &Arc<Self>) -> Option<EntityIdLease> {
+        let id = self.allocate()?;
+        Some(EntityIdLease {
+            id,
+            allocator: Arc::clone(self),
+        })
+    }
+}
+
+/// Exclusive RAII ownership token for a player's allocated protocol entity ID.
+/// Survives Play → Configuration → Play reconfiguration without releasing or
+/// colliding, and automatically releases on connection teardown or failure.
+#[derive(Debug)]
+pub struct EntityIdLease {
+    id: i32,
+    allocator: Arc<EntityIdAllocator>,
+}
+
+impl EntityIdLease {
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+}
+
+impl Drop for EntityIdLease {
+    fn drop(&mut self) {
+        self.allocator.release(self.id);
+    }
 }
 
 /// Fast player entity lookup index + wrapping protocol entity ID allocator.

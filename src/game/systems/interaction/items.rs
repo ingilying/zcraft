@@ -1,6 +1,6 @@
 //! Item usage, hotbar slot selection, and creative inventory slot updates.
 use super::{InteractionCtx, blocks::apply_game_effects};
-use crate::game::{Hand, ItemStack, components::EatingState, io::GameOutput};
+use crate::game::{Hand, ItemStack, io::GameOutput};
 use uuid::Uuid;
 
 pub(super) fn handle_use_item(ctx: &mut InteractionCtx, uuid: Uuid, hand: i32, sequence: i32) {
@@ -25,8 +25,8 @@ pub(super) fn handle_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8)
     let Some(entity) = ctx.player_entity(uuid) else {
         return;
     };
-    ctx.commands.entity(entity).remove::<EatingState>();
     if let Ok(mut p) = ctx.players.get_mut(entity) {
+        p.activity.eating = None;
         p.inv.0.select(slot);
     }
     ctx.emit_equipment(uuid, entity);

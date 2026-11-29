@@ -81,34 +81,55 @@ pub struct PlaySession {
     gameplay_rate: GameplayRate,
 }
 
+enum BeginPlayerState {
+    Reconfigured(Box<crate::game::Player>, Box<crate::game::Inventory>),
+    Saved(Box<world::SavedPlayer>),
+    Fresh,
+}
+
+impl BeginPlayerState {
+    fn position(&self, world: &world::World) -> [f64; 3] {
+        match self {
+            Self::Reconfigured(player, _) => player.position,
+            Self::Saved(saved) => saved.position,
+            Self::Fresh => world.spawn_position(),
+        }
+    }
+}
+
 pub fn begin(ctx: &mut Context<'_>) -> io::Result<Outcome> {
     let profile = ctx
         .session
         .profile
         .clone()
         .ok_or_else(|| invalid("missing authenticated identity"))?;
-    // Fail-closed on corrupt/unreadable playerdata so we never overwrite a
-    // player's existing save with default spawn/inventory state on disconnect.
-    let saved = ctx.server.play.load_player(profile.uuid).map_err(|error| {
-        tracing::error!(uuid = %profile.uuid, %error, "failed to load playerdata; rejecting login to prevent overwrite");
-        error
-    })?;
+    let initial_state = if let Some((player, inv)) = ctx.session.reconfiguration_state.take() {
+        BeginPlayerState::Reconfigured(player, inv)
+    } else {
+        // Fail-closed on corrupt/unreadable playerdata so we never overwrite a
+        // player's existing save with default spawn/inventory state on disconnect.
+        match ctx.server.play.load_player(profile.uuid).map_err(|error| {
+            tracing::error!(uuid = %profile.uuid, %error, "failed to load playerdata; rejecting login to prevent overwrite");
+            error
+        })? {
+            Some(saved) => BeginPlayerState::Saved(Box::new(saved)),
+            None => BeginPlayerState::Fresh,
+        }
+    };
     let now = Instant::now();
     let world = ctx.server.play.world().clone();
     let view_distance = ctx
         .server
         .play
         .view_distance(ctx.session.client_information.as_ref());
-    let position = saved
-        .as_ref()
-        .map_or_else(|| world.spawn_position(), |s| s.position);
+    let position = initial_state.position(&world);
     let spawn_chunk = world::chunk_at(position[0], position[2]);
     let mut chunks = ChunkStream::at(spawn_chunk, view_distance, now);
     let mut first_batch = chunks.pump(world.terrain(), now);
     let mut blocks = blocks::CreativeSession::new(world);
     blocks.prepare_chunks(&mut first_batch);
     let (join_input, reply_ctx) =
-        prepare_begin(ctx, profile, saved, now, view_distance, chunks, blocks)?;
+        prepare_begin(ctx, profile, initial_state, now, view_distance, chunks, blocks)?;
     ctx.server
         .play
         .submit_input_sync(join_input, ctx.server.players())?;
@@ -125,33 +146,38 @@ pub(crate) async fn begin_async(ctx: &mut Context<'_>) -> io::Result<Outcome> {
         .profile
         .clone()
         .ok_or_else(|| invalid("missing authenticated identity"))?;
-    // Ensure any recent PlayerLeave persistence for a rapid reconnect is flushed first.
-    ctx.server.play.flush_player_saves_async().await;
     let world = ctx.server.play.world().clone();
-    let uuid = profile.uuid;
-    let load_world = world.clone();
-    let saved = tokio::task::spawn_blocking(move || load_world.load_player(uuid))
-        .await
-        .map_err(io::Error::other)?
-        .map_err(|error| {
-            tracing::error!(%uuid, %error, "failed to load playerdata; rejecting login to prevent overwrite");
-            error
-        })?;
+    let initial_state = if let Some((player, inv)) = ctx.session.reconfiguration_state.take() {
+        BeginPlayerState::Reconfigured(player, inv)
+    } else {
+        // Ensure any recent PlayerLeave persistence for a rapid reconnect is flushed first.
+        ctx.server.play.flush_player_saves_async().await;
+        let uuid = profile.uuid;
+        let load_world = world.clone();
+        match tokio::task::spawn_blocking(move || load_world.load_player(uuid))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(|error| {
+                tracing::error!(%uuid, %error, "failed to load playerdata; rejecting login to prevent overwrite");
+                error
+            })? {
+            Some(saved) => BeginPlayerState::Saved(Box::new(saved)),
+            None => BeginPlayerState::Fresh,
+        }
+    };
     let now = Instant::now();
     let view_distance = ctx
         .server
         .play
         .view_distance(ctx.session.client_information.as_ref());
-    let position = saved
-        .as_ref()
-        .map_or_else(|| world.spawn_position(), |s| s.position);
+    let position = initial_state.position(&world);
     let spawn_chunk = world::chunk_at(position[0], position[2]);
     let mut chunks = ChunkStream::at(spawn_chunk, view_distance, now);
     let mut first_batch = chunks.pump(world.terrain(), now);
     let mut blocks = blocks::CreativeSession::new(world);
     blocks.prepare_chunks_async(&mut first_batch).await?;
     let (join_input, reply_ctx) =
-        prepare_begin(ctx, profile, saved, now, view_distance, chunks, blocks)?;
+        prepare_begin(ctx, profile, initial_state, now, view_distance, chunks, blocks)?;
     ctx.server
         .play
         .submit_input_async(join_input, ctx.server.players())
@@ -180,47 +206,66 @@ struct BeginReplyContext {
 fn prepare_begin(
     ctx: &mut Context<'_>,
     profile: crate::identity::Profile,
-    saved: Option<world::SavedPlayer>,
+    initial_state: BeginPlayerState,
     now: Instant,
     view_distance: i32,
     chunks: ChunkStream,
     blocks: blocks::CreativeSession,
 ) -> io::Result<(GameInput, BeginReplyContext)> {
-    let entity_id = if let Some(id) = ctx.session.entity_id {
-        id
+    let entity_id = if let Some(lease) = &ctx.session.entity_id {
+        lease.id()
     } else {
-        let id = ctx.server.play.allocate_entity_id()?;
-        ctx.session.entity_id = Some(id);
+        let lease = ctx.server.play.allocate_entity_id()?;
+        let id = lease.id();
+        ctx.session.entity_id = Some(lease);
         id
     };
     let world = ctx.server.play.world();
-    let (position, yaw, pitch, on_ground, game_mode, health, food, saturation, respawn_point) =
-        if let Some(saved) = saved {
+    let player = match initial_state {
+        BeginPlayerState::Reconfigured(mut player, inventory) => {
+            player.entity_id = entity_id;
+            player.uuid = profile.uuid;
+            player.name = profile.name.clone();
+            ctx.session.inventory = *inventory;
+            *player
+        }
+        BeginPlayerState::Saved(saved) => {
             ctx.session.inventory = saved.inventory;
-            (
-                saved.position,
-                saved.yaw,
-                saved.pitch,
-                saved.on_ground,
+            let mut player = crate::game::Player::at_spawn(
+                entity_id,
+                profile.uuid,
+                profile.name.clone(),
                 saved.game_mode,
-                saved.health,
-                saved.food,
-                saved.saturation,
-                saved.respawn_point,
-            )
-        } else {
-            (
-                world.spawn_position(),
-                0.0,
-                0.0,
-                false,
+            );
+            player.position = saved.position;
+            player.yaw = saved.yaw;
+            player.pitch = saved.pitch;
+            player.on_ground = saved.on_ground;
+            player.health = saved.health;
+            player.food = saved.food;
+            player.saturation = saved.saturation;
+            player.respawn_point = saved.respawn_point;
+            player.dead = saved.health <= 0.0;
+            player
+        }
+        BeginPlayerState::Fresh => {
+            let mut player = crate::game::Player::at_spawn(
+                entity_id,
+                profile.uuid,
+                profile.name.clone(),
                 ctx.server.play.game_mode,
-                20.0,
-                20,
-                5.0,
-                None,
-            )
-        };
+            );
+            player.position = world.spawn_position();
+            player
+        }
+    };
+    let position = player.position;
+    let yaw = player.yaw;
+    let pitch = player.pitch;
+    let game_mode = player.game_mode;
+    let health = player.health;
+    let food = player.food;
+    let saturation = player.saturation;
     let spawn_chunk = world::chunk_at(position[0], position[2]);
     if let Some(slot) = &ctx.session.reservation {
         slot.set_view(spawn_chunk, view_distance);
@@ -229,17 +274,6 @@ fn prepare_begin(
         permission: ctx.server.play.permission_for(profile.uuid, &profile.name),
         ..crate::command::CommandSource::player(profile.uuid)
     };
-    let mut player =
-        crate::game::Player::at_spawn(entity_id, profile.uuid, profile.name.clone(), game_mode);
-    player.position = position;
-    player.yaw = yaw;
-    player.pitch = pitch;
-    player.on_ground = on_ground;
-    player.health = health;
-    player.food = food;
-    player.saturation = saturation;
-    player.respawn_point = respawn_point;
-    player.dead = health <= 0.0;
 
     let inventory_snapshot = ctx.session.inventory.clone();
     let join_input = GameInput::PlayerJoin {
@@ -340,22 +374,32 @@ fn build_begin_outcome(
     }
 }
 
-/// Persist and despawn a player's ECS entity when leaving Play.
+/// Persist and despawn a player's ECS entity when leaving Play (or persist
+/// captured reconfiguration state if disconnected mid-reconfiguration).
 pub(crate) fn save_session(
     session: &mut Session,
     play: &PlayService,
     players: &crate::players::Players,
 ) {
-    let Some(play_session) = session.play.take() else {
-        return;
-    };
-    let _ = play.submit_input_sync(
-        GameInput::PlayerLeave {
-            uuid: play_session.uuid,
-            persist: true,
-        },
-        players,
-    );
+    if let Some(play_session) = session.play.take() {
+        let _ = play.submit_input_sync(
+            GameInput::PlayerLeave {
+                uuid: play_session.uuid,
+                persist: true,
+                snapshot: None,
+            },
+            players,
+        );
+    } else if let Some((player, inventory)) = session.reconfiguration_state.take()
+        && let Err(error) = play.save_player(&player, &inventory)
+    {
+        tracing::warn!(
+            uuid = %player.uuid,
+            %error,
+            "failed to save reconfiguring playerdata on disconnect"
+        );
+    }
+    session.entity_id.take();
 }
 
 /// Async counterpart of `save_session` for normal connection teardown: uses the
@@ -365,19 +409,32 @@ pub(crate) async fn save_session_async(
     session: &mut Session,
     server: &Arc<crate::context::ServerContext>,
 ) {
-    let Some(play_session) = session.play.take() else {
-        return;
-    };
-    let _ = server
-        .play
-        .submit_input_async(
-            GameInput::PlayerLeave {
-                uuid: play_session.uuid,
-                persist: true,
-            },
-            server.players(),
-        )
-        .await;
+    if let Some(play_session) = session.play.take() {
+        let _ = server
+            .play
+            .submit_input_async(
+                GameInput::PlayerLeave {
+                    uuid: play_session.uuid,
+                    persist: true,
+                    snapshot: None,
+                },
+                server.players(),
+            )
+            .await;
+    } else if let Some((player, inventory)) = session.reconfiguration_state.take() {
+        let world = server.play.world().clone();
+        let uuid = player.uuid;
+        match tokio::task::spawn_blocking(move || world.save_player(&player, &inventory)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%uuid, %error, "failed to save reconfiguring playerdata on disconnect");
+            }
+            Err(error) => {
+                tracing::warn!(%uuid, %error, "reconfiguring playerdata save task failed");
+            }
+        }
+    }
+    session.entity_id.take();
 }
 
 fn play(session: &mut Session) -> io::Result<&mut PlaySession> {

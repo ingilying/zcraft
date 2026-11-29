@@ -8,7 +8,7 @@ mod items;
 use crate::game::{
     Hand, ItemStack, Player, UseContext,
     components::{
-        Dead, EatingState, EntityUuid, Health, Hunger, MiningState, MovementState, NetworkEntityId,
+        EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId, PlayerActivity,
         PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position,
         Rotation, player_eye_position,
     },
@@ -17,7 +17,7 @@ use crate::game::{
     resources::{ChestViewers, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
 };
 use bevy_ecs::{
-    prelude::{Commands, Entity, MessageReader, MessageWriter, Query, Res, ResMut, With},
+    prelude::{Entity, MessageReader, MessageWriter, Query, Res, ResMut, With},
     query::QueryData,
     system::SystemParam,
 };
@@ -34,9 +34,7 @@ pub(crate) struct InteractingPlayer {
     pub(super) movement: &'static mut MovementState,
     pub(super) health: &'static mut Health,
     pub(super) hunger: &'static mut Hunger,
-    pub(super) dead: Option<&'static Dead>,
-    pub(super) eating: Option<&'static EatingState>,
-    pub(super) mining: Option<&'static MiningState>,
+    pub(super) activity: &'static mut PlayerActivity,
     pub(super) inv: &'static mut PlayerInventory,
     pub(super) container: &'static mut PlayerContainer,
     pub(super) view: &'static PlayerViewState,
@@ -50,7 +48,6 @@ pub(crate) struct InteractionCtx<'w, 's> {
     pub(super) registry: Res<'w, EntityRegistry>,
     pub(super) viewers: ResMut<'w, ChestViewers>,
     pub(super) players: Query<'w, 's, InteractingPlayer, With<PlayerMarker>>,
-    pub(super) commands: Commands<'w, 's>,
     pub(super) drops: MessageWriter<'w, SpawnDropMsg>,
     pub(super) out: ResMut<'w, OutputQueue>,
 }
@@ -136,10 +133,11 @@ impl InteractionCtx<'_, '_> {
             exhaustion: p.hunger.exhaustion,
             food_tick_timer: p.hunger.tick_timer,
             eating: p
+                .activity
                 .eating
                 .map(|e| (e.hand, e.item, e.start_tick, e.required_ticks)),
             fall_distance: p.movement.fall_distance,
-            dead: p.dead.is_some(),
+            dead: p.health.dead,
             last_hurt_tick: p.health.last_hurt_tick,
             respawn_point: p.profile.respawn_point,
         };
@@ -165,26 +163,19 @@ impl InteractionCtx<'_, '_> {
         p.profile.respawn_point = player.respawn_point;
         p.health.current = player.health;
         p.health.last_hurt_tick = player.last_hurt_tick;
+        p.health.dead = player.dead;
         p.hunger.food = player.food;
         p.hunger.saturation = player.saturation;
         p.hunger.exhaustion = player.exhaustion;
         p.hunger.tick_timer = player.food_tick_timer;
-
-        if player.dead {
-            self.commands.entity(entity).insert(Dead);
-        } else if p.dead.is_some() {
-            self.commands.entity(entity).remove::<Dead>();
-        }
-        if let Some((hand, item, start_tick, required_ticks)) = player.eating {
-            self.commands.entity(entity).insert(EatingState {
+        p.activity.eating = player
+            .eating
+            .map(|(hand, item, start_tick, required_ticks)| EatingState {
                 hand,
                 item,
                 start_tick,
                 required_ticks,
             });
-        } else if p.eating.is_some() {
-            self.commands.entity(entity).remove::<EatingState>();
-        }
 
         Some(result)
     }

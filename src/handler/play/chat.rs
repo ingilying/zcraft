@@ -69,18 +69,18 @@ fn reply(text: impl Into<String>) -> Outcome {
     }
 }
 
-fn handle(ctx: &mut Context<'_>, text: &str, is_command: bool) -> io::Result<Outcome> {
+async fn handle(ctx: &mut Context<'_>, text: &str, is_command: bool) -> io::Result<Outcome> {
     if ctx.session.configuration != ConfigurationPhase::Finished {
         return Ok(Outcome::empty());
     }
-    let Some(slot) = ctx
+    if !ctx
         .session
         .reservation
         .as_ref()
-        .filter(|slot| slot.chat_ready())
-    else {
+        .is_some_and(|slot| slot.chat_ready())
+    {
         return Ok(Outcome::empty());
-    };
+    }
     match ctx.session.chat_rate.consume(Instant::now()) {
         Rate::Allow => {}
         Rate::Warn => return Ok(reply("You're sending messages too quickly.")),
@@ -92,12 +92,20 @@ fn handle(ctx: &mut Context<'_>, text: &str, is_command: bool) -> io::Result<Out
     let text = text.trim();
     let command = text.strip_prefix('/').or(is_command.then_some(text));
     if let Some(command) = command {
-        let Some(source) = player_stack(ctx) else {
+        let Some(source) = player_stack_async(ctx).await else {
             return Ok(Outcome::empty());
         };
-        let result = ctx.server.run_command(&source, command).result;
+        let server = ctx.server;
+        let report = if tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(|| server.run_command(&source, command))
+        } else {
+            server.run_command(&source, command)
+        };
         return Ok(Outcome {
-            replies: result
+            replies: report
+                .result
                 .feedback
                 .into_iter()
                 .map(|text| SystemChat(text).into())
@@ -108,6 +116,14 @@ fn handle(ctx: &mut Context<'_>, text: &str, is_command: bool) -> io::Result<Out
     if text.is_empty() {
         return Ok(Outcome::empty());
     }
+    let Some(slot) = ctx
+        .session
+        .reservation
+        .as_ref()
+        .filter(|slot| slot.chat_ready())
+    else {
+        return Ok(Outcome::empty());
+    };
     Ok(slot
         .chat(ChatRequest::Public(text))?
         .map_or_else(Outcome::empty, reply))
@@ -117,26 +133,26 @@ pub(crate) async fn handle_message(
     ctx: &mut Context<'_>,
     packet: ChatMessage,
 ) -> io::Result<Outcome> {
-    handle(ctx, &packet.0, false)
+    handle(ctx, &packet.0, false).await
 }
 
 pub(crate) async fn handle_command(
     ctx: &mut Context<'_>,
     packet: ChatCommand,
 ) -> io::Result<Outcome> {
-    handle(ctx, &packet.0, true)
+    handle(ctx, &packet.0, true).await
 }
 
 pub(crate) async fn handle_signed_command(
     ctx: &mut Context<'_>,
     packet: SignedChatCommand,
 ) -> io::Result<Outcome> {
-    handle(ctx, &packet.0, true)
+    handle(ctx, &packet.0, true).await
 }
 
-fn player_stack(ctx: &Context<'_>) -> Option<SourceStack> {
+async fn player_stack_async(ctx: &Context<'_>) -> Option<SourceStack> {
     let play = ctx.session.play.as_ref()?;
-    let snap = ctx.server.play.player_snapshot(play.uuid)?;
+    let snap = ctx.server.play.player_snapshot_async(play.uuid).await?;
     let source = CommandSource {
         permission: ctx.server.play.permission_for(snap.uuid, &snap.name),
         ..CommandSource::player(snap.uuid)
@@ -198,7 +214,7 @@ pub(crate) async fn handle_completion(
     if ctx.session.next_completion.is_some_and(|next| now < next) {
         return Ok(Outcome::empty());
     }
-    let Some(source) = player_stack(ctx) else {
+    let Some(source) = player_stack_async(ctx).await else {
         return Ok(Outcome::empty());
     };
     ctx.session.next_completion = Some(now + COMPLETION_INTERVAL);

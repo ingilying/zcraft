@@ -107,6 +107,7 @@ define_game_inputs! {
         PlayerLeave => Leave {
             uuid: Uuid,
             persist: bool,
+            snapshot: Option<SyncSender<(Box<Player>, Box<Inventory>)>>,
         },
     },
     group views : PlayerViewMsg {

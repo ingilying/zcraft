@@ -483,3 +483,37 @@ fn pausing_discards_packets_and_stale_inbox_cannot_read_a_new_reservation() {
     assert!(stale.pop().is_none());
     assert!(second.inbox().pop().is_some());
 }
+
+#[test]
+fn respawn_reset_clears_chunk_watchers_and_rebuilds_entities() {
+    let players = Players::new(2);
+    let alice = players.reserve(peer(1).uuid).unwrap();
+    let bob = players.reserve(peer(2).uuid).unwrap();
+    alice.enter_play();
+    bob.enter_play();
+    ready_view(&alice);
+    ready_view(&bob);
+    alice.watch_blocks([0, 0], std::sync::Arc::from([]));
+    alice.show(peer(1));
+    bob.show(peer(2));
+    assert!(
+        matches!(alice.inbox().pop(), Some(Delivery::Add { peer, spawn: true }) if peer.id == 2)
+    );
+    assert!(
+        matches!(bob.inbox().pop(), Some(Delivery::Add { peer, spawn: true }) if peer.id == 1)
+    );
+
+    // Respawn resets Alice's chunk watchers, sent chunks, and client-side entity tracking.
+    alice.reset_for_respawn([0, 0], 2);
+
+    // Block updates to [0, 0] must not be delivered until Alice re-subscribes after chunk resend.
+    players.publish_world_updates([0, 0], std::sync::Arc::from([std::sync::Arc::from(&[1u8][..])]));
+    assert!(alice.inbox().pop().is_none());
+
+    // Once [0, 0] is sent again post-respawn, Bob is freshly Spawned (not re-Added to Tab).
+    alice.chunk_sent([0, 0]);
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::Spawn(pkt)) if pkt.id == 2
+    ));
+}

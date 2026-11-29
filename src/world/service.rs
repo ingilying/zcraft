@@ -718,15 +718,47 @@ impl World {
         mutations
     }
 
+    /// Pre-warm all chunks in the 3x3 neighborhoods of `light_chunks` (plus `extra`)
+    /// **outside** `self.store.lock()` using singleflight deduplication so mutating
+    /// callers never perform disk I/O or chunk generation while holding the store lock.
+    fn prewarm_light_neighborhoods(&self, extra: Option<[i32; 2]>, light_chunks: &[[i32; 2]]) {
+        let mut needed = BTreeSet::new();
+        if let Some(c) = extra {
+            needed.insert(c);
+        }
+        for &[cx, cz] in light_chunks {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    needed.insert([cx + dx, cz + dz]);
+                }
+            }
+        }
+        let missing: Vec<[i32; 2]> = {
+            let mut store = self.store.lock().expect("chunk store poisoned");
+            needed
+                .into_iter()
+                .filter(|&coords| store.peek_cached(coords).is_none())
+                .collect()
+        };
+        for coords in missing {
+            let _ = self.ensure_chunk(coords);
+        }
+    }
+
     /// Atomically set one block, refresh affected chunks' cached light once,
     /// and return all block + light diffs without holding the world lock.
     pub fn set_block(&self, pos: BlockPos, state: i32) -> Option<WorldMutation> {
         if !pos.valid() {
             return None;
         }
-        let (light_changes, samples) = {
+        let affected = affected_light_chunks(pos);
+        // Pre-warm any missing target/light-halo chunks outside `store.lock()` so
+        // disk I/O and terrain generation never serialize other threads.
+        self.prewarm_light_neighborhoods(Some(pos.chunk()), &affected);
+
+        let (light_changes, samples, grew_cache) = {
             let mut store = self.store.lock().expect("chunk store poisoned");
-            let affected = affected_light_chunks(pos);
+            let cached_before = store.cached_len();
             let old_lights: Vec<_> = affected
                 .iter()
                 .map(|&nc| (nc, store.cached_or_current_light(nc)))
@@ -747,13 +779,19 @@ impl World {
                     samples.push((npos, store.get_block(npos)));
                 }
             }
-            (light_changes, samples)
+            let grew_cache = store.cached_len() > cached_before;
+            (light_changes, samples, grew_cache)
         };
         self.physics
             .lock()
             .expect("physics scheduler poisoned")
             .schedule_samples(&samples);
-        self.apply_cache_backpressure();
+        // Only apply synchronous writeback if this mutation itself grew the cache
+        // (e.g., synthetic tiny-capacity caches); normal in-memory edits never steal
+        // disk writeback from background `prepare_chunk` / `autosave_task`.
+        if grew_cache {
+            self.apply_cache_backpressure();
+        }
         Some(WorldMutation {
             block_changes: vec![(pos, state)],
             light_changes,
@@ -789,7 +827,6 @@ impl World {
             return Err(crate::protocol::invalid("fill volume exceeds 32768 blocks"));
         }
 
-        let mut store = self.store.lock().expect("chunk store poisoned");
         let mut light_chunks = BTreeSet::new();
         for x in min_x..=max_x {
             for z in min_z..=max_z {
@@ -798,30 +835,66 @@ impl World {
                 }
             }
         }
-        let old_lights: Vec<_> = light_chunks
-            .iter()
-            .map(|&nc| (nc, store.cached_or_current_light(nc)))
-            .collect();
+        let light_list: Vec<[i32; 2]> = light_chunks.into_iter().collect();
+        self.prewarm_light_neighborhoods(None, &light_list);
 
-        let mut block_changes = Vec::new();
-        for y in min_y..=max_y {
-            for z in min_z..=max_z {
-                for x in min_x..=max_x {
-                    let pos = BlockPos([x, y, z]);
-                    if store.set_block(pos, state) {
-                        block_changes.push((pos, state));
+        let (block_changes, light_changes, samples, grew_cache) = {
+            let mut store = self.store.lock().expect("chunk store poisoned");
+            let cached_before = store.cached_len();
+            let old_lights: Vec<_> = light_list
+                .iter()
+                .map(|&nc| (nc, store.cached_or_current_light(nc)))
+                .collect();
+
+            let mut block_changes = Vec::new();
+            for y in min_y..=max_y {
+                for z in min_z..=max_z {
+                    for x in min_x..=max_x {
+                        let pos = BlockPos([x, y, z]);
+                        if store.set_block(pos, state) {
+                            block_changes.push((pos, state));
+                        }
                     }
                 }
             }
-        }
-        let mut light_changes = Vec::new();
-        if !block_changes.is_empty() {
-            for (nc, old_light) in old_lights {
-                let new_light = store.recompute_light(nc);
-                if new_light != old_light {
-                    light_changes.push((nc, new_light));
+            let mut light_changes = Vec::new();
+            if !block_changes.is_empty() {
+                for (nc, old_light) in old_lights {
+                    let new_light = store.recompute_light(nc);
+                    if new_light != old_light {
+                        light_changes.push((nc, new_light));
+                    }
                 }
             }
+            let mut samples = Vec::new();
+            for &(pos, _) in &block_changes {
+                samples.push((pos, state));
+                // Also sample immediate boundary neighbors so removed supports trigger gravity/fluids.
+                if pos.0[0] == min_x
+                    || pos.0[0] == max_x
+                    || pos.0[1] == min_y
+                    || pos.0[1] == max_y
+                    || pos.0[2] == min_z
+                    || pos.0[2] == max_z
+                {
+                    for npos in physics::neighborhood_positions(pos) {
+                        if npos != pos && npos.valid() {
+                            samples.push((npos, store.get_block(npos)));
+                        }
+                    }
+                }
+            }
+            let grew_cache = store.cached_len() > cached_before;
+            (block_changes, light_changes, samples, grew_cache)
+        };
+        if !samples.is_empty() {
+            self.physics
+                .lock()
+                .expect("physics scheduler poisoned")
+                .schedule_samples(&samples);
+        }
+        if grew_cache {
+            self.apply_cache_backpressure();
         }
         Ok(WorldMutation {
             block_changes,

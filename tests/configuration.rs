@@ -839,3 +839,163 @@ async fn slow_initial_batch_does_not_consume_the_teleport_confirmation_window() 
             .close
     );
 }
+
+#[tokio::test]
+async fn reconfiguration_preserves_in_memory_state_and_entity_id_with_persistence() {
+    let dir = std::env::temp_dir().join(format!(
+        "zcraft-reconfig-persist-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let world = std::sync::Arc::new(zcraft::world::World::open(&dir, None).unwrap());
+    let server = ServerContext {
+        status: StatusService::new("test", 20),
+        login: LoginService::offline(),
+        configuration: ConfigurationService::new(),
+        play: PlayService::with_world(2, zcraft::config::GameMode::Survival, world).unwrap(),
+    };
+    let mut session = Session::default();
+    session.state = State::Login;
+    let mut login = vec![0];
+    zcraft::protocol::put_string("ReconfigPlayer", &mut login).unwrap();
+    login.extend_from_slice(uuid::Uuid::nil().as_bytes());
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            decode(State::Login, &login).unwrap(),
+        )
+        .await
+        .unwrap();
+    let uuid = session.profile.as_ref().unwrap().uuid;
+    start_configuration(&mut session, &server).await;
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            KnownPacksResponse.into(),
+        )
+        .await
+        .unwrap();
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            FinishConfigurationAcknowledged.into(),
+        )
+        .await
+        .unwrap();
+    session.play_initialized();
+    let entity_id = session.play.as_ref().unwrap().entity_id;
+
+    // Persist an initial baseline on disk (different from the upcoming in-memory changes).
+    let baseline = zcraft::game::Player::at_spawn(
+        entity_id,
+        uuid,
+        "ReconfigPlayer".into(),
+        zcraft::config::GameMode::Survival,
+    );
+    server
+        .play
+        .save_player(&baseline, &zcraft::game::Inventory::default())
+        .unwrap();
+
+    // Confirm initial teleport, move to a new position, and give diamonds via command.
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            zcraft::protocol::packets::play::TeleportConfirm { id: 0 }.into(),
+        )
+        .await
+        .unwrap();
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            zcraft::protocol::packets::play::Position {
+                x: 20.5,
+                y: 65.0,
+                z: -12.5,
+                on_ground: true,
+            }
+            .into(),
+        )
+        .await
+        .unwrap();
+    let console = zcraft::command::CommandSource {
+        kind: zcraft::command::SourceKind::Console,
+        permission: 4,
+        origin: None,
+    };
+    let res = server
+        .execute_command(&console, "give ReconfigPlayer diamond 7")
+        .unwrap();
+    assert!(res.success, "give command failed: {:?}", res.feedback);
+
+    // Reconfigure: Play -> Configuration -> Play.
+    request_reconfiguration(&mut Context {
+        session: &mut session,
+        server: &server,
+    })
+    .unwrap();
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            ConfigurationAcknowledged.into(),
+        )
+        .await
+        .unwrap();
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            KnownPacksResponse.into(),
+        )
+        .await
+        .unwrap();
+    Dispatcher
+        .dispatch(
+            &mut Context {
+                session: &mut session,
+                server: &server,
+            },
+            FinishConfigurationAcknowledged.into(),
+        )
+        .await
+        .unwrap();
+
+    // Must keep the exact same leased entity_id AND in-memory position & diamonds (not overwritten by stale disk save).
+    assert_eq!(session.play.as_ref().unwrap().entity_id, entity_id);
+    let snap = server.play.player_snapshot(uuid).unwrap();
+    assert_eq!(snap.position, [20.5, 65.0, -12.5]);
+    let inv = server.play.player_inventory(uuid).unwrap();
+    let diamond = zcraft::game::Item::by_name("diamond").unwrap();
+    let diamond_count: u32 = inv
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|s| s.item == diamond)
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert_eq!(diamond_count, 7);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

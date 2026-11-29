@@ -4,9 +4,9 @@ use crate::{
     game::{
         Player,
         components::{
-            Dead, EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
-            PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState,
-            Position, Rotation, entity_pose,
+            EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
+            PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
+            PlayerViewState, Position, Rotation, entity_pose,
         },
         events::{
             PlayerControlMsg, PlayerJoinMsg, PlayerLeaveMsg, PlayerViewMsg, SpawnDropMsg,
@@ -48,8 +48,7 @@ pub(crate) struct LeavingPlayer {
     movement: &'static MovementState,
     health: &'static Health,
     hunger: &'static Hunger,
-    dead: Option<&'static Dead>,
-    eating: Option<&'static EatingState>,
+    activity: &'static PlayerActivity,
     inv: &'static PlayerInventory,
     container: &'static mut PlayerContainer,
 }
@@ -67,55 +66,58 @@ pub(crate) fn player_join_system(
         if let Some(existing) = registry.players.remove(&uuid) {
             commands.entity(existing).despawn();
         }
-        let mut entity_cmd = commands.spawn((
-            PlayerMarker,
-            NetworkEntityId(entity_id),
-            EntityUuid(uuid),
-            PlayerProfile {
-                name: player.name.clone(),
-                game_mode: player.game_mode,
-                respawn_point: player.respawn_point,
-            },
-            Position(player.position),
-            Rotation {
-                yaw: player.yaw,
-                pitch: player.pitch,
-            },
-            MovementState {
-                on_ground: player.on_ground,
-                sneaking: player.sneaking,
-                sprinting: player.sprinting,
-                fall_distance: player.fall_distance,
-            },
-            Health {
-                current: player.health,
-                last_hurt_tick: player.last_hurt_tick,
-            },
-            Hunger {
-                food: player.food,
-                saturation: player.saturation,
-                exhaustion: player.exhaustion,
-                tick_timer: player.food_tick_timer,
-            },
-            PlayerInventory(inventory.as_ref().clone()),
-            PlayerContainer::default(),
-            PlayerViewState {
-                tracked_chunks: HashSet::new(),
-                pending_teleport: true,
-            },
-        ));
-        if player.dead {
-            entity_cmd.insert(Dead);
-        }
-        if let Some((hand, item, start_tick, required_ticks)) = player.eating {
-            entity_cmd.insert(EatingState {
+        let eating = player
+            .eating
+            .map(|(hand, item, start_tick, required_ticks)| EatingState {
                 hand,
                 item,
                 start_tick,
                 required_ticks,
             });
-        }
-        let entity = entity_cmd.id();
+        let entity = commands
+            .spawn((
+                PlayerMarker,
+                NetworkEntityId(entity_id),
+                EntityUuid(uuid),
+                PlayerProfile {
+                    name: player.name.clone(),
+                    game_mode: player.game_mode,
+                    respawn_point: player.respawn_point,
+                },
+                Position(player.position),
+                Rotation {
+                    yaw: player.yaw,
+                    pitch: player.pitch,
+                },
+                MovementState {
+                    on_ground: player.on_ground,
+                    sneaking: player.sneaking,
+                    sprinting: player.sprinting,
+                    fall_distance: player.fall_distance,
+                },
+                Health {
+                    current: player.health,
+                    last_hurt_tick: player.last_hurt_tick,
+                    dead: player.dead,
+                },
+                Hunger {
+                    food: player.food,
+                    saturation: player.saturation,
+                    exhaustion: player.exhaustion,
+                    tick_timer: player.food_tick_timer,
+                },
+                PlayerActivity {
+                    eating,
+                    mining: None,
+                },
+                PlayerInventory(inventory.as_ref().clone()),
+                PlayerContainer::default(),
+                PlayerViewState {
+                    tracked_chunks: HashSet::new(),
+                    pending_teleport: true,
+                },
+            ))
+            .id();
         registry.players.insert(uuid, entity);
     }
 }
@@ -429,7 +431,14 @@ pub(crate) fn player_leave_system(
     mut drops: MessageWriter<SpawnDropMsg>,
     mut out: ResMut<OutputQueue>,
 ) {
-    for &PlayerLeaveMsg::Leave { uuid, persist } in leaves.read() {
+    for PlayerLeaveMsg::Leave {
+        uuid,
+        persist,
+        snapshot,
+    } in leaves.read()
+    {
+        let uuid = *uuid;
+        let persist = *persist;
         let Some(entity) = registry.players.remove(&uuid) else {
             continue;
         };
@@ -454,17 +463,17 @@ pub(crate) fn player_leave_system(
             exhaustion: p.hunger.exhaustion,
             food_tick_timer: p.hunger.tick_timer,
             eating: p
+                .activity
                 .eating
                 .map(|e| (e.hand, e.item, e.start_tick, e.required_ticks)),
             fall_distance: p.movement.fall_distance,
-            dead: p.dead.is_some(),
+            dead: p.health.dead,
             last_hurt_tick: p.health.last_hurt_tick,
             respawn_point: p.profile.respawn_point,
         };
         let mut inventory = p.inv.0.clone();
         let open_container = p.container.open.take();
         commands.entity(entity).despawn();
-        registry.release_entity_id(p.net_id.0);
 
         let ppos = player.position;
         let mut returned = Vec::new();
@@ -492,6 +501,10 @@ pub(crate) fn player_leave_system(
                     viewer_count: count,
                 });
             }
+        }
+
+        if let Some(tx) = snapshot {
+            let _ = tx.send((Box::new(player.clone()), Box::new(inventory.clone())));
         }
 
         if persist {

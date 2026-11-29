@@ -26,7 +26,10 @@ pub struct Session {
     pub play: Option<play::PlaySession>,
     /// Authoritative player inventory survives Play reconfiguration on this connection.
     pub(crate) inventory: crate::game::Inventory,
-    pub(crate) entity_id: Option<i32>,
+    /// Authoritative player + inventory snapshot captured across Play reconfiguration.
+    pub(crate) reconfiguration_state: Option<(Box<crate::game::Player>, Box<crate::game::Inventory>)>,
+    /// Exclusive RAII lease for this connection's protocol entity ID.
+    pub(crate) entity_id: Option<crate::game::resources::EntityIdLease>,
     chat_rate: play::chat::ChatRate,
     next_completion: Option<tokio::time::Instant>,
 }
@@ -62,6 +65,7 @@ impl Default for Session {
             client_information: None,
             play: None,
             inventory: crate::game::Inventory::default(),
+            reconfiguration_state: None,
             entity_id: None,
             chat_rate: play::chat::ChatRate::default(),
             next_completion: None,

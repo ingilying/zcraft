@@ -182,17 +182,19 @@ impl Drop for GameRuntime {
 
 /// Non-blocking send onto the bounded `EngineCommand` channel for Tokio callers:
 /// uses fast-path `try_send` and only offloads to `spawn_blocking` when full.
+/// Returns `Err(Some(cmd))` if the loop disconnected (allowing inline fallback),
+/// or `Err(None)` if the blocking helper task was cancelled/panicked.
 pub async fn send_command_async(
     tx: SyncSender<EngineCommand>,
     cmd: EngineCommand,
-) -> Result<(), EngineCommand> {
+) -> Result<(), Option<EngineCommand>> {
     match tx.try_send(cmd) {
         Ok(()) => Ok(()),
-        Err(TrySendError::Disconnected(unsent)) => Err(unsent),
+        Err(TrySendError::Disconnected(unsent)) => Err(Some(unsent)),
         Err(TrySendError::Full(cmd)) => tokio::task::spawn_blocking(move || tx.send(cmd))
             .await
-            .map_err(|_| EngineCommand::Shutdown)?
-            .map_err(|mpsc::SendError(unsent)| unsent),
+            .map_err(|_| None)?
+            .map_err(|mpsc::SendError(unsent)| Some(unsent)),
     }
 }
 

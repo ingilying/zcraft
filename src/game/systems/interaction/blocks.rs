@@ -4,7 +4,7 @@ use crate::{
     game::{
         Hand, ItemStack,
         components::{
-            EatingState, MiningState, add_exhaustion, player_eye_position, player_in_reach,
+            MiningState, add_exhaustion, player_eye_position, player_in_reach,
             player_intersects_block,
         },
         events::SpawnDropMsg,
@@ -66,8 +66,8 @@ fn interact_block(
             *p.pos,
             *p.rot,
             *p.movement,
-            p.dead.is_some(),
-            p.mining.copied(),
+            p.health.dead,
+            p.activity.mining,
             p.view.pending_teleport,
             p.view.tracked_chunks.clone(),
             p.inv.0.hand(Hand::Main),
@@ -91,7 +91,9 @@ fn interact_block(
     if is_survival && let BlockAction::Dig { pos, face, kind } = action {
         if kind == 1 {
             if let Some(mining) = mining_state {
-                ctx.commands.entity(entity).remove::<MiningState>();
+                if let Ok(mut p) = ctx.players.get_mut(entity) {
+                    p.activity.mining = None;
+                }
                 ctx.out.push(GameOutput::BlockDestruction {
                     entity_id,
                     pos: mining.target,
@@ -114,10 +116,12 @@ fn interact_block(
                 && let Some(def) = crate::game::block_by_state(current)
                 && def.hardness > 0.0
             {
-                ctx.commands.entity(entity).insert(MiningState {
-                    target: pos,
-                    start_tick: tick,
-                });
+                if let Ok(mut p) = ctx.players.get_mut(entity) {
+                    p.activity.mining = Some(MiningState {
+                        target: pos,
+                        start_tick: tick,
+                    });
+                }
                 ctx.out.push(GameOutput::BlockDestruction {
                     entity_id,
                     pos,
@@ -134,6 +138,18 @@ fn interact_block(
 
     let valid = |pos: BlockPos| pos.valid() && tracked.contains(&pos.chunk());
     let reachable = |pos: BlockPos| valid(pos) && player_in_reach(player_pos, &profile, pos);
+    // Tracked chunks are already loaded in memory; for out-of-view neighbors,
+    // use non-loading lookup so interactions never force disk I/O or chunk gen.
+    let read_neighbor_block = |pos: BlockPos| -> Option<i32> {
+        if !pos.valid() {
+            return None;
+        }
+        if tracked.contains(&pos.chunk()) {
+            Some(world.block_at(pos))
+        } else {
+            world.block_at_if_loaded(pos)
+        }
+    };
 
     let mut survival_dig_drops: Vec<(BlockPos, ItemStack)> = Vec::new();
     let mut survival_tool_damage: u32 = 0;
@@ -182,8 +198,8 @@ fn interact_block(
                                 eye[1].floor() as i32,
                                 eye[2].floor() as i32,
                             ]);
-                            if crate::game::registry()
-                                .state_by_id(world.block_at(eye_pos))
+                            if read_neighbor_block(eye_pos)
+                                .and_then(|s| crate::game::registry().state_by_id(s))
                                 .is_some_and(|(_, def, _)| def.name == "minecraft:water")
                             {
                                 speed /= 5.0;
@@ -233,8 +249,7 @@ fn interact_block(
                     broken_chest_items.extend(drops);
                 }
                 if let Some(other) = crate::game::paired_block_pos(pos, current)
-                    && other.valid()
-                    && world.block_at(other) != crate::game::AIR_STATE
+                    && read_neighbor_block(other).is_some_and(|s| s != crate::game::AIR_STATE)
                 {
                     extra_edits.push((other, crate::game::AIR_STATE));
                 }
@@ -247,10 +262,9 @@ fn interact_block(
                     [0, 0, -1],
                 ] {
                     let npos = BlockPos([pos.0[0] + dx, pos.0[1] + dy, pos.0[2] + dz]);
-                    if !npos.valid() {
+                    let Some(nstate) = read_neighbor_block(npos) else {
                         continue;
-                    }
-                    let nstate = world.block_at(npos);
+                    };
                     if let Some([sx, sy, sz]) = crate::game::required_support_offset(nstate)
                         && BlockPos([npos.0[0] + sx, npos.0[1] + sy, npos.0[2] + sz]) == pos
                     {
@@ -307,14 +321,15 @@ fn interact_block(
                         let placed = crate::game::block_by_state(material)?;
                         if let Some([sx, sy, sz]) = crate::game::required_support_offset(material) {
                             let sup_pos = BlockPos([pos.0[0] + sx, pos.0[1] + sy, pos.0[2] + sz]);
-                            if !sup_pos.valid()
-                                || !crate::game::is_solid_support(world.block_at(sup_pos))
+                            if !read_neighbor_block(sup_pos)
+                                .is_some_and(crate::game::is_solid_support)
                             {
                                 return None;
                             }
                         }
-                        material =
-                            crate::game::resolve_stairs_shape(pos, material, |p| world.block_at(p));
+                        material = crate::game::resolve_stairs_shape(pos, material, |p| {
+                            read_neighbor_block(p).unwrap_or(crate::game::AIR_STATE)
+                        });
                         let target_ok = target_block.replaceable
                             || crate::game::registry()
                                 .state_by_id(target_state)
@@ -332,7 +347,7 @@ fn interact_block(
                         let pos2 = BlockPos([pos.0[0] + dx, pos.0[1] + dy, pos.0[2] + dz]);
                         let p1 = crate::game::block_by_state(primary)?;
                         let p2 = crate::game::block_by_state(secondary)?;
-                        let t2 = crate::game::block_by_state(world.block_at(pos2))?;
+                        let t2 = crate::game::block_by_state(read_neighbor_block(pos2)?)?;
                         let ok = reachable(pos)
                             && valid(pos2)
                             && target_block.replaceable
@@ -356,8 +371,8 @@ fn interact_block(
         }
     };
 
-    if clear_mining_comp {
-        ctx.commands.entity(entity).remove::<MiningState>();
+    if clear_mining_comp && let Ok(mut p) = ctx.players.get_mut(entity) {
+        p.activity.mining = None;
     }
     if let Some((eid, mpos)) = clear_break_anim {
         ctx.out.push(GameOutput::BlockDestruction {
@@ -385,10 +400,10 @@ fn interact_block(
         }
         for [dx, dz] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
             let npos = BlockPos([pos.0[0] + dx, pos.0[1], pos.0[2] + dz]);
-            if npos.valid() {
-                let nstate = world.block_at(npos);
-                let updated =
-                    crate::game::resolve_stairs_shape(npos, nstate, |p| world.block_at(p));
+            if let Some(nstate) = read_neighbor_block(npos) {
+                let updated = crate::game::resolve_stairs_shape(npos, nstate, |p| {
+                    read_neighbor_block(p).unwrap_or(crate::game::AIR_STATE)
+                });
                 if updated != nstate
                     && let Some(m) = world.set_block(npos, updated)
                 {
@@ -496,7 +511,9 @@ pub(super) fn handle_dig(
             ctx.emit_inventory_if_can_interact(uuid, entity);
         }
         5 => {
-            ctx.commands.entity(entity).remove::<EatingState>();
+            if let Ok(mut p) = ctx.players.get_mut(entity) {
+                p.activity.eating = None;
+            }
         }
         6 => {
             if let Ok(mut p) = ctx.players.get_mut(entity) {
@@ -523,8 +540,10 @@ pub(super) fn handle_place(
     };
     let can_use_block = ctx.players.get(entity).is_ok_and(|p| {
         p.profile.can_interact()
-            && p.dead.is_none()
+            && !p.health.dead
             && !p.movement.sneaking
+            && pos.valid()
+            && p.view.tracked_chunks.contains(&pos.chunk())
             && player_in_reach(*p.pos, p.profile, pos)
             && !p.view.pending_teleport
     });

@@ -4,9 +4,9 @@ use crate::{
     game::{
         Hand, Player,
         components::{
-            Dead, EatingState, Health, Hunger, MiningState, MovementState, NetworkEntityId,
-            PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState,
-            Position, Rotation, add_exhaustion, apply_damage_at_tick, entity_pose,
+            Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
+            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
+            add_exhaustion, apply_damage_at_tick, entity_pose,
         },
         events::{MovementMsg, SpawnDropMsg},
         io::GameOutput,
@@ -15,7 +15,7 @@ use crate::{
     world::{self, BlockPos},
 };
 use bevy_ecs::{
-    prelude::{Commands, MessageReader, MessageWriter, Query, Res, ResMut, With},
+    prelude::{MessageReader, MessageWriter, Query, Res, ResMut, With},
     query::QueryData,
 };
 
@@ -29,7 +29,7 @@ pub(crate) struct MovingPlayer {
     movement: &'static mut MovementState,
     health: &'static mut Health,
     hunger: &'static mut Hunger,
-    dead: Option<&'static Dead>,
+    activity: &'static mut PlayerActivity,
     inv: &'static mut PlayerInventory,
     container: &'static mut PlayerContainer,
     view: &'static mut PlayerViewState,
@@ -43,7 +43,6 @@ pub(crate) fn player_movement_system(
     world: Res<VoxelWorld>,
     registry: Res<EntityRegistry>,
     mut players: Query<MovingPlayer, With<PlayerMarker>>,
-    mut commands: Commands,
     mut drops: MessageWriter<SpawnDropMsg>,
     mut out: ResMut<OutputQueue>,
 ) {
@@ -96,7 +95,7 @@ pub(crate) fn player_movement_system(
                 p.movement.on_ground = on_ground;
 
                 let is_survival = p.profile.is_survival();
-                let is_dead = p.dead.is_some() || p.health.current <= 0.0;
+                let is_dead = p.health.dead || p.health.current <= 0.0;
                 let mut death_reason: Option<&'static str> = None;
 
                 if is_survival && !is_dead {
@@ -187,7 +186,8 @@ pub(crate) fn player_movement_system(
                 out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
 
                 if let Some(reason) = death_reason {
-                    commands.entity(entity).insert(Dead);
+                    p.health.dead = true;
+                    *p.activity = PlayerActivity::default();
                     let dropped = p.inv.0.drain_all();
                     let snapshot = p.inv.0.clone();
                     let main_hand = p.inv.0.hand(Hand::Main);
@@ -267,7 +267,7 @@ pub(crate) fn player_movement_system(
                 let Ok(mut p) = players.get_mut(entity) else {
                     continue;
                 };
-                if p.dead.is_none() {
+                if !p.health.dead {
                     continue;
                 }
 
@@ -275,8 +275,10 @@ pub(crate) fn player_movement_system(
                 let mut missing_bed = false;
                 let spawn = if let Some(bed_pos) = p.profile.respawn_point {
                     let is_bed = bed_pos.valid()
-                        && crate::game::registry()
-                            .state_by_id(world.0.block_at(bed_pos))
+                        && world
+                            .0
+                            .block_at_if_loaded(bed_pos)
+                            .and_then(|state| crate::game::registry().state_by_id(state))
                             .is_some_and(|(_, def, _)| def.name.ends_with("_bed"));
                     if is_bed {
                         [
@@ -300,12 +302,10 @@ pub(crate) fn player_movement_system(
                 *p.movement = MovementState::default();
                 *p.health = Health::default();
                 *p.hunger = Hunger::default();
+                *p.activity = PlayerActivity::default();
                 p.container.open = None;
                 p.view.tracked_chunks.clear();
                 p.view.pending_teleport = true;
-                commands
-                    .entity(entity)
-                    .remove::<(Dead, EatingState, MiningState)>();
 
                 let pose = entity_pose(*p.pos, *p.rot, *p.movement);
                 out.push(GameOutput::PlayerPoseUpdated { uuid, pose });

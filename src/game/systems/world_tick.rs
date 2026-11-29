@@ -4,8 +4,8 @@
 use crate::{
     game::{
         components::{
-            Dead, DropLifecycle, DropSyncState, EatingState, EntityUuid, Health, Hunger,
-            ItemDropMarker, ItemStackComp, NetworkEntityId, PlayerContainer, PlayerInventory,
+            DropLifecycle, DropSyncState, EntityUuid, Health, Hunger, ItemDropMarker,
+            ItemStackComp, NetworkEntityId, PlayerActivity, PlayerContainer, PlayerInventory,
             PlayerMarker, PlayerProfile, Position, Velocity, tick_hunger_and_regen,
         },
         io::{ContainerKind, GameOutput},
@@ -19,15 +19,8 @@ use bevy_ecs::{
 };
 
 #[derive(QueryFilter)]
-pub(crate) struct LivingPlayer {
+pub(crate) struct PlayerNotDrop {
     _player: With<PlayerMarker>,
-    _alive: Without<Dead>,
-}
-
-#[derive(QueryFilter)]
-pub(crate) struct LivingPlayerNotDrop {
-    _player: With<PlayerMarker>,
-    _alive: Without<Dead>,
     _not_drop: Without<ItemDropMarker>,
 }
 
@@ -40,10 +33,9 @@ pub(crate) struct ItemDropNotPlayer {
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub(crate) struct EatingPlayer {
-    entity: Entity,
     uuid: &'static EntityUuid,
     profile: &'static PlayerProfile,
-    eating: &'static EatingState,
+    activity: &'static mut PlayerActivity,
     health: &'static Health,
     hunger: &'static mut Hunger,
     inv: &'static mut PlayerInventory,
@@ -75,6 +67,7 @@ pub(crate) struct PickupPlayer {
     uuid: &'static EntityUuid,
     net_id: &'static NetworkEntityId,
     profile: &'static PlayerProfile,
+    health: &'static Health,
     pos: &'static Position,
     inv: &'static mut PlayerInventory,
 }
@@ -101,26 +94,32 @@ pub(crate) fn tick_world_clock_system(world: Res<VoxelWorld>, mut out: ResMut<Ou
     }
 }
 
-/// Advance active item eating only for living players currently carrying `EatingState`.
+/// Advance active item eating for living players currently eating a food item.
 pub(crate) fn tick_player_eating_system(
     clock: Res<TickClock>,
-    mut eaters: Query<EatingPlayer, LivingPlayer>,
-    mut commands: Commands,
+    mut eaters: Query<EatingPlayer, With<PlayerMarker>>,
     mut out: ResMut<OutputQueue>,
 ) {
     let tick = clock.tick;
     for mut p in &mut eaters {
-        if tick.saturating_sub(p.eating.start_tick) < u64::from(p.eating.required_ticks) {
+        if p.health.dead {
+            p.activity.eating = None;
             continue;
         }
-        commands.entity(p.entity).remove::<EatingState>();
+        let Some(eating) = p.activity.eating else {
+            continue;
+        };
+        if tick.saturating_sub(eating.start_tick) < u64::from(eating.required_ticks) {
+            continue;
+        }
+        p.activity.eating = None;
         if !p.profile.is_survival() {
             continue;
         }
-        let Some(stack) = p.inv.0.hand(p.eating.hand) else {
+        let Some(stack) = p.inv.0.hand(eating.hand) else {
             continue;
         };
-        if stack.item != p.eating.item {
+        if stack.item != eating.item {
             continue;
         }
         let Some(props) = stack.definition().components.food else {
@@ -132,8 +131,8 @@ pub(crate) fn tick_player_eating_system(
 
         p.hunger.food = (p.hunger.food + props.nutrition).min(20);
         p.hunger.saturation = (p.hunger.saturation + props.saturation).min(p.hunger.food as f32);
-        let _ = p.inv.0.drop_hand(p.eating.hand, false);
-        if let Some(remainder) = crate::game::container_remainder(p.eating.item) {
+        let _ = p.inv.0.drop_hand(eating.hand, false);
+        if let Some(remainder) = crate::game::container_remainder(eating.item) {
             p.inv.0.give_stack(remainder);
         }
 
@@ -152,11 +151,11 @@ pub(crate) fn tick_player_eating_system(
 
 /// Advance vanilla `FoodData` (exhaustion, regen, starvation) for living players (20 TPS).
 pub(crate) fn tick_player_food_system(
-    mut players: Query<FoodPlayer, LivingPlayer>,
+    mut players: Query<FoodPlayer, With<PlayerMarker>>,
     mut out: ResMut<OutputQueue>,
 ) {
     for mut p in &mut players {
-        if !p.profile.is_survival() {
+        if p.health.dead || !p.profile.is_survival() {
             continue;
         }
         let (vitals_changed, starved) = tick_hunger_and_regen(&mut p.health, &mut p.hunger);
@@ -278,7 +277,7 @@ pub(crate) fn drop_physics_system(
 pub(crate) fn drop_pickup_system(
     registry: Res<EntityRegistry>,
     mut drops: Query<PickupDrop, ItemDropNotPlayer>,
-    mut players: Query<PickupPlayer, LivingPlayerNotDrop>,
+    mut players: Query<PickupPlayer, PlayerNotDrop>,
     mut commands: Commands,
     mut out: ResMut<OutputQueue>,
 ) {
@@ -289,7 +288,7 @@ pub(crate) fn drop_pickup_system(
             continue;
         }
         for mut player in &mut players {
-            if !player.profile.can_interact() {
+            if player.health.dead || !player.profile.can_interact() {
                 continue;
             }
             let dx = player.pos.0[0] - drop.pos.0[0];

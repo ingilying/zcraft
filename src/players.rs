@@ -695,6 +695,35 @@ impl Reservation {
         }
     }
 
+    /// Reset chunk subscriptions, block watchers, and client-side entity tracking
+    /// when sending a `Respawn` packet (which causes the client to drop all loaded
+    /// chunks and world entities while preserving the Tab roster).
+    pub(crate) fn reset_for_respawn(&self, center: [i32; 2], radius: i32) {
+        let mut registry = lock(&self.0.registry);
+        let Registry {
+            players,
+            watchers,
+            block_watchers,
+            ..
+        } = &mut *registry;
+        let Some(slot) = self.0.slot_in(players) else {
+            return;
+        };
+        let uuid = self.0.uuid;
+        let old_chunks = std::mem::take(&mut slot.sent_chunks);
+        for &chunk in &old_chunks {
+            watchers.remove(chunk, uuid);
+            block_watchers.remove(chunk, uuid);
+        }
+        slot.discard_terrain(&old_chunks);
+        slot.wire_entities.0.clear();
+        for known in slot.known.values_mut() {
+            known.pose = None;
+        }
+        slot.dirty.clear();
+        slot.view = Some((center, radius));
+    }
+
     pub(crate) fn chunk_sent(&self, chunk: Chunk) {
         let mut registry = lock(&self.0.registry);
         let Registry {

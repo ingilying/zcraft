@@ -120,7 +120,6 @@ impl ChunkStore {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn cached_len(&self) -> usize {
         self.chunks.len()
     }

@@ -135,9 +135,7 @@ pub async fn handle_reconfiguration_acknowledged(
         return Err(invalid("unsolicited reconfiguration acknowledgement"));
     }
     if let Some(play) = ctx.session.play.take() {
-        if let Some(inv) = ctx.server.play.player_inventory_async(play.uuid).await {
-            ctx.session.inventory = inv;
-        }
+        let (snap_tx, snap_rx) = std::sync::mpsc::sync_channel(1);
         let _ = ctx
             .server
             .play
@@ -145,10 +143,15 @@ pub async fn handle_reconfiguration_acknowledged(
                 crate::game::GameInput::PlayerLeave {
                     uuid: play.uuid,
                     persist: false,
+                    snapshot: Some(snap_tx),
                 },
                 ctx.server.players(),
             )
             .await;
+        if let Ok((player, inventory)) = snap_rx.try_recv() {
+            ctx.session.inventory = inventory.as_ref().clone();
+            ctx.session.reconfiguration_state = Some((player, inventory));
+        }
     }
     ctx.session.state = State::Configuration;
     ctx.session.configuration = ConfigurationPhase::NotStarted;

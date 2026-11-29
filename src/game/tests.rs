@@ -213,3 +213,117 @@ fn entity_id_allocator_wraps_safely_and_skips_active_ids() {
     alloc3.release(i32::MAX);
     assert_eq!(alloc3.allocate(), Some(2));
 }
+
+#[test]
+fn entity_id_lease_preserves_id_until_drop_and_releases_on_drop() {
+    let alloc = Arc::new(EntityIdAllocator::new(i32::MAX));
+    let lease_a = alloc.allocate_lease().unwrap();
+    assert_eq!(lease_a.id(), i32::MAX);
+    let lease_b = alloc.allocate_lease().unwrap();
+    assert_eq!(lease_b.id(), 1);
+    drop(lease_a);
+    // Wrap-around skips still-leased 1 and can reuse released i32::MAX later.
+    let alloc2 = Arc::new(EntityIdAllocator::new(1));
+    let lease1 = alloc2.allocate_lease().unwrap();
+    assert_eq!(lease1.id(), 1);
+    drop(lease1);
+    // Releasing allows wrap-around or direct reuse.
+    let alloc3 = Arc::new(EntityIdAllocator::new(i32::MAX));
+    let lease_max = alloc3.allocate_lease().unwrap();
+    let id = lease_max.id();
+    drop(lease_max);
+    // After release, ID is no longer active; allocating wraps cleanly.
+    let next = alloc3.allocate_lease().unwrap();
+    assert_eq!(next.id(), 1);
+    assert_ne!(id, next.id());
+    drop(lease_b);
+}
+
+#[test]
+fn same_tick_death_and_respawn_and_duplicate_respawn_avoid_deferred_race() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let uuid = Uuid::from_u128(42);
+
+    let mut player = Player::at_spawn(1, uuid, "Alice".into(), GameMode::Survival);
+    player.position = [8.5, 90.0, 8.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    let _ = engine.tick();
+
+    // Fatal fall + two Respawn packets all within the exact same 50ms tick.
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    engine.push_input(GameInput::PlayerRespawn { uuid });
+    engine.push_input(GameInput::PlayerRespawn { uuid });
+    let outputs = engine.tick();
+
+    let respawn_count = outputs
+        .iter()
+        .filter(|o| matches!(o, GameOutput::PlayerRespawned { uuid: u, .. } if *u == uuid))
+        .count();
+    assert_eq!(
+        respawn_count, 1,
+        "death must be immediately visible to first Respawn, and second Respawn must be ignored"
+    );
+}
+
+#[test]
+fn same_tick_mining_start_and_cancel_avoids_deferred_race() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let uuid = Uuid::from_u128(43);
+
+    let mut player = Player::at_spawn(2, uuid, "Miner".into(), GameMode::Survival);
+    player.position = [8.5, 64.0, 8.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    engine.push_input(GameInput::PlayerChunkTracked {
+        uuid,
+        chunk: [0, 0],
+    });
+    let _ = engine.tick();
+
+    // Start mining (action=0) and cancel mining (action=1) in the same tick.
+    let target = BlockPos([8, 63, 8]);
+    engine.push_input(GameInput::PlayerDig {
+        uuid,
+        action: 0,
+        pos: target,
+        face: 1,
+        sequence: 1,
+    });
+    engine.push_input(GameInput::PlayerDig {
+        uuid,
+        action: 1,
+        pos: target,
+        face: 1,
+        sequence: 2,
+    });
+    let outputs = engine.tick();
+
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        GameOutput::BlockDestruction { pos, stage: 0, .. } if *pos == target
+    )));
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        GameOutput::BlockDestruction { pos, stage: 0xff, .. } if *pos == target
+    )));
+}

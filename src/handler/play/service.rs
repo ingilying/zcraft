@@ -5,7 +5,7 @@ use crate::{
     config::GameMode,
     game::{
         DropSnapshot, GameEngine, GameInput, Inventory, PlayerSnapshot,
-        resources::EntityIdAllocator,
+        resources::{EntityIdAllocator, EntityIdLease},
         runtime::{EngineCommand, GameRuntime, Reply, send_command_async},
     },
     players::Players,
@@ -336,8 +336,11 @@ impl PlayService {
                         .await
                         .unwrap_or_else(|_| Err(io::Error::other("game loop terminated")));
                 }
-                Err(EngineCommand::InputSync { input: unsent, .. }) => unsent,
-                Err(_) => unreachable!(),
+                Err(Some(EngineCommand::InputSync { input: unsent, .. })) => unsent,
+                Err(None) => {
+                    return Err(io::Error::other("game loop command dispatch cancelled"));
+                }
+                Err(Some(_)) => unreachable!(),
             }
         } else {
             input
@@ -479,9 +482,9 @@ impl PlayService {
         self.world.save_player(player, inventory)
     }
 
-    pub(super) fn allocate_entity_id(&self) -> io::Result<i32> {
+    pub(super) fn allocate_entity_id(&self) -> io::Result<EntityIdLease> {
         self.entity_ids
-            .allocate()
+            .allocate_lease()
             .ok_or_else(|| io::Error::other("entity ID space exhausted"))
     }
 
@@ -873,6 +876,7 @@ mod tests {
                 GameInput::PlayerLeave {
                     uuid,
                     persist: true,
+                    snapshot: None,
                 },
                 &players,
             )

@@ -1,8 +1,8 @@
 //! Granular, pure-data ECS Components for authoritative gameplay entities.
 //!
 //! Entities are composed from fine-grained shared components (`Position`,
-//! `Rotation`, `Velocity`, `NetworkEntityId`, `EntityUuid`) and dynamically
-//! attached state components (`Dead`, `EatingState`, `MiningState`) rather than
+//! `Rotation`, `Velocity`, `NetworkEntityId`, `EntityUuid`) and specialized
+//! player components (`Health`, `Hunger`, `PlayerActivity`) rather than
 //! monolithic entity structs.
 use super::io::OpenContainer;
 use crate::{
@@ -100,11 +100,12 @@ pub struct MovementState {
     pub fall_distance: f64,
 }
 
-/// Living entity health and hurt invulnerability timestamp (in ticks).
+/// Living entity health, death state, and hurt invulnerability timestamp (in ticks).
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct Health {
     pub current: f32,
     pub last_hurt_tick: Option<u64>,
+    pub dead: bool,
 }
 
 impl Default for Health {
@@ -112,6 +113,7 @@ impl Default for Health {
         Self {
             current: 20.0,
             last_hurt_tick: None,
+            dead: false,
         }
     }
 }
@@ -164,15 +166,11 @@ pub struct PlayerViewState {
 }
 
 // ============================================================================
-// Dynamic / Pluggable State Components (inserted only while active)
+// High-Frequency Transient Player Activity (mutated in-place, zero archetype churn)
 // ============================================================================
 
-/// Zero-sized marker component attached while an entity is dead.
-#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Dead;
-
-/// Attached while a player is actively eating a food item.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+/// State tracked while a player is actively eating a food item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EatingState {
     pub hand: Hand,
     pub item: Item,
@@ -180,11 +178,20 @@ pub struct EatingState {
     pub required_ticks: u16,
 }
 
-/// Attached while a Survival-mode player is actively mining a block.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+/// State tracked while a Survival-mode player is actively mining a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MiningState {
     pub target: BlockPos,
     pub start_tick: u64,
+}
+
+/// High-frequency transient player activities stored directly as mutable fields
+/// so same-tick start/cancel/finish transitions are immediately visible without
+/// deferred `Commands` latency or ECS archetype moves.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerActivity {
+    pub eating: Option<EatingState>,
+    pub mining: Option<MiningState>,
 }
 
 // ============================================================================

@@ -119,7 +119,7 @@ pub(crate) async fn apply_control(
             state.blocks.prepare_chunks_async(&mut first_batch).await?;
 
             if let Some(slot) = slot {
-                slot.set_view(spawn_chunk, view_distance);
+                slot.reset_for_respawn(spawn_chunk, view_distance);
             }
             let mut replies = Vec::new();
             if missing_bed {
