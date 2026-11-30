@@ -290,9 +290,11 @@ mod tests {
     fn decode_light(payload: &[u8]) -> (u64, Vec<&[u8]>, u64, Vec<&[u8]>) {
         let mut r = crate::protocol::Reader::new(payload);
         let read_mask = |r: &mut crate::protocol::Reader<'_>| -> u64 {
-            let len = r.varint().unwrap();
-            assert!(len <= 1);
-            if len == 1 { r.i64().unwrap() as u64 } else { 0 }
+            let len = r.varint().unwrap() as usize;
+            assert!(len <= 8);
+            let mut buf = [0u8; 8];
+            buf[..len].copy_from_slice(r.take(len).unwrap());
+            u64::from_le_bytes(buf)
         };
         let sky_mask = read_mask(&mut r);
         let block_mask = read_mask(&mut r);

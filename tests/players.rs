@@ -59,7 +59,7 @@ type Client = Transport<TcpStream>;
 async fn connect(addr: std::net::SocketAddr, next_state: i32) -> Client {
     let mut client = Transport::new(TcpStream::connect(addr).await.unwrap());
     let mut handshake = vec![0];
-    put_varint(767, &mut handshake);
+    put_varint(777, &mut handshake);
     put_string("localhost", &mut handshake).unwrap();
     handshake.extend_from_slice(&addr.port().to_be_bytes());
     put_varint(next_state, &mut handshake);
@@ -113,25 +113,32 @@ async fn wait_online(server: &ServerContext, count: u32) {
     .unwrap();
 }
 
+fn teleport_confirm(id: i32) -> Vec<u8> {
+    let mut body = vec![0];
+    put_varint(id, &mut body);
+    body.extend_from_slice(&[0u8; 32]);
+    body
+}
+
 async fn enter_play_unconfirmed(client: &mut Client) -> i32 {
     client.write_frame(&[3]).await.unwrap();
-    assert_eq!(read(client).await.unwrap()[0], 0x0c);
-    assert_eq!(read(client).await.unwrap(), [0x0e, 0]);
+    assert_eq!(read(client).await.unwrap()[0], 0x0d);
+    assert_eq!(read(client).await.unwrap(), [0x0f, 0]);
     client.write_frame(&[7, 0]).await.unwrap();
     loop {
         let body = read(client).await.unwrap();
         match body[0] {
             3 => break,
-            7 | 0x0d => {}
+            7 | 0x0e => {}
             other => panic!("unexpected Configuration packet {other:#x}"),
         }
     }
     client.write_frame(&[3]).await.unwrap();
     let join = read(client).await.unwrap();
-    assert_eq!(join[0], 0x2b);
+    assert_eq!(join[0], 0x32);
     let id = i32::from_be_bytes(join[1..5].try_into().unwrap());
     loop {
-        if read(client).await.unwrap()[0] == 0x40 {
+        if read(client).await.unwrap()[0] == 0x49 {
             break;
         }
     }
@@ -140,13 +147,13 @@ async fn enter_play_unconfirmed(client: &mut Client) -> i32 {
 
 async fn enter_play(client: &mut Client) {
     enter_play_unconfirmed(client).await;
-    client.write_frame(&[0, 0]).await.unwrap();
+    client.write_frame(&teleport_confirm(0)).await.unwrap();
 }
 
 async fn expect_peer(client: &mut Client, name: &str, id: i32) {
     let uuid = offline_profile(name).uuid;
     let profile = read(client).await.unwrap();
-    assert_eq!(&profile[..3], &[0x3e, 0x0d, 1]);
+    assert_eq!(&profile[..3], &[0x47, 0x0d, 1]);
     assert_eq!(&profile[3..19], uuid.as_bytes());
     assert_eq!(Reader::new(&profile[19..]).string(16).unwrap(), name);
     let spawn = read(client).await.unwrap();
@@ -154,11 +161,11 @@ async fn expect_peer(client: &mut Client, name: &str, id: i32) {
     assert_eq!(spawn.varint().unwrap(), 1);
     assert_eq!(spawn.varint().unwrap(), id);
     assert_eq!(spawn.take(16).unwrap(), uuid.as_bytes());
-    assert_eq!(spawn.varint().unwrap(), 128);
+    assert_eq!(spawn.varint().unwrap(), 159);
 }
 
 fn position_look(x: f64, yaw: f32, pitch: f32) -> Vec<u8> {
-    let mut body = vec![0x1b];
+    let mut body = vec![0x1f];
     for value in [x, 65.0, 8.5] {
         body.extend(value.to_be_bytes());
     }
@@ -168,11 +175,25 @@ fn position_look(x: f64, yaw: f32, pitch: f32) -> Vec<u8> {
     body
 }
 
-fn entity_update(id: i32, packet_id: u8, rest: &[u8]) -> Vec<u8> {
-    let mut body = vec![packet_id];
+fn entity_update(id: i32, packet_id: i32, rest: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    put_varint(packet_id, &mut body);
     put_varint(id, &mut body);
     body.extend(rest);
     body
+}
+
+fn teleport_body(pos: [f64; 3], yaw: f32, pitch: f32, on_ground: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in pos {
+        out.extend(v.to_be_bytes());
+    }
+    out.extend([0u8; 24]); // deltaMovement
+    out.extend(yaw.to_be_bytes());
+    out.extend(pitch.to_be_bytes());
+    out.extend(0i32.to_be_bytes()); // relatives
+    out.push(on_ground);
+    out
 }
 
 #[tokio::test]
@@ -182,7 +203,7 @@ async fn play_peers_sync_spawn_pose_leave_and_reconnect_over_tcp() {
     negotiate_compression(&mut alice).await;
     assert_eq!(read(&mut alice).await.unwrap()[0], 2);
     let alice_id = enter_play_unconfirmed(&mut alice).await;
-    alice.write_frame(&[0, 0]).await.unwrap();
+    alice.write_frame(&teleport_confirm(0)).await.unwrap();
 
     let mut bob = login(addr, "Bob", Uuid::nil()).await;
     negotiate_compression(&mut bob).await;
@@ -199,7 +220,7 @@ async fn play_peers_sync_spawn_pose_leave_and_reconnect_over_tcp() {
     assert_eq!(server.players().broadcast(&barrier).unwrap().queued, 2);
     assert_eq!(read(&mut alice).await.unwrap(), body);
     assert_eq!(read(&mut bob).await.unwrap(), body);
-    bob.write_frame(&[0, 0]).await.unwrap();
+    bob.write_frame(&teleport_confirm(0)).await.unwrap();
     expect_peer(&mut alice, "Bob", bob_id).await;
     expect_peer(&mut bob, "Alice", alice_id).await;
 
@@ -207,26 +228,29 @@ async fn play_peers_sync_spawn_pose_leave_and_reconnect_over_tcp() {
         .write_frame(&position_look(12.0, 90.0, -45.0))
         .await
         .unwrap();
-    let to = [12f64, 65.0, 8.5].map(f64::to_be_bytes).concat();
-    let expected = entity_update(alice_id, 0x70, &[to, vec![64, 224, 0]].concat());
+    let expected = entity_update(
+        alice_id,
+        0x80,
+        &teleport_body([12.0, 65.0, 8.5], 90.0, -45.0, 0),
+    );
     assert_eq!(read(&mut bob).await.unwrap(), expected);
     assert_eq!(
         read(&mut bob).await.unwrap(),
-        entity_update(alice_id, 0x48, &[64])
+        entity_update(alice_id, 0x55, &[64])
     );
 
-    let mut look = vec![0x1c];
+    let mut look = vec![0x20];
     look.extend(180f32.to_be_bytes());
     look.extend(0f32.to_be_bytes());
     look.push(0);
     alice.write_frame(&look).await.unwrap();
     assert_eq!(
         read(&mut bob).await.unwrap(),
-        entity_update(alice_id, 0x30, &[128, 0, 0])
+        entity_update(alice_id, 0x39, &[0, 128, 0])
     );
     assert_eq!(
         read(&mut bob).await.unwrap(),
-        entity_update(alice_id, 0x48, &[128])
+        entity_update(alice_id, 0x55, &[128])
     );
 
     alice
@@ -234,28 +258,27 @@ async fn play_peers_sync_spawn_pose_leave_and_reconnect_over_tcp() {
         .await
         .unwrap();
     let correction = read(&mut alice).await.unwrap();
-    assert_eq!(correction[0], 0x40);
-    assert_eq!(correction.last(), Some(&1));
+    assert_eq!(correction[0], 0x49);
+    assert_eq!(Reader::new(&correction[1..]).varint().unwrap(), 1);
     alice
         .write_frame(&position_look(22.0, 90.0, 45.0))
         .await
         .unwrap();
-    alice.write_frame(&[0, 1]).await.unwrap();
-    let spawn = [8.5f64, 65.0, 8.5].map(f64::to_be_bytes).concat();
+    alice.write_frame(&teleport_confirm(1)).await.unwrap();
     assert_eq!(
         read(&mut bob).await.unwrap(),
-        entity_update(alice_id, 0x70, &[spawn, vec![0, 0, 0]].concat())
+        entity_update(alice_id, 0x80, &teleport_body([8.5, 65.0, 8.5], 0.0, 0.0, 0))
     );
     assert_eq!(
         read(&mut bob).await.unwrap(),
-        entity_update(alice_id, 0x48, &[0])
+        entity_update(alice_id, 0x55, &[0])
     );
 
     drop(alice);
-    let mut removed = vec![0x42, 1];
+    let mut removed = vec![0x4e, 1];
     put_varint(alice_id, &mut removed);
     assert_eq!(read(&mut bob).await.unwrap(), removed);
-    let mut removed_profile = vec![0x3d, 1];
+    let mut removed_profile = vec![0x46, 1];
     removed_profile.extend(offline_profile("Alice").uuid.as_bytes());
     assert_eq!(read(&mut bob).await.unwrap(), removed_profile);
 
@@ -264,7 +287,7 @@ async fn play_peers_sync_spawn_pose_leave_and_reconnect_over_tcp() {
     assert_eq!(read(&mut alice).await.unwrap()[0], 2);
     let reconnected_id = enter_play_unconfirmed(&mut alice).await;
     assert_ne!(alice_id, reconnected_id);
-    alice.write_frame(&[0, 0]).await.unwrap();
+    alice.write_frame(&teleport_confirm(0)).await.unwrap();
     expect_peer(&mut bob, "Alice", reconnected_id).await;
     expect_peer(&mut alice, "Bob", bob_id).await;
     stop.send(()).unwrap();

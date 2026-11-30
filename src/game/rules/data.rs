@@ -97,9 +97,9 @@ impl GameRegistry {
             serde_json::from_slice(&json).expect("generated game data must be valid");
         assert_eq!(
             (raw.format, raw.minecraft.as_str(), raw.protocol),
-            (1, "1.21.1", 767)
+            (1, "26.3", 777)
         );
-        assert_eq!(raw.server_sha1, "59353fb40c36d304f2035d51e7d6e6baa98dc05c");
+        assert_eq!(raw.server_sha1, "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c");
         let block_names = raw
             .blocks
             .iter()
@@ -333,9 +333,9 @@ mod tests {
     use super::*;
     #[test]
     fn generated_registry_is_complete_and_tool_rules_resolve() {
-        assert_eq!(registry().blocks().len(), 1060);
-        assert_eq!(registry().states().len(), 26684);
-        assert_eq!(registry().items().len(), 1333);
+        assert_eq!(registry().blocks().len(), 1286);
+        assert_eq!(registry().states().len(), 35723);
+        assert_eq!(registry().items().len(), 1658);
         let (stone_i, stone) = registry().block_by_name("stone").unwrap();
         let state = registry().state_by_id(stone.default_state).unwrap().2;
         let wood = crate::game::Item::by_name("wooden_pickaxe").unwrap();

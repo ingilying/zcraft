@@ -12,11 +12,11 @@ use std::{
     path::Path,
 };
 
-pub const TAG_REGISTRIES: [&str; 13] = [
+pub const TAG_REGISTRIES: [&str; 15] = [
     "banner_pattern",
     "block",
-    "cat_variant",
     "damage_type",
+    "dialog",
     "enchantment",
     "entity_type",
     "fluid",
@@ -25,14 +25,16 @@ pub const TAG_REGISTRIES: [&str; 13] = [
     "item",
     "painting_variant",
     "point_of_interest_type",
+    "potion",
+    "timeline",
     "worldgen/biome",
 ];
-const MAX_FILES: usize = 1024;
+const MAX_FILES: usize = 2048;
 const MAX_JSON_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * MAX_JSON_BYTES;
 const MAX_PACKET_BYTES: usize = 2_097_150;
 const MAX_DEPTH: usize = 64;
-const STATIC_IDS: &str = include_str!("../assets/protocol/767/static_registry_ids.json");
+const STATIC_IDS: &str = include_str!("../assets/protocol/777/static_registry_ids.json");
 
 type Ids = BTreeMap<String, usize>;
 type Definitions = BTreeMap<String, Vec<Entry>>;
@@ -108,8 +110,8 @@ pub fn generate(root: &Path, dynamic_ids: &BTreeMap<String, Vec<String>>) -> io:
 
 fn static_ids() -> io::Result<BTreeMap<String, Ids>> {
     let snapshot: Value = serde_json::from_str(STATIC_IDS).map_err(invalid)?;
-    if snapshot["minecraft_version"] != "1.21.1"
-        || snapshot["source_jar_sha1"] != "59353fb40c36d304f2035d51e7d6e6baa98dc05c"
+    if snapshot["minecraft_version"] != "26.3"
+        || snapshot["source_jar_sha1"] != "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
     {
         return Err(invalid(
             "incorrect static registry ID snapshot version/source",
@@ -406,11 +408,11 @@ mod tests {
     #[test]
     fn snapshot_has_official_static_registry_ids_not_block_state_ids() {
         let maps = static_ids().unwrap();
-        assert_eq!(maps.len(), 8);
-        assert_eq!(maps["minecraft:block"].len(), 1060);
-        assert_eq!(maps["minecraft:item"].len(), 1333);
+        assert_eq!(maps.len(), 7);
+        assert_eq!(maps["minecraft:block"].len(), 1286);
+        assert_eq!(maps["minecraft:item"].len(), 1658);
         assert_eq!(maps["minecraft:block"]["minecraft:air"], 0);
         assert_eq!(maps["minecraft:block"]["minecraft:stone"], 1);
-        assert_eq!(maps["minecraft:block"]["minecraft:oak_log"], 46); // Block states start at 130, not registry ID 46.
+        assert_eq!(maps["minecraft:block"]["minecraft:oak_log"], 51);
     }
 }

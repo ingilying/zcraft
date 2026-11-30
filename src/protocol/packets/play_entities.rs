@@ -6,9 +6,40 @@ use crate::{
 use std::io;
 use uuid::Uuid;
 
-// minecraft-data 1.21.1 entity registry.
-const PLAYER_ENTITY_TYPE: i32 = 128;
-const ITEM_ENTITY_TYPE: i32 = 58;
+// Official Minecraft Java 26.3 (protocol 777) entity registry IDs.
+const PLAYER_ENTITY_TYPE: i32 = 159;
+const ITEM_ENTITY_TYPE: i32 = 72;
+
+/// Encode a 3D vector using Protocol 777's `LpVec3` low-precision wire format.
+pub(crate) fn put_lp_vec3(velocity: [f64; 3], out: &mut Vec<u8>) {
+    const ABS_MAX: f64 = 1.717_986_918_3e10;
+    const ABS_MIN: f64 = 3.051_944_088_384_301e-5;
+    let sanitize = |v: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-ABS_MAX, ABS_MAX)
+        }
+    };
+    let [x, y, z] = velocity.map(sanitize);
+    let max = x.abs().max(y.abs().max(z.abs()));
+    if max < ABS_MIN {
+        out.push(0);
+        return;
+    }
+    let scale = max.ceil() as u64;
+    let is_partial = (scale & 3) != scale;
+    let markers = if is_partial { (scale & 3) | 4 } else { scale };
+    let pack = |v: f64| ((v * 0.5 + 0.5) * 32766.0).round() as u64;
+    let inv = scale as f64;
+    let buf = markers | (pack(x / inv) << 3) | (pack(y / inv) << 18) | (pack(z / inv) << 33);
+    out.push((buf & 0xff) as u8);
+    out.push(((buf >> 8) & 0xff) as u8);
+    out.extend_from_slice(&(((buf >> 16) & 0xffff_ffff) as u32).to_be_bytes());
+    if is_partial {
+        put_varint((scale >> 2) as i32, out);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityPose {
@@ -56,8 +87,9 @@ impl Encode for SpawnPlayer {
         out.extend_from_slice(self.uuid.as_bytes());
         put_varint(PLAYER_ENTITY_TYPE, out);
         self.pose.encode_position(out);
-        out.extend_from_slice(&[self.pose.pitch, self.pose.yaw, self.pose.yaw, 0]);
-        out.extend_from_slice(&[0; 6]); // Velocity, three signed shorts.
+        out.push(0); // LpVec3::ZERO
+        out.extend_from_slice(&[self.pose.pitch, self.pose.yaw, self.pose.yaw]);
+        put_varint(0, out); // data
         Ok(())
     }
 }
@@ -111,12 +143,15 @@ pub struct EntityTeleport {
 impl Encode for EntityTeleport {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_varint(self.id, out);
+        // PositionMoveRotation: position (3x f64), deltaMovement (3x f64), yaw (f32), pitch (f32)
         self.pose.encode_position(out);
-        out.extend_from_slice(&[
-            self.pose.yaw,
-            self.pose.pitch,
-            u8::from(self.pose.on_ground),
-        ]);
+        for _ in 0..3 {
+            out.extend_from_slice(&0.0f64.to_be_bytes());
+        }
+        out.extend_from_slice(&self.pose.rotation[0].to_be_bytes());
+        out.extend_from_slice(&self.pose.rotation[1].to_be_bytes());
+        out.extend_from_slice(&0i32.to_be_bytes()); // Relative flags (0 = absolute)
+        out.push(u8::from(self.pose.on_ground));
         Ok(())
     }
 }
@@ -131,15 +166,15 @@ impl Encode for EntityLook {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_varint(self.id, out);
         out.extend_from_slice(&[
+            u8::from(self.pose.on_ground),
             self.pose.yaw,
             self.pose.pitch,
-            u8::from(self.pose.on_ground),
         ]);
         Ok(())
     }
 }
 
-/// Clientbound 0x03: Entity Animation (`0` = swing main arm, `3` = swing offhand).
+/// Clientbound 0x02: Entity Animation (`0` = wake up, `1` = crit, `2` = magic crit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityAnimation {
     pub id: i32,
@@ -154,6 +189,23 @@ impl Encode for EntityAnimation {
     }
 }
 
+/// Clientbound 0x7b: Swing Animation (protocol 777 arm swing broadcast).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwingAnimation {
+    pub id: i32,
+    pub hand: i32,
+}
+
+impl Encode for SwingAnimation {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_varint(self.id, out);
+        put_varint(self.hand, out); // 0 = MAIN_HAND, 1 = OFF_HAND
+        put_varint(1, out); // swingType = WHACK
+        put_varint(6, out); // duration = 6 ticks
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SpawnEntity {
     Player(SpawnPlayer),
@@ -161,7 +213,7 @@ pub enum SpawnEntity {
         id: i32,
         uuid: Uuid,
         position_bits: [u64; 3],
-        velocity_scaled: [i16; 3],
+        velocity_bits: [u64; 3],
     },
 }
 
@@ -171,7 +223,7 @@ impl SpawnEntity {
             id,
             uuid,
             position_bits: position.map(f64::to_bits),
-            velocity_scaled: velocity.map(|v| (v.clamp(-3.9, 3.9) * 8000.0).round() as i16),
+            velocity_bits: velocity.map(f64::to_bits),
         }
     }
 }
@@ -184,7 +236,7 @@ impl Encode for SpawnEntity {
                 id,
                 uuid,
                 position_bits,
-                velocity_scaled,
+                velocity_bits,
             } => {
                 put_varint(*id, out);
                 out.extend_from_slice(uuid.as_bytes());
@@ -192,28 +244,27 @@ impl Encode for SpawnEntity {
                 for coord in position_bits {
                     out.extend_from_slice(&coord.to_be_bytes());
                 }
-                out.extend_from_slice(&[0, 0, 0, 0]); // pitch, yaw, head_yaw, data
-                for scaled in velocity_scaled {
-                    out.extend_from_slice(&scaled.to_be_bytes());
-                }
+                put_lp_vec3(velocity_bits.map(f64::from_bits), out);
+                out.extend_from_slice(&[0, 0, 0]); // pitch, yaw, head_yaw
+                put_varint(0, out); // data
                 Ok(())
             }
         }
     }
 }
 
-/// Clientbound 0x5a: Set Entity Velocity.
+/// Clientbound 0x67: Set Entity Velocity (`LpVec3` in protocol 777).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityVelocity {
     id: i32,
-    velocity_scaled: [i16; 3],
+    velocity_bits: [u64; 3],
 }
 
 impl EntityVelocity {
     pub fn new(id: i32, velocity: [f64; 3]) -> Self {
         Self {
             id,
-            velocity_scaled: velocity.map(|v| (v.clamp(-3.9, 3.9) * 8000.0).round() as i16),
+            velocity_bits: velocity.map(f64::to_bits),
         }
     }
 }
@@ -221,9 +272,7 @@ impl EntityVelocity {
 impl Encode for EntityVelocity {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_varint(self.id, out);
-        for scaled in self.velocity_scaled {
-            out.extend_from_slice(&scaled.to_be_bytes());
-        }
+        put_lp_vec3(self.velocity_bits.map(f64::from_bits), out);
         Ok(())
     }
 }
@@ -273,9 +322,9 @@ impl Encode for EntityMetadata {
                 out.push(0);
                 put_varint(0, out);
                 out.push(flags);
-                // Index 6: Entity Pose (type 21 = Pose VarInt; 0 = STANDING, 5 = CROUCHING).
+                // Index 6: Entity Pose (type 20 = Pose VarInt in protocol 777; 0 = STANDING, 5 = CROUCHING).
                 out.push(6);
-                put_varint(21, out);
+                put_varint(20, out);
                 put_varint(if sneaking { 5 } else { 0 }, out);
                 out.push(0xff);
             }
@@ -318,7 +367,7 @@ mod tests {
     use crate::protocol::Clientbound;
 
     #[test]
-    fn protocol_767_entity_fields_and_angle_wrap() {
+    fn protocol_777_entity_fields_and_angle_wrap() {
         let pose = EntityPose::new([8.5, 65.0, -1.0], 270.0, -45.0, true);
         assert_eq!([pose.yaw, pose.pitch], [192, 224]);
         assert_eq!(EntityPose::new([0.0; 3], -0.5, 450.0, false).yaw, 255);
@@ -334,39 +383,40 @@ mod tests {
         );
         assert_eq!(&spawn[..3], &[0x01, 0xAC, 2]);
         assert_eq!(&spawn[3..19], uuid.as_bytes());
-        assert_eq!(&spawn[19..21], &[0x80, 1]);
+        // EntityType::PLAYER = 159 (VarInt: 0x9f, 0x01)
+        assert_eq!(&spawn[19..21], &[0x9f, 1]);
         assert_eq!(
             &spawn[21..45],
             &pose.position.map(u64::to_be_bytes).concat()
         );
-        assert_eq!(&spawn[45..], &[224, 192, 192, 0, 0, 0, 0, 0, 0, 0]);
+        // LpVec3::ZERO (0), pitch (224), yaw (192), head_yaw (192), data (0)
+        assert_eq!(&spawn[45..], &[0, 224, 192, 192, 0]);
         let teleport = encode(EntityTeleport { id: 300, pose }.into());
-        assert_eq!(&teleport[..3], &[0x70, 0xAC, 2]);
-        assert_eq!(&teleport[3..27], &spawn[21..45]);
-        assert_eq!(&teleport[27..], &[192, 224, 1]);
+        assert_eq!(&teleport[..2], &[0x80, 1]); // 0x80 = VarInt [0x80, 0x01]
+        assert_eq!(&teleport[2..4], &[0xAC, 2]);
+        assert_eq!(&teleport[4..28], &spawn[21..45]);
+        assert_eq!(&teleport[28..52], &[0u8; 24]); // deltaMovement = (0,0,0)
+        assert_eq!(&teleport[52..56], &270.0f32.to_be_bytes());
+        assert_eq!(&teleport[56..60], &(-45.0f32).to_be_bytes());
+        assert_eq!(&teleport[60..64], &0i32.to_be_bytes()); // relatives
+        assert_eq!(teleport[64], 1); // on_ground
         assert_eq!(
             encode(EntityLook { id: 300, pose }.into()),
-            [0x30, 0xAC, 2, 192, 224, 1]
+            [0x39, 0xAC, 2, 1, 192, 224]
         );
         assert_eq!(
             encode(EntityHeadRotation { id: 300, yaw: 192 }.into()),
-            [0x48, 0xAC, 2, 192]
+            [0x55, 0xAC, 2, 192]
         );
-        assert_eq!(encode(RemoveEntities(vec![300]).into()), [0x42, 1, 0xAC, 2]);
+        assert_eq!(encode(RemoveEntities(vec![300]).into()), [0x4e, 1, 0xAC, 2]);
         let remove = encode(RemovePlayerInfo(vec![uuid]).into());
-        assert_eq!(&remove[..2], &[0x3d, 1]);
+        assert_eq!(&remove[..2], &[0x46, 1]);
         assert_eq!(&remove[2..], uuid.as_bytes());
 
-        // EntityAnimation (0x03), EntityMetadata (0x58), EntityEquipment (0x5b).
+        // SwingAnimation (0x7b), EntityMetadata (0x65), EntityEquipment (0x68).
         assert_eq!(
-            encode(
-                EntityAnimation {
-                    id: 5,
-                    animation: 0
-                }
-                .into()
-            ),
-            [0x03, 5, 0]
+            encode(SwingAnimation { id: 5, hand: 0 }.into()),
+            [0x7b, 5, 0, 1, 6]
         );
         assert_eq!(
             encode(
@@ -377,7 +427,7 @@ mod tests {
                 }
                 .into()
             ),
-            [0x58, 5, 0, 0, 0x0a, 6, 21, 5, 0xff]
+            [0x65, 5, 0, 0, 0x0a, 6, 20, 5, 0xff]
         );
         let eq = encode(
             EntityEquipment {
@@ -387,6 +437,6 @@ mod tests {
             }
             .into(),
         );
-        assert_eq!(eq, [0x5b, 5, 0x80, 0, 0x01, 0]);
+        assert_eq!(eq, [0x68, 5, 0x80, 0, 0x01, 0]);
     }
 }

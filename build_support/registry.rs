@@ -22,32 +22,61 @@ use std::{
     path::Path,
 };
 
-const VERSION: &str = "1.21.1";
-const SERVER_SHA1: &str = "59353fb40c36d304f2035d51e7d6e6baa98dc05c";
+const VERSION: &str = "26.3";
+const SERVER_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
 const MAX_PACKET_BYTES: usize = 2_097_150; // Outer frame also contains one packet-ID byte.
 const MAX_JSON_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_JSON_BYTES: usize = 16 * MAX_JSON_BYTES;
 const MAX_DEPTH: usize = 64;
 const MAX_LIST_ENTRIES: usize = 16_384;
-const REGISTRIES: [(&str, usize); 11] = [
-    ("worldgen/biome", 64),
+const REGISTRIES: [(&str, usize); 32] = [
+    ("worldgen/biome", 67),
     ("chat_type", 7),
     ("trim_pattern", 18),
-    ("trim_material", 10),
+    ("trim_material", 11),
     ("wolf_variant", 9),
-    ("painting_variant", 50),
+    ("wolf_sound_variant", 7),
+    ("pig_variant", 3),
+    ("pig_sound_variant", 3),
+    ("frog_variant", 3),
+    ("cat_variant", 11),
+    ("cat_sound_variant", 2),
+    ("cow_sound_variant", 2),
+    ("cow_variant", 3),
+    ("chicken_sound_variant", 2),
+    ("chicken_variant", 3),
+    ("zombie_nautilus_variant", 2),
+    ("painting_variant", 51),
+    ("sulfur_cube_archetype", 12),
     ("dimension_type", 4),
-    ("damage_type", 47),
+    ("damage_type", 51),
     ("banner_pattern", 43),
-    ("enchantment", 42),
-    ("jukebox_song", 19),
+    ("enchantment", 43),
+    ("jukebox_song", 22),
+    ("instrument", 8),
+    ("test_environment", 1),
+    ("test_instance", 1),
+    ("dialog", 3),
+    ("world_clock", 2),
+    ("timeline", 4),
+    ("decorated_pot_pattern", 23),
+    ("block_transformer", 3),
+    ("block_state_provider", 0),
 ];
-const BIOME_NETWORK_FIELDS: [&str; 5] = [
+const BIOME_NETWORK_FIELDS: [&str; 6] = [
     "has_precipitation",
     "temperature",
     "temperature_modifier",
     "downfall",
     "effects",
+    "attributes",
+];
+const SYNCABLE_GAMEPLAY_ATTRIBUTES: [&str; 5] = [
+    "gameplay/sky_light_level",
+    "gameplay/water_evaporates",
+    "gameplay/fast_lava",
+    "gameplay/piglins_zombify",
+    "gameplay/creaking_active",
 ];
 
 struct Registry {
@@ -70,6 +99,7 @@ pub fn generate(root: &Path) -> io::Result<String> {
     source.push_str(
         "pub const PLAINS_BIOME_ID: i32 = 0;\n\
          pub const OVERWORLD_DIMENSION_ID: i32 = 0;\n\
+         pub const OVERWORLD_CLOCK_ID: i32 = 0;\n\
          pub const REGISTRY_NAMES: &[&str] = &[\n",
     );
     for registry in &registries {
@@ -129,65 +159,65 @@ fn build_registries(root: &Path) -> io::Result<Vec<Registry>> {
     for (registry, expected_count) in REGISTRIES {
         let directory = root.join(registry);
         let mut entries = Vec::new();
-        for item in fs::read_dir(&directory).map_err(|e| context(&directory, e))? {
-            let item = item.map_err(|e| context(&directory, e))?;
-            let path = item.path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            if !item.file_type()?.is_file() {
-                return Err(context(
-                    &path,
-                    invalid("registry input must be a regular file"),
-                ));
-            }
-            let name = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| context(&path, invalid("invalid registry entry filename")))?;
-            if !valid_entry_name(name) {
-                return Err(context(&path, invalid("invalid registry entry name")));
-            }
-            let mut bytes = Vec::new();
-            fs::File::open(&path)?
-                .take(MAX_JSON_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > MAX_JSON_BYTES {
-                return Err(context(&path, invalid("registry JSON exceeds 1 MiB")));
-            }
-            total_bytes = total_bytes
-                .checked_add(bytes.len())
-                .ok_or_else(|| invalid("registry JSON aggregate size overflow"))?;
-            if total_bytes > MAX_TOTAL_JSON_BYTES {
-                return Err(invalid("registry JSON aggregate exceeds 16 MiB"));
-            }
-            let mut value: Value = serde_json::from_slice(&bytes)
-                .map_err(|e| context(&path, invalid(e.to_string())))?;
-            if !value.is_object() {
-                return Err(context(
-                    &path,
-                    invalid("registry entry must be a JSON object"),
-                ));
-            }
-            if registry == "worldgen/biome" {
-                value = biome_network_value(value).map_err(|e| context(&path, e))?;
-            }
-            if registry == "dimension_type" && name == "overworld" {
-                validate_overworld(&value).map_err(|e| context(&path, e))?;
-            }
-            entries.push((name.to_owned(), value));
-            if entries.len() > expected_count {
-                return Err(context(
-                    &directory,
-                    invalid("unexpected number of registry entries"),
-                ));
+        if expected_count > 0 || directory.exists() {
+            for item in fs::read_dir(&directory).map_err(|e| context(&directory, e))? {
+                let item = item.map_err(|e| context(&directory, e))?;
+                let path = item.path();
+                if path.extension().is_none_or(|extension| extension != "json") {
+                    continue;
+                }
+                if !item.file_type()?.is_file() {
+                    return Err(context(
+                        &path,
+                        invalid("registry input must be a regular file"),
+                    ));
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| context(&path, invalid("invalid registry entry filename")))?;
+                if !valid_entry_name(name) {
+                    return Err(context(&path, invalid("invalid registry entry name")));
+                }
+                let mut bytes = Vec::new();
+                fs::File::open(&path)?
+                    .take(MAX_JSON_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_JSON_BYTES {
+                    return Err(context(&path, invalid("registry JSON exceeds 1 MiB")));
+                }
+                total_bytes = total_bytes
+                    .checked_add(bytes.len())
+                    .ok_or_else(|| invalid("registry JSON aggregate size overflow"))?;
+                if total_bytes > MAX_TOTAL_JSON_BYTES {
+                    return Err(invalid("registry JSON aggregate exceeds 16 MiB"));
+                }
+                let mut value: Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| context(&path, invalid(e.to_string())))?;
+                if !value.is_object() && !value.is_array() {
+                    return Err(context(
+                        &path,
+                        invalid("registry entry must be a JSON object or array"),
+                    ));
+                }
+                value = project_network_value(registry, value).map_err(|e| context(&path, e))?;
+                if registry == "dimension_type" && name == "overworld" {
+                    validate_overworld(&value).map_err(|e| context(&path, e))?;
+                }
+                entries.push((name.to_owned(), value));
+                if entries.len() > expected_count {
+                    return Err(context(
+                        &directory,
+                        invalid("unexpected number of registry entries"),
+                    ));
+                }
             }
         }
         if entries.len() != expected_count {
             return Err(context(
                 &directory,
                 invalid(format!(
-                    "expected {expected_count} entries for protocol 767, found {}",
+                    "expected {expected_count} entries for protocol 777, found {}",
                     entries.len()
                 )),
             ));
@@ -196,6 +226,7 @@ fn build_registries(root: &Path) -> io::Result<Vec<Registry>> {
             let prioritized = |name: &str| {
                 (registry == "worldgen/biome" && name == "plains")
                     || (registry == "dimension_type" && name == "overworld")
+                    || (registry == "world_clock" && name == "overworld")
             };
             prioritized(&right.0)
                 .cmp(&prioritized(&left.0))
@@ -204,9 +235,10 @@ fn build_registries(root: &Path) -> io::Result<Vec<Registry>> {
         let required_first = match registry {
             "worldgen/biome" => Some("plains"),
             "dimension_type" => Some("overworld"),
+            "world_clock" => Some("overworld"),
             _ => None,
         };
-        if required_first.is_some_and(|name| entries[0].0 != name) {
+        if required_first.is_some_and(|name| entries.first().is_none_or(|e| e.0 != name)) {
             return Err(context(
                 &directory,
                 invalid("missing required ID-zero entry"),
@@ -244,6 +276,59 @@ fn valid_entry_name(name: &str) -> bool {
         })
 }
 
+fn is_syncable_environment_attribute(key: &str) -> bool {
+    let path = key.strip_prefix("minecraft:").unwrap_or(key);
+    path.starts_with("visual/")
+        || path.starts_with("audio/")
+        || SYNCABLE_GAMEPLAY_ATTRIBUTES.contains(&path)
+}
+
+fn filter_env_attribute_map(map: &mut serde_json::Map<String, Value>, field: &str) {
+    if let Some(Value::Object(attrs)) = map.get_mut(field) {
+        attrs.retain(|key, _| is_syncable_environment_attribute(key));
+        if attrs.is_empty() {
+            map.remove(field);
+        }
+    }
+}
+
+fn project_network_value(registry: &str, value: Value) -> io::Result<Value> {
+    match registry {
+        "worldgen/biome" => biome_network_value(value),
+        "dimension_type" => {
+            let mut obj = value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| invalid("invalid dimension_type object"))?;
+            filter_env_attribute_map(&mut obj, "attributes");
+            Ok(Value::Object(obj))
+        }
+        "timeline" => {
+            let mut obj = value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| invalid("invalid timeline object"))?;
+            filter_env_attribute_map(&mut obj, "tracks");
+            Ok(Value::Object(obj))
+        }
+        "wolf_variant"
+        | "pig_variant"
+        | "frog_variant"
+        | "cat_variant"
+        | "cow_variant"
+        | "chicken_variant"
+        | "zombie_nautilus_variant" => {
+            let mut obj = value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| invalid("invalid variant object"))?;
+            obj.remove("spawn_conditions");
+            Ok(Value::Object(obj))
+        }
+        _ => Ok(value),
+    }
+}
+
 fn biome_network_value(value: Value) -> io::Result<Value> {
     let mut value = value
         .as_object()
@@ -262,6 +347,7 @@ fn biome_network_value(value: Value) -> io::Result<Value> {
         return Err(invalid("invalid biome climate/effects field types"));
     }
     value.retain(|name, _| BIOME_NETWORK_FIELDS.contains(&name.as_str()));
+    filter_env_attribute_map(&mut value, "attributes");
     Ok(Value::Object(value))
 }
 
@@ -332,11 +418,13 @@ fn nbt_string(value: &str, out: &mut Vec<u8>) -> io::Result<()> {
 }
 
 fn nbt_root(value: &Value, out: &mut Vec<u8>) -> io::Result<()> {
-    if !value.is_object() {
-        return Err(invalid("registry NBT root must be a compound"));
-    }
-    push(out, &[10])?; // Anonymous network root: no name-length field.
-    payload(10, value, 0, out)
+    let root_tag = match value {
+        Value::Object(_) => 10,
+        Value::Array(_) => 9,
+        _ => return Err(invalid("registry NBT root must be a compound or list")),
+    };
+    push(out, &[root_tag])?; // Anonymous network root: no name-length field.
+    payload(root_tag, value, 0, out)
 }
 fn tag(value: &Value) -> io::Result<u8> {
     match value {
@@ -498,6 +586,7 @@ mod tests {
                     let key = match (name, index) {
                         ("worldgen/biome", 0) => "plains".into(),
                         ("dimension_type", 0) => "overworld".into(),
+                        ("world_clock", 0) => "overworld".into(),
                         _ => format!("entry_{index:03}"),
                     };
                     let value = match name {
@@ -618,6 +707,7 @@ mod tests {
             "REGISTRY_COUNTS",
             "PLAINS_BIOME_ID",
             "OVERWORLD_DIMENSION_ID",
+            "OVERWORLD_CLOCK_ID",
             "MINECRAFT_VERSION",
             "SOURCE_JAR_SHA1",
             "TAGS_PACKET",
@@ -628,8 +718,8 @@ mod tests {
         }
         assert!(generated.contains(SERVER_SHA1));
         let registries = build_registries(&fixture.0).unwrap();
-        assert_eq!(registries.len(), 11);
-        assert_eq!(registries.iter().map(|r| r.count).sum::<usize>(), 313);
+        assert_eq!(registries.len(), 32);
+        assert_eq!(registries.iter().map(|r| r.count).sum::<usize>(), 424);
         for (registry, (name, count)) in registries.iter().zip(REGISTRIES) {
             assert_eq!(registry.count, count);
             assert_eq!(registry.name, format!("minecraft:{name}"));
@@ -640,7 +730,7 @@ mod tests {
         assert!(
             biomes.find("minecraft:plains").unwrap() < biomes.find("minecraft:entry_001").unwrap()
         );
-        let dimension = names(&registries[6].body);
+        let dimension = names(&registries[18].body);
         assert!(
             dimension.find("minecraft:overworld").unwrap()
                 < dimension.find("minecraft:entry_001").unwrap()
@@ -694,7 +784,7 @@ mod tests {
             return;
         };
         let registries = build_registries(Path::new(&path)).unwrap();
-        assert_eq!(registries.iter().map(|r| r.count).sum::<usize>(), 313);
+        assert_eq!(registries.iter().map(|r| r.count).sum::<usize>(), 424);
         for registry in registries {
             println!(
                 "{}: {} entries, {} bytes",

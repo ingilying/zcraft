@@ -93,6 +93,7 @@ impl Decode for ChatMessage {
         }
         read_offset(reader)?;
         reader.take(LAST_SEEN_BYTES)?;
+        reader.take(1)?; // LastSeenMessages.Update checksum (protocol 770+/777).
         Ok(Self(message))
     }
 }
@@ -121,6 +122,7 @@ impl Decode for SignedChatCommand {
         }
         read_offset(reader)?;
         reader.take(LAST_SEEN_BYTES)?;
+        reader.take(1)?; // LastSeenMessages.Update checksum (protocol 770+/777).
         Ok(Self(command))
     }
 }
@@ -252,7 +254,7 @@ fn parser(kind: &crate::command::ArgumentKind) -> Option<(i32, Vec<u8>)> {
         Custom(parser) => {
             return parser
                 .wire()
-                .filter(|(id, body)| (0..=53).contains(id) && body.len() <= 1024);
+                .filter(|(id, body)| (0..=61).contains(id) && body.len() <= 1024);
         }
     })
 }
@@ -292,7 +294,7 @@ mod tests {
 
     #[test]
     fn completion_packets_validate_structure_and_encode_utf16_ranges() {
-        let mut body = vec![0x0b, 17];
+        let mut body = vec![0x0f, 17];
         put_string("/test 🙂", &mut body).unwrap();
         assert_eq!(
             decode(State::Play, &body).unwrap(),
@@ -307,7 +309,7 @@ mod tests {
         }
         body.push(0);
         assert!(decode(State::Play, &body).is_err());
-        let mut body = vec![0x0b, 0];
+        let mut body = vec![0x0f, 0];
         put_string(&"x".repeat(MAX_COMPLETION_INPUT + 1), &mut body).unwrap();
         assert!(decode(State::Play, &body).is_err());
 
@@ -320,7 +322,7 @@ mod tests {
             }],
         };
         let encoded = Clientbound::from(response).encode().unwrap();
-        assert_eq!(&encoded[..10], &[0x10, 17, 6, 2, 1, 1, b'x', 1, 8, 0]);
+        assert_eq!(&encoded[..10], &[0x0f, 17, 6, 2, 1, 1, b'x', 1, 8, 0]);
         let invalid = CommandCompletionResponse {
             transaction: 17,
             matches: vec![crate::command::Suggestion {
@@ -334,12 +336,12 @@ mod tests {
 
     #[test]
     fn chat_message_is_bounded_and_optional_signature_is_consumed() {
-        let mut packet = vec![6];
+        let mut packet = vec![0x09];
         let message = "🙂".repeat(128);
         put_string(&message, &mut packet).unwrap();
         packet.extend([0; 16]);
         packet.push(1);
-        packet.extend([0; SIGNATURE_BYTES + 1 + LAST_SEEN_BYTES]);
+        packet.extend([0; SIGNATURE_BYTES + 1 + LAST_SEEN_BYTES + 1]);
         assert_eq!(
             decode(State::Play, &packet).unwrap(),
             ChatMessage(message).into()
@@ -349,23 +351,23 @@ mod tests {
         }
         packet.push(0);
         assert!(decode(State::Play, &packet).is_err());
-        let mut oversized = vec![4];
+        let mut oversized = vec![0x07];
         put_string(&"🙂".repeat(129), &mut oversized).unwrap();
         assert!(decode(State::Play, &oversized).is_err());
-        assert!(decode(State::Play, &[3, 0]).is_ok());
-        assert!(decode(State::Play, &[3, 255, 255, 255, 255, 15]).is_err());
+        assert!(decode(State::Play, &[0x06, 0]).is_ok());
+        assert!(decode(State::Play, &[0x06, 255, 255, 255, 255, 15]).is_err());
     }
 
     #[test]
     fn signed_command_consumes_bounded_arguments_without_using_signatures() {
-        let mut packet = vec![5];
+        let mut packet = vec![0x08];
         put_string("me waves", &mut packet).unwrap();
         packet.extend([0; 16]);
         let count = packet.len();
         packet.push(1);
         put_string("action", &mut packet).unwrap();
         packet.extend([1; SIGNATURE_BYTES]);
-        packet.extend([0; 1 + LAST_SEEN_BYTES]);
+        packet.extend([0; 1 + LAST_SEEN_BYTES + 1]);
         assert_eq!(
             decode(State::Play, &packet).unwrap(),
             SignedChatCommand("me waves".into()).into(),
@@ -383,7 +385,7 @@ mod tests {
         assert_eq!(
             encoded,
             [
-                0x6c, 8, 0, 9, 0xe4, 0xbd, 0xa0, 0xed, 0xa0, 0xbd, 0xed, 0xb9, 0x82, 0
+                0x7c, 8, 0, 9, 0xe4, 0xbd, 0xa0, 0xed, 0xa0, 0xbd, 0xed, 0xb9, 0x82, 0
             ]
         );
     }

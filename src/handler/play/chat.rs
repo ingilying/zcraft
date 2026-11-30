@@ -302,7 +302,7 @@ mod tests {
         };
         play::begin(&mut ctx).unwrap();
         ctx.session.play_initialized();
-        play::handle_teleport(&mut ctx, TeleportConfirm { id: 0 })
+        play::handle_teleport(&mut ctx, TeleportConfirm::for_id(0))
             .await
             .unwrap();
         let request = |transaction| CommandCompletionRequest {

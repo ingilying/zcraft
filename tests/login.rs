@@ -98,7 +98,7 @@ async fn start_with_threshold(
 }
 fn handshake() -> Vec<u8> {
     let mut bytes = vec![0];
-    put_varint(767, &mut bytes);
+    put_varint(777, &mut bytes);
     put_string("localhost", &mut bytes).unwrap();
     bytes.extend_from_slice(&25565u16.to_be_bytes());
     put_varint(2, &mut bytes);
@@ -127,22 +127,28 @@ fn assert_success(body: &[u8], expected: &Profile) {
             assert_eq!(&reader.string(32767).unwrap(), signature);
         }
     }
-    assert_eq!(reader.take(1).unwrap(), &[1]); // strictErrorHandling
+    assert_eq!(reader.take(16).unwrap(), expected.uuid.as_bytes()); // sessionId
     reader.finish().unwrap();
+}
+fn teleport_confirm(id: i32) -> Vec<u8> {
+    let mut body = vec![0];
+    put_varint(id, &mut body);
+    body.extend_from_slice(&[0u8; 32]); // x, y, z, yaw, pitch
+    body
 }
 async fn configuration_end(client: &mut Transport<TcpStream>) {
     client.write_frame(&[3]).await.unwrap(); // Login Acknowledged
     let flags = client.read_frame().await.unwrap().unwrap();
     let mut reader = Reader::new(&flags);
-    assert_eq!(reader.varint().unwrap(), 0x0c);
+    assert_eq!(reader.varint().unwrap(), 0x0d);
     assert_eq!(reader.varint().unwrap(), 1);
     assert_eq!(reader.string(32767).unwrap(), "minecraft:vanilla");
     reader.finish().unwrap();
-    assert_eq!(client.read_frame().await.unwrap().unwrap(), [0x0e, 0]);
+    assert_eq!(client.read_frame().await.unwrap().unwrap(), [0x0f, 0]);
 
     let mut information = vec![0]; // Configuration Client Information
     put_string("en_us", &mut information).unwrap();
-    information.extend_from_slice(&[8, 0, 1, 0x7f, 1, 0, 1]);
+    information.extend_from_slice(&[8, 0, 1, 0x7f, 1, 0, 1, 0]);
     client.write_frame(&information).await.unwrap();
     client.write_frame(&[7, 0]).await.unwrap(); // Selected Known Packs: empty
 
@@ -152,20 +158,20 @@ async fn configuration_end(client: &mut Transport<TcpStream>) {
         assert_eq!(frame[0], 7);
         assert_eq!(&frame[1..], registry);
     }
-    let mut expected_tags = vec![0x0d];
+    let mut expected_tags = vec![0x0e];
     expected_tags.extend(zcraft::registry_data::tags_packet());
     assert_eq!(client.read_frame().await.unwrap().unwrap(), expected_tags);
     assert_eq!(client.read_frame().await.unwrap().unwrap(), [3]); // Finish Configuration
     client.write_frame(&[3]).await.unwrap(); // Acknowledge Finish
 
     let expected_ids = [
-        0x2b, 0x0b, 0x3e, 0x38, 0x56, 0x64, 0x25, 0x54, 0x22, 0x11, 0x5d, 0x13, 0x53, 0x0d,
+        0x32, 0x0a, 0x47, 0x41, 0x63, 0x73, 0x2c, 0x60, 0x27, 0x10, 0x6a, 0x12, 0x6b, 0x0c,
     ];
     let mut entity = 0;
     for id in expected_ids {
         let frame = client.read_frame().await.unwrap().unwrap();
         assert_eq!(frame[0], id);
-        if id == 0x2b {
+        if id == 0x32 {
             entity = i32::from_be_bytes(frame[1..5].try_into().unwrap());
             assert!(entity > 0);
         }
@@ -173,7 +179,7 @@ async fn configuration_end(client: &mut Transport<TcpStream>) {
     let mut chunks = std::collections::BTreeSet::new();
     for index in 0..9 {
         let frame = client.read_frame().await.unwrap().unwrap();
-        assert_eq!(frame[0], 0x27);
+        assert_eq!(frame[0], 0x2e);
         let x = i32::from_be_bytes(frame[1..5].try_into().unwrap());
         let z = i32::from_be_bytes(frame[5..9].try_into().unwrap());
         if index == 0 {
@@ -182,46 +188,46 @@ async fn configuration_end(client: &mut Transport<TcpStream>) {
         assert!(chunks.insert((x, z)));
         assert_eq!(&frame[1..], zcraft::world::chunk_data(x, z).unwrap());
     }
-    assert_eq!(client.read_frame().await.unwrap().unwrap(), [0x0c, 9]);
+    assert_eq!(client.read_frame().await.unwrap().unwrap(), [0x0b, 9]);
     let position = client.read_frame().await.unwrap().unwrap();
-    assert_eq!(position[0], 0x40);
+    assert_eq!(position[0], 0x49);
     let mut reader = Reader::new(&position[1..]);
-    reader.take(8 * 3 + 4 * 2 + 1).unwrap();
     assert_eq!(reader.varint().unwrap(), 0);
+    reader.take(8 * 6 + 4 * 2 + 4).unwrap();
     reader.finish().unwrap();
-    client.write_frame(&[0, 0]).await.unwrap(); // teleport confirm
-    let mut batch = vec![8];
+    client.write_frame(&teleport_confirm(0)).await.unwrap(); // teleport confirm
+    let mut batch = vec![0x0b];
     batch.extend_from_slice(&20f32.to_be_bytes());
     client.write_frame(&batch).await.unwrap();
     // Test basic spectator movement followed by an out-of-bounds correction.
-    let mut position = vec![0x1a];
+    let mut position = vec![0x1e];
     for coordinate in [9.0f64, 66.0, 9.0] {
         position.extend_from_slice(&coordinate.to_be_bytes());
     }
     position.push(0);
     client.write_frame(&position).await.unwrap();
-    let mut outside = vec![0x1a];
+    let mut outside = vec![0x1e];
     for coordinate in [30_000_000.0f64, 66.0, 9.0] {
         outside.extend_from_slice(&coordinate.to_be_bytes());
     }
     outside.push(0);
     client.write_frame(&outside).await.unwrap();
-    // Chunk streaming (0x0d/0x27/0x0c) and periodic TimeUpdate (0x64) can
+    // Chunk streaming (0x0c/0x2e/0x0b) and periodic TimeUpdate (0x73) can
     // arrive before the next 20 TPS game tick emits the teleport correction.
     let correction = loop {
         let frame = client.read_frame().await.unwrap().unwrap();
         match frame[0] {
-            0x0c | 0x0d | 0x27 | 0x64 => continue,
+            0x0b | 0x0c | 0x2e | 0x73 => continue,
             _ => break frame,
         }
     };
-    assert_eq!(correction[0], 0x40);
-    assert_eq!(*correction.last().unwrap(), 1);
-    client.write_frame(&[0, 1]).await.unwrap();
+    assert_eq!(correction[0], 0x49);
+    assert_eq!(Reader::new(&correction[1..]).varint().unwrap(), 1);
+    client.write_frame(&teleport_confirm(1)).await.unwrap();
     // Valid spectator action refers to this connection's assigned entity.
-    let mut action = vec![0x25];
+    let mut action = vec![0x2a];
     put_varint(entity, &mut action);
-    action.extend([0, 0]);
+    action.extend([1, 0]);
     client.write_frame(&action).await.unwrap();
 }
 async fn stop_server(stop: oneshot::Sender<()>, task: JoinHandle<io::Result<()>>) {

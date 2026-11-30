@@ -16,7 +16,21 @@ macro_rules! ignored {
         }
     )*};
 }
-ignored!(IgnoredAdvancementTab, IgnoredSpectate);
+ignored!(
+    IgnoredAdvancementTab,
+    IgnoredAttack,
+    IgnoredChangeGameMode,
+    IgnoredClientTickEnd,
+    IgnoredDebugSubscriptionRequest,
+    IgnoredPickItemFromBlock,
+    IgnoredPickItemFromEntity,
+    IgnoredPlayPingRequest,
+    IgnoredPlayerLoaded,
+    IgnoredRecipeBookSeen,
+    IgnoredRecipeBookSettings,
+    IgnoredSpectate,
+    IgnoredSpectatorAction,
+);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlayClientInformation(pub ClientInformation);

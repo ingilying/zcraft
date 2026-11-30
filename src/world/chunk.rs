@@ -278,6 +278,23 @@ impl ChunkSection {
 
     pub fn encode_wire(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.non_air.to_be_bytes());
+        let fluid_count: u16 = match &self.blocks {
+            BlockStorage::Single(state) => {
+                if crate::game::block_by_state(*state).is_some_and(|d| d.liquid) {
+                    4096
+                } else {
+                    0
+                }
+            }
+            BlockStorage::Dense(states) => states
+                .iter()
+                .filter(|&&s| {
+                    s != crate::game::AIR_STATE
+                        && crate::game::block_by_state(s).is_some_and(|d| d.liquid)
+                })
+                .count() as u16,
+        };
+        out.extend_from_slice(&fluid_count.to_be_bytes());
         match &self.blocks {
             BlockStorage::Single(state) => put_single_palette(*state, out),
             BlockStorage::Dense(states) => {
@@ -300,9 +317,10 @@ impl ChunkSection {
                     }
                     pack_entries(&indices, bits, out);
                 } else {
+                    // Protocol 777 has 35,723 block states -> ceil(log2(35723)) = 16 bits.
                     let direct: [u64; 4096] = std::array::from_fn(|i| states[i] as u64);
-                    out.push(15);
-                    pack_entries(&direct, 15, out);
+                    out.push(16);
+                    pack_entries(&direct, 16, out);
                 }
             }
         }
@@ -333,9 +351,10 @@ fn encode_biomes_wire(biomes: &BiomeStorage, out: &mut Vec<u8>) {
                 }
                 pack_small_entries(&indices, bits, out);
             } else {
+                // Protocol 777 has 67 biomes -> ceil(log2(67)) = 7 bits.
                 let direct: [u64; 64] = std::array::from_fn(|i| cells[i] as u64);
-                out.push(6);
-                pack_small_entries(&direct, 6, out);
+                out.push(7);
+                pack_small_entries(&direct, 7, out);
             }
         }
     }
@@ -343,8 +362,6 @@ fn encode_biomes_wire(biomes: &BiomeStorage, out: &mut Vec<u8>) {
 
 fn pack_small_entries(entries: &[u64; 64], bits: u8, out: &mut Vec<u8>) {
     let per_long = 64 / usize::from(bits);
-    let longs = entries.len().div_ceil(per_long);
-    put_varint(longs as i32, out);
     for chunk in entries.chunks(per_long) {
         let mut value = 0u64;
         for (i, &entry) in chunk.iter().enumerate() {
@@ -584,8 +601,9 @@ impl Chunk {
     }
 }
 
-/// Official Java 1.21.1 `minecraft:block_entity_type` protocol IDs for blocks
+/// Official Java 26.3 `minecraft:block_entity_type` protocol IDs for blocks
 /// whose client rendering depends on a `BlockEntity` existing in `ChunkData`.
+/// Note: Beds no longer use a `BlockEntity` in 26.3.
 fn wire_block_entity_type(state: i32) -> Option<i32> {
     let (_, def, _) = crate::game::registry().state_by_id(state)?;
     let path = def.name.strip_prefix("minecraft:").unwrap_or(&def.name);
@@ -593,20 +611,19 @@ fn wire_block_entity_type(state: i32) -> Option<i32> {
         "chest" => Some(1),
         "trapped_chest" => Some(2),
         "ender_chest" => Some(3),
-        "enchanting_table" => Some(12),
-        "end_portal" => Some(13),
-        "beacon" => Some(14),
-        "end_gateway" => Some(21),
+        "enchanting_table" => Some(13),
+        "end_portal" => Some(14),
+        "beacon" => Some(15),
+        "end_gateway" => Some(22),
         "conduit" => Some(25),
         "bell" => Some(30),
         "campfire" | "soul_campfire" => Some(32),
-        "decorated_pot" => Some(40),
-        _ if path.ends_with("_bed") => Some(24),
-        _ if path.ends_with("shulker_box") => Some(23),
-        _ if path.ends_with("_banner") => Some(19),
+        "decorated_pot" => Some(41),
+        _ if path.ends_with("shulker_box") => Some(24),
+        _ if path.ends_with("_banner") => Some(20),
         _ if path.ends_with("_hanging_sign") => Some(8),
         _ if path.ends_with("_sign") => Some(7),
-        _ if path.ends_with("_head") || path.ends_with("_skull") => Some(15),
+        _ if path.ends_with("_head") || path.ends_with("_skull") => Some(16),
         _ => None,
     }
 }
@@ -655,13 +672,13 @@ mod tests {
     }
 
     #[test]
-    fn chunk_payload_emits_block_entities_for_beds_and_chests() {
+    fn chunk_payload_emits_block_entities_for_shulkers_and_chests() {
         let mut chunk = Chunk::empty(PLAINS_BIOME_ID);
-        let black_bed = crate::game::block_by_name("black_bed")
+        let shulker = crate::game::block_by_name("shulker_box")
             .unwrap()
             .default_state;
         let chest = crate::game::block_by_name("chest").unwrap().default_state;
-        chunk.set_block(3, 64, 5, black_bed);
+        chunk.set_block(3, 64, 5, shulker);
         chunk.set_block(7, 65, 9, chest);
 
         let entities = chunk.collect_wire_block_entities();

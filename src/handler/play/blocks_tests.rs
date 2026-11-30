@@ -39,5 +39,5 @@ async fn mutation_during_chunk_write_is_reconciled_before_later_updates() {
     let body = |state| Clientbound::from(BlockUpdate(pos, state)).encode().unwrap();
     assert_eq!(&*output[0], body(1));
     assert_eq!(&*output[2], body(0));
-    assert_eq!(&*output[4], &[0x05, 7]);
+    assert_eq!(&*output[4], &[0x04, 7]);
 }

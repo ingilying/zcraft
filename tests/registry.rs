@@ -22,7 +22,7 @@ async fn typed_inbound_conversion_and_generated_routing() {
     };
     let mut session = Session::default();
     let handshake: Serverbound = Handshake {
-        protocol: 767,
+        protocol: 777,
         address: "localhost".into(),
         port: 25565,
         next: State::Status,

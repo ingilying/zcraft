@@ -15,8 +15,28 @@ fn f64_field(reader: &mut Reader<'_>) -> f64 {
     f64::from_be_bytes(reader.take(8).unwrap().try_into().unwrap())
 }
 
+fn bool_field(reader: &mut Reader<'_>) -> bool {
+    match reader.take(1).unwrap()[0] {
+        0 => false,
+        1 => true,
+        other => panic!("invalid boolean byte {other}"),
+    }
+}
+
+fn varlong_field(reader: &mut Reader<'_>) -> i64 {
+    let mut value = 0u64;
+    for i in 0..10 {
+        let byte = reader.take(1).unwrap()[0];
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return value as i64;
+        }
+    }
+    panic!("invalid VarLong")
+}
+
 #[test]
-fn join_game_has_exact_767_field_order() {
+fn join_game_has_exact_777_field_order() {
     let bytes = encoded(&JoinGame {
         entity_id: 42,
         max_players: 20,
@@ -34,12 +54,15 @@ fn join_game_has_exact_767_field_order() {
     assert_eq!(reader.varint().unwrap(), 2);
     assert_eq!(reader.varint().unwrap(), 2);
     assert_eq!(reader.take(3).unwrap(), [0, 1, 0]);
-    assert_eq!(reader.varint().unwrap(), 0);
+    assert_eq!(reader.varint().unwrap(), 0); // dimensionType
     assert_eq!(reader.string(32767).unwrap(), "minecraft:overworld");
-    assert_eq!(reader.i64().unwrap(), 0);
-    assert_eq!(reader.take(5).unwrap(), [3, 255, 0, 1, 0]);
-    assert_eq!(reader.varint().unwrap(), 0);
-    assert_eq!(reader.take(1).unwrap(), [0]);
+    assert_eq!(reader.i64().unwrap(), 0); // hashedSeed
+    assert_eq!(reader.varint().unwrap(), 3); // Spectator
+    assert_eq!(reader.varint().unwrap(), 0); // previousGameType OPTIONAL_VAR_INT absent
+    assert_eq!(reader.take(3).unwrap(), [0, 1, 0]); // is_debug, is_flat, has_death_location
+    assert_eq!(reader.varint().unwrap(), 0); // portal_cooldown
+    assert_eq!(reader.varint().unwrap(), 63); // sea_level
+    assert_eq!(reader.take(2).unwrap(), [0, 0]); // online_mode, enforces_secure_chat
     reader.finish().unwrap();
 }
 
@@ -74,13 +97,13 @@ fn player_info_preserves_trusted_identity_and_signed_properties() {
     for property in profile.properties {
         assert_eq!(reader.string(32767).unwrap(), property.name);
         assert_eq!(reader.string(32767).unwrap(), property.value);
-        assert_eq!(boolean(&mut reader).unwrap(), property.signature.is_some());
+        assert_eq!(bool_field(&mut reader), property.signature.is_some());
         if let Some(signature) = property.signature {
             assert_eq!(reader.string(32767).unwrap(), signature);
         }
     }
     assert_eq!(reader.varint().unwrap(), 3);
-    assert!(boolean(&mut reader).unwrap());
+    assert!(bool_field(&mut reader));
     reader.finish().unwrap();
 }
 
@@ -88,20 +111,25 @@ fn player_info_preserves_trusted_identity_and_signed_properties() {
 fn position_and_spawn_are_absolute_and_correctly_packed() {
     let bytes = encoded(&PlayerPosition::spawn(123));
     let mut reader = Reader::new(&bytes);
+    assert_eq!(reader.varint().unwrap(), 123);
     assert_eq!(f64_field(&mut reader), SPAWN_X);
     assert_eq!(f64_field(&mut reader), SPAWN_Y);
     assert_eq!(f64_field(&mut reader), SPAWN_Z);
+    assert_eq!(f64_field(&mut reader), 0.0);
+    assert_eq!(f64_field(&mut reader), 0.0);
+    assert_eq!(f64_field(&mut reader), 0.0);
     assert_eq!(f32_field(&mut reader), 0.0);
     assert_eq!(f32_field(&mut reader), 0.0);
-    assert_eq!(reader.take(1).unwrap(), [0]);
-    assert_eq!(reader.varint().unwrap(), 123);
+    assert_eq!(reader.take(4).unwrap(), 0i32.to_be_bytes());
     reader.finish().unwrap();
     let bytes = encoded(&DefaultSpawnPosition::default());
     let mut reader = Reader::new(&bytes);
+    assert_eq!(reader.string(32767).unwrap(), "minecraft:overworld");
     let packed = reader.i64().unwrap() as u64;
     assert_eq!(packed >> 38, 8);
     assert_eq!((packed >> 12) & 0x3ff_ffff, 8);
     assert_eq!(packed & 0xfff, 64);
+    assert_eq!(f32_field(&mut reader), 0.0);
     assert_eq!(f32_field(&mut reader), 0.0);
     reader.finish().unwrap();
 }
@@ -147,7 +175,11 @@ fn fixed_world_packets_are_wire_correct() {
     });
     let mut reader = Reader::new(&bytes);
     assert_eq!(reader.i64().unwrap(), 40);
-    assert_eq!(reader.i64().unwrap(), 6040);
+    assert_eq!(reader.varint().unwrap(), 1); // clock count
+    assert_eq!(reader.varint().unwrap(), 0); // overworld clock ID
+    assert_eq!(varlong_field(&mut reader), 6040);
+    assert_eq!(f32_field(&mut reader), 0.0);
+    assert_eq!(f32_field(&mut reader), 1.0);
     reader.finish().unwrap();
     let bytes = encoded(&WorldBorder);
     let mut reader = Reader::new(&bytes);
@@ -204,10 +236,21 @@ fn movement_decodes_valid_fields_and_rejects_truncation_nonfinite_and_bad_bool()
         (0.0, 0.0, f64::NEG_INFINITY, 0),
         (30_000_001.0, 0.0, 0.0, 0),
         (0.0, 20_000_001.0, 0.0, 0),
-        (0.0, 0.0, 0.0, 2),
+        (0.0, 0.0, 0.0, 4),
     ] {
         assert!(Position::decode(&mut Reader::new(&position_bytes(x, y, z, ground))).is_err());
     }
+    // Flags bit 1 = horizontal collision (valid in protocol 777: 0..=3).
+    assert!(
+        Position::decode(&mut Reader::new(&position_bytes(0.0, 64.0, 0.0, 3)))
+            .unwrap()
+            .on_ground
+    );
+    assert!(
+        !Position::decode(&mut Reader::new(&position_bytes(0.0, 64.0, 0.0, 2)))
+            .unwrap()
+            .on_ground
+    );
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let mut bytes = bad.to_be_bytes().to_vec();
         bytes.extend_from_slice(&0f32.to_be_bytes());
@@ -230,7 +273,8 @@ fn movement_decodes_valid_fields_and_rejects_truncation_nonfinite_and_bad_bool()
             on_ground: false
         }
     );
-    assert!(Flying::decode(&mut Reader::new(&[2])).is_err());
+    assert!(Flying::decode(&mut Reader::new(&[4])).is_err());
+    assert!(Flying::decode(&mut Reader::new(&[3])).unwrap().on_ground);
 }
 
 #[test]
@@ -246,13 +290,19 @@ fn bounded_controls_and_counts_reject_invalid_values() {
     );
     assert!(Abilities::decode(&mut Reader::new(&[7])).is_err());
     assert_eq!(Abilities::decode(&mut Reader::new(&[2])).unwrap().flags, 2);
-    assert!(EntityAction::decode(&mut Reader::new(&[1, 9, 0])).is_err());
+    assert!(EntityAction::decode(&mut Reader::new(&[1, 7, 0])).is_err());
     assert!(EntityAction::decode(&mut Reader::new(&[1, 5, 101])).is_err());
     assert_eq!(
-        EntityAction::decode(&mut Reader::new(&[1, 3, 0]))
+        EntityAction::decode(&mut Reader::new(&[1, 1, 0]))
             .unwrap()
             .action,
-        3
+        1
+    );
+    assert!(PlayerInput::decode(&mut Reader::new(&[0x80])).is_err());
+    assert!(
+        PlayerInput::decode(&mut Reader::new(&[PlayerInput::SHIFT]))
+            .unwrap()
+            .sneaking()
     );
     assert!(HeldItemSlot::decode(&mut Reader::new(&(-1i16).to_be_bytes())).is_err());
     assert!(HeldItemSlot::decode(&mut Reader::new(&9i16.to_be_bytes())).is_err());
@@ -262,13 +312,10 @@ fn bounded_controls_and_counts_reject_invalid_values() {
             .slot,
         8
     );
-    assert!(ArmAnimation::decode(&mut Reader::new(&[2])).is_err());
-    assert_eq!(
-        ArmAnimation::decode(&mut Reader::new(&[1])).unwrap().hand,
-        1
-    );
+    assert_eq!(Punch::decode(&mut Reader::new(&[])).unwrap(), Punch);
     let mut negative = Vec::new();
     put_varint(-1, &mut negative);
+    negative.extend_from_slice(&[0u8; 32]);
     assert!(TeleportConfirm::decode(&mut Reader::new(&negative)).is_err());
     assert!(PlayerPosition::spawn(-1).encode(&mut Vec::new()).is_err());
     assert!(
@@ -306,7 +353,10 @@ fn chat_session_has_uuid_expiry_and_bounded_key_arrays() {
 
 #[test]
 fn outer_decoder_remains_responsible_for_trailing_fields() {
-    let mut reader = Reader::new(&[1, 99]);
+    let mut payload = vec![1];
+    payload.extend_from_slice(&[0u8; 32]); // x, y, z, yaw, pitch
+    payload.push(99);
+    let mut reader = Reader::new(&payload);
     assert_eq!(TeleportConfirm::decode(&mut reader).unwrap().id, 1);
     assert!(reader.finish().is_err());
     let bytes = (-42i64).to_be_bytes();

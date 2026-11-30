@@ -205,8 +205,8 @@ fn block_and_item_syntax_resolve_against_generated_registry() {
         ("grass_block[snowy=true]", 8),
         ("grass_block[snowy=false]", 9),
         ("dirt", 10),
-        ("bedrock", 79),
-        ("glass", 519),
+        ("bedrock", 88),
+        ("glass", 661),
     ] {
         assert_eq!(
             typed::<BlockStateSpec>(&BlockArgument, name)
@@ -239,10 +239,10 @@ fn block_and_item_syntax_resolve_against_generated_registry() {
     );
     for (name, id) in [
         ("stone", 1),
-        ("dirt", 28),
-        ("glass", 188),
-        ("wooden_pickaxe", 820),
-        ("iron_shovel", 834),
+        ("dirt", 55),
+        ("glass", 231),
+        ("wooden_pickaxe", 1027),
+        ("iron_shovel", 1046),
     ] {
         assert_eq!(
             typed::<ItemSpec>(&ItemArgument, name)

@@ -16,7 +16,7 @@ use std::{
 };
 
 const SERVER_URL: &str =
-    "https://piston-data.mojang.com/v1/objects/59353fb40c36d304f2035d51e7d6e6baa98dc05c/server.jar";
+    "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar";
 
 fn main() {
     for file in [
@@ -25,8 +25,8 @@ fn main() {
         "build_support/archive.rs",
         "build_support/cache.rs",
         "build_support/tags.rs",
-        "assets/protocol/767/static_registry_ids.json",
-        "assets/protocol/767/game_data.json",
+        "assets/protocol/777/static_registry_ids.json",
+        "assets/protocol/777/game_data.json",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }
@@ -72,7 +72,7 @@ fn build() -> io::Result<()> {
             include_bytes!("build_support/archive.rs").as_slice(),
             include_bytes!("build_support/registry.rs").as_slice(),
             include_bytes!("build_support/tags.rs").as_slice(),
-            include_bytes!("assets/protocol/767/static_registry_ids.json").as_slice(),
+            include_bytes!("assets/protocol/777/static_registry_ids.json").as_slice(),
         ]
         .concat(),
     );
@@ -99,7 +99,7 @@ fn build() -> io::Result<()> {
             let source = registry::generate(extraction.path())?;
             cache::publish(&generated, &fingerprint, &source)?;
             println!(
-                "cargo:warning=Generated protocol 767 registries from verified official Minecraft {} data",
+                "cargo:warning=Generated protocol 777 registries from verified official Minecraft {} data",
                 cache::VERSION
             );
             source
@@ -199,7 +199,7 @@ fn build_block_loot_tables(
 }
 
 fn compress_game_data(root: &Path, out_dir: &Path) -> io::Result<()> {
-    let raw = fs::read(root.join("assets/protocol/767/game_data.json"))?;
+    let raw = fs::read(root.join("assets/protocol/777/game_data.json"))?;
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(&raw)?;
     let compressed = encoder.finish()?;

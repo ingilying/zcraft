@@ -20,7 +20,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const DATA_VERSION_1_21_1: i32 = 3955;
+pub const DATA_VERSION_26_3: i32 = 5023;
 const ANVIL_VERSION: i32 = 19133;
 
 /// Loaded `level.dat` snapshot.
@@ -123,8 +123,8 @@ impl AnvilStorage {
             .map_or(0, |d| d.as_millis() as i64);
 
         let mut version_tag = Compound::new();
-        version_tag.insert("Id".into(), Tag::Int(DATA_VERSION_1_21_1));
-        version_tag.insert("Name".into(), Tag::String("1.21.1".into()));
+        version_tag.insert("Id".into(), Tag::Int(DATA_VERSION_26_3));
+        version_tag.insert("Name".into(), Tag::String("26.3".into()));
         version_tag.insert("Series".into(), Tag::String("main".into()));
         version_tag.insert("Snapshot".into(), Tag::Byte(0));
 
@@ -137,7 +137,7 @@ impl AnvilStorage {
         game_rules.insert("keepInventory".into(), Tag::String("false".into()));
 
         let mut data = Compound::new();
-        data.insert("DataVersion".into(), Tag::Int(DATA_VERSION_1_21_1));
+        data.insert("DataVersion".into(), Tag::Int(DATA_VERSION_26_3));
         data.insert("Version".into(), Tag::Compound(version_tag));
         data.insert("version".into(), Tag::Int(ANVIL_VERSION));
         data.insert("LevelName".into(), Tag::String(level_name));

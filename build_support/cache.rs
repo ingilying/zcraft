@@ -6,9 +6,9 @@ use std::{
     path::Path,
 };
 
-pub const VERSION: &str = "1.21.1";
-pub const SERVER_SHA1: &str = "59353fb40c36d304f2035d51e7d6e6baa98dc05c";
-pub const SERVER_BYTES: u64 = 51_627_615;
+pub const VERSION: &str = "26.3";
+pub const SERVER_SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
+pub const SERVER_BYTES: u64 = 62_294_556;
 pub const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn digest(bytes: &[u8]) -> String {
@@ -20,7 +20,7 @@ pub fn verify_jar(path: &Path) -> io::Result<()> {
     if !file.metadata()?.is_file() || file.metadata()?.len() != SERVER_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected the official Minecraft 1.21.1 bundler JAR (51627615 bytes)",
+            "expected the official Minecraft 26.3 bundler JAR (62294556 bytes)",
         ));
     }
     let mut hasher = Sha1::new();

@@ -120,10 +120,23 @@ fn encode_chunk_updates(
 
 pub async fn handle_dig(ctx: &mut Context<'_>, p: PlayerDigging) -> io::Result<Outcome> {
     let uuid = check_gameplay_rate(ctx.session)?;
+    // Protocol 777 inserted CHANGE_DESTROY_DIRECTION (1) and STAB (8); translate
+    // wire ordinals to ZCraft's internal ECS digging/item-action codes (0..=6).
+    let action = match p.action {
+        0 => 0, // START_DESTROY_BLOCK
+        1 => return Ok(Outcome::empty()),
+        2 => 1, // ABORT_DESTROY_BLOCK
+        3 => 2, // STOP_DESTROY_BLOCK
+        4 => 3, // DROP_ALL_ITEMS
+        5 => 4, // DROP_ITEM
+        6 => 5, // RELEASE_USE_ITEM
+        7 => 6, // SWAP_ITEM_WITH_OFFHAND
+        _ => return Ok(Outcome::empty()),
+    };
     ctx.server.play.dispatch_input(
         GameInput::PlayerDig {
             uuid,
-            action: p.action,
+            action,
             pos: p.pos,
             face: p.face,
             sequence: p.sequence,

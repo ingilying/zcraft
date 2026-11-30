@@ -41,5 +41,5 @@ pub const AIR_STATE: i32 = 0;
 pub const STONE_STATE: i32 = 1;
 pub const GRASS_BLOCK_STATE: i32 = 9;
 pub const DIRT_STATE: i32 = 10;
-pub const BEDROCK_STATE: i32 = 79;
-pub const GLASS_STATE: i32 = 519;
+pub const BEDROCK_STATE: i32 = 88;
+pub const GLASS_STATE: i32 = 661;

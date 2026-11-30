@@ -14,14 +14,14 @@ import sys
 import tempfile
 import zipfile
 
-SERVER_SHA1 = "59353fb40c36d304f2035d51e7d6e6baa98dc05c"
+SERVER_SHA1 = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "assets/protocol/767/game_data.json"
+OUTPUT = ROOT / "assets/protocol/777/game_data.json"
 
 
 def check_server(path: Path) -> None:
     if hashlib.sha1(path.read_bytes()).hexdigest() != SERVER_SHA1:
-        raise SystemExit("Expected the official Minecraft Java 1.21.1 server bundler")
+        raise SystemExit("Expected the official Minecraft Java 26.3 server bundler")
 
 
 def nested_artifacts(server: Path, root: Path) -> tuple[Path, list[Path]]:
@@ -84,25 +84,34 @@ def main() -> None:
     server = Path(sys.argv[1]).resolve()
     output = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else OUTPUT
     check_server(server)
+    java = os.environ.get("JAVA_BIN", "java")
     with tempfile.TemporaryDirectory(prefix="zcraft-game-data-") as temporary:
         root = Path(temporary)
         version, jars = nested_artifacts(server, root)
         subprocess.run([
-            "java", "-Dfile.encoding=UTF-8", "-DbundlerMainClass=net.minecraft.data.Main",
+            java, "-Dfile.encoding=UTF-8", "-DbundlerMainClass=net.minecraft.data.Main",
             "-jar", str(server), "--reports",
         ], cwd=root, check=True, stdout=subprocess.DEVNULL, timeout=120)
         reports = root / "generated/reports"
         blocks_report = json.loads((reports / "blocks.json").read_text())
-        items_report = json.loads((reports / "items.json").read_text())
+        item_components_dir = reports / "minecraft/components/item"
+        items_report = {
+            f"minecraft:{path.stem}": json.loads(path.read_text())
+            for path in sorted(item_components_dir.glob("*.json"))
+        }
         registries = json.loads((reports / "registries.json").read_text())
         classpath = os.pathsep.join(str(path) for path in jars)
         oracle = subprocess.run([
-            "java", "-Dfile.encoding=UTF-8", "-cp", classpath,
+            java, "-Dfile.encoding=UTF-8", "-cp", classpath,
             str(ROOT / "tools/GameDataOracle.java"),
         ], cwd=root, check=True, capture_output=True, text=True, timeout=120)
         runtime = {}
+        craft_remainders = {}
         for line in oracle.stdout.splitlines():
             fields = line.split("\t")
+            if len(fields) == 3 and fields[0] == "REMAINDER":
+                craft_remainders[fields[1]] = fields[2]
+                continue
             if len(fields) != 13:
                 continue
             state, block, hardness, correct, air, liquid, occludes, replaceable, collision, skylight, emission, light_block, item = fields
@@ -152,6 +161,19 @@ def main() -> None:
         tags = {}
         for name, members in block_tags(version).items():
             tags[name] = [block_index[member] for member in members if member in block_index]
+        burn_times = {}
+        with zipfile.ZipFile(version) as jar:
+            prefix = "data/minecraft/context_int_provider/"
+            for name in jar.namelist():
+                if name.startswith(prefix) and name.endswith(".json"):
+                    key = "minecraft:" + name[len(prefix):-5]
+                    val = json.loads(jar.read(name))
+                    if isinstance(val, int):
+                        burn_times[key] = val
+                    elif isinstance(val, dict) and isinstance(val.get("left"), int):
+                        burn_times[key] = val["left"]
+
+        fuels = {}
         items = []
         for name, report in items_report.items():
             components = report["components"]
@@ -165,18 +187,44 @@ def main() -> None:
                         **({"speed": rule["speed"]} if "speed" in rule else {}),
                         **({"correct_for_drops": rule["correct_for_drops"]} if "correct_for_drops" in rule else {}),
                     })
-            items.append({
+            fuel = components.get("minecraft:cooking_fuel")
+            if isinstance(fuel, dict):
+                bt = fuel.get("burn_time")
+                if isinstance(bt, int) and bt > 0:
+                    fuels[name] = bt
+                elif isinstance(bt, str) and bt in burn_times:
+                    fuels[name] = burn_times[bt]
+            use_rem = components.get("minecraft:use_remainder")
+            if isinstance(use_rem, dict) and isinstance(use_rem.get("id"), str) and name not in craft_remainders:
+                craft_remainders[name] = use_rem["id"]
+            item_components = {}
+            food = components.get("minecraft:food")
+            if isinstance(food, dict):
+                consumable = components.get("minecraft:consumable") or {}
+                consume_seconds = float(consumable.get("consume_seconds", 1.6))
+                item_components["food"] = {
+                    "nutrition": int(food["nutrition"]),
+                    "saturation": float(food["saturation"]),
+                    "always_edible": bool(food.get("can_always_eat", False)),
+                    "eat_ticks": max(1, round(consume_seconds * 20.0)),
+                }
+            entry = {
                 "name": name, "id": item_ids[name]["protocol_id"],
                 "max_stack": components["minecraft:max_stack_size"],
                 "max_damage": components.get("minecraft:max_damage", 0),
                 "tool_rules": rules,
                 "block": block_index.get(name),
-            })
+            }
+            if item_components:
+                entry["components"] = item_components
+            items.append(entry)
         items.sort(key=lambda item: item["id"])
         data = {
-            "format": 1, "minecraft": "1.21.1", "protocol": 767,
+            "format": 1, "minecraft": "26.3", "protocol": 777,
             "server_sha1": SERVER_SHA1, "blocks": blocks, "states": states,
             "block_tags": tags, "items": items,
+            "fuels": dict(sorted(fuels.items())),
+            "craft_remainders": dict(sorted(craft_remainders.items())),
         }
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n")

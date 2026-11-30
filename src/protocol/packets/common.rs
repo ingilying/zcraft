@@ -11,6 +11,7 @@ pub struct ClientInformation {
     pub main_hand: i32,
     pub text_filtering: bool,
     pub server_listing: bool,
+    pub particle_status: i32,
 }
 
 /// An anonymous TAG_String text component using Java modified UTF-8.
@@ -61,6 +62,12 @@ impl Decode for ClientInformation {
         if !(0..=2).contains(&chat_mode) || !(0..=1).contains(&main_hand) || view_distance < 2 {
             return Err(invalid("invalid client settings"));
         }
+        let text_filtering = boolean(reader)?;
+        let server_listing = boolean(reader)?;
+        let particle_status = reader.varint()?;
+        if !(0..=2).contains(&particle_status) {
+            return Err(invalid("invalid particle status"));
+        }
         Ok(Self {
             locale,
             view_distance,
@@ -68,8 +75,9 @@ impl Decode for ClientInformation {
             chat_colors,
             skin_parts,
             main_hand,
-            text_filtering: boolean(reader)?,
-            server_listing: boolean(reader)?,
+            text_filtering,
+            server_listing,
+            particle_status,
         })
     }
 }

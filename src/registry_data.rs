@@ -6,8 +6,8 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/registries.rs"));
 }
 pub use generated::{
-    MINECRAFT_VERSION, OVERWORLD_DIMENSION_ID, PLAINS_BIOME_ID, REGISTRY_COUNTS, REGISTRY_NAMES,
-    SOURCE_JAR_SHA1, TAG_COUNTS, TAG_REGISTRY_NAMES,
+    MINECRAFT_VERSION, OVERWORLD_CLOCK_ID, OVERWORLD_DIMENSION_ID, PLAINS_BIOME_ID,
+    REGISTRY_COUNTS, REGISTRY_NAMES, SOURCE_JAR_SHA1, TAG_COUNTS, TAG_REGISTRY_NAMES,
 };
 
 pub fn registry_packets() -> Vec<Vec<u8>> {
@@ -245,17 +245,38 @@ mod tests {
     #[test]
     fn all_registries_encode_full_entries_and_fit_frames() {
         let expected = [
-            ("minecraft:worldgen/biome", 64),
+            ("minecraft:worldgen/biome", 67),
             ("minecraft:chat_type", 7),
             ("minecraft:trim_pattern", 18),
-            ("minecraft:trim_material", 10),
+            ("minecraft:trim_material", 11),
             ("minecraft:wolf_variant", 9),
-            ("minecraft:painting_variant", 50),
+            ("minecraft:wolf_sound_variant", 7),
+            ("minecraft:pig_variant", 3),
+            ("minecraft:pig_sound_variant", 3),
+            ("minecraft:frog_variant", 3),
+            ("minecraft:cat_variant", 11),
+            ("minecraft:cat_sound_variant", 2),
+            ("minecraft:cow_sound_variant", 2),
+            ("minecraft:cow_variant", 3),
+            ("minecraft:chicken_sound_variant", 2),
+            ("minecraft:chicken_variant", 3),
+            ("minecraft:zombie_nautilus_variant", 2),
+            ("minecraft:painting_variant", 51),
+            ("minecraft:sulfur_cube_archetype", 12),
             ("minecraft:dimension_type", 4),
-            ("minecraft:damage_type", 47),
+            ("minecraft:damage_type", 51),
             ("minecraft:banner_pattern", 43),
-            ("minecraft:enchantment", 42),
-            ("minecraft:jukebox_song", 19),
+            ("minecraft:enchantment", 43),
+            ("minecraft:jukebox_song", 22),
+            ("minecraft:instrument", 8),
+            ("minecraft:test_environment", 1),
+            ("minecraft:test_instance", 1),
+            ("minecraft:dialog", 3),
+            ("minecraft:world_clock", 2),
+            ("minecraft:timeline", 4),
+            ("minecraft:decorated_pot_pattern", 23),
+            ("minecraft:block_transformer", 3),
+            ("minecraft:block_state_provider", 0),
         ];
         let packets = registry_packets();
         assert_eq!(packets, registry_packets());
@@ -274,10 +295,14 @@ mod tests {
                 if name == "minecraft:dimension_type" && id == 0 {
                     assert_eq!(key, "minecraft:overworld");
                 }
+                if name == "minecraft:world_clock" && id == 0 {
+                    assert_eq!(key, "minecraft:overworld");
+                }
                 assert!(names.insert(key));
                 assert_eq!(reader.byte(), 1);
-                assert_eq!(reader.byte(), 10);
-                reader.payload(10);
+                let root_tag = reader.byte();
+                assert!(matches!(root_tag, 9 | 10));
+                reader.payload(root_tag);
             }
             assert!(reader.0.is_empty());
         }
@@ -285,14 +310,15 @@ mod tests {
 
     #[test]
     fn generated_metadata_matches_world_contract() {
-        assert_eq!(MINECRAFT_VERSION, "1.21.1");
-        assert_eq!(SOURCE_JAR_SHA1, "59353fb40c36d304f2035d51e7d6e6baa98dc05c");
+        assert_eq!(MINECRAFT_VERSION, "26.3");
+        assert_eq!(SOURCE_JAR_SHA1, "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c");
         assert_eq!(PLAINS_BIOME_ID, 0);
         assert_eq!(OVERWORLD_DIMENSION_ID, 0);
-        assert_eq!(REGISTRY_NAMES.len(), 11);
-        assert_eq!(REGISTRY_COUNTS.iter().sum::<usize>(), 313);
-        assert_eq!(TAG_REGISTRY_NAMES.len(), 13);
-        assert_eq!(TAG_COUNTS.iter().sum::<usize>(), 514);
+        assert_eq!(OVERWORLD_CLOCK_ID, 0);
+        assert_eq!(REGISTRY_NAMES.len(), 32);
+        assert_eq!(REGISTRY_COUNTS.iter().sum::<usize>(), 424);
+        assert_eq!(TAG_REGISTRY_NAMES.len(), 15);
+        assert_eq!(TAG_COUNTS.iter().sum::<usize>(), 773);
         assert!(tags_packet().len() > 1);
     }
 }

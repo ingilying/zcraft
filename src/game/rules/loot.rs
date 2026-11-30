@@ -30,11 +30,31 @@ struct LootPool {
     #[serde(default = "default_one")]
     rolls: NumberProvider,
     #[serde(default)]
+    condition: Option<LootCondition>,
+    #[serde(default)]
     conditions: Vec<LootCondition>,
     #[serde(default)]
     entries: Vec<LootEntry>,
     #[serde(default)]
+    modifier: Option<ModifierField>,
+    #[serde(default)]
     functions: Vec<LootFunction>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ModifierField {
+    One(Box<LootFunction>),
+    Many(Vec<LootFunction>),
+}
+
+impl ModifierField {
+    fn as_slice(&self) -> &[LootFunction] {
+        match self {
+            Self::One(f) => std::slice::from_ref(f),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
 }
 
 fn default_one() -> NumberProvider {
@@ -100,7 +120,11 @@ struct LootEntry {
     #[serde(default = "default_weight")]
     weight: u32,
     #[serde(default)]
+    condition: Option<LootCondition>,
+    #[serde(default)]
     conditions: Vec<LootCondition>,
+    #[serde(default)]
+    modifier: Option<ModifierField>,
     #[serde(default)]
     functions: Vec<LootFunction>,
     #[serde(default)]
@@ -112,12 +136,24 @@ fn default_weight() -> u32 {
 }
 
 #[derive(Debug, Deserialize)]
-struct LootCondition {
+#[serde(untagged)]
+enum LootCondition {
+    Ref(String),
+    Obj(Box<LootConditionObj>),
+}
+
+#[derive(Debug, Deserialize)]
+struct LootConditionObj {
+    #[serde(rename = "type", alias = "condition")]
     condition: String,
     #[serde(default)]
     block: Option<String>,
     #[serde(default)]
+    blocks: Option<serde_json::Value>,
+    #[serde(default)]
     properties: HashMap<String, String>,
+    #[serde(default)]
+    state: HashMap<String, serde_json::Value>,
     #[serde(default)]
     predicate: Option<serde_json::Value>,
     #[serde(default)]
@@ -132,7 +168,10 @@ struct LootCondition {
 
 #[derive(Debug, Deserialize)]
 struct LootFunction {
+    #[serde(rename = "type", alias = "function")]
     function: String,
+    #[serde(default)]
+    condition: Option<LootCondition>,
     #[serde(default)]
     conditions: Vec<LootCondition>,
     #[serde(default)]
@@ -184,7 +223,7 @@ pub fn block_drops_with_rng(
 
     let mut drops = Vec::new();
     for pool in &table.pools {
-        if !all_conditions(&pool.conditions, &ctx, rng) {
+        if !matches_conditions(pool.condition.as_ref(), &pool.conditions, &ctx, rng) {
             continue;
         }
         let rolls = pool.rolls.sample_int(rng).max(0);
@@ -192,6 +231,9 @@ pub fn block_drops_with_rng(
             let mut pool_drops = Vec::new();
             eval_pool_entries(&pool.entries, &ctx, rng, &mut pool_drops);
             for (item_name, mut count) in pool_drops {
+                if let Some(m) = &pool.modifier {
+                    apply_functions(m.as_slice(), &ctx, rng, &mut count);
+                }
                 apply_functions(&pool.functions, &ctx, rng, &mut count);
                 push_item_drops(&item_name, count, &mut drops);
             }
@@ -217,7 +259,7 @@ fn eval_pool_entries(
     let mut eligible: Vec<(&LootEntry, u32)> = Vec::with_capacity(entries.len());
     let mut total_weight = 0u32;
     for entry in entries {
-        if all_conditions(&entry.conditions, ctx, rng) {
+        if matches_conditions(entry.condition.as_ref(), &entry.conditions, ctx, rng) {
             let w = entry.weight.max(1);
             total_weight = total_weight.saturating_add(w);
             eligible.push((entry, w));
@@ -242,7 +284,7 @@ fn eval_entry(
     rng: &mut impl Rng,
     out: &mut Vec<(String, i32)>,
 ) -> bool {
-    if !all_conditions(&entry.conditions, ctx, rng) {
+    if !matches_conditions(entry.condition.as_ref(), &entry.conditions, ctx, rng) {
         return false;
     }
     eval_entry_unchecked(entry, ctx, rng, out)
@@ -260,6 +302,9 @@ fn eval_entry_unchecked(
                 return false;
             };
             let mut count = 1i32;
+            if let Some(m) = &entry.modifier {
+                apply_functions(m.as_slice(), ctx, rng, &mut count);
+            }
             apply_functions(&entry.functions, ctx, rng, &mut count);
             if count > 0 {
                 out.push((name.clone(), count));
@@ -296,24 +341,66 @@ fn eval_entry_unchecked(
     }
 }
 
-fn all_conditions(conds: &[LootCondition], ctx: &EvalContext<'_>, rng: &mut impl Rng) -> bool {
-    conds.iter().all(|c| eval_condition(c, ctx, rng))
+fn matches_conditions(
+    single: Option<&LootCondition>,
+    conds: &[LootCondition],
+    ctx: &EvalContext<'_>,
+    rng: &mut impl Rng,
+) -> bool {
+    single.is_none_or(|c| eval_condition(c, ctx, rng))
+        && conds.iter().all(|c| eval_condition(c, ctx, rng))
 }
 
 fn eval_condition(cond: &LootCondition, ctx: &EvalContext<'_>, rng: &mut impl Rng) -> bool {
+    match cond {
+        LootCondition::Ref(name) => match name.as_str() {
+            "minecraft:tool/can_silk_touch" => false,
+            "minecraft:tool/can_shear" => ctx.tool_name == Some("minecraft:shears"),
+            _ => false,
+        },
+        LootCondition::Obj(cond) => eval_condition_obj(cond, ctx, rng),
+    }
+}
+
+fn eval_condition_obj(cond: &LootConditionObj, ctx: &EvalContext<'_>, rng: &mut impl Rng) -> bool {
     match cond.condition.as_str() {
         "minecraft:survives_explosion" => true,
         "minecraft:entity_properties" => true,
         "minecraft:location_check" => true,
-        "minecraft:block_state_property" => {
+        "minecraft:block_state_property" | "minecraft:match_block" => {
             if let Some(block) = &cond.block
                 && block != ctx.block_name
             {
                 return false;
             }
-            cond.properties
+            if let Some(blocks) = &cond.blocks {
+                let matched = match blocks {
+                    serde_json::Value::String(s) => s == ctx.block_name,
+                    serde_json::Value::Array(arr) => {
+                        arr.iter().any(|v| v.as_str() == Some(ctx.block_name))
+                    }
+                    _ => true,
+                };
+                if !matched {
+                    return false;
+                }
+            }
+            let props_ok = cond
+                .properties
                 .iter()
-                .all(|(k, v)| ctx.state.properties.get(k).map(String::as_str) == Some(v.as_str()))
+                .all(|(k, v)| ctx.state.properties.get(k).map(String::as_str) == Some(v.as_str()));
+            let state_ok = cond.state.iter().all(|(k, v)| {
+                let Some(actual) = ctx.state.properties.get(k) else {
+                    return false;
+                };
+                match v {
+                    serde_json::Value::String(s) => actual == s,
+                    serde_json::Value::Bool(b) => actual == if *b { "true" } else { "false" },
+                    serde_json::Value::Number(n) => actual == &n.to_string(),
+                    _ => false,
+                }
+            });
+            props_ok && state_ok
         }
         "minecraft:match_tool" => eval_match_tool(cond.predicate.as_ref(), ctx.tool_name),
         "minecraft:random_chance" => {
@@ -368,7 +455,7 @@ fn apply_functions(
     count: &mut i32,
 ) {
     for func in funcs {
-        if !all_conditions(&func.conditions, ctx, rng) {
+        if !matches_conditions(func.condition.as_ref(), &func.conditions, ctx, rng) {
             continue;
         }
         match func.function.as_str() {
@@ -422,8 +509,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn official_loot_tables_cover_all_982_blocks_and_evaluate_accurately() {
-        assert_eq!(BLOCK_LOOT_TABLES.len(), 982);
+    fn official_loot_tables_cover_all_blocks_and_evaluate_accurately() {
+        assert_eq!(BLOCK_LOOT_TABLES.len(), 1201);
         let mut rng = StdRng::seed_from_u64(42);
 
         // Stone -> cobblestone

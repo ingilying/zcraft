@@ -69,7 +69,7 @@ impl Encode for EncryptionRequest {
             put_varint(bytes.len() as i32, out);
             out.extend_from_slice(bytes);
         }
-        out.push(1); // shouldAuthenticate (protocol 767)
+        out.push(1); // shouldAuthenticate (protocol 777)
         Ok(())
     }
 }
@@ -108,7 +108,8 @@ impl Encode for LoginSuccess {
                 put_string(signature, out)?;
             }
         }
-        out.push(1); // strictErrorHandling (1.21/767)
+        // Protocol 777 removed `strictErrorHandling` and appended `sessionId` (UUID).
+        out.extend_from_slice(self.profile.uuid.as_bytes());
         Ok(())
     }
 }

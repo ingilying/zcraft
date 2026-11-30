@@ -60,6 +60,9 @@ impl Decode for BlockPlace {
         if r.take(1)?[0] > 1 {
             return Err(invalid("invalid inside-block flag"));
         }
+        if r.take(1)?[0] > 1 {
+            return Err(invalid("invalid world-border-hit flag"));
+        }
         Ok(Self {
             hand,
             pos,
@@ -85,6 +88,87 @@ impl IncomingStack {
         }
     }
 }
+fn read_window_id(r: &mut Reader<'_>) -> io::Result<u8> {
+    let id = r.varint()?;
+    u8::try_from(id).map_err(|_| invalid("invalid container window ID"))
+}
+
+fn item_stack_untrusted(r: &mut Reader<'_>) -> io::Result<IncomingStack> {
+    let count = r.varint()?;
+    if count == 0 {
+        return Ok(IncomingStack::Empty);
+    }
+    if !(1..=64).contains(&count) {
+        return Err(invalid("invalid item count"));
+    }
+    let id = r.varint()?;
+    let added = r.varint()?;
+    if !(0..=64).contains(&added) {
+        return Err(invalid("invalid added component count"));
+    }
+    let removed = r.varint()?;
+    if !(0..=64).contains(&removed) {
+        return Err(invalid("invalid removed component count"));
+    }
+    let mut damage = 0;
+    let mut unsupported = removed != 0;
+    for _ in 0..added {
+        let comp_id = r.varint()?;
+        // Protocol 777 `DataComponentPatch.DELIMITED_STREAM_CODEC`: length-prefixed bytes.
+        let payload = r.byte_array(16384)?;
+        if comp_id == 3 {
+            let mut sub = Reader::new(&payload);
+            let value = sub.varint()?;
+            sub.finish()?;
+            if value < 0 {
+                return Err(invalid("negative item damage"));
+            }
+            damage = value as u32;
+        } else {
+            unsupported = true;
+        }
+    }
+    for _ in 0..removed {
+        r.varint()?;
+    }
+    if unsupported {
+        return Ok(IncomingStack::Unsupported);
+    }
+    let Some(item) = Item::from_wire_id(id) else {
+        return Ok(IncomingStack::Unsupported);
+    };
+    Ok(ItemStack::with_damage(item, count as u8, damage)
+        .map_or(IncomingStack::Unsupported, IncomingStack::Supported))
+}
+
+fn skip_hashed_stack(r: &mut Reader<'_>) -> io::Result<()> {
+    match r.u8()? {
+        0 => Ok(()),
+        1 => {
+            let _item_id = r.varint()?;
+            let _count = r.varint()?;
+            let added = r.varint()?;
+            if !(0..=256).contains(&added) {
+                return Err(invalid("invalid hashed stack added component count"));
+            }
+            for _ in 0..added {
+                r.varint()?; // component type ID
+                r.take(4)?; // CRC32C hash (i32)
+            }
+            let removed = r.varint()?;
+            if !(0..=256).contains(&removed) {
+                return Err(invalid("invalid hashed stack removed component count"));
+            }
+            for _ in 0..removed {
+                r.varint()?; // component type ID
+            }
+            Ok(())
+        }
+        _ => Err(invalid("invalid hashed stack presence flag")),
+    }
+}
+
+#[cfg(test)]
 fn item_stack(r: &mut Reader<'_>) -> io::Result<IncomingStack> {
     let count = r.varint()?;
     if count == 0 {
@@ -151,7 +235,7 @@ impl Decode for CreativeSlot {
     fn decode(r: &mut Reader<'_>) -> io::Result<Self> {
         Ok(Self {
             slot: r.i16()?,
-            item: item_stack(r)?,
+            item: item_stack_untrusted(r)?,
         })
     }
 }
@@ -165,7 +249,7 @@ pub struct InventoryClickPacket {
 impl Decode for InventoryClickPacket {
     fn decode(r: &mut Reader<'_>) -> io::Result<Self> {
         let packet = Self {
-            window: r.u8()?,
+            window: read_window_id(r)?,
             state_id: r.varint()?,
             click: InventoryClick {
                 slot: r.i16()?,
@@ -179,9 +263,9 @@ impl Decode for InventoryClickPacket {
         }
         for _ in 0..changed {
             r.i16()?;
-            item_stack(r)?;
+            skip_hashed_stack(r)?;
         }
-        item_stack(r)?;
+        skip_hashed_stack(r)?;
         Ok(packet)
     }
 }
@@ -240,7 +324,9 @@ pub struct CloseWindow {
 }
 impl Decode for CloseWindow {
     fn decode(r: &mut Reader<'_>) -> io::Result<Self> {
-        Ok(Self { window_id: r.u8()? })
+        Ok(Self {
+            window_id: read_window_id(r)?,
+        })
     }
 }
 
@@ -268,12 +354,12 @@ impl Encode for BlockAction {
 pub struct CloseContainer(pub u8);
 impl Encode for CloseContainer {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(self.0);
+        put_varint(i32::from(self.0), out);
         Ok(())
     }
 }
 
-/// Clientbound 0x14: Set Container Property (e.g. Furnace burn/cook progress).
+/// Clientbound 0x13: Set Container Property (e.g. Furnace burn/cook progress).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerSetData {
     pub window_id: u8,
@@ -282,7 +368,7 @@ pub struct ContainerSetData {
 }
 impl Encode for ContainerSetData {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(self.window_id);
+        put_varint(i32::from(self.window_id), out);
         out.extend_from_slice(&self.property.to_be_bytes());
         out.extend_from_slice(&self.value.to_be_bytes());
         Ok(())
@@ -340,7 +426,7 @@ impl InventoryContent {
 }
 impl Encode for InventoryContent {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(self.window_id);
+        put_varint(i32::from(self.window_id), out);
         put_varint(self.state_id, out);
         put_varint(self.slots.len() as i32, out);
         for stack in &self.slots {
@@ -358,7 +444,7 @@ pub struct SetInventorySlot {
 }
 impl Encode for SetInventorySlot {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(0);
+        put_varint(0, out);
         put_varint(self.state_id, out);
         out.extend(self.slot.to_be_bytes());
         put_item_stack(self.item, out);
@@ -370,7 +456,7 @@ impl Encode for SetInventorySlot {
 pub struct SelectedSlot(pub u8);
 impl Encode for SelectedSlot {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(self.0);
+        put_varint(i32::from(self.0), out);
         Ok(())
     }
 }
@@ -433,18 +519,23 @@ mod tests {
             IncomingStack::Unsupported
         );
 
-        let mut damaged = Vec::new();
-        damaged.extend(39i16.to_be_bytes());
+        // Verify trusted ItemStack wire encoding: count, id, added, removed, [type=3, value=7].
+        let mut trusted = Vec::new();
         let pickaxe = Item::by_name("wooden_pickaxe").unwrap();
         let damaged_stack = ItemStack::with_damage(pickaxe, 1, 7).unwrap();
-        put_item_stack(Some(damaged_stack), &mut damaged);
-        // Verify exact protocol 767 Slot field order: count, id, added, removed, [type=3, value=7].
+        put_item_stack(Some(damaged_stack), &mut trusted);
         let mut expected_wire = Vec::new();
-        expected_wire.extend(39i16.to_be_bytes());
         for v in [1, pickaxe.wire_id(), 1, 0, 3, 7] {
             put_varint(v, &mut expected_wire);
         }
-        assert_eq!(damaged, expected_wire);
+        assert_eq!(trusted, expected_wire);
+
+        // Verify CreativeSlot untrusted delimited format: [type=3, byte_len=1, value=7].
+        let mut damaged = Vec::new();
+        damaged.extend(39i16.to_be_bytes());
+        for v in [1, pickaxe.wire_id(), 1, 0, 3, 1, 7] {
+            put_varint(v, &mut damaged);
+        }
         let mut r = Reader::new(&damaged);
         assert_eq!(
             CreativeSlot::decode(&mut r).unwrap().item,
@@ -459,18 +550,21 @@ mod tests {
         }
         assert!(CreativeSlot::decode(&mut Reader::new(&component)).is_err());
 
-        let mut click = vec![0]; // Player inventory container.
+        let mut click = vec![0]; // Player inventory container (VarInt 0).
         put_varint(7, &mut click);
         click.extend(38i16.to_be_bytes());
         click.push(0);
         put_varint(0, &mut click);
         put_varint(1, &mut click);
         click.extend(38i16.to_be_bytes());
-        put_item_stack(None, &mut click);
-        put_item_stack(
-            ItemStack::new(Item::by_name("glass").unwrap(), 64),
-            &mut click,
-        );
+        // Changed slot: HashedStack::EMPTY (0)
+        click.push(0);
+        // Carried item: HashedStack::ActualItem (1, item_id, count, added=0, removed=0)
+        click.push(1);
+        put_varint(Item::by_name("glass").unwrap().wire_id(), &mut click);
+        put_varint(64, &mut click);
+        put_varint(0, &mut click);
+        put_varint(0, &mut click);
         let packet = InventoryClickPacket::decode(&mut Reader::new(&click)).unwrap();
         assert_eq!(packet.window, 0);
         assert_eq!(packet.state_id, 7);

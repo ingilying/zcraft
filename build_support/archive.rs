@@ -11,18 +11,39 @@ use zip::ZipArchive;
 const MAX_INNER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-const REGISTRIES: [&str; 11] = [
+const REGISTRIES: [&str; 32] = [
     "worldgen/biome",
     "chat_type",
     "trim_pattern",
     "trim_material",
     "wolf_variant",
+    "wolf_sound_variant",
+    "pig_variant",
+    "pig_sound_variant",
+    "frog_variant",
+    "cat_variant",
+    "cat_sound_variant",
+    "cow_sound_variant",
+    "cow_variant",
+    "chicken_sound_variant",
+    "chicken_variant",
+    "zombie_nautilus_variant",
     "painting_variant",
+    "sulfur_cube_archetype",
     "dimension_type",
     "damage_type",
     "banner_pattern",
     "enchantment",
     "jukebox_song",
+    "instrument",
+    "test_environment",
+    "test_instance",
+    "dialog",
+    "world_clock",
+    "timeline",
+    "decorated_pot_pattern",
+    "block_transformer",
+    "block_state_provider",
 ];
 
 pub fn extract(jar: &Path, destination: &Path) -> io::Result<()> {
@@ -148,7 +169,7 @@ fn valid_nested_stem(stem: &str) -> bool {
 fn read_inner_jar(jar: &Path) -> io::Result<Vec<u8>> {
     let mut outer = ZipArchive::new(fs::File::open(jar)?).map_err(invalid)?;
     let inner = outer
-        .by_name("META-INF/versions/1.21.1/server-1.21.1.jar")
+        .by_name("META-INF/versions/26.3/server-26.3.jar")
         .map_err(invalid)?;
     if inner.size() > MAX_INNER_BYTES {
         return Err(invalid("inner server JAR exceeds limit"));

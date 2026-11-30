@@ -17,7 +17,7 @@ use crate::{
                 InventoryContent, LightUpdate, OpenScreen, SelectedSlot, SetInventorySlot,
             },
             play_chat::SystemChat,
-            play_entities::{CollectItem, EntityAnimation, EntityEquipment, EntityMetadata},
+            play_entities::{CollectItem, EntityEquipment, EntityMetadata, SwingAnimation},
         },
     },
     world::{BlockPos, DimensionId, TimeSnapshot, WeatherEvent, WorldMutation},
@@ -413,11 +413,10 @@ pub(crate) fn apply_outputs(
                 entity_id,
                 hand,
             } => {
-                let animation = if hand == 0 { 0 } else { 3 };
                 let packet = encode_packet(
-                    EntityAnimation {
+                    SwingAnimation {
                         id: entity_id,
-                        animation,
+                        hand,
                     }
                     .into(),
                 )?;

@@ -53,10 +53,10 @@ fn broadcast_allowlist_has_fixed_bounded_encodings() {
 
     let players = Players::new(0);
     for (packet, size) in [
-        (Clientbound::from(TimeUpdate::default()), 17),
+        (Clientbound::from(TimeUpdate::default()), 21),
         (Clientbound::from(GameEvent::start_raining()), 6),
         (Clientbound::from(WorldBorder), 40),
-        (Clientbound::from(DefaultSpawnPosition::default()), 13),
+        (Clientbound::from(DefaultSpawnPosition::default()), 37),
     ] {
         assert_eq!(packet.encode().unwrap().len(), size);
         assert!(players.broadcast(&packet).is_ok());
@@ -449,7 +449,7 @@ async fn overflow_isolates_the_slow_recipient_and_preserves_healthy_order() {
             lagged: 0
         }
     );
-    for id in [0x64, 0x25] {
+    for id in [0x73, 0x2c] {
         assert_eq!(
             healthy_inbox.next().await.bodies().unwrap().next().unwrap()[0],
             id
@@ -735,8 +735,8 @@ fn world_entity_spawn_delivery_is_wrapped_in_bundle_delimiters() {
     assert_eq!(frames.len(), 5);
     assert_eq!(&*frames[0], &[0x00]); // BundleDelimiter start
     assert_eq!(frames[1][0], 0x01); // SpawnEntity
-    assert_eq!(frames[2][0], 0x58); // EntityMetadata
-    assert_eq!(frames[3][0], 0x5a); // EntityVelocity
+    assert_eq!(frames[2][0], 0x65); // EntityMetadata
+    assert_eq!(frames[3][0], 0x67); // EntityVelocity
     assert_eq!(&*frames[4], &[0x00]); // BundleDelimiter end
 }
 

@@ -33,7 +33,7 @@ impl StatusService {
 
     pub fn with_icon(motd: &str, max_players: u32, icon: Option<&ServerIcon>) -> Self {
         let mut response = serde_json::json!({
-            "version": { "name": "1.21.1", "protocol": PROTOCOL_VERSION },
+            "version": { "name": "26.3", "protocol": PROTOCOL_VERSION },
             "players": { "max": max_players, "online": 0, "sample": [] },
             "description": { "text": motd },
             "enforcesSecureChat": false

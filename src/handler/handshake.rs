@@ -11,7 +11,7 @@ pub async fn handle_handshake(ctx: &mut Context<'_>, packet: Handshake) -> io::R
     ctx.session.port = Some(packet.port);
     ctx.session.state = packet.next;
     if packet.next == State::Login && packet.protocol != PROTOCOL_VERSION {
-        return Ok(disconnect("ZCraft: please use Minecraft Java 1.21.1."));
+        return Ok(disconnect("ZCraft: please use Minecraft Java 26.3."));
     }
     Ok(Outcome {
         replies: Vec::new(),

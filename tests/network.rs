@@ -102,7 +102,7 @@ async fn state_packet_validation_and_dispatch() {
         .await
         .unwrap();
     assert_eq!(session.state, State::Status);
-    assert_eq!(session.protocol, Some(767));
+    assert_eq!(session.protocol, Some(777));
     assert!(
         !dispatcher
             .dispatch(
@@ -223,7 +223,7 @@ async fn tcp_status_ping_and_shutdown() {
         assert_eq!(reader.varint().unwrap(), 0);
         let json: serde_json::Value = serde_json::from_str(&reader.string(32767).unwrap()).unwrap();
         reader.finish().unwrap();
-        assert_eq!(json["version"]["protocol"], 767);
+        assert_eq!(json["version"]["protocol"], 777);
         assert_eq!(json["players"]["online"], 0);
         let expected_icon = zcraft::handler::status::icon::ServerIcon::from_png(include_bytes!(
             "../server-icon.png"
@@ -244,14 +244,14 @@ async fn tcp_login_disconnect() {
     timeout(Duration::from_secs(5), async {
         let (mut stream, stop, server) = start(Duration::from_secs(1)).await;
         let mut wrong_version = handshake(2);
-        // Replace the protocol VarInt (767 = ff 05) with 766 = fe 05.
-        wrong_version[1] = 0xfe;
+        // Replace the protocol VarInt (777 = 89 06) with 776 = 88 06.
+        wrong_version[1] = 0x88;
         write_frame(&mut stream, &wrong_version).await.unwrap();
         let body = read_frame(&mut stream).await.unwrap().unwrap();
         let mut reader = Reader::new(&body);
         assert_eq!(reader.varint().unwrap(), 0);
         let json: serde_json::Value = serde_json::from_str(&reader.string(32767).unwrap()).unwrap();
-        assert!(json["text"].as_str().unwrap().contains("1.21.1"));
+        assert!(json["text"].as_str().unwrap().contains("26.3"));
         assert!(read_frame(&mut stream).await.unwrap().is_none());
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
@@ -269,8 +269,8 @@ async fn enter_configuration(stream: &mut Transport<&mut TcpStream>) {
     negotiate_compression(stream).await;
     assert_eq!(stream.read_frame().await.unwrap().unwrap()[0], 2);
     stream.write_frame(&[3]).await.unwrap();
-    assert_eq!(stream.read_frame().await.unwrap().unwrap()[0], 0x0c);
-    assert_eq!(stream.read_frame().await.unwrap().unwrap(), [0x0e, 0]);
+    assert_eq!(stream.read_frame().await.unwrap().unwrap()[0], 0x0d);
+    assert_eq!(stream.read_frame().await.unwrap().unwrap(), [0x0f, 0]);
 }
 
 fn assert_configuration_disconnect(body: &[u8], message: &str) {
@@ -356,10 +356,10 @@ async fn configured_resource_pack_is_negotiated_on_the_wire() {
             let mut client = Transport::new(&mut stream);
             enter_configuration(&mut client).await;
             client.write_frame(&[7, 0]).await.unwrap();
-            for _ in 0..11 {
+            for _ in 0..32 {
                 assert_eq!(client.read_frame().await.unwrap().unwrap()[0], 7);
             }
-            assert_eq!(client.read_frame().await.unwrap().unwrap()[0], 0x0d);
+            assert_eq!(client.read_frame().await.unwrap().unwrap()[0], 0x0e);
             let offer = client.read_frame().await.unwrap().unwrap();
             let mut reader = Reader::new(&offer);
             assert_eq!(reader.varint().unwrap(), 9);

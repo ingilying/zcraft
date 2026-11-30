@@ -89,7 +89,7 @@ async fn configuration_rejects_early_finish_and_duplicate_known_packs() {
         .dispatch(&mut ctx, KnownPacksResponse.into())
         .await
         .unwrap();
-    assert_eq!(outcome.replies.len(), 13);
+    assert_eq!(outcome.replies.len(), 34);
     assert!(matches!(
         outcome.replies.last(),
         Some(Clientbound::FinishConfiguration(_))
@@ -130,17 +130,17 @@ async fn configuration_rejects_early_finish_and_duplicate_known_packs() {
     // Unsolicited or wrong confirmations cannot reset liveness timers.
     assert!(
         dispatcher
-            .dispatch(&mut ctx, TeleportConfirm { id: 1 }.into())
+            .dispatch(&mut ctx, TeleportConfirm::for_id(1).into())
             .await
             .is_err()
     );
     dispatcher
-        .dispatch(&mut ctx, TeleportConfirm { id: 0 }.into())
+        .dispatch(&mut ctx, TeleportConfirm::for_id(0).into())
         .await
         .unwrap();
     assert!(
         dispatcher
-            .dispatch(&mut ctx, TeleportConfirm { id: 0 }.into())
+            .dispatch(&mut ctx, TeleportConfirm::for_id(0).into())
             .await
             .is_err()
     );
@@ -530,7 +530,7 @@ async fn public_reconfiguration_api_requires_ack_then_repeats_configuration_and_
         outcome.replies.as_slice(),
         [Clientbound::StartConfiguration(_)]
     ));
-    assert_eq!(outcome.replies[0].encode().unwrap(), [0x69]);
+    assert_eq!(outcome.replies[0].encode().unwrap(), [0x78]);
     assert_eq!(session.state, State::Play);
     session.play_initialized(); // Cannot unpause during the acknowledgement window.
     assert_eq!(server.players().online_count(), 1);
@@ -561,7 +561,7 @@ async fn public_reconfiguration_api_requires_ack_then_repeats_configuration_and_
                 session: &mut session,
                 server: &server,
             },
-            decode(State::Play, &[0x0c]).unwrap(),
+            decode(State::Play, &[0x10]).unwrap(),
         )
         .await
         .unwrap();
@@ -715,7 +715,7 @@ fn resource_pack_and_heartbeat_wire_layouts_are_strict() {
     }
     response.push(8);
     assert!(decode(State::Configuration, &response).is_err());
-    assert!(decode(State::Play, &[0x0c, 0]).is_err());
+    assert!(decode(State::Play, &[0x10, 0]).is_err());
 }
 
 #[test]
@@ -778,13 +778,22 @@ fn known_pack_selection_must_match_the_empty_offer() {
 
 #[test]
 fn client_information_is_bounded_and_strictly_decoded() {
-    let data = [5, b'e', b'n', b'_', b'u', b's', 8, 0, 1, 127, 1, 0, 1];
+    let data = [5, b'e', b'n', b'_', b'u', b's', 8, 0, 1, 127, 1, 0, 1, 0];
     let mut reader = Reader::new(&data);
     let info = ClientInformation::decode(&mut reader).unwrap();
     assert_eq!(info.locale, "en_us");
     assert_eq!(info.view_distance, 8);
+    assert_eq!(info.particle_status, 0);
     reader.finish().unwrap();
-    for (index, value) in [(6, 255), (7, 3), (8, 2), (10, 2), (11, 2), (12, 2)] {
+    for (index, value) in [
+        (6, 255),
+        (7, 3),
+        (8, 2),
+        (10, 2),
+        (11, 2),
+        (12, 2),
+        (13, 3),
+    ] {
         let mut invalid = data;
         invalid[index] = value;
         assert!(ClientInformation::decode(&mut Reader::new(&invalid)).is_err());
@@ -915,7 +924,7 @@ async fn reconfiguration_preserves_in_memory_state_and_entity_id_with_persistenc
                 session: &mut session,
                 server: &server,
             },
-            zcraft::protocol::packets::play::TeleportConfirm { id: 0 }.into(),
+            zcraft::protocol::packets::play::TeleportConfirm::for_id(0).into(),
         )
         .await
         .unwrap();

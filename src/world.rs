@@ -148,14 +148,13 @@ fn put_heightmaps(out: &mut Vec<u8>) {
 }
 
 fn put_heightmaps_with(out: &mut Vec<u8>, heights: &[u16; 256]) {
-    out.push(10); // Anonymous root TAG_Compound, without a root-name field.
-    for name in ["MOTION_BLOCKING", "WORLD_SURFACE"] {
-        out.push(12); // Named TAG_Long_Array.
-        out.extend_from_slice(&(name.len() as u16).to_be_bytes());
-        out.extend_from_slice(name.as_bytes());
-        const ENTRIES_PER_LONG: usize = 64 / 9;
-        const LONG_COUNT: usize = 256_usize.div_ceil(ENTRIES_PER_LONG);
-        out.extend_from_slice(&(LONG_COUNT as i32).to_be_bytes());
+    // Protocol 777: Map<Heightmap.Types, long[]> (1 = WORLD_SURFACE, 4 = MOTION_BLOCKING).
+    put_varint(2, out);
+    const ENTRIES_PER_LONG: usize = 64 / 9;
+    const LONG_COUNT: usize = 256_usize.div_ceil(ENTRIES_PER_LONG);
+    for kind in [1i32, 4i32] {
+        put_varint(kind, out);
+        put_varint(LONG_COUNT as i32, out);
         for heights in heights.chunks(ENTRIES_PER_LONG) {
             let mut packed = 0u64;
             for (index, &height) in heights.iter().enumerate() {
@@ -164,7 +163,6 @@ fn put_heightmaps_with(out: &mut Vec<u8>, heights: &[u16; 256]) {
             out.extend_from_slice(&packed.to_be_bytes());
         }
     }
-    out.push(0); // TAG_End.
 }
 
 fn section_data() -> Vec<u8> {
@@ -172,12 +170,13 @@ fn section_data() -> Vec<u8> {
     for section in 0..SECTION_COUNT {
         if section == GROUND_SECTION {
             out.extend_from_slice(&1024u16.to_be_bytes()); // Four solid 16x16 layers.
+            out.extend_from_slice(&0u16.to_be_bytes()); // Fluid count (protocol 777).
             out.push(4); // Indirect block palette minimum: four bits per entry.
             put_varint(BLOCK_PALETTE.len() as i32, &mut out);
             for state in BLOCK_PALETTE {
                 put_varint(state, &mut out);
             }
-            put_varint(256, &mut out); // 4096 four-bit entries / 16 entries per long.
+            // Protocol 777 omits the VarInt long-array length prefix.
             for local_y in 0..16 {
                 let palette_index = match local_y {
                     12 => 1,      // y=60: bedrock.
@@ -194,10 +193,10 @@ fn section_data() -> Vec<u8> {
             }
         } else {
             out.extend_from_slice(&0u16.to_be_bytes()); // Non-air block count.
+            out.extend_from_slice(&0u16.to_be_bytes()); // Fluid count (protocol 777).
             put_single_palette(0, &mut out); // Entire section is air.
         }
-        // Every section contains 64 plains biome samples. Single-valued
-        // containers omit palette length and data, but keep data-length zero.
+        // Every section contains 64 plains biome samples.
         put_single_palette(PLAINS_BIOME_ID, &mut out);
     }
     out
@@ -205,16 +204,18 @@ fn section_data() -> Vec<u8> {
 
 fn put_single_palette(value: i32, out: &mut Vec<u8>) {
     out.push(0); // Bits per entry.
-    put_varint(value, out); // Sole global palette value, without palette length.
-    put_varint(0, out); // Empty long-array length, required in protocol 767.
+    put_varint(value, out); // Sole global palette value; no data array in protocol 777.
 }
 
 fn put_bitset(value: u64, out: &mut Vec<u8>) {
+    // Protocol 777 `ByteBufCodecs.BIT_SET`: VarInt byte length + little-endian bytes
+    // with trailing zero bytes stripped (matching `java.util.BitSet.toByteArray()`).
     if value == 0 {
         put_varint(0, out);
     } else {
-        put_varint(1, out);
-        out.extend_from_slice(&value.to_be_bytes());
+        let byte_len = ((64 - value.leading_zeros()) as usize).div_ceil(8);
+        put_varint(byte_len as i32, out);
+        out.extend_from_slice(&value.to_le_bytes()[..byte_len]);
     }
 }
 
@@ -232,8 +233,6 @@ fn put_varint(value: i32, out: &mut Vec<u8>) {
 
 pub(super) fn pack_entries(entries: &[u64; 4096], bits: u8, out: &mut Vec<u8>) {
     let per_long = 64 / usize::from(bits);
-    let longs = entries.len().div_ceil(per_long);
-    put_varint(longs as i32, out);
     for chunk in entries.chunks(per_long) {
         let mut value = 0u64;
         for (i, &entry) in chunk.iter().enumerate() {
@@ -281,19 +280,17 @@ mod tests {
             panic!("invalid VarInt");
         }
         fn bitset(&mut self) -> u64 {
-            match self.varint() {
-                0 => 0,
-                1 => self.long(),
-                length => panic!("unexpected BitSet length {length}"),
-            }
+            let byte_len = self.varint();
+            assert!(byte_len <= 8, "unexpected BitSet byte length {byte_len}");
+            let mut buf = [0u8; 8];
+            buf[..byte_len].copy_from_slice(self.take(byte_len));
+            u64::from_le_bytes(buf)
         }
         fn heightmaps(&mut self) {
-            assert_eq!(self.byte(), 10);
-            for expected in ["MOTION_BLOCKING", "WORLD_SURFACE"] {
-                assert_eq!(self.byte(), 12);
-                let name_len = self.short() as usize;
-                assert_eq!(self.take(name_len), expected.as_bytes());
-                assert_eq!(self.int(), 37);
+            assert_eq!(self.varint(), 2);
+            for expected_kind in [1usize, 4usize] {
+                assert_eq!(self.varint(), expected_kind);
+                assert_eq!(self.varint(), 37);
                 for i in 0..37 {
                     let packed = self.long();
                     let count = (256 - i * 7).min(7);
@@ -303,7 +300,6 @@ mod tests {
                     assert_eq!(packed >> (count * 9), 0, "heightmap padding");
                 }
             }
-            assert_eq!(self.byte(), 0);
         }
     }
 
@@ -312,17 +308,17 @@ mod tests {
         assert_eq!((MIN_Y, HEIGHT, SECTION_COUNT), (-64, 384, 24));
         assert_eq!((SPAWN_X, SPAWN_Y, SPAWN_Z), (8.5, 65.0, 8.5));
         assert_eq!(VIEW_DISTANCE, 2);
-        assert_eq!(BLOCK_PALETTE, [0, 79, 10, 9]);
+        assert_eq!(BLOCK_PALETTE, [0, 88, 10, 9]);
         assert_eq!(PLAINS_BIOME_ID, 0);
         assert_eq!(GROUND_SECTION, 7);
     }
 
     #[test]
-    fn heightmaps_are_anonymous_nbt_and_pack_first_air_relative_to_min_y() {
+    fn heightmaps_pack_first_air_relative_to_min_y_in_map_format() {
         let body = chunk_data(0, 0).unwrap();
         let mut cursor = Cursor(&body[8..]);
         cursor.heightmaps();
-        assert!(!cursor.0.is_empty(), "section data follows TAG_End");
+        assert!(!cursor.0.is_empty(), "section data follows heightmaps");
     }
 
     #[test]
@@ -332,18 +328,18 @@ mod tests {
         let mut total_solids = 0;
         for section in 0..24 {
             let non_air = cursor.short() as usize;
+            let fluid_count = cursor.short() as usize;
+            assert_eq!(fluid_count, 0);
             let mut decoded = vec![0; 4096];
             match cursor.byte() {
                 0 => {
                     let state = cursor.varint();
-                    assert_eq!(cursor.varint(), 0);
                     decoded.fill(state);
                 }
                 4 => {
                     assert_eq!(cursor.varint(), 4);
                     let palette: Vec<_> = (0..4).map(|_| cursor.varint()).collect();
-                    assert_eq!(palette, [0, 79, 10, 9]);
-                    assert_eq!(cursor.varint(), 256);
+                    assert_eq!(palette, [0, 88, 10, 9]);
                     for long_index in 0..256 {
                         let value = cursor.long();
                         for j in 0..16 {
@@ -358,7 +354,7 @@ mod tests {
                 // Wire order: x + 16*z + 256*y.
                 let y = -64 + section * 16 + index as i32 / 256;
                 let expected = match y {
-                    60 => 79,
+                    60 => 88,
                     61 | 62 => 10,
                     63 => 9,
                     _ => 0,
@@ -369,7 +365,6 @@ mod tests {
             total_solids += non_air;
             assert_eq!(cursor.byte(), 0); // Biome bits per entry.
             assert_eq!(cursor.varint(), 0); // Dynamic plains ID.
-            assert_eq!(cursor.varint(), 0); // Biome long-array length.
         }
         assert_eq!(total_solids, 1024);
         assert!(cursor.0.is_empty());

@@ -109,24 +109,26 @@ fn full_update_tags_is_deterministic_complete_bounded_and_uses_valid_registry_id
     assert!(packet.len() < 2_097_150);
     let wire = decode_tags(&packet);
     let expected = [
-        ("banner_pattern", 9),
-        ("block", 184),
-        ("cat_variant", 2),
-        ("damage_type", 32),
+        ("banner_pattern", 11),
+        ("block", 300),
+        ("damage_type", 36),
+        ("dialog", 2),
         ("enchantment", 22),
-        ("entity_type", 34),
-        ("fluid", 2),
+        ("entity_type", 49),
+        ("fluid", 10),
         ("game_event", 5),
         ("instrument", 3),
-        ("item", 147),
+        ("item", 236),
         ("painting_variant", 1),
         ("point_of_interest_type", 3),
-        ("worldgen/biome", 70),
+        ("potion", 5),
+        ("timeline", 4),
+        ("worldgen/biome", 86),
     ];
     assert_eq!(wire.len(), expected.len());
-    assert_eq!(registry_data::TAG_COUNTS.iter().sum::<usize>(), 514);
+    assert_eq!(registry_data::TAG_COUNTS.iter().sum::<usize>(), 773);
     let static_maps: serde_json::Value = serde_json::from_str(include_str!(
-        "../assets/protocol/767/static_registry_ids.json"
+        "../assets/protocol/777/static_registry_ids.json"
     ))
     .unwrap();
     let dynamic = dynamic_ids();
@@ -157,8 +159,8 @@ fn full_update_tags_is_deterministic_complete_bounded_and_uses_valid_registry_id
     assert_eq!(wire["minecraft:fluid"]["minecraft:water"], [2, 1]);
     assert_eq!(wire["minecraft:fluid"]["minecraft:lava"], [4, 3]);
     // These registry IDs are from Mojang's registry report, not block-state IDs.
-    assert!(wire["minecraft:block"]["minecraft:logs"].contains(&46));
-    assert!(wire["minecraft:block"]["minecraft:logs"].contains(&47));
+    assert!(wire["minecraft:block"]["minecraft:logs"].contains(&51));
+    assert!(wire["minecraft:block"]["minecraft:logs"].contains(&52));
     let biome_ids = &dynamic["minecraft:worldgen/biome"];
     let plains = biome_ids
         .iter()
@@ -188,7 +190,7 @@ fn fresh_official_jar_tags_resolve_to_the_exact_runtime_bytes_when_source_is_ava
     assert_eq!(first.body, registry_data::tags_packet());
     assert_eq!(
         first.counts.iter().map(|(_, count)| count).sum::<usize>(),
-        514
+        773
     );
     // Missing required elements/tags must fail, not silently create partial tags.
     std::fs::write(

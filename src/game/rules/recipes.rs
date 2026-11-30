@@ -182,6 +182,15 @@ fn collect_ingredient_items(
                 collect_ingredient_items(elem, tags, out);
             }
         }
+        serde_json::Value::String(s) => {
+            if let Some(tag) = s.strip_prefix('#') {
+                if let Some(set) = tags.get(tag) {
+                    out.extend(set.iter().copied());
+                }
+            } else if let Some(item) = Item::by_name(s) {
+                out.push(item);
+            }
+        }
         serde_json::Value::Object(obj) => {
             if let Some(name) = obj.get("item").and_then(|v| v.as_str())
                 && let Some(item) = Item::by_name(name)

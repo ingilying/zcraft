@@ -1,5 +1,5 @@
 //! Per-player `playerdata/<uuid>.dat` GZip NBT persistence and vanilla slot mapping.
-use super::{AnvilStorage, DATA_VERSION_1_21_1};
+use super::{AnvilStorage, DATA_VERSION_26_3};
 use crate::{
     config::GameMode,
     game::{Inventory, Item, ItemStack, Player, SLOT_COUNT},
@@ -138,7 +138,7 @@ impl AnvilStorage {
 
     pub fn save_player(&self, player: &Player, inventory: &Inventory) -> io::Result<()> {
         let mut root = Compound::new();
-        root.insert("DataVersion".into(), Tag::Int(DATA_VERSION_1_21_1));
+        root.insert("DataVersion".into(), Tag::Int(DATA_VERSION_26_3));
         root.insert(
             "Pos".into(),
             Tag::List(vec![

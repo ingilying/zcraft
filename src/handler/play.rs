@@ -828,12 +828,31 @@ pub async fn handle_action(ctx: &mut Context<'_>, packet: EntityAction) -> io::R
     if !state.gameplay_rate.allow(Instant::now()) {
         return Err(invalid("gameplay packet rate limit exceeded"));
     }
+    // Protocol 777 shifted PlayerCommand ordinals after moving sneak to PlayerInput:
+    // 1 = START_SPRINTING, 2 = STOP_SPRINTING. Map to internal ECS action codes (3/4).
+    let action = match packet.action {
+        1 => 3,
+        2 => 4,
+        _ => return Ok(Outcome::empty()),
+    };
     let uuid = state.uuid;
     ctx.server.play.dispatch_input(
-        GameInput::PlayerEntityAction {
-            uuid,
-            action: packet.action,
-        },
+        GameInput::PlayerEntityAction { uuid, action },
+        ctx.server.players(),
+    )?;
+    Ok(Outcome::empty())
+}
+
+pub async fn handle_player_input(
+    ctx: &mut Context<'_>,
+    packet: PlayerInput,
+) -> io::Result<Outcome> {
+    let state = play(ctx.session)?;
+    let uuid = state.uuid;
+    // Protocol 777 reports sneaking via PlayerInput bit 0x20 (SHIFT).
+    let action = if packet.sneaking() { 0 } else { 1 };
+    ctx.server.play.dispatch_input(
+        GameInput::PlayerEntityAction { uuid, action },
         ctx.server.players(),
     )?;
     Ok(Outcome::empty())
@@ -867,16 +886,10 @@ pub async fn handle_client_command(
     Ok(Outcome::empty())
 }
 
-pub async fn handle_arm_animation(
-    ctx: &mut Context<'_>,
-    packet: ArmAnimation,
-) -> io::Result<Outcome> {
+pub async fn handle_punch(ctx: &mut Context<'_>, _packet: Punch) -> io::Result<Outcome> {
     let uuid = check_gameplay_rate(ctx.session)?;
     ctx.server.play.dispatch_input(
-        GameInput::PlayerArmAnimation {
-            uuid,
-            hand: packet.hand,
-        },
+        GameInput::PlayerArmAnimation { uuid, hand: 0 },
         ctx.server.players(),
     )?;
     Ok(Outcome::empty())
@@ -900,7 +913,7 @@ mod tests {
         let service = PlayService::with_max_view_distance(6).unwrap();
         assert_eq!(service.view_distance(None), 6);
         for (requested, expected) in [(2, 2), (4, 4), (6, 6), (127, 6)] {
-            let bytes = [2, b'e', b'n', requested, 0, 1, 127, 1, 0, 1];
+            let bytes = [2, b'e', b'n', requested, 0, 1, 127, 1, 0, 1, 0];
             let information = ClientInformation::decode(&mut Reader::new(&bytes)).unwrap();
             assert_eq!(service.view_distance(Some(&information)), expected);
         }

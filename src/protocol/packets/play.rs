@@ -24,7 +24,7 @@ impl Encode for BundleDelimiter {
     }
 }
 
-/// Clientbound 0x2b. A single overworld with dynamic dimension type 0.
+/// Clientbound 0x32 (`login`). A single overworld with dynamic dimension type 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinGame {
     pub entity_id: i32,
@@ -45,23 +45,26 @@ impl Encode for JoinGame {
         put_varint(self.view_distance, out);
         put_varint(self.simulation_distance, out);
         out.extend_from_slice(&[0, 1, 0]); // Reduced debug, respawn screen, limited crafting.
-        put_varint(0, out); // SpawnInfo: dynamic dimension type ID.
+        // CommonPlayerSpawnInfo (protocol 777):
+        put_varint(crate::registry_data::OVERWORLD_DIMENSION_ID, out);
         put_string("minecraft:overworld", out)?;
         out.extend_from_slice(&0i64.to_be_bytes()); // Hashed seed.
+        put_varint(i32::from(self.game_mode.wire_id()), out);
+        put_varint(0, out); // previousGameType: OPTIONAL_VAR_INT (0 = absent).
         out.extend_from_slice(&[
-            self.game_mode.wire_id(),
-            0xff, // previous game mode = -1
-            0,    // is_debug = false
+            0, // is_debug = false
             u8::from(self.is_flat),
             0, // has_death_location = false
         ]);
         put_varint(0, out); // Portal cooldown.
+        put_varint(63, out); // Sea level (Overworld = 63).
+        out.push(0); // onlineMode (false; safe for offline/mixed servers).
         out.push(0); // Enforces secure chat.
         Ok(())
     }
 }
 
-/// Clientbound 0x0b: Change Difficulty (`0=Peaceful, 1=Easy, 2=Normal, 3=Hard`).
+/// Clientbound 0x0a: Change Difficulty (`0=Peaceful, 1=Easy, 2=Normal, 3=Hard`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeDifficulty {
     pub difficulty: u8,
@@ -79,7 +82,7 @@ impl ChangeDifficulty {
 
 impl Encode for ChangeDifficulty {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(self.difficulty);
+        put_varint(i32::from(self.difficulty), out);
         out.push(u8::from(self.locked));
         Ok(())
     }
@@ -173,7 +176,7 @@ impl Encode for HurtAnimation {
     }
 }
 
-/// Clientbound 0x47: Respawn (Java 1.21.1 / protocol 767).
+/// Clientbound 0x54: Respawn (Java 26.3 / protocol 777).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Respawn {
     pub game_mode: GameMode,
@@ -182,21 +185,22 @@ pub struct Respawn {
 
 impl Encode for Respawn {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_varint(0, out); // Overworld dimension type ID.
+        put_varint(crate::registry_data::OVERWORLD_DIMENSION_ID, out);
         put_string("minecraft:overworld", out)?;
         out.extend_from_slice(&0i64.to_be_bytes()); // Hashed seed.
-        out.push(self.game_mode.wire_id());
-        out.push(0xff); // Previous game mode = -1.
+        put_varint(i32::from(self.game_mode.wire_id()), out);
+        put_varint(0, out); // previousGameType: OPTIONAL_VAR_INT (0 = absent).
         out.push(0); // is_debug = false.
         out.push(u8::from(self.is_flat));
         out.push(0); // has_death_location = false.
         put_varint(0, out); // Portal cooldown.
+        put_varint(63, out); // Sea level (Overworld = 63).
         out.push(0x00); // data_kept = 0 (fresh respawn after death).
         Ok(())
     }
 }
 
-/// Serverbound 0x09: Client Command (`0` = Perform Respawn, `1` = Request Stats).
+/// Serverbound 0x0c: Client Command (`0` = Perform Respawn, `1` = Request Stats, `2` = Request Gamerules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientCommand {
     pub action: i32,
@@ -205,14 +209,14 @@ pub struct ClientCommand {
 impl Decode for ClientCommand {
     fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
         let action = reader.varint()?;
-        if !(0..=1).contains(&action) {
+        if !(0..=2).contains(&action) {
             return Err(invalid("invalid client command action"));
         }
         Ok(Self { action })
     }
 }
 
-/// Clientbound 0x56. Packed world spawn block position and angle.
+/// Clientbound 0x63: Set Default Spawn Position (`RespawnData`: dimension, block pos, yaw, pitch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultSpawnPosition(pub BlockPos);
 
@@ -234,16 +238,18 @@ impl DefaultSpawnPosition {
 
 impl Encode for DefaultSpawnPosition {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_string("minecraft:overworld", out)?;
         let [x, y, z] = self.0.0;
         let position =
             ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
         out.extend_from_slice(&position.to_be_bytes());
-        out.extend_from_slice(&0f32.to_be_bytes());
+        out.extend_from_slice(&0f32.to_be_bytes()); // yaw
+        out.extend_from_slice(&0f32.to_be_bytes()); // pitch
         Ok(())
     }
 }
 
-/// Clientbound 0x40. Absolute spawn position, with no relative-position flags.
+/// Clientbound 0x49: Player Position (protocol 777: teleport_id, pos, delta, yaw, pitch, i32 relatives).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerPosition {
     pub teleport_id: i32,
@@ -272,13 +278,17 @@ impl Encode for PlayerPosition {
         if self.teleport_id < 0 {
             return Err(invalid("negative teleport ID"));
         }
+        put_varint(self.teleport_id, out);
         for coordinate in self.position_bits {
             out.extend_from_slice(&coordinate.to_be_bytes());
         }
+        // PositionMoveRotation.deltaMovement (x, y, z) = (0.0, 0.0, 0.0)
+        for _ in 0..3 {
+            out.extend_from_slice(&0.0f64.to_be_bytes());
+        }
         out.extend_from_slice(&self.yaw_bits.to_be_bytes());
         out.extend_from_slice(&self.pitch_bits.to_be_bytes());
-        out.push(0);
-        put_varint(self.teleport_id, out);
+        out.extend_from_slice(&0i32.to_be_bytes()); // Relative flags (4-byte BE int, 0 = absolute).
         Ok(())
     }
 }
@@ -424,7 +434,8 @@ impl Encode for GameEvent {
     }
 }
 
-/// Clientbound 0x64. Positive `time_of_day` advances on the client; negative freezes it.
+/// Clientbound 0x73 (`set_time`). Non-negative `time_of_day` advances the Overworld
+/// `WorldClock` at rate `1.0`; negative `time_of_day` freezes it (`rate = 0.0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeUpdate {
     pub world_age: i64,
@@ -442,8 +453,14 @@ impl Default for TimeUpdate {
 
 impl Encode for TimeUpdate {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let advancing = self.time_of_day >= 0;
+        let total_ticks = self.time_of_day.unsigned_abs() as i64;
         out.extend_from_slice(&self.world_age.to_be_bytes());
-        out.extend_from_slice(&self.time_of_day.to_be_bytes());
+        put_varint(1, out); // Map<Holder<WorldClock>, ClockNetworkState> count = 1
+        put_varint(crate::registry_data::OVERWORLD_CLOCK_ID, out);
+        put_varlong(total_ticks, out);
+        out.extend_from_slice(&0.0f32.to_be_bytes()); // partialTick
+        out.extend_from_slice(&(if advancing { 1.0f32 } else { 0.0f32 }).to_be_bytes()); // rate
         Ok(())
     }
 }
@@ -537,10 +554,28 @@ impl Encode for PlayerInfo {
     }
 }
 
-/// Serverbound 0x00.
-#[derive(Debug, PartialEq, Eq)]
+/// Serverbound 0x00: Accept Teleportation (protocol 777 echoes position & rotation).
+#[derive(Debug, PartialEq)]
 pub struct TeleportConfirm {
     pub id: i32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl TeleportConfirm {
+    pub fn for_id(id: i32) -> Self {
+        Self {
+            id,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
 }
 
 impl Decode for TeleportConfirm {
@@ -549,11 +584,18 @@ impl Decode for TeleportConfirm {
         if id < 0 {
             return Err(invalid("negative teleport ID"));
         }
-        Ok(Self { id })
+        Ok(Self {
+            id,
+            x: coordinate(reader, 30_000_000.0)?,
+            y: coordinate(reader, 20_000_000.0)?,
+            z: coordinate(reader, 30_000_000.0)?,
+            yaw: finite_float(reader)?,
+            pitch: finite_float(reader)?,
+        })
     }
 }
 
-/// Serverbound 0x18.
+/// Serverbound 0x1c.
 #[derive(Debug, PartialEq, Eq)]
 pub struct KeepAliveResponse {
     pub id: i64,
@@ -565,7 +607,7 @@ impl Decode for KeepAliveResponse {
     }
 }
 
-/// Serverbound 0x1a.
+/// Serverbound 0x1e.
 #[derive(Debug, PartialEq)]
 pub struct Position {
     pub x: f64,
@@ -580,12 +622,12 @@ impl Decode for Position {
             x: coordinate(reader, 30_000_000.0)?,
             y: coordinate(reader, 20_000_000.0)?,
             z: coordinate(reader, 30_000_000.0)?,
-            on_ground: boolean(reader)?,
+            on_ground: move_flags_on_ground(reader)?,
         })
     }
 }
 
-/// Serverbound 0x1b.
+/// Serverbound 0x1f.
 #[derive(Debug, PartialEq)]
 pub struct PositionLook {
     pub x: f64,
@@ -604,12 +646,12 @@ impl Decode for PositionLook {
             z: coordinate(reader, 30_000_000.0)?,
             yaw: finite_float(reader)?,
             pitch: finite_float(reader)?,
-            on_ground: boolean(reader)?,
+            on_ground: move_flags_on_ground(reader)?,
         })
     }
 }
 
-/// Serverbound 0x1c.
+/// Serverbound 0x20.
 #[derive(Debug, PartialEq)]
 pub struct Look {
     pub yaw: f32,
@@ -622,12 +664,12 @@ impl Decode for Look {
         Ok(Self {
             yaw: finite_float(reader)?,
             pitch: finite_float(reader)?,
-            on_ground: boolean(reader)?,
+            on_ground: move_flags_on_ground(reader)?,
         })
     }
 }
 
-/// Serverbound 0x1d.
+/// Serverbound 0x21.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Flying {
     pub on_ground: bool,
@@ -636,7 +678,7 @@ pub struct Flying {
 impl Decode for Flying {
     fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
         Ok(Self {
-            on_ground: boolean(reader)?,
+            on_ground: move_flags_on_ground(reader)?,
         })
     }
 }
@@ -673,7 +715,7 @@ impl Decode for Abilities {
     }
 }
 
-/// Serverbound 0x25.
+/// Serverbound 0x2a: Player Command (`0=STOP_SLEEPING, 1=START_SPRINTING, 2=STOP_SPRINTING, ...`).
 #[derive(Debug, PartialEq, Eq)]
 pub struct EntityAction {
     pub entity_id: i32,
@@ -689,7 +731,7 @@ impl Decode for EntityAction {
             jump_boost: reader.varint()?,
         };
         if packet.entity_id < 0
-            || !(0..=8).contains(&packet.action)
+            || !(0..=6).contains(&packet.action)
             || !(0..=100).contains(&packet.jump_boost)
         {
             return Err(invalid("invalid entity action"));
@@ -698,7 +740,32 @@ impl Decode for EntityAction {
     }
 }
 
-/// Serverbound 0x2f.
+/// Serverbound 0x2b: Player Input bitmask (`0x01=fwd..0x20=shift, 0x40=sprint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerInput {
+    pub flags: u8,
+}
+
+impl PlayerInput {
+    pub const SHIFT: u8 = 0x20;
+    pub const SPRINT: u8 = 0x40;
+
+    pub fn sneaking(self) -> bool {
+        self.flags & Self::SHIFT != 0
+    }
+}
+
+impl Decode for PlayerInput {
+    fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
+        let flags = reader.take(1)?[0];
+        if flags & !0x7f != 0 {
+            return Err(invalid("invalid player input flags"));
+        }
+        Ok(Self { flags })
+    }
+}
+
+/// Serverbound 0x36.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HeldItemSlot {
     pub slot: i16,
@@ -714,19 +781,13 @@ impl Decode for HeldItemSlot {
     }
 }
 
-/// Serverbound 0x36.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ArmAnimation {
-    pub hand: i32,
-}
+/// Serverbound 0x2e: Punch / arm swing (replaces removed `swing` packet in protocol 777).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Punch;
 
-impl Decode for ArmAnimation {
-    fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
-        let hand = reader.varint()?;
-        if !(0..=1).contains(&hand) {
-            return Err(invalid("invalid hand"));
-        }
-        Ok(Self { hand })
+impl Decode for Punch {
+    fn decode(_reader: &mut Reader<'_>) -> io::Result<Self> {
+        Ok(Self)
     }
 }
 
@@ -758,12 +819,24 @@ impl Decode for ChatSessionUpdate {
     }
 }
 
-fn boolean(reader: &mut Reader<'_>) -> io::Result<bool> {
-    match reader.take(1)?[0] {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(invalid("invalid boolean")),
+fn put_varlong(value: i64, out: &mut Vec<u8>) {
+    let mut v = value as u64;
+    loop {
+        let low = (v & 0x7f) as u8;
+        v >>= 7;
+        out.push(low | if v == 0 { 0 } else { 0x80 });
+        if v == 0 {
+            break;
+        }
     }
+}
+
+fn move_flags_on_ground(reader: &mut Reader<'_>) -> io::Result<bool> {
+    let flags = reader.take(1)?[0];
+    if flags & !0x03 != 0 {
+        return Err(invalid("invalid movement flags"));
+    }
+    Ok(flags & 0x01 != 0)
 }
 
 fn finite_float(reader: &mut Reader<'_>) -> io::Result<f32> {

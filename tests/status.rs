@@ -12,7 +12,7 @@ fn status_service_builds_response_without_dispatcher() {
     assert_eq!(json["description"]["text"], "Hello \"世界\"");
     assert_eq!(json["players"]["max"], 42);
     assert_eq!(json["players"]["online"], 0);
-    assert_eq!(json["version"]["protocol"], 767);
+    assert_eq!(json["version"]["protocol"], 777);
     assert_eq!(service.response(), first);
 }
 

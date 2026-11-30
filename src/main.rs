@@ -42,7 +42,7 @@ async fn run() -> io::Result<()> {
         )
         .init();
     let started = std::time::Instant::now();
-    tracing::info!("Starting ZCraft Minecraft server (Java 1.21.1 / protocol 767)");
+    tracing::info!("Starting ZCraft Minecraft server (Java 26.3 / protocol 777)");
     let path = std::env::var_os("ZCRAFT_CONFIG")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| DEFAULT_CONFIG_PATH.into());

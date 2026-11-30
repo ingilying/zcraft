@@ -1,5 +1,5 @@
-//! Chunk <-> Anvil 1.21.1 NBT serialization, palette bit-packing, and block entities.
-use super::DATA_VERSION_1_21_1;
+//! Chunk <-> Anvil 26.3 NBT serialization, palette bit-packing, and block entities.
+use super::DATA_VERSION_26_3;
 use crate::{
     game::{Item, ItemStack, registry},
     registry_data::{biome_id, biome_name},
@@ -175,7 +175,7 @@ pub(super) fn encode_chunk_anvil(cx: i32, cz: i32, chunk: &Chunk) -> io::Result<
     heightmaps.insert("WORLD_SURFACE".into(), Tag::LongArray(packed_heights));
 
     let mut root = Compound::new();
-    root.insert("DataVersion".into(), Tag::Int(DATA_VERSION_1_21_1));
+    root.insert("DataVersion".into(), Tag::Int(DATA_VERSION_26_3));
     root.insert("xPos".into(), Tag::Int(cx));
     root.insert("zPos".into(), Tag::Int(cz));
     root.insert("yPos".into(), Tag::Int(LOWEST_SECTION_Y));
