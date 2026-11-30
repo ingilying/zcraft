@@ -98,10 +98,10 @@ fn assert_visibility_matches_scan(players: &Players, reservations: &[Option<Rese
     for (&uuid, slot) in &registry.players {
         let mut expected_wire = ChunkIndex::default();
         if let Some(peer) = &slot.visible {
-            expected_entities.insert(pose_chunk(peer.pose), uuid);
+            expected_entities.insert((slot.dimension, pose_chunk(peer.pose)), uuid);
             for &chunk in &slot.sent_chunks {
                 if in_view(slot.view, chunk) {
-                    expected_watchers.insert(chunk, uuid);
+                    expected_watchers.insert((slot.dimension, chunk), uuid);
                 }
             }
             let mut tab_count = 0;
@@ -515,5 +515,307 @@ fn respawn_reset_clears_chunk_watchers_and_rebuilds_entities() {
     assert!(matches!(
         alice.inbox().pop(),
         Some(Delivery::Spawn(pkt)) if pkt.id == 2
+    ));
+}
+
+#[test]
+fn world_entity_aoi_filters_by_chunk_enters_moves_updates_and_despawns() {
+    use crate::{
+        game::{Item, ItemStack},
+        world::DimensionId,
+    };
+
+    let players = Players::new(2);
+    let alice = players.reserve(peer(1).uuid).unwrap();
+    let bob = players.reserve(peer(2).uuid).unwrap();
+    alice.enter_play();
+    bob.enter_play();
+    alice.set_view([0, 0], 1);
+    alice.chunk_sent([0, 0]);
+    bob.set_view([10, 10], 1);
+    bob.chunk_sent([10, 10]);
+    let mut bob_peer = peer(2);
+    bob_peer.pose = pose_in([10, 10], 0.0);
+    alice.show(peer(1));
+    bob.show(bob_peer);
+    // Drain initial Tab roster deliveries.
+    while alice.inbox().pop().is_some() {}
+    while bob.inbox().pop().is_some() {}
+
+    let stone = Item::by_name("stone").unwrap();
+    let drop_uuid = Uuid::from_u128(9001);
+    players.apply_sync_batch(vec![SyncOp::SpawnWorldEntity(Box::new(
+        TrackedEntity::item_drop(
+            100,
+            DimensionId::Overworld,
+            drop_uuid,
+            [8.5, 65.0, 8.5],
+            [0.0, 0.2, 0.0],
+            ItemStack::new(stone, 1).unwrap(),
+        ),
+    ))]);
+
+    // Alice watches [0, 0] -> receives SpawnWorldEntity; Bob watches [10, 10] -> nothing.
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 100
+    ));
+    assert!(bob.inbox().pop().is_none());
+
+    // Patch stack count 1 -> 5: only Alice gets metadata update.
+    players.apply_sync_batch(vec![SyncOp::PatchWorldEntity {
+        id: 100,
+        patch: TrackedEntityPatch::ItemDropStack(ItemStack::new(stone, 5).unwrap()),
+    }]);
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::UpdateWorldEntity { entity, meta_changed: true, move_changed: false })
+            if entity.id == 100
+    ));
+    assert!(bob.inbox().pop().is_none());
+
+    // Move entity from [0, 0] into [10, 10]: Alice despawns, Bob spawns with latest pos & stack!
+    players.apply_sync_batch(vec![SyncOp::MoveWorldEntity {
+        id: 100,
+        position: [168.5, 65.0, 168.5],
+        velocity: [0.1, 0.0, 0.0],
+    }]);
+    assert!(matches!(alice.inbox().pop(), Some(Delivery::Despawn(100))));
+    match bob.inbox().pop() {
+        Some(Delivery::SpawnWorldEntity(entity)) => {
+            assert_eq!(entity.id, 100);
+            assert_eq!(entity.position, [168.5, 65.0, 168.5]);
+            assert_eq!(entity.chunk, [10, 10]);
+            assert_eq!(
+                entity.data,
+                entities::TrackedEntityData::ItemDrop {
+                    uuid: drop_uuid,
+                    stack: ItemStack::new(stone, 5).unwrap(),
+                }
+            );
+        }
+        other => panic!("expected SpawnWorldEntity for Bob, got {other:?}"),
+    }
+
+    // Collect animation + removal in one tick batch: Bob sees CollectItem BEFORE RemoveEntities; Alice sees nothing.
+    let collect_pkt: std::sync::Arc<[u8]> = std::sync::Arc::from(&[0x6f, 1, 2, 3][..]);
+    players.apply_sync_batch(vec![
+        SyncOp::WorldEntityEvent {
+            entity_id: 100,
+            packet: collect_pkt.clone(),
+        },
+        SyncOp::RemoveWorldEntities(vec![100]),
+    ]);
+    assert!(alice.inbox().pop().is_none());
+    assert!(matches!(bob.inbox().pop(), Some(Delivery::Packet(p)) if p == collect_pkt));
+    assert!(matches!(
+        bob.inbox().pop(),
+        Some(Delivery::RemoveWorldEntities(ids)) if ids == vec![100]
+    ));
+}
+
+#[test]
+fn burst_of_world_entities_coalesces_without_overflowing_broadcast_queue() {
+    use crate::{
+        game::{Item, ItemStack},
+        world::DimensionId,
+    };
+
+    let players = Players::new(2);
+    let alice = players.reserve(peer(1).uuid).unwrap();
+    alice.enter_play();
+    ready_view(&alice);
+    alice.show(peer(1));
+    while alice.inbox().pop().is_some() {}
+
+    let stone = Item::by_name("stone").unwrap();
+    let count = BROADCAST_QUEUE_CAPACITY * 2;
+    let ops: Vec<SyncOp> = (0..count)
+        .map(|i| {
+            SyncOp::SpawnWorldEntity(Box::new(TrackedEntity::item_drop(
+                1000 + i as i32,
+                DimensionId::Overworld,
+                Uuid::from_u128(10_000 + i as u128),
+                [8.5, 65.0, 8.5],
+                [0.0, 0.1, 0.0],
+                ItemStack::new(stone, 1).unwrap(),
+            )))
+        })
+        .collect();
+    players.apply_sync_batch(ops);
+
+    let mut spawned = 0;
+    while let Some(delivery) = alice.inbox().pop() {
+        if matches!(delivery, Delivery::SpawnWorldEntity(_)) {
+            spawned += 1;
+        }
+    }
+    assert_eq!(spawned, count);
+    // Player must remain healthy and non-lagged.
+    assert_eq!(players.online_count(), 1);
+}
+
+#[test]
+fn world_entities_spawn_on_join_and_respawn_and_despawn_on_unload() {
+    use crate::{
+        game::{Item, ItemStack},
+        world::DimensionId,
+    };
+
+    let players = Players::new(2);
+    let stone = Item::by_name("stone").unwrap();
+    // Pre-existing drops in [0, 0] and far-away [20, 20].
+    players.apply_sync_batch(vec![
+        SyncOp::SpawnWorldEntity(Box::new(TrackedEntity::item_drop(
+            200,
+            DimensionId::Overworld,
+            Uuid::from_u128(200),
+            [8.5, 65.0, 8.5],
+            [0.0, 0.0, 0.0],
+            ItemStack::new(stone, 3).unwrap(),
+        ))),
+        SyncOp::SpawnWorldEntity(Box::new(TrackedEntity::item_drop(
+            201,
+            DimensionId::Overworld,
+            Uuid::from_u128(201),
+            [328.5, 65.0, 328.5],
+            [0.0, 0.0, 0.0],
+            ItemStack::new(stone, 3).unwrap(),
+        ))),
+    ]);
+
+    // Charlie joins watching only [0, 0]: automatically sees #200, never #201.
+    let charlie = players.reserve(peer(3).uuid).unwrap();
+    charlie.enter_play();
+    charlie.set_view([0, 0], 1);
+    charlie.chunk_sent([0, 0]);
+    charlie.show(peer(3));
+    assert!(matches!(
+        charlie.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 200
+    ));
+    assert!(charlie.inbox().pop().is_none());
+
+    // Unloading [0, 0] emits RemoveEntities([200]) before ForgetChunk.
+    let unload_replies = charlie.before_unload(&HashSet::from([[0, 0]]));
+    assert_eq!(unload_replies, vec![RemoveEntities(vec![200]).into()]);
+
+    // Respawning at [0, 0] and resending [0, 0] cleanly respawns #200.
+    charlie.reset_for_respawn([0, 0], 1);
+    charlie.chunk_sent([0, 0]);
+    assert!(matches!(
+        charlie.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 200
+    ));
+}
+
+#[test]
+fn world_entity_spawn_delivery_is_wrapped_in_bundle_delimiters() {
+    use crate::{
+        game::{Item, ItemStack},
+        protocol::packets::play::BundleDelimiter,
+        world::DimensionId,
+    };
+
+    assert_eq!(Clientbound::from(BundleDelimiter).encode().unwrap(), [0x00]);
+
+    let stone = Item::by_name("stone").unwrap();
+    let entity = TrackedEntity::item_drop(
+        300,
+        DimensionId::Overworld,
+        Uuid::from_u128(300),
+        [8.5, 65.0, 8.5],
+        [0.1, 0.2, -0.1],
+        ItemStack::new(stone, 4).unwrap(),
+    );
+    let frames: Vec<Arc<[u8]>> = Delivery::SpawnWorldEntity(Box::new(entity))
+        .bodies()
+        .unwrap()
+        .collect();
+    assert_eq!(frames.len(), 5);
+    assert_eq!(&*frames[0], &[0x00]); // BundleDelimiter start
+    assert_eq!(frames[1][0], 0x01); // SpawnEntity
+    assert_eq!(frames[2][0], 0x58); // EntityMetadata
+    assert_eq!(frames[3][0], 0x5a); // EntityVelocity
+    assert_eq!(&*frames[4], &[0x00]); // BundleDelimiter end
+}
+
+#[test]
+fn world_entity_aoi_enforces_tracking_range_and_reconciles_on_movement_and_view_resize() {
+    use crate::{
+        game::{Item, ItemStack},
+        world::DimensionId,
+    };
+
+    let players = Players::new(2);
+    let alice = players.reserve(peer(1).uuid).unwrap();
+    alice.enter_play();
+    // Large view distance (10 chunks = 160 blocks) with chunk [8, 0] loaded (128 blocks away).
+    alice.set_view([0, 0], 10);
+    alice.chunk_sent([0, 0]);
+    alice.chunk_sent([2, 0]);
+    alice.chunk_sent([8, 0]);
+    alice.show(peer(1));
+    while alice.inbox().pop().is_some() {}
+
+    let stone = Item::by_name("stone").unwrap();
+    // ItemDrop in [8, 0] at x = 128.5: chunk is loaded, but 128.5 > ItemEntity tracking_range (96.0).
+    players.apply_sync_batch(vec![SyncOp::SpawnWorldEntity(Box::new(
+        TrackedEntity::item_drop(
+            400,
+            DimensionId::Overworld,
+            Uuid::from_u128(400),
+            [128.5, 65.0, 0.5],
+            [0.0, 0.0, 0.0],
+            ItemStack::new(stone, 1).unwrap(),
+        ),
+    ))]);
+    assert!(alice.inbox().pop().is_none());
+
+    // Walking horizontally to x = 40.0 brings distance to 88.5 <= 96.0 -> entity spawns!
+    players.apply_sync_batch(vec![SyncOp::UpdatePlayerPose {
+        uuid: peer(1).uuid,
+        pose: EntityPose::new([40.0, 65.0, 0.5], 0.0, 0.0, true),
+    }]);
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 400
+    ));
+
+    // Walking back to x = 20.0 pushes distance to 108.5 > 96.0 -> entity despawns!
+    players.apply_sync_batch(vec![SyncOp::UpdatePlayerPose {
+        uuid: peer(1).uuid,
+        pose: EntityPose::new([20.0, 65.0, 0.5], 0.0, 0.0, true),
+    }]);
+    assert!(matches!(alice.inbox().pop(), Some(Delivery::Despawn(400))));
+
+    // Reset Alice to origin with view_radius = 2 (32 blocks) and place drop in [2, 0] at x = 40.5.
+    players.apply_sync_batch(vec![
+        SyncOp::UpdatePlayerPose {
+            uuid: peer(1).uuid,
+            pose: EntityPose::new([0.5, 65.0, 0.5], 0.0, 0.0, true),
+        },
+        SyncOp::SpawnWorldEntity(Box::new(TrackedEntity::item_drop(
+            401,
+            DimensionId::Overworld,
+            Uuid::from_u128(401),
+            [40.5, 65.0, 0.5],
+            [0.0, 0.0, 0.0],
+            ItemStack::new(stone, 2).unwrap(),
+        ))),
+    ]);
+    // Drain initial spawn of #401 while view_radius is still 10.
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 401
+    ));
+    // Shrinking view_radius to 2 (32 blocks) keeps [2, 0] in view, but 40.0 > min(96, 32) -> despawns!
+    alice.set_view([0, 0], 2);
+    assert!(matches!(alice.inbox().pop(), Some(Delivery::Despawn(401))));
+    // Expanding view_radius to 4 (64 blocks) makes 40.0 <= min(96, 64) -> respawns!
+    alice.set_view([0, 0], 4);
+    assert!(matches!(
+        alice.inbox().pop(),
+        Some(Delivery::SpawnWorldEntity(e)) if e.id == 401
     ));
 }

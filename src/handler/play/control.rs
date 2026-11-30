@@ -141,7 +141,6 @@ pub(crate) async fn apply_control(
                 replies.push(SelectedSlot(inventory.selected()).into());
             }
             replies.extend(first_batch);
-            replies.extend(service.existing_drop_packets_async().await);
             replies.push(PlayerPosition::at(spawn, 0.0, 0.0, tp_id).into());
             Ok(Outcome {
                 replies,

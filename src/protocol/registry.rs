@@ -188,6 +188,7 @@ clientbound_packets! {
         0x0e => SelectKnownPacks(SelectKnownPacks),
     }
     Play {
+        0x00 => BundleDelimiter(BundleDelimiter),
         0x01 => SpawnEntity(SpawnEntity),
         0x03 => EntityAnimation(EntityAnimation),
         0x05 => BlockAck(BlockAck),

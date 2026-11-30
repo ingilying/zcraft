@@ -1,10 +1,10 @@
-//! Network IO state-synchronization bridge: translates protocol-agnostic
-//! `GameOutput` events from the ECS Game Engine into protocol 767 `Clientbound`
-//! packets and routes them through `Players`.
+//! Network IO state-synchronization bridge: pre-encodes protocol-agnostic
+//! `GameOutput` events off-lock into `SyncOp` batches and applies them to
+//! `Players` under a single batched mutex acquisition per 20 TPS tick.
 use crate::{
     config::GameMode,
     game::{ContainerOpenSync, GameOutput},
-    players::{PlayerControl, Players},
+    players::{PlayerControl, Players, SyncOp, TrackedEntity, TrackedEntityPatch},
     protocol::{
         Clientbound,
         packets::{
@@ -17,13 +17,10 @@ use crate::{
                 InventoryContent, LightUpdate, OpenScreen, SelectedSlot, SetInventorySlot,
             },
             play_chat::SystemChat,
-            play_entities::{
-                CollectItem, EntityAnimation, EntityEquipment, EntityMetadata, EntityPose,
-                EntityTeleport, EntityVelocity, RemoveEntities, SpawnEntity,
-            },
+            play_entities::{CollectItem, EntityAnimation, EntityEquipment, EntityMetadata},
         },
     },
-    world::{BlockPos, TimeSnapshot, WeatherEvent, WorldMutation},
+    world::{BlockPos, DimensionId, TimeSnapshot, WeatherEvent, WorldMutation},
 };
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -72,6 +69,10 @@ pub(super) fn furnace_property_packets(window_id: u8, props: [i16; 4]) -> [Clien
     ]
 }
 
+fn encode_packet(packet: Clientbound) -> io::Result<Arc<[u8]>> {
+    Ok(packet.encode()?.into())
+}
+
 fn encode_chunk_updates(
     chunk: [i32; 2],
     changes: Vec<(BlockPos, i32)>,
@@ -82,73 +83,93 @@ fn encode_chunk_updates(
     }
     let mut bodies = Vec::with_capacity(changes.len() + usize::from(light_update.is_some()));
     for (pos, state) in changes {
-        bodies.push(Clientbound::from(BlockUpdate(pos, state)).encode()?.into());
+        bodies.push(encode_packet(BlockUpdate(pos, state).into())?);
     }
     if let Some(light) = light_update {
-        bodies.push(
-            Clientbound::from(LightUpdate(chunk, light))
-                .encode()?
-                .into(),
-        );
+        bodies.push(encode_packet(LightUpdate(chunk, light).into())?);
     }
     Ok(bodies.into())
 }
 
-pub(super) fn publish_mutation(players: &Players, mutation: WorldMutation) -> io::Result<()> {
+fn push_mutation_ops(
+    ops: &mut Vec<SyncOp>,
+    dimension: DimensionId,
+    mutation: WorldMutation,
+) -> io::Result<()> {
     let mut per_chunk: BTreeMap<[i32; 2], Vec<Arc<[u8]>>> = BTreeMap::new();
     for (pos, state) in mutation.block_changes {
-        let body = Clientbound::from(BlockUpdate(pos, state)).encode()?.into();
+        let body = encode_packet(BlockUpdate(pos, state).into())?;
         per_chunk.entry(pos.chunk()).or_default().push(body);
     }
     for (chunk, light) in mutation.light_changes {
-        let body = Clientbound::from(LightUpdate(chunk, light))
-            .encode()?
-            .into();
+        let body = encode_packet(LightUpdate(chunk, light).into())?;
         per_chunk.entry(chunk).or_default().push(body);
     }
     for (chunk, bodies) in per_chunk {
-        players.publish_world_updates(chunk, bodies.into());
+        ops.push(SyncOp::PublishWorldUpdates {
+            dimension,
+            chunk,
+            updates: bodies.into(),
+        });
     }
     Ok(())
 }
 
-fn broadcast_chest_lid(players: &Players, pos: BlockPos, viewer_count: usize) -> io::Result<()> {
+fn push_chest_lid_op(
+    ops: &mut Vec<SyncOp>,
+    dimension: DimensionId,
+    pos: BlockPos,
+    viewer_count: usize,
+) -> io::Result<()> {
     let Some(chest_block_id) = crate::game::registry()
         .block_by_name("chest")
         .map(|(id, _)| id as i32)
     else {
         return Ok(());
     };
-    let body: Arc<[u8]> = Clientbound::from(BlockAction {
-        pos,
-        action_id: 1,
-        action_param: viewer_count.min(255) as u8,
-        block_id: chest_block_id,
-    })
-    .encode()?
-    .into();
-    players.publish_world_updates(pos.chunk(), Arc::from([body]));
+    let body = encode_packet(
+        BlockAction {
+            pos,
+            action_id: 1,
+            action_param: viewer_count.min(255) as u8,
+            block_id: chest_block_id,
+        }
+        .into(),
+    )?;
+    ops.push(SyncOp::PublishWorldUpdates {
+        dimension,
+        chunk: pos.chunk(),
+        updates: Arc::from([body]),
+    });
     Ok(())
 }
 
-/// Apply a batch of ECS `GameOutput` events to the network `Players` fanout layer.
-/// Any `PersistPlayer` events are delegated to `on_persist` so the dedicated game-loop
-/// thread never blocks on playerdata disk I/O.
+/// Pre-encode a batch of ECS `GameOutput` events off-lock and apply them to
+/// `Players` under a single mutex acquisition. Any `PersistPlayer` events are
+/// delegated to `on_persist` so the dedicated game-loop thread never blocks on
+/// playerdata disk I/O.
 pub(crate) fn apply_outputs(
     players: &Players,
     outputs: Vec<GameOutput>,
     mut on_persist: impl FnMut(Box<crate::game::Player>, Box<crate::game::Inventory>),
 ) -> io::Result<()> {
+    let dimension = DimensionId::Overworld;
+    let mut ops = Vec::with_capacity(outputs.len());
+
     for output in outputs {
         match output {
             GameOutput::TimeUpdated(time) => {
-                let _ = players.broadcast(&encode_time(time).into());
+                ops.push(SyncOp::BroadcastGlobal(encode_packet(
+                    encode_time(time).into(),
+                )?));
             }
             GameOutput::WeatherChanged(event) => {
-                let _ = players.broadcast(&encode_weather(event));
+                ops.push(SyncOp::BroadcastGlobal(encode_packet(encode_weather(
+                    event,
+                ))?));
             }
             GameOutput::WorldMutated(mutation) => {
-                publish_mutation(players, mutation)?;
+                push_mutation_ops(&mut ops, dimension, mutation)?;
             }
             GameOutput::WorldMutatedWithAck {
                 actor,
@@ -161,13 +182,23 @@ pub(crate) fn apply_outputs(
                     if nc == chunk {
                         center_light = Some(light);
                     } else {
-                        let body = Clientbound::from(LightUpdate(nc, light)).encode()?.into();
-                        players.publish_light_chunk(nc, body);
+                        let body = encode_packet(LightUpdate(nc, light).into())?;
+                        ops.push(SyncOp::PublishLightChunk {
+                            dimension,
+                            chunk: nc,
+                            light: body,
+                        });
                     }
                 }
-                let data = encode_chunk_updates(chunk, mutation.block_changes, center_light)?;
-                let ack: Arc<[u8]> = Clientbound::from(BlockAck(sequence)).encode()?.into();
-                players.publish_blocks_for(actor, chunk, data, ack);
+                let updates = encode_chunk_updates(chunk, mutation.block_changes, center_light)?;
+                let ack = encode_packet(BlockAck(sequence).into())?;
+                ops.push(SyncOp::PublishBlocksFor {
+                    actor,
+                    dimension,
+                    chunk,
+                    updates,
+                    ack,
+                });
             }
             GameOutput::BlockCorrected {
                 player,
@@ -176,21 +207,31 @@ pub(crate) fn apply_outputs(
             } => {
                 let mut encoded = Vec::with_capacity(corrections.len());
                 for (pos, state) in corrections {
-                    let body = Clientbound::from(BlockUpdate(pos, state)).encode()?.into();
+                    let body = encode_packet(BlockUpdate(pos, state).into())?;
                     encoded.push((pos.chunk(), body));
                 }
-                let ack: Arc<[u8]> = Clientbound::from(BlockAck(sequence)).encode()?.into();
-                players.correct_blocks_for(player, encoded, ack);
+                let ack = encode_packet(BlockAck(sequence).into())?;
+                ops.push(SyncOp::CorrectBlocksFor {
+                    player,
+                    corrections: encoded,
+                    ack,
+                });
             }
             GameOutput::BlockAckOnly { player, sequence } => {
-                let ack: Arc<[u8]> = Clientbound::from(BlockAck(sequence)).encode()?.into();
-                players.correct_blocks_for(player, Vec::new(), ack);
+                let ack = encode_packet(BlockAck(sequence).into())?;
+                ops.push(SyncOp::CorrectBlocksFor {
+                    player,
+                    corrections: Vec::new(),
+                    ack,
+                });
             }
             GameOutput::ChestLidUpdated { pos, viewer_count } => {
-                broadcast_chest_lid(players, pos, viewer_count)?;
+                push_chest_lid_op(&mut ops, dimension, pos, viewer_count)?;
             }
             GameOutput::BroadcastSystemChat(msg) => {
-                let _ = players.broadcast_system_chat(&msg);
+                ops.push(SyncOp::BroadcastSystemChat(encode_packet(
+                    SystemChat(msg).into(),
+                )?));
             }
             GameOutput::ItemDropSpawned {
                 id,
@@ -199,46 +240,48 @@ pub(crate) fn apply_outputs(
                 velocity,
                 stack,
             } => {
-                let _ = players.broadcast_entity_packet(
-                    &SpawnEntity::item(id, uuid, position, velocity).into(),
-                );
-                let _ = players.broadcast_entity_packet(&EntityMetadata::Item { id, stack }.into());
-                let _ = players.broadcast_entity_packet(&EntityVelocity::new(id, velocity).into());
+                ops.push(SyncOp::SpawnWorldEntity(Box::new(
+                    TrackedEntity::item_drop(id, dimension, uuid, position, velocity, stack),
+                )));
             }
             GameOutput::ItemDropUpdated { id, stack } => {
-                let _ = players.broadcast_entity_packet(&EntityMetadata::Item { id, stack }.into());
+                ops.push(SyncOp::PatchWorldEntity {
+                    id,
+                    patch: TrackedEntityPatch::ItemDropStack(stack),
+                });
             }
             GameOutput::ItemDropMoved {
                 id,
                 position,
                 velocity,
             } => {
-                let _ = players.broadcast_entity_packet(
-                    &EntityTeleport {
-                        id,
-                        pose: EntityPose::new(position, 0.0, 0.0, false),
-                    }
-                    .into(),
-                );
-                let _ = players.broadcast_entity_packet(&EntityVelocity::new(id, velocity).into());
+                ops.push(SyncOp::MoveWorldEntity {
+                    id,
+                    position,
+                    velocity,
+                });
             }
             GameOutput::ItemDropCollected {
                 drop_id,
                 collector_id,
                 count,
             } => {
-                let _ = players.broadcast_entity_packet(
-                    &CollectItem {
+                let packet = encode_packet(
+                    CollectItem {
                         collected_id: drop_id,
                         collector_id,
                         count: i32::from(count),
                     }
                     .into(),
-                );
+                )?;
+                ops.push(SyncOp::WorldEntityEvent {
+                    entity_id: drop_id,
+                    packet,
+                });
             }
             GameOutput::EntitiesRemoved(ids) => {
                 if !ids.is_empty() {
-                    let _ = players.broadcast_entity_packet(&RemoveEntities(ids).into());
+                    ops.push(SyncOp::RemoveWorldEntities(ids));
                 }
             }
             GameOutput::BlockDestruction {
@@ -246,17 +289,22 @@ pub(crate) fn apply_outputs(
                 pos,
                 stage,
             } => {
-                let _ = players.broadcast_entity_packet(
-                    &BlockDestruction {
+                let body = encode_packet(
+                    BlockDestruction {
                         entity_id,
                         pos,
                         stage,
                     }
                     .into(),
-                );
+                )?;
+                ops.push(SyncOp::PublishWorldUpdates {
+                    dimension,
+                    chunk: pos.chunk(),
+                    updates: Arc::from([body]),
+                });
             }
             GameOutput::PlayerPoseUpdated { uuid, pose } => {
-                players.update_pose_for(uuid, pose);
+                ops.push(SyncOp::UpdatePlayerPose { uuid, pose });
             }
             GameOutput::PlayerTeleported {
                 uuid,
@@ -264,14 +312,14 @@ pub(crate) fn apply_outputs(
                 yaw,
                 pitch,
             } => {
-                players.send_control(
+                ops.push(SyncOp::SendControl {
                     uuid,
-                    PlayerControl::SyncTeleport {
+                    control: PlayerControl::SyncTeleport {
                         position,
                         yaw,
                         pitch,
                     },
-                );
+                });
             }
             GameOutput::PlayerRespawned {
                 uuid,
@@ -283,9 +331,9 @@ pub(crate) fn apply_outputs(
                 missing_bed,
                 inventory,
             } => {
-                players.send_control(
+                ops.push(SyncOp::SendControl {
                     uuid,
-                    PlayerControl::SyncRespawn {
+                    control: PlayerControl::SyncRespawn {
                         spawn,
                         game_mode,
                         health,
@@ -294,7 +342,7 @@ pub(crate) fn apply_outputs(
                         missing_bed,
                         inventory: Box::new(inventory),
                     },
-                );
+                });
             }
             GameOutput::PlayerGameModeChanged {
                 uuid,
@@ -304,17 +352,21 @@ pub(crate) fn apply_outputs(
                 saturation,
                 inventory,
             } => {
-                players.update_game_mode_for(uuid, mode);
-                let _ = players.send_packet(uuid, &GameEvent::change_game_mode(mode).into());
-                let _ = players.send_packet(uuid, &PlayerAbilities(mode).into());
+                ops.push(SyncOp::UpdatePlayerGameMode { uuid, mode });
+                let mut packets = vec![
+                    encode_packet(GameEvent::change_game_mode(mode).into())?,
+                    encode_packet(PlayerAbilities(mode).into())?,
+                ];
                 if mode == GameMode::Survival {
-                    let _ = players
-                        .send_packet(uuid, &UpdateHealth::new(health, food, saturation).into());
+                    packets.push(encode_packet(
+                        UpdateHealth::new(health, food, saturation).into(),
+                    )?);
                 }
                 if mode != GameMode::Spectator {
-                    let _ = players.send_packet(uuid, &InventoryContent::player(&inventory).into());
-                    let _ = players.send_packet(uuid, &SelectedSlot(inventory.selected()).into());
+                    packets.push(encode_packet(InventoryContent::player(&inventory).into())?);
+                    packets.push(encode_packet(SelectedSlot(inventory.selected()).into())?);
                 }
+                ops.push(SyncOp::SendPackets { uuid, packets });
             }
             GameOutput::PlayerVitalsUpdated {
                 uuid,
@@ -322,13 +374,23 @@ pub(crate) fn apply_outputs(
                 food,
                 saturation,
             } => {
-                let _ =
-                    players.send_packet(uuid, &UpdateHealth::new(health, food, saturation).into());
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![encode_packet(
+                        UpdateHealth::new(health, food, saturation).into(),
+                    )?],
+                });
             }
             GameOutput::PlayerHurt { uuid, entity_id } => {
-                let hurt = Clientbound::from(HurtAnimation::new(entity_id, 0.0));
-                let _ = players.broadcast_to_viewers_of(uuid, &hurt);
-                let _ = players.send_packet(uuid, &hurt);
+                let hurt = encode_packet(HurtAnimation::new(entity_id, 0.0).into())?;
+                ops.push(SyncOp::BroadcastToViewersOf {
+                    uuid,
+                    packet: hurt.clone(),
+                });
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![hurt],
+                });
             }
             GameOutput::PlayerMetadataChanged {
                 uuid,
@@ -336,12 +398,15 @@ pub(crate) fn apply_outputs(
                 sneaking,
                 sprinting,
             } => {
-                let packet = Clientbound::from(EntityMetadata::Player {
-                    id: entity_id,
-                    sneaking,
-                    sprinting,
-                });
-                let _ = players.broadcast_to_viewers_of(uuid, &packet);
+                let packet = encode_packet(
+                    EntityMetadata::Player {
+                        id: entity_id,
+                        sneaking,
+                        sprinting,
+                    }
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToViewersOf { uuid, packet });
             }
             GameOutput::PlayerArmSwing {
                 uuid,
@@ -349,11 +414,14 @@ pub(crate) fn apply_outputs(
                 hand,
             } => {
                 let animation = if hand == 0 { 0 } else { 3 };
-                let packet = Clientbound::from(EntityAnimation {
-                    id: entity_id,
-                    animation,
-                });
-                let _ = players.broadcast_to_viewers_of(uuid, &packet);
+                let packet = encode_packet(
+                    EntityAnimation {
+                        id: entity_id,
+                        animation,
+                    }
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToViewersOf { uuid, packet });
             }
             GameOutput::PlayerEquipmentChanged {
                 uuid,
@@ -361,15 +429,21 @@ pub(crate) fn apply_outputs(
                 main_hand,
                 off_hand,
             } => {
-                let packet = Clientbound::from(EntityEquipment {
-                    id: entity_id,
-                    main_hand,
-                    off_hand,
-                });
-                let _ = players.broadcast_to_viewers_of(uuid, &packet);
+                let packet = encode_packet(
+                    EntityEquipment {
+                        id: entity_id,
+                        main_hand,
+                        off_hand,
+                    }
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToViewersOf { uuid, packet });
             }
             GameOutput::PlayerInventorySynced { uuid, inventory } => {
-                let _ = players.send_packet(uuid, &InventoryContent::player(&inventory).into());
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![encode_packet(InventoryContent::player(&inventory).into())?],
+                });
             }
             GameOutput::PlayerSlotSynced {
                 uuid,
@@ -377,77 +451,81 @@ pub(crate) fn apply_outputs(
                 slot,
                 item,
             } => {
-                let _ = players.send_packet(
+                ops.push(SyncOp::SendPackets {
                     uuid,
-                    &SetInventorySlot {
-                        state_id,
-                        slot,
-                        item,
-                    }
-                    .into(),
-                );
+                    packets: vec![encode_packet(
+                        SetInventorySlot {
+                            state_id,
+                            slot,
+                            item,
+                        }
+                        .into(),
+                    )?],
+                });
             }
             GameOutput::PlayerSystemMessage { uuid, message } => {
-                let _ = players.send_packet(uuid, &SystemChat(message).into());
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![encode_packet(SystemChat(message).into())?],
+                });
             }
             GameOutput::ContainerOpened {
                 uuid,
                 window_id,
                 screen,
-            } => match screen {
-                ContainerOpenSync::CraftingTable { slots, carried } => {
-                    let _ = players.send_packet(
-                        uuid,
-                        &OpenScreen {
-                            window_id: i32::from(window_id),
-                            menu_type: 12,
-                            title: "Crafting".into(),
+            } => {
+                let packets = match screen {
+                    ContainerOpenSync::CraftingTable { slots, carried } => vec![
+                        encode_packet(
+                            OpenScreen {
+                                window_id: i32::from(window_id),
+                                menu_type: 12,
+                                title: "Crafting".into(),
+                            }
+                            .into(),
+                        )?,
+                        encode_packet(
+                            InventoryContent::container(window_id, 0, slots, carried).into(),
+                        )?,
+                    ],
+                    ContainerOpenSync::Chest { slots, carried } => vec![
+                        encode_packet(
+                            OpenScreen {
+                                window_id: i32::from(window_id),
+                                menu_type: 2,
+                                title: "Chest".into(),
+                            }
+                            .into(),
+                        )?,
+                        encode_packet(
+                            InventoryContent::container(window_id, 0, slots, carried).into(),
+                        )?,
+                    ],
+                    ContainerOpenSync::Furnace {
+                        slots,
+                        carried,
+                        properties,
+                    } => {
+                        let mut pkts = Vec::with_capacity(6);
+                        pkts.push(encode_packet(
+                            OpenScreen {
+                                window_id: i32::from(window_id),
+                                menu_type: 14,
+                                title: "Furnace".into(),
+                            }
+                            .into(),
+                        )?);
+                        pkts.push(encode_packet(
+                            InventoryContent::container(window_id, 0, slots, carried).into(),
+                        )?);
+                        for prop_pkt in furnace_property_packets(window_id, properties) {
+                            pkts.push(encode_packet(prop_pkt)?);
                         }
-                        .into(),
-                    );
-                    let _ = players.send_packet(
-                        uuid,
-                        &InventoryContent::container(window_id, 0, slots, carried).into(),
-                    );
-                }
-                ContainerOpenSync::Chest { slots, carried } => {
-                    let _ = players.send_packet(
-                        uuid,
-                        &OpenScreen {
-                            window_id: i32::from(window_id),
-                            menu_type: 2,
-                            title: "Chest".into(),
-                        }
-                        .into(),
-                    );
-                    let _ = players.send_packet(
-                        uuid,
-                        &InventoryContent::container(window_id, 0, slots, carried).into(),
-                    );
-                }
-                ContainerOpenSync::Furnace {
-                    slots,
-                    carried,
-                    properties,
-                } => {
-                    let _ = players.send_packet(
-                        uuid,
-                        &OpenScreen {
-                            window_id: i32::from(window_id),
-                            menu_type: 14,
-                            title: "Furnace".into(),
-                        }
-                        .into(),
-                    );
-                    let _ = players.send_packet(
-                        uuid,
-                        &InventoryContent::container(window_id, 0, slots, carried).into(),
-                    );
-                    for prop_pkt in furnace_property_packets(window_id, properties) {
-                        let _ = players.send_packet(uuid, &prop_pkt);
+                        pkts
                     }
-                }
-            },
+                };
+                ops.push(SyncOp::SendPackets { uuid, packets });
+            }
             GameOutput::ContainerSynced {
                 uuid,
                 window_id,
@@ -456,23 +534,29 @@ pub(crate) fn apply_outputs(
                 carried,
                 furnace_props,
             } => {
-                let _ = players.send_packet(
-                    uuid,
-                    &InventoryContent::container(window_id, state_id, slots, carried).into(),
-                );
+                let mut packets = Vec::with_capacity(if furnace_props.is_some() { 5 } else { 1 });
+                packets.push(encode_packet(
+                    InventoryContent::container(window_id, state_id, slots, carried).into(),
+                )?);
                 if let Some(props) = furnace_props {
                     for prop_pkt in furnace_property_packets(window_id, props) {
-                        let _ = players.send_packet(uuid, &prop_pkt);
+                        packets.push(encode_packet(prop_pkt)?);
                     }
                 }
+                ops.push(SyncOp::SendPackets { uuid, packets });
             }
             GameOutput::ContainerClosed { uuid, window_id } => {
-                let _ = players.send_packet(uuid, &CloseContainer(window_id).into());
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![encode_packet(CloseContainer(window_id).into())?],
+                });
             }
             GameOutput::PersistPlayer { player, inventory } => {
                 on_persist(player, inventory);
             }
         }
     }
+
+    players.apply_sync_batch(ops);
     Ok(())
 }

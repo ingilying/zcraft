@@ -48,6 +48,15 @@ pub(crate) use store::ChunkStore;
 
 use std::io;
 
+/// World dimension identifier (reserved for multi-dimension AOI and routing).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DimensionId {
+    #[default]
+    Overworld,
+    Nether,
+    End,
+}
+
 pub const MIN_Y: i32 = -64;
 pub const HEIGHT: i32 = 384;
 pub const SPAWN_X: f64 = 8.5;

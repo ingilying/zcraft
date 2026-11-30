@@ -827,8 +827,9 @@ fn normalize_op(entry: &str) -> String {
 }
 
 fn encode_drop_packets(drops: Vec<DropSnapshot>) -> Vec<Clientbound> {
-    let mut packets = Vec::with_capacity(drops.len() * 3);
+    let mut packets = Vec::with_capacity(drops.len() * 5);
     for drop in drops {
+        packets.push(crate::protocol::packets::play::BundleDelimiter.into());
         packets.push(SpawnEntity::item(drop.id, drop.uuid, drop.position, drop.velocity).into());
         packets.push(
             EntityMetadata::Item {
@@ -838,6 +839,7 @@ fn encode_drop_packets(drops: Vec<DropSnapshot>) -> Vec<Clientbound> {
             .into(),
         );
         packets.push(EntityVelocity::new(drop.id, drop.velocity).into());
+        packets.push(crate::protocol::packets::play::BundleDelimiter.into());
     }
     packets
 }

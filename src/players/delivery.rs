@@ -1,5 +1,5 @@
 //! Wire delivery items and server-initiated player control messages.
-use super::Chunk;
+use super::{Chunk, entities::TrackedEntity};
 use crate::protocol::{Clientbound, packets::play_entities::*};
 use std::{io, sync::Arc};
 use uuid::Uuid;
@@ -62,11 +62,18 @@ pub(crate) enum Delivery {
         from: EntityPose,
         to: EntityPose,
     },
+    SpawnWorldEntity(Box<TrackedEntity>),
+    UpdateWorldEntity {
+        entity: Box<TrackedEntity>,
+        meta_changed: bool,
+        move_changed: bool,
+    },
+    RemoveWorldEntities(Vec<i32>),
 }
 
 impl Delivery {
     pub(crate) fn bodies(self) -> io::Result<impl Iterator<Item = Arc<[u8]>> + Send> {
-        let mut bodies = [None, None];
+        let mut bodies: [Option<Arc<[u8]>>; 5] = Default::default();
         let encode = |packet: Clientbound| packet.encode().map(Arc::<[u8]>::from);
         let mut terrain = None;
         let mut ack = None;
@@ -111,6 +118,21 @@ impl Delivery {
                 bodies[0] = Some(encode(packet)?);
                 if from.yaw != to.yaw {
                     bodies[1] = Some(encode(EntityHeadRotation { id, yaw: to.yaw }.into())?);
+                }
+            }
+            Self::SpawnWorldEntity(entity) => {
+                bodies = entity.encode_spawn()?;
+            }
+            Self::UpdateWorldEntity {
+                entity,
+                meta_changed,
+                move_changed,
+            } => {
+                bodies = entity.encode_update(meta_changed, move_changed)?;
+            }
+            Self::RemoveWorldEntities(ids) => {
+                if !ids.is_empty() {
+                    bodies[0] = Some(encode(RemoveEntities(ids).into())?);
                 }
             }
         }

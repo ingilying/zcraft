@@ -1,6 +1,8 @@
-//! Authenticated connection reservations and bounded Play packet fanout.
+//! Authenticated connection reservations, generic chunk-scoped entity AOI,
+//! and bounded Play packet fanout.
 mod chat;
 mod delivery;
+mod entities;
 mod index;
 mod query;
 #[cfg(test)]
@@ -8,10 +10,11 @@ mod tests;
 use self::index::ChunkIndex;
 use crate::{
     protocol::{Clientbound, invalid, packets::play_entities::*},
-    world::chunk_at,
+    world::{DimensionId, chunk_at},
 };
 pub(crate) use chat::ChatRequest;
 pub(crate) use delivery::{Delivery, Peer, PlayerControl};
+pub(crate) use entities::{SyncOp, TrackedEntity, TrackedEntityPatch};
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
     io,
@@ -31,15 +34,26 @@ pub struct Players {
 }
 
 type Chunk = [i32; 2];
+type DimChunk = (DimensionId, Chunk);
 
 #[derive(Default, Debug)]
 struct Registry {
     players: HashMap<Uuid, Slot>,
     online: u32,
-    // Both indexes only contain visible, non-lagged Play sessions.
-    entities: ChunkIndex,
-    watchers: ChunkIndex,
-    block_watchers: ChunkIndex,
+    // Spatial indexes only contain visible, non-lagged Play sessions.
+    entities: ChunkIndex<DimChunk, Uuid>,
+    watchers: ChunkIndex<DimChunk, Uuid>,
+    block_watchers: ChunkIndex<DimChunk, Uuid>,
+    // Generic non-player world entities (item drops, mobs, projectiles, etc.).
+    world_entities: HashMap<i32, TrackedEntity>,
+    world_entities_by_chunk: ChunkIndex<DimChunk, i32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KnownWorldEntity {
+    chunk: Chunk,
+    meta_rev: u64,
+    move_rev: u64,
 }
 
 #[derive(Debug)]
@@ -52,13 +66,20 @@ struct Slot {
     command_epoch: Arc<()>,
     lagged: bool,
     queue: VecDeque<Delivery>,
+    dimension: DimensionId,
     visible: Option<Peer>,
     // Reconcile the latest state per peer, not a FIFO of outdated poses.
     dirty: BTreeSet<Uuid>,
     last_refreshed: Option<Uuid>,
     departed: BTreeSet<Uuid>,
     known: HashMap<Uuid, KnownPeer>,
-    wire_entities: ChunkIndex,
+    wire_entities: ChunkIndex<Chunk, Uuid>,
+    // Coalesced per-chunk tracking for generic non-player world entities.
+    dirty_world_entities: BTreeSet<i32>,
+    last_world_entity_refreshed: Option<i32>,
+    departed_world_entities: BTreeSet<i32>,
+    known_world_entities: HashMap<i32, KnownWorldEntity>,
+    wire_world_entities: ChunkIndex<Chunk, i32>,
     view: Option<(Chunk, i32)>,
     sent_chunks: HashSet<Chunk>,
 }
@@ -78,6 +99,8 @@ impl Slot {
             self.queue.clear();
             self.dirty.clear();
             self.departed.clear();
+            self.dirty_world_entities.clear();
+            self.departed_world_entities.clear();
             self.signals.lagged.notify_one();
             false
         } else {
@@ -106,6 +129,26 @@ impl Slot {
         self.sent_chunks.contains(&chunk) && in_view(self.view, chunk)
     }
 
+    /// Match vanilla `ChunkMap.TrackedEntity.updatePlayer`: a world entity is visible
+    /// iff it is in the same dimension, its chunk is tracked, and horizontal distance
+    /// is within `min(entity.tracking_range_blocks(), player_view_distance * 16)`.
+    fn tracks_world_entity(&self, entity: &TrackedEntity) -> bool {
+        if entity.dimension != self.dimension || !self.tracks(entity.chunk) {
+            return false;
+        }
+        let (Some(peer), Some((_, view_radius))) = (&self.visible, self.view) else {
+            return false;
+        };
+        let px = f64::from_bits(peer.pose.position[0]);
+        let pz = f64::from_bits(peer.pose.position[2]);
+        let dx = px - entity.position[0];
+        let dz = pz - entity.position[2];
+        let range = entity
+            .tracking_range_blocks()
+            .min(f64::from(view_radius.max(0) * 16));
+        dx * dx + dz * dz <= range * range
+    }
+
     fn remember(&mut self, uuid: Uuid, peer: KnownPeer) -> Option<KnownPeer> {
         let previous = self.known.insert(uuid, peer);
         let old_chunk = previous.and_then(|known| known.pose.map(pose_chunk));
@@ -129,6 +172,22 @@ impl Slot {
         known
     }
 
+    fn remember_world_entity(&mut self, id: i32, state: KnownWorldEntity) {
+        let previous = self.known_world_entities.insert(id, state);
+        if previous.map(|p| p.chunk) != Some(state.chunk) {
+            if let Some(prev) = previous {
+                self.wire_world_entities.remove(prev.chunk, id);
+            }
+            self.wire_world_entities.insert(state.chunk, id);
+        }
+    }
+
+    fn forget_world_entity(&mut self, id: i32) -> Option<KnownWorldEntity> {
+        let known = self.known_world_entities.remove(&id)?;
+        self.wire_world_entities.remove(known.chunk, id);
+        Some(known)
+    }
+
     fn untrack_wire_chunk(&mut self, chunk: Chunk, removed: &mut Vec<i32>) {
         for source in self.wire_entities.take(chunk) {
             let known = self.known.get_mut(&source).expect("wire entity is known");
@@ -139,10 +198,24 @@ impl Slot {
                 self.refresh(source);
             }
         }
+        for id in self.wire_world_entities.take(chunk) {
+            self.known_world_entities.remove(&id);
+            removed.push(id);
+            if !self.departed_world_entities.remove(&id) {
+                // Entity may have moved into another loaded chunk before this unload.
+                self.refresh_world_entity(id);
+            }
+        }
     }
 
     fn refresh(&mut self, uuid: Uuid) {
         if self.dirty.insert(uuid) {
+            self.signals.ready.notify_one();
+        }
+    }
+
+    fn refresh_world_entity(&mut self, id: i32) {
+        if self.dirty_world_entities.insert(id) {
             self.signals.ready.notify_one();
         }
     }
@@ -161,6 +234,30 @@ impl Slot {
         self.dirty.remove(&next);
         self.last_refreshed = Some(next);
         Some(next)
+    }
+
+    fn next_dirty_world_entity(&mut self) -> Option<i32> {
+        // Rotate by entity ID so noisy entities cannot starve others.
+        let next = self
+            .last_world_entity_refreshed
+            .and_then(|last| {
+                self.dirty_world_entities
+                    .range((Excluded(last), Unbounded))
+                    .next()
+                    .copied()
+            })
+            .or_else(|| self.dirty_world_entities.first().copied())?;
+        self.dirty_world_entities.remove(&next);
+        self.last_world_entity_refreshed = Some(next);
+        Some(next)
+    }
+
+    fn clear_world_entity_tracking(&mut self) {
+        self.dirty_world_entities.clear();
+        self.last_world_entity_refreshed = None;
+        self.departed_world_entities.clear();
+        self.known_world_entities.clear();
+        self.wire_world_entities.0.clear();
     }
 }
 
@@ -208,34 +305,372 @@ impl Registry {
 
     fn deactivate(&mut self, uuid: Uuid) {
         let slot = self.players.get_mut(&uuid).expect("owned slot");
+        let dim = slot.dimension;
         if let Some(peer) = slot.visible.take() {
             slot.command_epoch = Arc::new(());
-            self.entities.remove(pose_chunk(peer.pose), uuid);
+            self.entities.remove((dim, pose_chunk(peer.pose)), uuid);
             for &chunk in &slot.sent_chunks {
                 if in_view(slot.view, chunk) {
-                    self.watchers.remove(chunk, uuid);
+                    self.watchers.remove((dim, chunk), uuid);
                 }
             }
+            slot.dirty_world_entities.clear();
+            slot.departed_world_entities.clear();
             self.withdraw(uuid);
         }
     }
 
-    fn move_entity(&mut self, uuid: Uuid, from: Chunk, to: Chunk) {
+    fn move_entity(&mut self, uuid: Uuid, dim: DimensionId, from: Chunk, to: Chunk) {
         if from != to {
-            self.entities.remove(from, uuid);
-            self.entities.insert(to, uuid);
+            self.entities.remove((dim, from), uuid);
+            self.entities.insert((dim, to), uuid);
         }
-        let affected = self.watchers.at(from).chain(
+        let affected = self.watchers.at((dim, from)).chain(
             (from != to)
                 .then_some(to)
                 .into_iter()
-                .flat_map(|chunk| self.watchers.at(chunk)),
+                .flat_map(|chunk| self.watchers.at((dim, chunk))),
         );
         for other in affected.filter(|&other| other != uuid) {
             self.players
                 .get_mut(&other)
                 .expect("indexed watcher")
                 .refresh(uuid);
+        }
+    }
+
+    /// Re-evaluate horizontal tracking-range membership for `uuid` after a player
+    /// moves horizontally or changes view distance.
+    fn reconcile_world_entities_for(&mut self, uuid: Uuid) {
+        if self.world_entities.is_empty() {
+            return;
+        }
+        let Registry {
+            players,
+            world_entities,
+            world_entities_by_chunk,
+            ..
+        } = self;
+        let Some(slot) = players.get_mut(&uuid) else {
+            return;
+        };
+        if slot.lagged || slot.visible.is_none() || slot.view.is_none() {
+            return;
+        }
+        let mut to_refresh = Vec::new();
+        for &id in slot.known_world_entities.keys() {
+            if !world_entities
+                .get(&id)
+                .is_some_and(|entity| slot.tracks_world_entity(entity))
+            {
+                to_refresh.push(id);
+            }
+        }
+        if world_entities.len() <= slot.sent_chunks.len() {
+            for (&id, entity) in world_entities.iter() {
+                if !slot.known_world_entities.contains_key(&id) && slot.tracks_world_entity(entity)
+                {
+                    to_refresh.push(id);
+                }
+            }
+        } else {
+            let dim = slot.dimension;
+            for &chunk in &slot.sent_chunks {
+                if !in_view(slot.view, chunk) {
+                    continue;
+                }
+                for id in world_entities_by_chunk.at((dim, chunk)) {
+                    if !slot.known_world_entities.contains_key(&id)
+                        && world_entities
+                            .get(&id)
+                            .is_some_and(|entity| slot.tracks_world_entity(entity))
+                    {
+                        to_refresh.push(id);
+                    }
+                }
+            }
+        }
+        for id in to_refresh {
+            slot.refresh_world_entity(id);
+        }
+    }
+
+    fn apply_sync_op(&mut self, op: SyncOp) {
+        match op {
+            SyncOp::BroadcastGlobal(body) => {
+                let mut lagged = Vec::new();
+                for (&uuid, slot) in &mut self.players {
+                    if !slot.receiving || slot.lagged {
+                        continue;
+                    }
+                    if !slot.enqueue(Delivery::Packet(body.clone())) {
+                        lagged.push(uuid);
+                    }
+                }
+                for uuid in lagged {
+                    self.deactivate(uuid);
+                }
+            }
+            SyncOp::BroadcastSystemChat(body) => {
+                let mut lagged = Vec::new();
+                for (&uuid, slot) in &mut self.players {
+                    if slot.chat_ready()
+                        && slot.chat_mode != 2
+                        && !slot.enqueue(Delivery::Chat {
+                            body: body.clone(),
+                            private: false,
+                        })
+                    {
+                        lagged.push(uuid);
+                    }
+                }
+                for uuid in lagged {
+                    self.deactivate(uuid);
+                }
+            }
+            SyncOp::PublishWorldUpdates {
+                dimension,
+                chunk,
+                updates,
+            } => {
+                if updates.is_empty() {
+                    return;
+                }
+                let viewers: Vec<_> = self.block_watchers.at((dimension, chunk)).collect();
+                for viewer in viewers {
+                    self.enqueue_terrain(viewer, chunk, updates.clone(), None);
+                }
+            }
+            SyncOp::PublishLightChunk {
+                dimension,
+                chunk,
+                light,
+            } => {
+                let viewers: Vec<_> = self.block_watchers.at((dimension, chunk)).collect();
+                let updates: Arc<[Arc<[u8]>]> = Arc::from([light]);
+                for viewer in viewers {
+                    self.enqueue_terrain(viewer, chunk, updates.clone(), None);
+                }
+            }
+            SyncOp::PublishBlocksFor {
+                actor,
+                dimension,
+                chunk,
+                updates,
+                ack,
+            } => {
+                let viewers: Vec<_> = self.block_watchers.at((dimension, chunk)).collect();
+                for viewer in viewers {
+                    let ack = (viewer == actor).then(|| ack.clone());
+                    self.enqueue_terrain(viewer, chunk, updates.clone(), ack);
+                }
+            }
+            SyncOp::CorrectBlocksFor {
+                player,
+                corrections,
+                ack,
+            } => {
+                for (chunk, body) in corrections {
+                    self.enqueue_terrain(player, chunk, Arc::from([body]), None);
+                }
+                if let Some(slot) = self.players.get_mut(&player)
+                    && !slot.lagged
+                    && !slot.enqueue(Delivery::Packet(ack))
+                {
+                    self.deactivate(player);
+                }
+            }
+            SyncOp::SpawnWorldEntity(entity) => {
+                let id = entity.id;
+                let key = (entity.dimension, entity.chunk);
+                if let Some(prev) = self.world_entities.insert(id, *entity) {
+                    self.world_entities_by_chunk
+                        .remove((prev.dimension, prev.chunk), id);
+                }
+                self.world_entities_by_chunk.insert(key, id);
+                let entity = self.world_entities.get(&id).expect("inserted entity");
+                let viewers: Vec<Uuid> = self.watchers.at(key).collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && (slot.known_world_entities.contains_key(&id)
+                            || slot.tracks_world_entity(entity))
+                    {
+                        slot.refresh_world_entity(id);
+                    }
+                }
+            }
+            SyncOp::PatchWorldEntity { id, patch } => {
+                let Some(entity) = self.world_entities.get_mut(&id) else {
+                    return;
+                };
+                if !entity.apply_patch(patch) {
+                    return;
+                }
+                let key = (entity.dimension, entity.chunk);
+                let viewers: Vec<Uuid> = self.watchers.at(key).collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && slot.known_world_entities.contains_key(&id)
+                    {
+                        slot.refresh_world_entity(id);
+                    }
+                }
+            }
+            SyncOp::MoveWorldEntity {
+                id,
+                position,
+                velocity,
+            } => {
+                let Some(entity) = self.world_entities.get_mut(&id) else {
+                    return;
+                };
+                let dim = entity.dimension;
+                let old_chunk = entity.chunk;
+                let new_chunk = chunk_at(position[0], position[2]);
+                entity.position = position;
+                entity.velocity = velocity;
+                entity.chunk = new_chunk;
+                entity.move_rev = entity.move_rev.wrapping_add(1);
+                if old_chunk != new_chunk {
+                    self.world_entities_by_chunk.remove((dim, old_chunk), id);
+                    self.world_entities_by_chunk.insert((dim, new_chunk), id);
+                }
+                let entity = self.world_entities.get(&id).expect("moved entity");
+                let viewers: Vec<Uuid> = self
+                    .watchers
+                    .at((dim, old_chunk))
+                    .chain(
+                        (old_chunk != new_chunk)
+                            .then_some(new_chunk)
+                            .into_iter()
+                            .flat_map(|c| self.watchers.at((dim, c))),
+                    )
+                    .collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && (slot.known_world_entities.contains_key(&id)
+                            || slot.tracks_world_entity(entity))
+                    {
+                        slot.refresh_world_entity(id);
+                    }
+                }
+            }
+            SyncOp::WorldEntityEvent { entity_id, packet } => {
+                let Some(entity) = self.world_entities.get(&entity_id) else {
+                    return;
+                };
+                let key = (entity.dimension, entity.chunk);
+                let viewers: Vec<Uuid> = self.watchers.at(key).collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && slot.known_world_entities.contains_key(&entity_id)
+                        && !slot.enqueue(Delivery::Packet(packet.clone()))
+                    {
+                        self.deactivate(viewer);
+                    }
+                }
+            }
+            SyncOp::RemoveWorldEntities(ids) => {
+                for id in ids {
+                    if let Some(entity) = self.world_entities.remove(&id) {
+                        self.world_entities_by_chunk
+                            .remove((entity.dimension, entity.chunk), id);
+                    }
+                    for slot in self.players.values_mut() {
+                        slot.dirty_world_entities.remove(&id);
+                        if slot.known_world_entities.contains_key(&id)
+                            && slot.departed_world_entities.insert(id)
+                        {
+                            slot.signals.ready.notify_one();
+                        }
+                    }
+                }
+            }
+            SyncOp::UpdatePlayerPose { uuid, pose } => {
+                let Some((dim, from)) = self
+                    .players
+                    .get_mut(&uuid)
+                    .filter(|slot| !slot.lagged)
+                    .and_then(|slot| {
+                        let dim = slot.dimension;
+                        let peer = slot.visible.as_mut()?;
+                        if peer.pose != pose {
+                            Some((dim, std::mem::replace(&mut peer.pose, pose)))
+                        } else {
+                            None
+                        }
+                    })
+                else {
+                    return;
+                };
+                self.move_entity(uuid, dim, pose_chunk(from), pose_chunk(pose));
+                if from.position[0] != pose.position[0] || from.position[2] != pose.position[2] {
+                    self.reconcile_world_entities_for(uuid);
+                }
+            }
+            SyncOp::UpdatePlayerGameMode { uuid, mode } => {
+                if let Some(slot) = self.players.get_mut(&uuid)
+                    && let Some(peer) = slot.visible.as_mut()
+                {
+                    peer.game_mode = mode;
+                }
+            }
+            SyncOp::SendControl { uuid, control } => {
+                if let Some(slot) = self.players.get_mut(&uuid)
+                    && slot.receiving
+                    && !slot.lagged
+                    && !slot.enqueue(Delivery::Control(control))
+                {
+                    self.deactivate(uuid);
+                }
+            }
+            SyncOp::SendPackets { uuid, packets } => {
+                for body in packets {
+                    let overflowed = if let Some(slot) = self.players.get_mut(&uuid) {
+                        if !slot.receiving || slot.lagged {
+                            break;
+                        }
+                        !slot.enqueue(Delivery::Packet(body))
+                    } else {
+                        break;
+                    };
+                    if overflowed {
+                        self.deactivate(uuid);
+                        break;
+                    }
+                }
+            }
+            SyncOp::BroadcastToViewersOf { uuid, packet } => {
+                let key = match self
+                    .players
+                    .get(&uuid)
+                    .filter(|slot| !slot.lagged)
+                    .and_then(|slot| {
+                        slot.visible
+                            .as_ref()
+                            .map(|peer| (slot.dimension, pose_chunk(peer.pose)))
+                    }) {
+                    Some(key) => key,
+                    None => return,
+                };
+                let viewers: Vec<Uuid> = self
+                    .watchers
+                    .at(key)
+                    .filter(|&viewer| viewer != uuid)
+                    .collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && !slot.enqueue(Delivery::Packet(packet.clone()))
+                    {
+                        self.deactivate(viewer);
+                    }
+                }
+            }
         }
     }
 }
@@ -303,12 +738,18 @@ impl Players {
                     command_epoch: Arc::new(()),
                     lagged: false,
                     queue: VecDeque::new(),
+                    dimension: DimensionId::Overworld,
                     visible: None,
                     dirty: BTreeSet::new(),
                     last_refreshed: None,
                     departed: BTreeSet::new(),
                     known: HashMap::new(),
                     wire_entities: ChunkIndex::default(),
+                    dirty_world_entities: BTreeSet::new(),
+                    last_world_entity_refreshed: None,
+                    departed_world_entities: BTreeSet::new(),
+                    known_world_entities: HashMap::new(),
+                    wire_world_entities: ChunkIndex::default(),
                     view: None,
                     sent_chunks: HashSet::new(),
                 });
@@ -357,38 +798,16 @@ impl Players {
         Ok(report)
     }
 
-    /// Broadcast an entity lifecycle packet (`SpawnEntity`, `EntityMetadata`,
-    /// `EntityVelocity`, `EntityTeleport`, `CollectItem`, `RemoveEntities`,
-    /// `HurtAnimation`, `BlockDestruction`) to all ready players in Play.
-    pub(crate) fn broadcast_entity_packet(&self, packet: &Clientbound) -> io::Result<()> {
-        if !matches!(
-            packet,
-            Clientbound::SpawnEntity(_)
-                | Clientbound::EntityMetadata(_)
-                | Clientbound::EntityVelocity(_)
-                | Clientbound::EntityTeleport(_)
-                | Clientbound::CollectItem(_)
-                | Clientbound::RemoveEntities(_)
-                | Clientbound::HurtAnimation(_)
-                | Clientbound::BlockDestruction(_)
-        ) {
-            return Err(invalid("packet is not a supported entity broadcast"));
+    /// Apply a full tick's worth of pre-encoded outbound synchronization operations
+    /// under a single `Players::registry` mutex acquisition.
+    pub(crate) fn apply_sync_batch(&self, ops: Vec<SyncOp>) {
+        if ops.is_empty() {
+            return;
         }
-        let body: Arc<[u8]> = packet.encode()?.into();
         let mut registry = lock(&self.registry);
-        let mut lagged = Vec::new();
-        for (&uuid, slot) in &mut registry.players {
-            if !slot.receiving || slot.lagged {
-                continue;
-            }
-            if !slot.enqueue(Delivery::Packet(body.clone())) {
-                lagged.push(uuid);
-            }
+        for op in ops {
+            registry.apply_sync_op(op);
         }
-        for uuid in lagged {
-            registry.deactivate(uuid);
-        }
-        Ok(())
     }
 
     /// Enqueue a server-initiated control action for a ready Play player.
@@ -400,141 +819,21 @@ impl Players {
         if !slot.receiving || slot.lagged {
             return false;
         }
-        slot.enqueue(Delivery::Control(control))
-    }
-
-    /// Enqueue a player-targeted Play packet into that player's outbound delivery queue.
-    pub(crate) fn send_packet(&self, uuid: Uuid, packet: &Clientbound) -> io::Result<bool> {
-        let body: Arc<[u8]> = packet.encode()?.into();
-        let mut registry = lock(&self.registry);
-        let Some(slot) = registry.players.get_mut(&uuid) else {
-            return Ok(false);
-        };
-        if !slot.receiving || slot.lagged {
-            return Ok(false);
-        }
-        if !slot.enqueue(Delivery::Packet(body)) {
+        if !slot.enqueue(Delivery::Control(control)) {
             registry.deactivate(uuid);
-            return Ok(false);
+            return false;
         }
-        Ok(true)
+        true
     }
 
-    /// Update a ready player's authoritative pose in the spatial index by UUID.
-    pub(crate) fn update_pose_for(&self, uuid: Uuid, to: EntityPose) {
-        let mut registry = lock(&self.registry);
-        let Some(peer) = registry
-            .players
-            .get_mut(&uuid)
-            .filter(|slot| !slot.lagged)
-            .and_then(|slot| slot.visible.as_mut())
-        else {
-            return;
-        };
-        if peer.pose != to {
-            let from = std::mem::replace(&mut peer.pose, to);
-            registry.move_entity(uuid, pose_chunk(from), pose_chunk(to));
-        }
-    }
-
-    /// Update a ready player's cached game mode in the peer roster by UUID.
-    pub(crate) fn update_game_mode_for(&self, uuid: Uuid, mode: crate::config::GameMode) {
-        let mut registry = lock(&self.registry);
-        if let Some(slot) = registry.players.get_mut(&uuid)
-            && let Some(peer) = slot.visible.as_mut()
-        {
-            peer.game_mode = mode;
-        }
-    }
-
-    /// Broadcast an entity-scoped packet to all other ready players watching `uuid`'s chunk.
-    pub(crate) fn broadcast_to_viewers_of(
-        &self,
-        uuid: Uuid,
-        packet: &Clientbound,
-    ) -> io::Result<()> {
-        let body: Arc<[u8]> = packet.encode()?.into();
-        let mut registry = lock(&self.registry);
-        let chunk = match registry
-            .players
-            .get(&uuid)
-            .filter(|slot| !slot.lagged)
-            .and_then(|slot| slot.visible.as_ref())
-        {
-            Some(peer) => pose_chunk(peer.pose),
-            None => return Ok(()),
-        };
-        let viewers: Vec<Uuid> = registry
-            .watchers
-            .at(chunk)
-            .filter(|&viewer| viewer != uuid)
-            .collect();
-        for viewer in viewers {
-            if let Some(slot) = registry.players.get_mut(&viewer)
-                && !slot.lagged
-                && !slot.enqueue(Delivery::Packet(body.clone()))
-            {
-                registry.deactivate(viewer);
-            }
-        }
-        Ok(())
-    }
-
-    /// Publish block updates with an ordered sequence acknowledgement for `actor`.
-    pub(crate) fn publish_blocks_for(
-        &self,
-        actor: Uuid,
-        chunk: Chunk,
-        updates: Arc<[Arc<[u8]>]>,
-        ack: Arc<[u8]>,
-    ) {
-        let mut registry = lock(&self.registry);
-        let viewers: Vec<_> = registry.block_watchers.at(chunk).collect();
-        for viewer in viewers {
-            let ack = (viewer == actor).then(|| ack.clone());
-            registry.enqueue_terrain(viewer, chunk, updates.clone(), ack);
-        }
-    }
-
-    /// Publish a single chunk light update to all block watchers of `chunk`.
-    pub(crate) fn publish_light_chunk(&self, chunk: Chunk, light: Arc<[u8]>) {
-        let mut registry = lock(&self.registry);
-        let viewers: Vec<_> = registry.block_watchers.at(chunk).collect();
-        let updates: Arc<[Arc<[u8]>]> = Arc::from([light]);
-        for viewer in viewers {
-            registry.enqueue_terrain(viewer, chunk, updates.clone(), None);
-        }
-    }
-
-    /// Enqueue block corrections and a sequence acknowledgement for `uuid`.
-    pub(crate) fn correct_blocks_for(
-        &self,
-        uuid: Uuid,
-        corrections: Vec<(Chunk, Arc<[u8]>)>,
-        ack: Arc<[u8]>,
-    ) {
-        let mut registry = lock(&self.registry);
-        for (chunk, body) in corrections {
-            registry.enqueue_terrain(uuid, chunk, Arc::from([body]), None);
-        }
-        if let Some(slot) = registry.players.get_mut(&uuid)
-            && !slot.lagged
-            && !slot.enqueue(Delivery::Packet(ack))
-        {
-            registry.deactivate(uuid);
-        }
-    }
-
-    /// Publish world block/light updates to all subscribers of `chunk`.
+    /// Publish world block/light updates to all subscribers of `chunk` in Overworld.
+    #[cfg(test)]
     pub(crate) fn publish_world_updates(&self, chunk: Chunk, updates: Arc<[Arc<[u8]>]>) {
-        if updates.is_empty() {
-            return;
-        }
-        let mut registry = lock(&self.registry);
-        let viewers: Vec<_> = registry.block_watchers.at(chunk).collect();
-        for viewer in viewers {
-            registry.enqueue_terrain(viewer, chunk, updates.clone(), None);
-        }
+        self.apply_sync_batch(vec![SyncOp::PublishWorldUpdates {
+            dimension: DimensionId::Overworld,
+            chunk,
+            updates,
+        }]);
     }
 
     /// Find an online ready player by exact username or unique case-insensitive match.
@@ -596,6 +895,8 @@ impl Reservation {
             players,
             watchers,
             entities,
+            world_entities,
+            world_entities_by_chunk,
             ..
         } = &mut *registry;
         let Some(slot) = self.0.slot_in(players) else {
@@ -604,11 +905,21 @@ impl Reservation {
         if slot.lagged || slot.visible.is_some() {
             return;
         }
-        entities.insert(pose_chunk(peer.pose), uuid);
+        let dim = slot.dimension;
+        entities.insert((dim, pose_chunk(peer.pose)), uuid);
         slot.visible = Some(peer);
+        let mut initial_world_entities = BTreeSet::new();
         for &chunk in &slot.sent_chunks {
             if in_view(slot.view, chunk) {
-                watchers.insert(chunk, uuid);
+                watchers.insert((dim, chunk), uuid);
+                for eid in world_entities_by_chunk.at((dim, chunk)) {
+                    if world_entities
+                        .get(&eid)
+                        .is_some_and(|entity| slot.tracks_world_entity(entity))
+                    {
+                        initial_world_entities.insert(eid);
+                    }
+                }
             }
         }
         let mut peers = BTreeSet::new();
@@ -620,6 +931,7 @@ impl Reservation {
         }
         let slot = players.get_mut(&uuid).expect("owned slot");
         slot.dirty = peers;
+        slot.dirty_world_entities.extend(initial_world_entities);
         slot.signals.ready.notify_one();
     }
 
@@ -636,17 +948,25 @@ impl Reservation {
     #[cfg(test)]
     pub(crate) fn update_pose(&self, to: EntityPose) {
         let mut registry = lock(&self.0.registry);
-        let Some(peer) = self
+        let Some((dim, from)) = self
             .0
             .slot(&mut registry)
             .filter(|slot| !slot.lagged)
-            .and_then(|slot| slot.visible.as_mut())
+            .and_then(|slot| {
+                let dim = slot.dimension;
+                let peer = slot.visible.as_mut()?;
+                if peer.pose != to {
+                    Some((dim, std::mem::replace(&mut peer.pose, to)))
+                } else {
+                    None
+                }
+            })
         else {
             return;
         };
-        if peer.pose != to {
-            let from = std::mem::replace(&mut peer.pose, to);
-            registry.move_entity(self.0.uuid, pose_chunk(from), pose_chunk(to));
+        registry.move_entity(self.0.uuid, dim, pose_chunk(from), pose_chunk(to));
+        if from.position[0] != to.position[0] || from.position[2] != to.position[2] {
+            registry.reconcile_world_entities_for(self.0.uuid);
         }
     }
 
@@ -656,12 +976,15 @@ impl Reservation {
             players,
             watchers,
             entities,
+            world_entities,
+            world_entities_by_chunk,
             ..
         } = &mut *registry;
         let Some(slot) = self.0.slot_in(players) else {
             return;
         };
         let uuid = self.0.uuid;
+        let dim = slot.dimension;
         let view = Some((center, radius));
         if slot.view == view {
             return;
@@ -671,14 +994,23 @@ impl Reservation {
             return;
         }
         let mut refresh = Vec::new();
+        let mut refresh_world = Vec::new();
         for &chunk in &slot.sent_chunks {
             match (in_view(previous, chunk), in_view(view, chunk)) {
                 (false, true) => {
-                    watchers.insert(chunk, uuid);
-                    refresh.extend(entities.at(chunk).filter(|&other| other != uuid));
+                    watchers.insert((dim, chunk), uuid);
+                    refresh.extend(entities.at((dim, chunk)).filter(|&other| other != uuid));
+                    for eid in world_entities_by_chunk.at((dim, chunk)) {
+                        if world_entities
+                            .get(&eid)
+                            .is_some_and(|entity| slot.tracks_world_entity(entity))
+                        {
+                            refresh_world.push(eid);
+                        }
+                    }
                 }
                 (true, false) => {
-                    watchers.remove(chunk, uuid);
+                    watchers.remove((dim, chunk), uuid);
                     // A coalesced pending move can make the authoritative and
                     // last written chunks differ. Reconcile the wire location.
                     refresh.extend(
@@ -686,12 +1018,23 @@ impl Reservation {
                             .at(chunk)
                             .filter(|other| !slot.departed.contains(other)),
                     );
+                    refresh_world.extend(
+                        slot.wire_world_entities
+                            .at(chunk)
+                            .filter(|id| !slot.departed_world_entities.contains(id)),
+                    );
                 }
                 _ => {}
             }
         }
         for other in refresh {
             slot.refresh(other);
+        }
+        for eid in refresh_world {
+            slot.refresh_world_entity(eid);
+        }
+        if previous.map(|(_, r)| r) != Some(radius) {
+            registry.reconcile_world_entities_for(uuid);
         }
     }
 
@@ -710,10 +1053,11 @@ impl Reservation {
             return;
         };
         let uuid = self.0.uuid;
+        let dim = slot.dimension;
         let old_chunks = std::mem::take(&mut slot.sent_chunks);
         for &chunk in &old_chunks {
-            watchers.remove(chunk, uuid);
-            block_watchers.remove(chunk, uuid);
+            watchers.remove((dim, chunk), uuid);
+            block_watchers.remove((dim, chunk), uuid);
         }
         slot.discard_terrain(&old_chunks);
         slot.wire_entities.0.clear();
@@ -721,6 +1065,7 @@ impl Reservation {
             known.pose = None;
         }
         slot.dirty.clear();
+        slot.clear_world_entity_tracking();
         slot.view = Some((center, radius));
     }
 
@@ -730,6 +1075,8 @@ impl Reservation {
             players,
             watchers,
             entities,
+            world_entities,
+            world_entities_by_chunk,
             ..
         } = &mut *registry;
         if let Some(slot) = self.0.slot_in(players)
@@ -739,9 +1086,18 @@ impl Reservation {
             && in_view(slot.view, chunk)
         {
             let uuid = self.0.uuid;
-            watchers.insert(chunk, uuid);
-            for other in entities.at(chunk).filter(|&other| other != uuid) {
+            let dim = slot.dimension;
+            watchers.insert((dim, chunk), uuid);
+            for other in entities.at((dim, chunk)).filter(|&other| other != uuid) {
                 slot.refresh(other);
+            }
+            for eid in world_entities_by_chunk.at((dim, chunk)) {
+                if world_entities
+                    .get(&eid)
+                    .is_some_and(|entity| slot.tracks_world_entity(entity))
+                {
+                    slot.refresh_world_entity(eid);
+                }
             }
         }
     }
@@ -752,7 +1108,11 @@ impl Reservation {
     pub(crate) fn watch_blocks(&self, chunk: Chunk, catchup: Arc<[Arc<[u8]>]>) {
         let mut registry = lock(&self.0.registry);
         let uuid = self.0.uuid;
-        registry.block_watchers.insert(chunk, uuid);
+        let dim = self
+            .0
+            .slot(&mut registry)
+            .map_or(DimensionId::Overworld, |slot| slot.dimension);
+        registry.block_watchers.insert((dim, chunk), uuid);
         if !catchup.is_empty() {
             registry.enqueue_terrain(uuid, chunk, catchup, None);
         }
@@ -762,7 +1122,11 @@ impl Reservation {
     #[cfg(test)]
     pub(crate) fn publish_blocks(&self, chunk: Chunk, updates: Arc<[Arc<[u8]>]>, ack: Arc<[u8]>) {
         let mut registry = lock(&self.0.registry);
-        let viewers: Vec<_> = registry.block_watchers.at(chunk).collect();
+        let dim = self
+            .0
+            .slot(&mut registry)
+            .map_or(DimensionId::Overworld, |slot| slot.dimension);
+        let viewers: Vec<_> = registry.block_watchers.at((dim, chunk)).collect();
         for viewer in viewers {
             let ack = (viewer == self.0.uuid).then(|| ack.clone());
             registry.enqueue_terrain(viewer, chunk, updates.clone(), ack);
@@ -774,8 +1138,12 @@ impl Reservation {
             return;
         }
         let mut registry = lock(&self.0.registry);
+        let dim = self
+            .0
+            .slot(&mut registry)
+            .map_or(DimensionId::Overworld, |slot| slot.dimension);
         for &chunk in chunks {
-            registry.block_watchers.remove(chunk, self.0.uuid);
+            registry.block_watchers.remove((dim, chunk), self.0.uuid);
         }
         if let Some(slot) = self.0.slot(&mut registry) {
             slot.discard_terrain(chunks);
@@ -790,13 +1158,14 @@ impl Reservation {
         let Some(slot) = self.0.slot_in(players) else {
             return Vec::new();
         };
+        let dim = slot.dimension;
         let mut removed = Vec::new();
         for &chunk in chunks {
             if slot.sent_chunks.remove(&chunk)
                 && slot.visible.is_some()
                 && in_view(slot.view, chunk)
             {
-                watchers.remove(chunk, self.0.uuid);
+                watchers.remove((dim, chunk), self.0.uuid);
             }
             slot.untrack_wire_chunk(chunk, &mut removed);
         }
@@ -810,16 +1179,18 @@ impl Reservation {
         let mut registry = lock(&self.0.registry);
         registry.deactivate(self.0.uuid);
         let slot = registry.players.get_mut(&self.0.uuid).expect("owned slot");
+        let dim = slot.dimension;
         slot.receiving = false;
         slot.queue.clear();
         slot.dirty.clear();
         slot.departed.clear();
+        slot.clear_world_entity_tracking();
         slot.view = None;
         let chunks = std::mem::take(&mut slot.sent_chunks);
         slot.wire_entities.0.clear();
         let known = std::mem::take(&mut slot.known);
         for chunk in chunks {
-            registry.block_watchers.remove(chunk, self.0.uuid);
+            registry.block_watchers.remove((dim, chunk), self.0.uuid);
         }
         drop(registry);
         // Fixed-size chunks bound the wire size even with a large max_players.
@@ -849,7 +1220,9 @@ impl Drop for Reservation {
         registry.deactivate(self.0.uuid);
         let slot = registry.players.remove(&self.0.uuid).expect("owned slot");
         for chunk in slot.sent_chunks {
-            registry.block_watchers.remove(chunk, self.0.uuid);
+            registry
+                .block_watchers
+                .remove((slot.dimension, chunk), self.0.uuid);
         }
         if slot.online {
             registry.online -= 1;
@@ -892,19 +1265,35 @@ impl Inbox {
                 id: known.pose.map(|_| known.id),
             });
         }
+        if !slot.departed_world_entities.is_empty() {
+            let mut ids = Vec::new();
+            while ids.len() < 256
+                && let Some(id) = slot.departed_world_entities.pop_first()
+            {
+                if slot.forget_world_entity(id).is_some() {
+                    ids.push(id);
+                }
+            }
+            if !ids.is_empty() {
+                return Some(Delivery::RemoveWorldEntities(ids));
+            }
+        }
         loop {
             let slot = registry.players.get_mut(&self.uuid).expect("owned slot");
-            let uuid = slot.next_dirty()?;
-            let Some(peer) = registry
+            let Some(uuid) = slot.next_dirty() else {
+                break;
+            };
+            let Some((source_dim, peer)) = registry
                 .players
                 .get(&uuid)
                 .filter(|source| !source.lagged)
-                .and_then(|source| source.visible.clone())
+                .and_then(|source| source.visible.clone().map(|p| (source.dimension, p)))
             else {
                 continue;
             };
             let slot = registry.players.get_mut(&self.uuid).expect("owned slot");
-            let pose = slot.tracks(pose_chunk(peer.pose)).then_some(peer.pose);
+            let pose = (source_dim == slot.dimension && slot.tracks(pose_chunk(peer.pose)))
+                .then_some(peer.pose);
             let Some(previous) = slot.remember(uuid, KnownPeer { id: peer.id, pose }) else {
                 return Some(Delivery::Add {
                     peer,
@@ -928,6 +1317,56 @@ impl Inbox {
                     });
                 }
                 _ => {}
+            }
+        }
+        loop {
+            let slot = registry.players.get_mut(&self.uuid).expect("owned slot");
+            let id = slot.next_dirty_world_entity()?;
+            let Some(entity) = registry.world_entities.get(&id).cloned() else {
+                let slot = registry.players.get_mut(&self.uuid).expect("owned slot");
+                if slot.forget_world_entity(id).is_some() {
+                    return Some(Delivery::Despawn(id));
+                }
+                continue;
+            };
+            let slot = registry.players.get_mut(&self.uuid).expect("owned slot");
+            let in_aoi = slot.tracks_world_entity(&entity);
+            match (slot.known_world_entities.get(&id).copied(), in_aoi) {
+                (None, false) => continue,
+                (None, true) => {
+                    slot.remember_world_entity(
+                        id,
+                        KnownWorldEntity {
+                            chunk: entity.chunk,
+                            meta_rev: entity.meta_rev,
+                            move_rev: entity.move_rev,
+                        },
+                    );
+                    return Some(Delivery::SpawnWorldEntity(Box::new(entity)));
+                }
+                (Some(_), false) => {
+                    slot.forget_world_entity(id);
+                    return Some(Delivery::Despawn(id));
+                }
+                (Some(prev), true) => {
+                    let meta_changed = prev.meta_rev != entity.meta_rev;
+                    let move_changed = prev.move_rev != entity.move_rev;
+                    slot.remember_world_entity(
+                        id,
+                        KnownWorldEntity {
+                            chunk: entity.chunk,
+                            meta_rev: entity.meta_rev,
+                            move_rev: entity.move_rev,
+                        },
+                    );
+                    if meta_changed || move_changed {
+                        return Some(Delivery::UpdateWorldEntity {
+                            entity: Box::new(entity),
+                            meta_changed,
+                            move_changed,
+                        });
+                    }
+                }
             }
         }
     }

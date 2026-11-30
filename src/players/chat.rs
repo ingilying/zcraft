@@ -13,7 +13,7 @@ pub(crate) enum ChatRequest<'a> {
 }
 
 impl Slot {
-    fn chat_ready(&self) -> bool {
+    pub(super) fn chat_ready(&self) -> bool {
         self.receiving && !self.lagged && self.visible.is_some()
     }
 }

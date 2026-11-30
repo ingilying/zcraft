@@ -13,6 +13,17 @@ use crate::{
     world::{BlockPos, SPAWN_X, SPAWN_Y, SPAWN_Z, WORLD_LIMIT},
 };
 
+/// Clientbound 0x00: Bundle Delimiter (empty payload).
+/// Delimits a sequence of Play packets that the client applies atomically on the same tick.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BundleDelimiter;
+
+impl Encode for BundleDelimiter {
+    fn encode(&self, _out: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Clientbound 0x2b. A single overworld with dynamic dimension type 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinGame {

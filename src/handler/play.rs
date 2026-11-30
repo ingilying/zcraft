@@ -133,8 +133,7 @@ pub fn begin(ctx: &mut Context<'_>) -> io::Result<Outcome> {
     ctx.server
         .play
         .submit_input_sync(join_input, ctx.server.players())?;
-    let drops = ctx.server.play.existing_drop_packets();
-    Ok(build_begin_outcome(ctx, reply_ctx, first_batch, drops))
+    Ok(build_begin_outcome(ctx, reply_ctx, first_batch))
 }
 
 /// Async Play entry used by the network runtime: offloads playerdata disk reads
@@ -182,8 +181,7 @@ pub(crate) async fn begin_async(ctx: &mut Context<'_>) -> io::Result<Outcome> {
         .play
         .submit_input_async(join_input, ctx.server.players())
         .await?;
-    let drops = ctx.server.play.existing_drop_packets_async().await;
-    Ok(build_begin_outcome(ctx, reply_ctx, first_batch, drops))
+    Ok(build_begin_outcome(ctx, reply_ctx, first_batch))
 }
 
 struct BeginReplyContext {
@@ -322,7 +320,6 @@ fn build_begin_outcome(
     ctx: &Context<'_>,
     info: BeginReplyContext,
     first_batch: Vec<Clientbound>,
-    existing_drops: Vec<Clientbound>,
 ) -> Outcome {
     let world = ctx.server.play.world();
     let is_flat = world.is_flat();
@@ -363,7 +360,8 @@ fn build_begin_outcome(
         ]);
     }
     replies.extend(first_batch);
-    replies.extend(existing_drops);
+    // World entities inside loaded chunks are spawned automatically via chunk AOI
+    // once `show()` / `chunk_sent()` activates the player's view.
     // The nearest chunks (including spawn) precede the initial teleport.
     // The rest of the view streams independently of teleport confirmation.
     replies.push(PlayerPosition::at(info.position, info.yaw, info.pitch, 0).into());
