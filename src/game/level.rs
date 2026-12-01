@@ -185,9 +185,9 @@ impl ServerLevel<'_> {
         }
         let overflow = if let Some(mut inv) = self.0.get_mut::<PlayerInventory>(player) {
             match replacement {
-                Some(rep) => inv.0.replace_hand_one(hand, rep),
+                Some(rep) => inv.replace_hand_one(hand, rep),
                 None => {
-                    let _ = inv.0.drop_hand(hand, false);
+                    let _ = inv.drop_hand(hand, false);
                     None
                 }
             }

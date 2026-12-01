@@ -253,7 +253,7 @@ pub(crate) fn apply_control_give(ctx: &mut PlayerControlCtx, uuid: Uuid, item: I
     let Ok(mut p) = ctx.players.get_mut(entity) else {
         return;
     };
-    p.inv.0.give(item, count);
+    p.inv.give(item, count);
     ctx.dirty_inventories.mark(uuid);
 }
 
@@ -283,8 +283,8 @@ pub(crate) fn apply_control_set_game_mode(
         );
     }
     if mode != GameMode::Spectator {
-        ctx.out.send_to(uuid, InventoryContent::player(&p.inv.0));
-        ctx.out.send_to(uuid, SelectedSlot(p.inv.0.selected()));
+        ctx.out.send_to(uuid, InventoryContent::player(&p.inv));
+        ctx.out.send_to(uuid, SelectedSlot(p.inv.selected()));
     }
 }
 
@@ -324,7 +324,7 @@ fn reconcile_container_at(pos: BlockPos, ctx: &mut WorldControlCtx) {
             if let Some(&entity) = registry.players.get(&viewer_uuid)
                 && let Ok((mut container, inv)) = players.get_mut(entity)
             {
-                f(&mut container, &inv.0);
+                f(&mut container, inv);
             }
         },
     );

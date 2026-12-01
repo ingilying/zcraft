@@ -1,18 +1,25 @@
-//! Pure gameplay container state machines (Chest, 3x3 Crafting Table, Furnace)
-//! and slot layout helpers, decoupled from network packet handlers.
+//! Unified `ContainerMenu` click engine (mirroring vanilla `AbstractContainerMenu`)
+//! and lightweight adapters for Player Inventory, Chest, 3x3 Crafting Table, and Furnace.
 use super::{
-    Inventory, InventoryClick, ItemStack, container_remainder, fuel_burn_ticks, match_crafting,
-    match_smelting,
+    ClickOutcome, Inventory, InventoryClick, ItemStack, armor_stats, container_remainder,
+    fuel_burn_ticks,
+    inventory::{
+        ARMOR_SLOTS, CRAFT_OUT_SLOT, HOTBAR_SLOTS, MAIN_SLOTS, OFFHAND_SLOT, SLOT_COUNT,
+        STORAGE_SLOTS,
+    },
+    match_crafting, match_smelting,
 };
 use crate::world::{CHEST_SLOTS, FurnaceData};
+
+const PLAYER_STORAGE_LEN: usize = STORAGE_SLOTS.end - STORAGE_SLOTS.start;
 
 pub fn container_slots(
     chest: &[Option<ItemStack>; CHEST_SLOTS],
     inv: &Inventory,
 ) -> Vec<Option<ItemStack>> {
-    let mut slots = Vec::with_capacity(CHEST_SLOTS + 36);
+    let mut slots = Vec::with_capacity(CHEST_SLOTS + PLAYER_STORAGE_LEN);
     slots.extend_from_slice(chest);
-    slots.extend_from_slice(&inv.slots()[9..45]);
+    slots.extend_from_slice(inv.storage_slots());
     slots
 }
 
@@ -21,610 +28,292 @@ pub fn crafting_table_slots(
     grid: &[Option<ItemStack>; 9],
     inv: &Inventory,
 ) -> Vec<Option<ItemStack>> {
-    let mut slots = Vec::with_capacity(46);
+    let mut slots = Vec::with_capacity(1 + 9 + PLAYER_STORAGE_LEN);
     slots.push(output);
     slots.extend_from_slice(grid);
-    slots.extend_from_slice(&inv.slots()[9..45]);
+    slots.extend_from_slice(inv.storage_slots());
     slots
 }
 
 pub fn furnace_slots(furnace: &FurnaceData, inv: &Inventory) -> Vec<Option<ItemStack>> {
-    let mut slots = Vec::with_capacity(39);
+    let mut slots = Vec::with_capacity(3 + PLAYER_STORAGE_LEN);
     slots.extend_from_slice(&furnace.slots());
-    slots.extend_from_slice(&inv.slots()[9..45]);
+    slots.extend_from_slice(inv.storage_slots());
     slots
 }
 
-pub fn preview_player_drop(inv: &Inventory, click: InventoryClick) -> Option<ItemStack> {
-    if click.mode == 0 && click.slot == -999 {
-        let mut carried = inv.carried()?;
-        match click.button {
-            0 => Some(carried),
-            1 => {
-                carried.count = 1;
-                Some(carried)
-            }
-            _ => None,
-        }
-    } else if click.mode == 4 {
-        let slot = usize::try_from(click.slot).ok()?;
-        let mut stack = (*inv.slots().get(slot)?)?;
-        match click.button {
-            0 => {
-                stack.count = 1;
-                Some(stack)
-            }
-            1 => Some(stack),
-            _ => None,
-        }
-    } else {
-        None
+/// Unified menu abstraction shared across Player, Chest, Crafting Table, and Furnace windows.
+pub trait ContainerMenu {
+    fn slot_count(&self) -> usize;
+    fn inventory(&self) -> &Inventory;
+    fn inventory_mut(&mut self) -> &mut Inventory;
+    fn slot(&self, idx: usize) -> Option<ItemStack>;
+    fn set_slot(&mut self, idx: usize, stack: Option<ItemStack>);
+
+    /// Whether `stack` may be placed into `idx` (`Slot.mayPlace`).
+    fn may_place(&self, idx: usize, _stack: ItemStack) -> bool {
+        !self.is_output_slot(idx)
     }
+
+    /// True for crafting/smelting output slots that can only be taken from, never placed into.
+    fn is_output_slot(&self, _idx: usize) -> bool {
+        false
+    }
+
+    /// Whether Mode-6 double-click collect pulls matching stacks from `idx`.
+    fn is_collectable(&self, idx: usize) -> bool {
+        !self.is_output_slot(idx)
+    }
+
+    /// Mode 0 take from an output slot into the cursor.
+    fn take_output_into_cursor(&mut self, idx: usize) -> bool {
+        let Some(out) = self.slot(idx) else {
+            return false;
+        };
+        if !take_into_cursor(self.inventory_mut(), out) {
+            return false;
+        }
+        self.set_slot(idx, None);
+        true
+    }
+
+    /// Mode 1 Shift-click on an output slot.
+    fn quick_move_output(&mut self, idx: usize) -> bool {
+        let Some(mut out) = self.slot(idx) else {
+            return false;
+        };
+        let added = self.inventory_mut().give_stack_raw(out);
+        if added == 0 {
+            return false;
+        }
+        out.count -= added;
+        self.set_slot(idx, (out.count > 0).then_some(out));
+        true
+    }
+
+    /// Mode 1 Shift-click on a non-output slot. Returns `true` if any slot changed.
+    fn quick_move(&mut self, idx: usize) -> bool;
+
+    /// Hook run after any valid slot mutation (e.g. refresh 2x2 / 3x3 crafting output).
+    fn on_slots_changed(&mut self) {}
 }
 
-pub fn apply_chest_click(
-    chest: &mut [Option<ItemStack>; CHEST_SLOTS],
-    inv: &mut Inventory,
-    click: InventoryClick,
-) -> (bool, Option<ItemStack>) {
-    // Drop cursor item when clicking outside (-999) in mode 0.
+/// Execute one Minecraft container click (Modes 0, 1, 2, 4, 6) against any `ContainerMenu`.
+pub fn apply_menu_click<M: ContainerMenu>(menu: &mut M, click: InventoryClick) -> ClickOutcome {
+    // Mode 0 click outside window (-999): drop cursor stack (LMB = all, RMB = 1).
     if click.mode == 0 && click.slot == -999 {
-        let Some(mut car) = inv.carried() else {
-            return (false, None);
+        if !matches!(click.button, 0 | 1) {
+            return ClickOutcome::REJECTED;
+        }
+        let Some(car) = menu.inventory().carried() else {
+            return ClickOutcome::UNCHANGED;
         };
-        return match click.button {
-            0 => {
-                inv.set_carried(None);
-                (true, Some(car))
-            }
-            1 => {
-                let mut one = car;
-                one.count = 1;
-                car.count -= 1;
-                inv.set_carried((car.count > 0).then_some(car));
-                (true, Some(one))
-            }
-            _ => (false, None),
+        let (dropped, rest) = if click.button == 0 {
+            (car, None)
+        } else {
+            car.split_one()
         };
+        menu.inventory_mut().set_carried_raw(rest);
+        menu.inventory_mut().bump_state_id();
+        return ClickOutcome::changed(Some(dropped));
     }
 
     let Ok(slot) = usize::try_from(click.slot) else {
-        return (false, None);
+        return ClickOutcome::REJECTED;
     };
-    let total = CHEST_SLOTS + 36;
-    if slot >= total {
-        return (false, None);
+    if slot >= menu.slot_count() {
+        return ClickOutcome::REJECTED;
     }
-
-    let get_slot = |chest: &[Option<ItemStack>; CHEST_SLOTS], inv: &Inventory, idx: usize| {
-        if idx < CHEST_SLOTS {
-            chest[idx]
-        } else {
-            inv.slots()[9 + (idx - CHEST_SLOTS)]
-        }
-    };
-    let set_slot = |chest: &mut [Option<ItemStack>; CHEST_SLOTS],
-                    inv: &mut Inventory,
-                    idx: usize,
-                    val: Option<ItemStack>| {
-        if idx < CHEST_SLOTS {
-            chest[idx] = val;
-        } else {
-            inv.set_slot(9 + (idx - CHEST_SLOTS), val);
-        }
-    };
-
-    // Mode 2: Number-key hotbar swap (0..=8) or offhand swap (40).
-    if click.mode == 2 {
-        let target_inv = match click.button {
-            0..=8 => 36 + click.button as usize,
-            40 => 45,
-            _ => return (false, None),
-        };
-        let a = get_slot(chest, inv, slot);
-        let b = inv.slots()[target_inv];
-        set_slot(chest, inv, slot, b);
-        inv.set_slot(target_inv, a);
-        return (true, None);
-    }
-
-    // Mode 4: Drop key (Q = 0 drops 1, Ctrl+Q = 1 drops full stack).
-    if click.mode == 4 {
-        let Some(mut cur) = get_slot(chest, inv, slot) else {
-            return (false, None);
-        };
-        return match click.button {
-            0 => {
-                let mut one = cur;
-                one.count = 1;
-                cur.count -= 1;
-                set_slot(chest, inv, slot, (cur.count > 0).then_some(cur));
-                (true, Some(one))
-            }
-            1 => {
-                set_slot(chest, inv, slot, None);
-                (true, Some(cur))
-            }
-            _ => (false, None),
-        };
-    }
-
-    // Mode 6: Double-click collect matching items into carried stack.
-    if click.mode == 6 {
-        if click.button != 0 {
-            return (false, None);
-        }
-        let Some(mut carried) = inv.carried() else {
-            return (false, None);
-        };
-        let max_stack = carried.definition().max_stack;
-        let mut changed = false;
-        for idx in 0..total {
-            if carried.count >= max_stack {
-                break;
-            }
-            if let Some(mut cur) = get_slot(chest, inv, idx)
-                && cur.item == carried.item
-                && cur.damage == carried.damage
-            {
-                let moved = (max_stack - carried.count).min(cur.count);
-                carried.count += moved;
-                cur.count -= moved;
-                set_slot(chest, inv, idx, (cur.count > 0).then_some(cur));
-                changed = true;
-            }
-        }
-        if changed {
-            inv.set_carried(Some(carried));
-        }
-        return (changed, None);
-    }
-
-    // Shift-click (mode 1): quick-move between chest (0..27) and player inventory (27..63).
-    if click.mode == 1 {
-        let Some(mut moving) = get_slot(chest, inv, slot) else {
-            return (false, None);
-        };
-        let max_stack = moving.definition().max_stack;
-        if slot < CHEST_SLOTS {
-            for target in (9..45).rev() {
-                if let Some(mut existing) = inv.slots()[target]
-                    && existing.item == moving.item
-                    && existing.damage == moving.damage
-                    && existing.count < max_stack
-                {
-                    let add = (max_stack - existing.count).min(moving.count);
-                    existing.count += add;
-                    moving.count -= add;
-                    inv.set_slot(target, Some(existing));
-                    if moving.count == 0 {
-                        chest[slot] = None;
-                        return (true, None);
-                    }
-                }
-            }
-            for target in (9..45).rev() {
-                if inv.slots()[target].is_none() {
-                    inv.set_slot(target, Some(moving));
-                    chest[slot] = None;
-                    return (true, None);
-                }
-            }
-            chest[slot] = Some(moving);
-            return (true, None);
-        } else {
-            let inv_idx = 9 + (slot - CHEST_SLOTS);
-            for slot_ref in chest.iter_mut() {
-                if let Some(mut existing) = *slot_ref
-                    && existing.item == moving.item
-                    && existing.damage == moving.damage
-                    && existing.count < max_stack
-                {
-                    let add = (max_stack - existing.count).min(moving.count);
-                    existing.count += add;
-                    moving.count -= add;
-                    *slot_ref = Some(existing);
-                    if moving.count == 0 {
-                        inv.set_slot(inv_idx, None);
-                        return (true, None);
-                    }
-                }
-            }
-            for slot_ref in chest.iter_mut() {
-                if slot_ref.is_none() {
-                    *slot_ref = Some(moving);
-                    inv.set_slot(inv_idx, None);
-                    return (true, None);
-                }
-            }
-            inv.set_slot(inv_idx, Some(moving));
-            return (true, None);
-        }
-    }
-
-    if click.mode != 0 || !matches!(click.button, 0 | 1) {
-        return (false, None);
-    }
-
-    let current = get_slot(chest, inv, slot);
-    let carried = inv.carried();
-    let (next_slot, next_carried) = merge_or_swap(click.button, current, carried);
-    set_slot(chest, inv, slot, next_slot);
-    inv.set_carried(next_carried);
-    (true, None)
-}
-
-pub fn apply_crafting_table_click(
-    grid: &mut [Option<ItemStack>; 9],
-    output: &mut Option<ItemStack>,
-    inv: &mut Inventory,
-    click: InventoryClick,
-) -> Option<ItemStack> {
-    if click.mode == 0 && click.slot == -999 {
-        let mut car = inv.carried()?;
-        return match click.button {
-            0 => {
-                inv.set_carried(None);
-                Some(car)
-            }
-            1 => {
-                let mut one = car;
-                one.count = 1;
-                car.count -= 1;
-                inv.set_carried((car.count > 0).then_some(car));
-                Some(one)
-            }
-            _ => None,
-        };
-    }
-
-    let slot = usize::try_from(click.slot).ok()?;
-    if slot >= 46 {
-        return None;
-    }
-
-    let consume_one = |grid: &mut [Option<ItemStack>; 9], output: &mut Option<ItemStack>| {
-        for cell in grid.iter_mut() {
-            if let Some(mut s) = *cell {
-                if s.count > 1 {
-                    s.count -= 1;
-                    *cell = Some(s);
-                } else {
-                    *cell = container_remainder(s.item);
-                }
-            }
-        }
-        *output = match_crafting(3, 3, grid);
-    };
-
-    // Slot 0 = crafting output.
-    if slot == 0 {
-        if click.mode == 1 {
-            for _ in 0..64 {
-                let Some(res) = *output else {
-                    break;
-                };
-                let added = inv.give_stack(res);
-                if added < res.count {
-                    break;
-                }
-                consume_one(grid, output);
-            }
-            return None;
-        }
-        if click.mode == 0 && matches!(click.button, 0 | 1) {
-            let res = (*output)?;
-            match inv.carried() {
-                None => {
-                    inv.set_carried(Some(res));
-                    consume_one(grid, output);
-                }
-                Some(mut held)
-                    if held.item == res.item
-                        && held.damage == res.damage
-                        && u16::from(held.count) + u16::from(res.count)
-                            <= u16::from(res.definition().max_stack) =>
-                {
-                    held.count += res.count;
-                    inv.set_carried(Some(held));
-                    consume_one(grid, output);
-                }
-                _ => {}
-            }
-        }
-        return None;
-    }
-
-    let get_s = |grid: &[Option<ItemStack>; 9], inv: &Inventory, idx: usize| {
-        if (1..=9).contains(&idx) {
-            grid[idx - 1]
-        } else {
-            inv.slots()[9 + (idx - 10)]
-        }
-    };
-    let set_s = |grid: &mut [Option<ItemStack>; 9],
-                 inv: &mut Inventory,
-                 idx: usize,
-                 val: Option<ItemStack>| {
-        if (1..=9).contains(&idx) {
-            grid[idx - 1] = val;
-        } else {
-            inv.set_slot(9 + (idx - 10), val);
-        }
-    };
 
     let mut dropped = None;
-    match click.mode {
-        0 if matches!(click.button, 0 | 1) => {
-            let cur = get_s(grid, inv, slot);
-            let car = inv.carried();
-            let (ns, nc) = merge_or_swap(click.button, cur, car);
-            set_s(grid, inv, slot, ns);
-            inv.set_carried(nc);
+    let changed = match click.mode {
+        // Mode 0: Pickup / place / merge / split (or take from output slot).
+        0 => {
+            if !matches!(click.button, 0 | 1) {
+                return ClickOutcome::REJECTED;
+            }
+            if menu.is_output_slot(slot) {
+                if !menu.take_output_into_cursor(slot) {
+                    return ClickOutcome::REJECTED;
+                }
+                true
+            } else {
+                let cur = menu.slot(slot);
+                let car = menu.inventory().carried();
+                if let Some(c) = car
+                    && !menu.may_place(slot, c)
+                {
+                    return ClickOutcome::REJECTED;
+                }
+                let (next_slot, next_car) = merge_or_swap(click.button, cur, car);
+                let did_change = next_slot != cur || next_car != car;
+                if did_change {
+                    menu.set_slot(slot, next_slot);
+                    menu.inventory_mut().set_carried_raw(next_car);
+                }
+                did_change
+            }
         }
+        // Mode 1: Shift-click quick move.
         1 => {
-            if let Some(mut moving) = get_s(grid, inv, slot) {
-                if (1..=9).contains(&slot) {
-                    let added = inv.give_stack(moving);
-                    moving.count -= added;
-                    set_s(grid, inv, slot, (moving.count > 0).then_some(moving));
-                } else {
-                    let targets = if slot < 37 { 37..46 } else { 10..37 };
-                    let max_stack = moving.definition().max_stack;
-                    for t in targets.clone() {
-                        if let Some(mut ex) = get_s(grid, inv, t)
-                            && ex.item == moving.item
-                            && ex.damage == moving.damage
-                            && ex.count < max_stack
-                        {
-                            let add = (max_stack - ex.count).min(moving.count);
-                            ex.count += add;
-                            moving.count -= add;
-                            set_s(grid, inv, t, Some(ex));
-                            if moving.count == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    if moving.count > 0 {
-                        for t in targets {
-                            if get_s(grid, inv, t).is_none() {
-                                set_s(grid, inv, t, Some(moving));
-                                moving.count = 0;
-                                break;
-                            }
-                        }
-                    }
-                    set_s(grid, inv, slot, (moving.count > 0).then_some(moving));
-                }
+            if !matches!(click.button, 0 | 1) {
+                return ClickOutcome::REJECTED;
+            }
+            if menu.is_output_slot(slot) {
+                menu.quick_move_output(slot)
+            } else if menu.slot(slot).is_some() {
+                menu.quick_move(slot)
+            } else {
+                false
             }
         }
+        // Mode 2: Number-key hotbar (0..=8) or offhand (40) swap.
         2 => {
-            let target_inv = match click.button {
-                0..=8 => Some(36 + click.button as usize),
-                40 => Some(45),
-                _ => None,
+            let Some(inv_idx) = Inventory::hotbar_button_slot(click.button) else {
+                return ClickOutcome::REJECTED;
             };
-            if let Some(tinv) = target_inv {
-                let a = get_s(grid, inv, slot);
-                let b = inv.slots()[tinv];
-                set_s(grid, inv, slot, b);
-                inv.set_slot(tinv, a);
+            if menu.is_output_slot(slot) {
+                return ClickOutcome::REJECTED;
+            }
+            let a = menu.slot(slot);
+            let b = menu.inventory().slot(inv_idx);
+            if b.is_some_and(|s| !menu.may_place(slot, s))
+                || !Inventory::accepts_in_slot(inv_idx, a)
+            {
+                return ClickOutcome::REJECTED;
+            }
+            if a != b {
+                menu.set_slot(slot, b);
+                menu.inventory_mut().set_slot_raw(inv_idx, a);
+                true
+            } else {
+                false
             }
         }
+        // Mode 4: Drop key (Q = 0 drops 1, Ctrl+Q = 1 drops full stack).
         4 => {
-            if let Some(mut cur) = get_s(grid, inv, slot) {
-                match click.button {
-                    0 => {
-                        let mut one = cur;
-                        one.count = 1;
-                        cur.count -= 1;
-                        set_s(grid, inv, slot, (cur.count > 0).then_some(cur));
-                        dropped = Some(one);
-                    }
-                    1 => {
-                        set_s(grid, inv, slot, None);
-                        dropped = Some(cur);
-                    }
-                    _ => {}
-                }
+            if menu.is_output_slot(slot) || !matches!(click.button, 0 | 1) {
+                return ClickOutcome::REJECTED;
+            }
+            if let Some(cur) = menu.slot(slot) {
+                let (drop_stack, rest) = if click.button == 0 {
+                    cur.split_one()
+                } else {
+                    (cur, None)
+                };
+                menu.set_slot(slot, rest);
+                dropped = Some(drop_stack);
+                true
+            } else {
+                false
             }
         }
-        _ => {}
-    }
+        // Mode 6: Double-click collect matching items into carried stack.
+        6 => {
+            if click.button != 0 {
+                return ClickOutcome::REJECTED;
+            }
+            if let Some(mut held) = menu.inventory().carried() {
+                let mut collected = false;
+                for idx in 0..menu.slot_count() {
+                    if held.remaining_space() == 0 {
+                        break;
+                    }
+                    if !menu.is_collectable(idx) {
+                        continue;
+                    }
+                    if let Some(mut cur) = menu.slot(idx)
+                        && held.merge_from(&mut cur) > 0
+                    {
+                        menu.set_slot(idx, (cur.count > 0).then_some(cur));
+                        collected = true;
+                    }
+                }
+                if collected {
+                    menu.inventory_mut().set_carried_raw(Some(held));
+                }
+                collected
+            } else {
+                false
+            }
+        }
+        _ => return ClickOutcome::REJECTED,
+    };
 
-    *output = match_crafting(3, 3, grid);
-    dropped
+    if changed {
+        menu.on_slots_changed();
+        menu.inventory_mut().bump_state_id();
+        ClickOutcome::changed(dropped)
+    } else {
+        ClickOutcome::UNCHANGED
+    }
 }
 
-pub fn apply_furnace_click(
-    furnace: &mut FurnaceData,
-    inv: &mut Inventory,
-    click: InventoryClick,
-) -> (bool, Option<ItemStack>) {
-    if click.mode == 0 && click.slot == -999 {
-        let Some(mut car) = inv.carried() else {
-            return (false, None);
-        };
-        return match click.button {
-            0 => {
-                inv.set_carried(None);
-                (true, Some(car))
-            }
-            1 => {
-                let mut one = car;
-                one.count = 1;
-                car.count -= 1;
-                inv.set_carried((car.count > 0).then_some(car));
-                (true, Some(one))
-            }
-            _ => (false, None),
-        };
-    }
-
-    let Ok(slot) = usize::try_from(click.slot) else {
-        return (false, None);
+/// Vanilla two-pass `moveItemStackTo`: first merge into compatible existing stacks,
+/// then place remainder into empty slots within `targets`.
+fn move_stack_to_slots<M, I>(menu: &mut M, src: usize, targets: I) -> bool
+where
+    M: ContainerMenu + ?Sized,
+    I: IntoIterator<Item = usize> + Clone,
+{
+    let Some(mut moving) = menu.slot(src) else {
+        return false;
     };
-    if slot >= 39 {
-        return (false, None);
+    let initial = moving.count;
+
+    // Pass 1: merge into existing compatible stacks.
+    for target in targets.clone() {
+        if moving.count == 0 {
+            break;
+        }
+        if target == src || !menu.may_place(target, moving) {
+            continue;
+        }
+        if let Some(mut existing) = menu.slot(target)
+            && existing.merge_from(&mut moving) > 0
+        {
+            menu.set_slot(target, Some(existing));
+        }
     }
 
-    let get_s = |f: &FurnaceData, inv: &Inventory, idx: usize| match idx {
-        0 => f.input,
-        1 => f.fuel,
-        2 => f.output,
-        _ => inv.slots()[9 + (idx - 3)],
-    };
-    let set_s =
-        |f: &mut FurnaceData, inv: &mut Inventory, idx: usize, val: Option<ItemStack>| match idx {
-            0 => f.input = val,
-            1 => f.fuel = val,
-            2 => f.output = val,
-            _ => inv.set_slot(9 + (idx - 3), val),
-        };
-
-    // Output slot 2: only take out, never place in.
-    if slot == 2 {
-        if click.mode == 1 {
-            let Some(mut out) = furnace.output else {
-                return (false, None);
-            };
-            let added = inv.give_stack(out);
-            if added == 0 {
-                return (false, None);
+    // Pass 2: fill empty slots.
+    if moving.count > 0 {
+        for target in targets {
+            if moving.count == 0 {
+                break;
             }
-            out.count -= added;
-            furnace.output = (out.count > 0).then_some(out);
-            return (true, None);
+            if target == src || !menu.may_place(target, moving) {
+                continue;
+            }
+            if menu.slot(target).is_none() {
+                menu.set_slot(target, Some(moving));
+                moving.count = 0;
+                break;
+            }
         }
-        if click.mode == 0 && matches!(click.button, 0 | 1) {
-            let Some(out) = furnace.output else {
-                return (false, None);
-            };
-            return match inv.carried() {
-                None => {
-                    inv.set_carried(Some(out));
-                    furnace.output = None;
-                    (true, None)
-                }
-                Some(mut held)
-                    if held.item == out.item
-                        && held.damage == out.damage
-                        && u16::from(held.count) + u16::from(out.count)
-                            <= u16::from(out.definition().max_stack) =>
-                {
-                    held.count += out.count;
-                    inv.set_carried(Some(held));
-                    furnace.output = None;
-                    (true, None)
-                }
-                _ => (false, None),
-            };
-        }
-        return (false, None);
     }
 
-    match click.mode {
-        0 if matches!(click.button, 0 | 1) => {
-            let cur = get_s(furnace, inv, slot);
-            let car = inv.carried();
-            // Restrict fuel slot (1) to valid fuel items or empty bucket.
-            if slot == 1
-                && let Some(c) = car
-                && fuel_burn_ticks(c.item).is_none()
-                && c.definition().name != "minecraft:bucket"
-            {
-                return (false, None);
-            }
-            let (ns, nc) = merge_or_swap(click.button, cur, car);
-            set_s(furnace, inv, slot, ns);
-            inv.set_carried(nc);
-            (true, None)
+    if moving.count == initial {
+        return false;
+    }
+    menu.set_slot(src, (moving.count > 0).then_some(moving));
+    true
+}
+
+fn take_into_cursor(inv: &mut Inventory, output: ItemStack) -> bool {
+    match inv.carried() {
+        None => {
+            inv.set_carried_raw(Some(output));
+            true
         }
-        1 => {
-            let Some(mut moving) = get_s(furnace, inv, slot) else {
-                return (false, None);
-            };
-            if slot < 3 {
-                let added = inv.give_stack(moving);
-                if added == 0 {
-                    return (false, None);
-                }
-                moving.count -= added;
-                set_s(furnace, inv, slot, (moving.count > 0).then_some(moving));
-                (true, None)
-            } else {
-                let target_slot = if match_smelting(Some(moving)).is_some() {
-                    Some(0)
-                } else if fuel_burn_ticks(moving.item).is_some() {
-                    Some(1)
-                } else {
-                    None
-                };
-                if let Some(ts) = target_slot {
-                    let cur = get_s(furnace, inv, ts);
-                    match cur {
-                        None => {
-                            set_s(furnace, inv, ts, Some(moving));
-                            set_s(furnace, inv, slot, None);
-                            return (true, None);
-                        }
-                        Some(mut ex)
-                            if ex.item == moving.item
-                                && ex.damage == moving.damage
-                                && ex.count < ex.definition().max_stack =>
-                        {
-                            let add = (ex.definition().max_stack - ex.count).min(moving.count);
-                            ex.count += add;
-                            moving.count -= add;
-                            set_s(furnace, inv, ts, Some(ex));
-                            set_s(furnace, inv, slot, (moving.count > 0).then_some(moving));
-                            return (true, None);
-                        }
-                        _ => {}
-                    }
-                }
-                (false, None)
-            }
+        Some(mut held)
+            if held.can_stack_with(output) && held.remaining_space() >= output.count =>
+        {
+            held.count += output.count;
+            inv.set_carried_raw(Some(held));
+            true
         }
-        2 => {
-            let target_inv = match click.button {
-                0..=8 => 36 + click.button as usize,
-                40 => 45,
-                _ => return (false, None),
-            };
-            let b = inv.slots()[target_inv];
-            if slot == 1
-                && let Some(c) = b
-                && fuel_burn_ticks(c.item).is_none()
-            {
-                return (false, None);
-            }
-            let a = get_s(furnace, inv, slot);
-            set_s(furnace, inv, slot, b);
-            inv.set_slot(target_inv, a);
-            (true, None)
-        }
-        4 => {
-            let Some(mut cur) = get_s(furnace, inv, slot) else {
-                return (false, None);
-            };
-            match click.button {
-                0 => {
-                    let mut one = cur;
-                    one.count = 1;
-                    cur.count -= 1;
-                    set_s(furnace, inv, slot, (cur.count > 0).then_some(cur));
-                    (true, Some(one))
-                }
-                1 => {
-                    set_s(furnace, inv, slot, None);
-                    (true, Some(cur))
-                }
-                _ => (false, None),
-            }
-        }
-        _ => (false, None),
+        _ => false,
     }
 }
 
@@ -634,35 +323,483 @@ fn merge_or_swap(
     carried: Option<ItemStack>,
 ) -> (Option<ItemStack>, Option<ItemStack>) {
     match (button, current, carried) {
-        (0, Some(mut cur), Some(mut car)) if cur.item == car.item && cur.damage == car.damage => {
-            let max_stack = cur.definition().max_stack;
-            let add = (max_stack - cur.count).min(car.count);
-            cur.count += add;
-            car.count -= add;
+        (0, Some(mut cur), Some(mut car)) if cur.can_stack_with(car) && cur.remaining_space() > 0 => {
+            cur.merge_from(&mut car);
             (Some(cur), (car.count > 0).then_some(car))
         }
         (0, cur, car) => (car, cur),
-        (1, Some(mut cur), None) => {
-            let take = cur.count.div_ceil(2);
-            cur.count -= take;
-            let taken = ItemStack::with_damage(cur.item, take, cur.damage);
-            ((cur.count > 0).then_some(cur), taken)
+        (1, Some(cur), None) => {
+            let (taken, rest) = cur.split(cur.count.div_ceil(2));
+            (rest, taken)
         }
-        (1, None, Some(mut car)) => {
-            let placed = ItemStack::with_damage(car.item, 1, car.damage);
-            car.count -= 1;
-            (placed, (car.count > 0).then_some(car))
+        (1, None, Some(car)) => {
+            let (one, rest) = car.split_one();
+            (Some(one), rest)
         }
-        (1, Some(mut cur), Some(mut car))
-            if cur.item == car.item
-                && cur.damage == car.damage
-                && cur.count < cur.definition().max_stack =>
-        {
+        (1, Some(mut cur), Some(car)) if cur.can_stack_with(car) && cur.remaining_space() > 0 => {
+            let (_, rest) = car.split_one();
             cur.count += 1;
-            car.count -= 1;
-            (Some(cur), (car.count > 0).then_some(car))
+            (Some(cur), rest)
         }
         (1, cur, car) => (car, cur),
         _ => (current, carried),
+    }
+}
+
+// ============================================================================
+// Concrete ContainerMenu adapters (Player, Chest, Crafting Table, Furnace)
+// ============================================================================
+
+struct PlayerMenu<'a>(&'a mut Inventory);
+
+impl ContainerMenu for PlayerMenu<'_> {
+    fn slot_count(&self) -> usize {
+        SLOT_COUNT
+    }
+
+    fn inventory(&self) -> &Inventory {
+        self.0
+    }
+
+    fn inventory_mut(&mut self) -> &mut Inventory {
+        self.0
+    }
+
+    fn slot(&self, idx: usize) -> Option<ItemStack> {
+        self.0.slot(idx)
+    }
+
+    fn set_slot(&mut self, idx: usize, stack: Option<ItemStack>) {
+        self.0.set_slot_raw(idx, stack);
+    }
+
+    fn may_place(&self, idx: usize, stack: ItemStack) -> bool {
+        !self.is_output_slot(idx) && Inventory::accepts_in_slot(idx, Some(stack))
+    }
+
+    fn is_output_slot(&self, idx: usize) -> bool {
+        idx == CRAFT_OUT_SLOT
+    }
+
+    fn is_collectable(&self, idx: usize) -> bool {
+        MAIN_SLOTS.contains(&idx) || HOTBAR_SLOTS.contains(&idx) || idx == OFFHAND_SLOT
+    }
+
+    fn take_output_into_cursor(&mut self, _idx: usize) -> bool {
+        let Some(result) = self.0.slot(CRAFT_OUT_SLOT) else {
+            return false;
+        };
+        if !take_into_cursor(self.0, result) {
+            return false;
+        }
+        self.0.consume_crafting_inputs();
+        true
+    }
+
+    fn quick_move_output(&mut self, _idx: usize) -> bool {
+        let mut crafted = false;
+        for _ in 0..64 {
+            let Some(result) = self.0.slot(CRAFT_OUT_SLOT) else {
+                break;
+            };
+            if !self.0.can_fit_full_stack(result) {
+                break;
+            }
+            self.0.give_stack_raw(result);
+            self.0.consume_crafting_inputs();
+            crafted = true;
+        }
+        crafted
+    }
+
+    fn quick_move(&mut self, idx: usize) -> bool {
+        let Some(stack) = self.slot(idx) else {
+            return false;
+        };
+        // Shift-clicking an armor piece in main/hotbar equips it into its empty armor slot.
+        if !ARMOR_SLOTS.contains(&idx)
+            && stack.count == 1
+            && let Some(stats) = armor_stats(stack.item)
+        {
+            let armor_idx = stats.slot.inventory_index();
+            if self.slot(armor_idx).is_none() {
+                self.set_slot(armor_idx, Some(stack));
+                self.set_slot(idx, None);
+                return true;
+            }
+        }
+        let targets = if ARMOR_SLOTS.contains(&idx) {
+            STORAGE_SLOTS
+        } else if MAIN_SLOTS.contains(&idx) {
+            HOTBAR_SLOTS
+        } else {
+            MAIN_SLOTS
+        };
+        move_stack_to_slots(self, idx, targets)
+    }
+
+    fn on_slots_changed(&mut self) {
+        self.0.refresh_crafting_result();
+    }
+}
+
+pub(crate) fn apply_player_click(inv: &mut Inventory, click: InventoryClick) -> ClickOutcome {
+    apply_menu_click(&mut PlayerMenu(inv), click)
+}
+
+struct ChestMenu<'a> {
+    chest: &'a mut [Option<ItemStack>; CHEST_SLOTS],
+    inv: &'a mut Inventory,
+}
+
+impl ContainerMenu for ChestMenu<'_> {
+    fn slot_count(&self) -> usize {
+        CHEST_SLOTS + PLAYER_STORAGE_LEN
+    }
+
+    fn inventory(&self) -> &Inventory {
+        self.inv
+    }
+
+    fn inventory_mut(&mut self) -> &mut Inventory {
+        self.inv
+    }
+
+    fn slot(&self, idx: usize) -> Option<ItemStack> {
+        if idx < CHEST_SLOTS {
+            self.chest[idx]
+        } else {
+            self.inv.slot(STORAGE_SLOTS.start + (idx - CHEST_SLOTS))
+        }
+    }
+
+    fn set_slot(&mut self, idx: usize, stack: Option<ItemStack>) {
+        if idx < CHEST_SLOTS {
+            self.chest[idx] = stack;
+        } else {
+            self.inv
+                .set_slot_raw(STORAGE_SLOTS.start + (idx - CHEST_SLOTS), stack);
+        }
+    }
+
+    fn quick_move(&mut self, idx: usize) -> bool {
+        if idx < CHEST_SLOTS {
+            move_stack_to_slots(self, idx, (CHEST_SLOTS..self.slot_count()).rev())
+        } else {
+            move_stack_to_slots(self, idx, 0..CHEST_SLOTS)
+        }
+    }
+}
+
+pub fn apply_chest_click(
+    chest: &mut [Option<ItemStack>; CHEST_SLOTS],
+    inv: &mut Inventory,
+    click: InventoryClick,
+) -> ClickOutcome {
+    apply_menu_click(&mut ChestMenu { chest, inv }, click)
+}
+
+struct CraftingTableMenu<'a> {
+    grid: &'a mut [Option<ItemStack>; 9],
+    output: &'a mut Option<ItemStack>,
+    inv: &'a mut Inventory,
+}
+
+impl CraftingTableMenu<'_> {
+    fn consume_inputs(&mut self) {
+        for cell in self.grid.iter_mut() {
+            if let Some(mut s) = *cell {
+                if s.count > 1 {
+                    s.count -= 1;
+                    *cell = Some(s);
+                } else {
+                    *cell = container_remainder(s.item);
+                }
+            }
+        }
+        *self.output = match_crafting(3, 3, self.grid);
+    }
+}
+
+impl ContainerMenu for CraftingTableMenu<'_> {
+    fn slot_count(&self) -> usize {
+        1 + 9 + PLAYER_STORAGE_LEN
+    }
+
+    fn inventory(&self) -> &Inventory {
+        self.inv
+    }
+
+    fn inventory_mut(&mut self) -> &mut Inventory {
+        self.inv
+    }
+
+    fn slot(&self, idx: usize) -> Option<ItemStack> {
+        match idx {
+            0 => *self.output,
+            1..=9 => self.grid[idx - 1],
+            _ => self.inv.slot(STORAGE_SLOTS.start + (idx - 10)),
+        }
+    }
+
+    fn set_slot(&mut self, idx: usize, stack: Option<ItemStack>) {
+        match idx {
+            0 => *self.output = stack,
+            1..=9 => self.grid[idx - 1] = stack,
+            _ => self
+                .inv
+                .set_slot_raw(STORAGE_SLOTS.start + (idx - 10), stack),
+        }
+    }
+
+    fn is_output_slot(&self, idx: usize) -> bool {
+        idx == 0
+    }
+
+    fn take_output_into_cursor(&mut self, _idx: usize) -> bool {
+        let Some(res) = *self.output else {
+            return false;
+        };
+        if !take_into_cursor(self.inv, res) {
+            return false;
+        }
+        self.consume_inputs();
+        true
+    }
+
+    fn quick_move_output(&mut self, _idx: usize) -> bool {
+        let mut crafted = false;
+        for _ in 0..64 {
+            let Some(res) = *self.output else {
+                break;
+            };
+            if !self.inv.can_fit_full_stack(res) {
+                break;
+            }
+            self.inv.give_stack_raw(res);
+            self.consume_inputs();
+            crafted = true;
+        }
+        crafted
+    }
+
+    fn quick_move(&mut self, idx: usize) -> bool {
+        if (1..=9).contains(&idx) {
+            let Some(mut moving) = self.slot(idx) else {
+                return false;
+            };
+            let added = self.inv.give_stack_raw(moving);
+            if added == 0 {
+                return false;
+            }
+            moving.count -= added;
+            self.set_slot(idx, (moving.count > 0).then_some(moving));
+            true
+        } else if idx < 37 {
+            move_stack_to_slots(self, idx, 37..46)
+        } else {
+            move_stack_to_slots(self, idx, 10..37)
+        }
+    }
+
+    fn on_slots_changed(&mut self) {
+        *self.output = match_crafting(3, 3, self.grid);
+    }
+}
+
+pub fn apply_crafting_table_click(
+    grid: &mut [Option<ItemStack>; 9],
+    output: &mut Option<ItemStack>,
+    inv: &mut Inventory,
+    click: InventoryClick,
+) -> ClickOutcome {
+    apply_menu_click(&mut CraftingTableMenu { grid, output, inv }, click)
+}
+
+struct FurnaceMenu<'a> {
+    furnace: &'a mut FurnaceData,
+    inv: &'a mut Inventory,
+}
+
+impl ContainerMenu for FurnaceMenu<'_> {
+    fn slot_count(&self) -> usize {
+        3 + PLAYER_STORAGE_LEN
+    }
+
+    fn inventory(&self) -> &Inventory {
+        self.inv
+    }
+
+    fn inventory_mut(&mut self) -> &mut Inventory {
+        self.inv
+    }
+
+    fn slot(&self, idx: usize) -> Option<ItemStack> {
+        match idx {
+            0 => self.furnace.input,
+            1 => self.furnace.fuel,
+            2 => self.furnace.output,
+            _ => self.inv.slot(STORAGE_SLOTS.start + (idx - 3)),
+        }
+    }
+
+    fn set_slot(&mut self, idx: usize, stack: Option<ItemStack>) {
+        match idx {
+            0 => self.furnace.input = stack,
+            1 => self.furnace.fuel = stack,
+            2 => self.furnace.output = stack,
+            _ => self
+                .inv
+                .set_slot_raw(STORAGE_SLOTS.start + (idx - 3), stack),
+        }
+    }
+
+    fn may_place(&self, idx: usize, stack: ItemStack) -> bool {
+        match idx {
+            1 => fuel_burn_ticks(stack.item).is_some() || stack.item.name() == "minecraft:bucket",
+            2 => false,
+            _ => true,
+        }
+    }
+
+    fn is_output_slot(&self, idx: usize) -> bool {
+        idx == 2
+    }
+
+    fn quick_move(&mut self, idx: usize) -> bool {
+        let Some(mut moving) = self.slot(idx) else {
+            return false;
+        };
+        if idx < 3 {
+            let added = self.inv.give_stack_raw(moving);
+            if added == 0 {
+                return false;
+            }
+            moving.count -= added;
+            self.set_slot(idx, (moving.count > 0).then_some(moving));
+            true
+        } else if match_smelting(Some(moving)).is_some() {
+            move_stack_to_slots(self, idx, 0..1)
+        } else if fuel_burn_ticks(moving.item).is_some() {
+            move_stack_to_slots(self, idx, 1..2)
+        } else {
+            false
+        }
+    }
+}
+
+pub fn apply_furnace_click(
+    furnace: &mut FurnaceData,
+    inv: &mut Inventory,
+    click: InventoryClick,
+) -> ClickOutcome {
+    apply_menu_click(&mut FurnaceMenu { furnace, inv }, click)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{ClickResult, Item};
+
+    #[test]
+    fn unified_menu_handles_chest_crafting_and_furnace_modes() {
+        let stone = Item::by_name("stone").unwrap();
+        let oak_log = Item::by_name("oak_log").unwrap();
+        let coal = Item::by_name("coal").unwrap();
+
+        // 1. Chest: Shift-click transfers, Mode 6 collects, Mode 4 drops, single state_id bump.
+        let mut chest = [None; CHEST_SLOTS];
+        let mut inv = Inventory::default();
+        chest[0] = ItemStack::new(stone, 10);
+        inv.set_slot(36, ItemStack::new(stone, 5));
+        let before_state = inv.state_id();
+
+        let out = apply_chest_click(
+            &mut chest,
+            &mut inv,
+            InventoryClick {
+                slot: 0,
+                button: 0,
+                mode: 1,
+            },
+        );
+        assert_eq!(out.result, ClickResult::Changed);
+        assert!(chest[0].is_none());
+        assert_eq!(inv.slot(36).unwrap().count, 15);
+        assert_eq!(inv.state_id(), before_state + 1);
+
+        // Mode 4 drop from chest slot returns exact dropped stack.
+        chest[1] = ItemStack::new(stone, 4);
+        let drop_one = apply_chest_click(
+            &mut chest,
+            &mut inv,
+            InventoryClick {
+                slot: 1,
+                button: 0,
+                mode: 4,
+            },
+        );
+        assert_eq!(drop_one.result, ClickResult::Changed);
+        assert_eq!(drop_one.dropped, ItemStack::new(stone, 1));
+        assert_eq!(chest[1].unwrap().count, 3);
+
+        // 2. Crafting table: Mode 6 double-click collects across grid + player storage,
+        // and recipe refreshes automatically on slot edits.
+        let mut grid = [None; 9];
+        let mut output = None;
+        grid[0] = ItemStack::new(oak_log, 2);
+        let mut inv2 = Inventory::default();
+        inv2.set_slot(36, ItemStack::new(oak_log, 3));
+        inv2.set_carried(ItemStack::new(oak_log, 1));
+        let collect = apply_crafting_table_click(
+            &mut grid,
+            &mut output,
+            &mut inv2,
+            InventoryClick {
+                slot: 1,
+                button: 0,
+                mode: 6,
+            },
+        );
+        assert_eq!(collect.result, ClickResult::Changed);
+        assert_eq!(inv2.carried().unwrap().count, 6);
+        assert!(grid[0].is_none());
+        assert!(output.is_none());
+
+        // 3. Furnace: fuel slot rejects non-fuel in both Mode 0 and Mode 2, accepts coal.
+        let mut furnace = FurnaceData::default();
+        let mut inv3 = Inventory::default();
+        inv3.set_slot(36, ItemStack::new(stone, 4));
+        inv3.set_slot(37, ItemStack::new(coal, 2));
+        assert_eq!(
+            apply_furnace_click(
+                &mut furnace,
+                &mut inv3,
+                InventoryClick {
+                    slot: 1,
+                    button: 0,
+                    mode: 2,
+                },
+            )
+            .result,
+            ClickResult::Rejected
+        );
+        assert!(furnace.fuel.is_none());
+
+        assert_eq!(
+            apply_furnace_click(
+                &mut furnace,
+                &mut inv3,
+                InventoryClick {
+                    slot: 1,
+                    button: 1,
+                    mode: 2,
+                },
+            )
+            .result,
+            ClickResult::Changed
+        );
+        assert_eq!(furnace.fuel, ItemStack::new(coal, 2));
+        assert!(inv3.slot(37).is_none());
     }
 }

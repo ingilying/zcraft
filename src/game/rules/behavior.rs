@@ -590,7 +590,7 @@ impl ItemBehavior for ArmorItem {
         };
         let equipped = level
             .get_mut::<PlayerInventory>(player)
-            .is_some_and(|mut inv| inv.0.equip_armor_from_hand(hand, stats.slot));
+            .is_some_and(|mut inv| inv.equip_armor_from_hand(hand, stats.slot));
         if !equipped {
             return InteractionResult::Pass;
         }

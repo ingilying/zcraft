@@ -292,6 +292,20 @@ impl Default for Hunger {
 #[derive(Component, Debug, Clone)]
 pub struct PlayerInventory(pub Inventory);
 
+impl std::ops::Deref for PlayerInventory {
+    type Target = Inventory;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PlayerInventory {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// Active open container screen state for a player.
 #[derive(Component, Debug, Clone)]
 pub struct PlayerContainer {

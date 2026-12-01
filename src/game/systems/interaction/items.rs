@@ -18,7 +18,7 @@ pub(super) fn handle_use_item(world: &mut World, uuid: Uuid, hand: i32, sequence
     if let Some(hand) = Hand::from_wire(hand)
         && let Some(stack) = world
             .get::<PlayerInventory>(entity)
-            .and_then(|inv| inv.0.hand(hand))
+            .and_then(|inv| inv.hand(hand))
     {
         let _ = crate::game::item_behavior(stack.item).use_item(
             &mut ServerLevel(world),
@@ -36,7 +36,7 @@ pub(super) fn handle_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8)
     };
     if let Ok(mut p) = ctx.players.get_mut(entity) {
         p.activity.eating = None;
-        p.inv.0.select(slot);
+        p.inv.select(slot);
     }
 }
 
@@ -56,13 +56,13 @@ pub(super) fn handle_creative_slot(
         return;
     }
     if let Some(supported) = item {
-        p.inv.0.set_creative(slot, supported);
+        p.inv.set_creative(slot, supported);
     }
     let Ok(slot_idx) = usize::try_from(slot) else {
         return;
     };
-    if let Some(&slot_item) = p.inv.0.slots().get(slot_idx) {
-        let state_id = p.inv.0.state_id();
+    if let Some(&slot_item) = p.inv.slots().get(slot_idx) {
+        let state_id = p.inv.state_id();
         ctx.out.send_to(
             uuid,
             SetInventorySlot {

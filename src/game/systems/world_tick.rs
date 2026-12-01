@@ -157,7 +157,7 @@ pub(crate) fn tick_player_eating_system(
         if !p.profile.is_survival() {
             continue;
         }
-        let Some(stack) = p.inv.0.hand(eating.hand) else {
+        let Some(stack) = p.inv.hand(eating.hand) else {
             continue;
         };
         if stack.item != eating.item {
@@ -171,9 +171,9 @@ pub(crate) fn tick_player_eating_system(
         ) {
             continue;
         }
-        let _ = p.inv.0.drop_hand(eating.hand, false);
+        let _ = p.inv.drop_hand(eating.hand, false);
         if let Some(remainder) = crate::game::container_remainder(eating.item) {
-            p.inv.0.give_stack(remainder);
+            p.inv.give_stack(remainder);
         }
 
         out.play_sound(
@@ -555,7 +555,7 @@ pub(crate) fn drop_pickup_system(
             let dy = (player.pos.0[1] + 0.9) - drop.pos.0[1];
             let dz = player.pos.0[2] - drop.pos.0[2];
             if dx * dx + dy * dy + dz * dz <= 2.25 {
-                let added = player.inv.0.give_stack(drop.stack.0);
+                let added = player.inv.give_stack(drop.stack.0);
                 if added > 0 {
                     out.push(GameOutput::WorldEntity(WorldEntitySync::Event {
                         entity_id: drop.net_id.0,
@@ -735,14 +735,14 @@ pub(crate) fn tick_furnaces_system(
                 && matches!(open.kind, ContainerKind::Furnace(fpos) if fpos == pos)
             {
                 open.state_id = open.state_id.wrapping_add(1);
-                let slots = crate::game::containers::furnace_slots(&furnace, &inv.0);
+                let slots = crate::game::containers::furnace_slots(&furnace, inv);
                 out.send_to(
                     viewer_uuid,
                     InventoryContent::container(
                         open.window_id,
                         open.state_id,
                         slots,
-                        inv.0.carried(),
+                        inv.carried(),
                     ),
                 );
                 out.send_furnace_props(viewer_uuid, open.window_id, props);
@@ -837,9 +837,9 @@ pub(crate) fn sync_player_state_system(
         }
 
         // 4. Equipment (main hand / off hand / 4 armor slots).
-        let main_hand = p.inv.0.hand(Hand::Main);
-        let off_hand = p.inv.0.hand(Hand::Off);
-        let armor = p.inv.0.armor_equipment();
+        let main_hand = p.inv.hand(Hand::Main);
+        let off_hand = p.inv.hand(Hand::Off);
+        let armor = p.inv.armor_equipment();
         if main_hand != p.sync.last_main_hand
             || off_hand != p.sync.last_off_hand
             || armor != p.sync.last_armor
@@ -865,7 +865,7 @@ pub(crate) fn sync_player_state_system(
         if let Some(&entity) = registry.players.get(&uuid)
             && let Ok(p) = players.get(entity)
         {
-            out.send_to(uuid, InventoryContent::player(&p.inv.0));
+            out.send_to(uuid, InventoryContent::player(p.inv));
         }
     }
 }

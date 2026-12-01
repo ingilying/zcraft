@@ -132,12 +132,12 @@ pub(crate) fn apply_damage_to_player(
     };
 
     // Armor mitigation & durability consumption (`CombatRules.getDamageAfterAbsorb` + `doHurtEquipment`).
-    let (total_armor, total_toughness, kb_resistance) = inv.0.armor_totals();
+    let (total_armor, total_toughness, kb_resistance) = inv.armor_totals();
     let final_damage = if cause.bypasses_armor() {
         raw_damage
     } else {
         let armor_dmg = armor_durability_damage(raw_damage);
-        let (armor_changed, armor_broke) = inv.0.damage_armor(armor_dmg);
+        let (armor_changed, armor_broke) = inv.damage_armor(armor_dmg);
         if armor_changed {
             dirty_inventories.mark(uuid);
         }
@@ -230,7 +230,7 @@ pub(crate) fn apply_damage_to_player(
         env.air_supply = MAX_AIR_SUPPLY;
         *xp = Experience::default();
 
-        let dropped = inv.0.drain_all();
+        let dropped = inv.drain_all();
         let drop_pos = [pos.0[0], pos.0[1] + 0.5, pos.0[2]];
         for stack in dropped {
             drops.write(SpawnDropMsg::scatter(drop_pos, stack, 40));
@@ -348,7 +348,7 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
             return;
         }
 
-        let weapon = attacker.inv.0.hand(Hand::Main);
+        let weapon = attacker.inv.hand(Hand::Main);
         let stats = weapon_stats(weapon.map(|s| s.item));
         let ticks_since = tick.saturating_sub(attacker.combat.last_attack_tick);
         let scale = attack_strength_scale(ticks_since, stats.attack_speed);
@@ -430,7 +430,7 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
             if attacker_survival {
                 add_exhaustion(&mut attacker.hunger, true, false, 0.1);
                 if durability_cost > 0
-                    && attacker.inv.0.damage_hand(Hand::Main, durability_cost)
+                    && attacker.inv.damage_hand(Hand::Main, durability_cost)
                         == crate::game::ClickResult::Changed
                 {
                     ctx.dirty_inventories.mark(attacker_uuid);

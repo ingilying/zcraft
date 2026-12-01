@@ -718,22 +718,26 @@ fn armor_slots_validation_shift_click_and_right_click_equip_with_sound() {
     // Armor slot validation via authoritative click: stone cannot be placed into chestplate slot 6.
     let mut probe_inv = inv.clone();
     assert_eq!(
-        probe_inv.click(InventoryClick {
-            slot: 38,
-            button: 0,
-            mode: 0,
-        }),
+        probe_inv
+            .click(InventoryClick {
+                slot: 38,
+                button: 0,
+                mode: 0,
+            })
+            .result,
         ClickResult::Changed
     );
     assert_eq!(
-        probe_inv.click(InventoryClick {
-            slot: 6,
-            button: 0,
-            mode: 0,
-        }),
+        probe_inv
+            .click(InventoryClick {
+                slot: 6,
+                button: 0,
+                mode: 0,
+            })
+            .result,
         ClickResult::Rejected
     );
-    assert!(probe_inv.slots()[6].is_none());
+    assert!(probe_inv.slot(6).is_none());
 
     engine.push_input(GameInput::PlayerJoin {
         player: Box::new(player),

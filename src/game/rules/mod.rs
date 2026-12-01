@@ -22,7 +22,7 @@ pub use data::{
     ItemDefinition, ToolRule, block_by_name, block_by_state, blocks, item_by_id, item_by_name,
     items, registry,
 };
-pub use inventory::{ClickResult, Inventory, InventoryClick, SLOT_COUNT};
+pub use inventory::{ClickOutcome, ClickResult, Inventory, InventoryClick, SLOT_COUNT};
 pub use items::{Hand, Item, ItemStack};
 pub use loot::{block_drops, block_drops_with_rng};
 pub use placement::{

@@ -110,7 +110,7 @@ pub(super) fn refresh_container_viewers(ctx: &mut InteractionCtx, pos: BlockPos,
         if let Some(&entity) = registry.players.get(&viewer_uuid)
             && let Ok(mut p) = players.get_mut(entity)
         {
-            f(&mut p.container, &p.inv.0);
+            f(&mut p.container, &p.inv);
         }
     });
 }
@@ -132,9 +132,9 @@ pub(super) fn handle_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_i
         };
         let mut returned = Vec::new();
         if window_id == 0 {
-            returned.extend(p.inv.0.drain_crafting_grid());
+            returned.extend(p.inv.drain_crafting_grid());
         }
-        if let Some(carried) = p.inv.0.take_carried() {
+        if let Some(carried) = p.inv.take_carried() {
             returned.push(carried);
         }
         (p.pos.0, closed, returned)
@@ -159,7 +159,7 @@ pub(super) fn handle_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_i
         let mut overflow = Vec::new();
         if let Ok(mut p) = ctx.players.get_mut(entity) {
             for mut stack in returned {
-                let added = p.inv.0.give_stack(stack);
+                let added = p.inv.give_stack(stack);
                 if added < stack.count {
                     stack.count -= added;
                     overflow.push(stack);
@@ -214,10 +214,10 @@ pub(super) fn handle_inventory_click(
                         return;
                     };
                     let updated = world.update_chest(cpos, |chest| {
-                        let (changed, drop) =
-                            crate::game::containers::apply_chest_click(chest, &mut p.inv.0, click);
-                        dropped = drop;
-                        changed
+                        let outcome =
+                            crate::game::containers::apply_chest_click(chest, &mut p.inv, click);
+                        dropped = outcome.dropped;
+                        outcome.is_changed()
                     });
                     let Some(chest_items) = updated else {
                         p.container.open = None;
@@ -229,8 +229,8 @@ pub(super) fn handle_inventory_click(
                         kind: ContainerKind::Chest(cpos),
                         state_id: next_state_id,
                     });
-                    let slots = crate::game::containers::container_slots(&chest_items, &p.inv.0);
-                    (true, slots, p.inv.0.carried())
+                    let slots = crate::game::containers::container_slots(&chest_items, &p.inv);
+                    (true, slots, p.inv.carried())
                 };
                 if !updated {
                     return;
@@ -253,10 +253,10 @@ pub(super) fn handle_inventory_click(
                     let Ok(mut p) = ctx.players.get_mut(entity) else {
                         return;
                     };
-                    let dropped = crate::game::containers::apply_crafting_table_click(
+                    let outcome = crate::game::containers::apply_crafting_table_click(
                         &mut grid,
                         &mut output,
-                        &mut p.inv.0,
+                        &mut p.inv,
                         click,
                     );
                     p.container.open = Some(OpenContainer {
@@ -265,8 +265,8 @@ pub(super) fn handle_inventory_click(
                         state_id: next_state_id,
                     });
                     let slots =
-                        crate::game::containers::crafting_table_slots(output, &grid, &p.inv.0);
-                    (dropped, slots, p.inv.0.carried())
+                        crate::game::containers::crafting_table_slots(output, &grid, &p.inv);
+                    (outcome.dropped, slots, p.inv.carried())
                 };
                 if let Some(stack) = dropped {
                     ctx.throw_from_player(entity, stack);
@@ -284,13 +284,10 @@ pub(super) fn handle_inventory_click(
                         return;
                     };
                     let updated = world.update_furnace(fpos, |furnace| {
-                        let (changed, drop) = crate::game::containers::apply_furnace_click(
-                            furnace,
-                            &mut p.inv.0,
-                            click,
-                        );
-                        dropped = drop;
-                        changed
+                        let outcome =
+                            crate::game::containers::apply_furnace_click(furnace, &mut p.inv, click);
+                        dropped = outcome.dropped;
+                        outcome.is_changed()
                     });
                     let Some(furnace) = updated else {
                         p.container.open = None;
@@ -302,8 +299,8 @@ pub(super) fn handle_inventory_click(
                         kind: ContainerKind::Furnace(fpos),
                         state_id: next_state_id,
                     });
-                    let slots = crate::game::containers::furnace_slots(&furnace, &p.inv.0);
-                    (slots, p.inv.0.carried(), furnace.window_properties())
+                    let slots = crate::game::containers::furnace_slots(&furnace, &p.inv);
+                    (slots, p.inv.carried(), furnace.window_properties())
                 };
                 if let Some(stack) = dropped {
                     ctx.throw_from_player(entity, stack);
@@ -322,12 +319,9 @@ pub(super) fn handle_inventory_click(
     let mut dropped = None;
     if let Ok(mut p) = ctx.players.get_mut(entity)
         && window == 0
-        && state_id == p.inv.0.state_id()
+        && state_id == p.inv.state_id()
     {
-        let preview = crate::game::containers::preview_player_drop(&p.inv.0, click);
-        if p.inv.0.click(click) == crate::game::ClickResult::Changed {
-            dropped = preview;
-        }
+        dropped = p.inv.click(click).dropped;
     }
     if let Some(stack) = dropped {
         ctx.throw_from_player(entity, stack);

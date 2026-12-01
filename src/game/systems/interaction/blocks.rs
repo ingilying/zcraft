@@ -61,7 +61,7 @@ fn interact_block(
             return;
         };
         let place_stack = match action {
-            BlockAction::Place { hand, .. } => Hand::from_wire(hand).and_then(|h| p.inv.0.hand(h)),
+            BlockAction::Place { hand, .. } => Hand::from_wire(hand).and_then(|h| p.inv.hand(h)),
             BlockAction::Dig { .. } => None,
         };
         (
@@ -75,7 +75,7 @@ fn interact_block(
             p.health.dead,
             p.activity.mining,
             p.view.pending_teleport,
-            p.inv.0.hand(Hand::Main),
+            p.inv.hand(Hand::Main),
             place_stack,
         )
     };
@@ -478,11 +478,11 @@ fn interact_block(
         let mut inv_changed = false;
         if let Ok(mut p) = ctx.players.get_mut(entity) {
             if survival_tool_damage > 0 {
-                inv_changed |= p.inv.0.damage_hand(Hand::Main, survival_tool_damage)
+                inv_changed |= p.inv.damage_hand(Hand::Main, survival_tool_damage)
                     == crate::game::ClickResult::Changed;
             }
             if let Some(hand) = survival_consume_hand {
-                inv_changed |= p.inv.0.drop_hand(hand, false) == crate::game::ClickResult::Changed;
+                inv_changed |= p.inv.drop_hand(hand, false) == crate::game::ClickResult::Changed;
             }
         }
         for (drop_pos, stack) in survival_dig_drops {
@@ -544,22 +544,11 @@ pub(super) fn handle_dig(
         ),
         3 | 4 => {
             let all = action == 3;
-            let dropped = {
-                let Ok(mut p) = ctx.players.get_mut(entity) else {
-                    return;
-                };
-                let preview = p.inv.0.hand(Hand::Main).map(|mut s| {
-                    if !all {
-                        s.count = 1;
-                    }
-                    s
-                });
-                if p.inv.0.drop_hand(Hand::Main, all) == crate::game::ClickResult::Changed {
-                    preview
-                } else {
-                    None
-                }
-            };
+            let dropped = ctx
+                .players
+                .get_mut(entity)
+                .ok()
+                .and_then(|mut p| p.inv.take_hand(Hand::Main, all));
             if let Some(stack) = dropped {
                 ctx.throw_from_player(entity, stack);
             }
@@ -572,7 +561,7 @@ pub(super) fn handle_dig(
         }
         6 => {
             if let Ok(mut p) = ctx.players.get_mut(entity) {
-                p.inv.0.swap_hands();
+                p.inv.swap_hands();
             }
             ctx.emit_inventory_if_can_interact(uuid, entity);
         }
@@ -623,11 +612,11 @@ pub(super) fn try_use_block_or_item_on(
             && view.tracked_chunks.contains(&pos.chunk())
             && player_in_reach(player_pos, profile, pos)
             && !view.pending_teleport;
-        let have_item_in_hands = inv.0.hand(Hand::Main).is_some() || inv.0.hand(Hand::Off).is_some();
+        let have_item_in_hands = inv.hand(Hand::Main).is_some() || inv.hand(Hand::Off).is_some();
         (
             valid,
             movement.sneaking && have_item_in_hands,
-            inv.0.hand(active_hand),
+            inv.hand(active_hand),
         )
     };
 

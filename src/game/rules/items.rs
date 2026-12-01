@@ -109,13 +109,66 @@ impl ItemStack {
     pub const fn definition(self) -> &'static ItemDefinition {
         self.item.definition()
     }
-    /// Returns true when the stack's sole tool breaks.
-    pub fn damage_one(&mut self) -> bool {
+
+    pub const fn max_stack(self) -> u8 {
+        self.definition().max_stack
+    }
+
+    /// True when two stacks share the same item identity and damage/components and can merge.
+    pub fn can_stack_with(self, other: Self) -> bool {
+        self.item == other.item && self.damage == other.damage
+    }
+
+    /// Remaining room before this stack reaches its `max_stack()`.
+    pub const fn remaining_space(self) -> u8 {
+        self.max_stack().saturating_sub(self.count)
+    }
+
+    /// Merge as many items as fit from `source` into `self` if stackable.
+    /// Returns the number of items moved (`0` when incompatible or already full).
+    pub fn merge_from(&mut self, source: &mut Self) -> u8 {
+        if !self.can_stack_with(*source) {
+            return 0;
+        }
+        let moved = self.remaining_space().min(source.count);
+        self.count += moved;
+        source.count -= moved;
+        moved
+    }
+
+    /// Split up to `amount` items off `self`, returning `(taken, remaining)`.
+    pub fn split(mut self, amount: u8) -> (Option<Self>, Option<Self>) {
+        let take = amount.min(self.count);
+        if take == 0 {
+            return (None, Some(self));
+        }
+        self.count -= take;
+        let taken = Self {
+            count: take,
+            ..self
+        };
+        let rest = (self.count > 0).then_some(self);
+        (Some(taken), rest)
+    }
+
+    /// Split a single item off `self`, returning `(single, remaining)`.
+    pub fn split_one(self) -> (Self, Option<Self>) {
+        let (taken, rest) = self.split(1);
+        (taken.expect("ItemStack count is always >= 1"), rest)
+    }
+
+    /// Apply `amount` points of durability damage. Returns `true` when the tool breaks.
+    pub fn damage_by(&mut self, amount: u32) -> bool {
         let max = self.definition().max_damage;
-        if max == 0 {
+        if max == 0 || amount == 0 {
             return false;
         }
-        self.damage += 1;
+        self.damage = self.damage.saturating_add(amount);
         self.damage >= max
+    }
+
+    /// Returns true when the stack's sole tool breaks.
+    pub fn damage_one(&mut self) -> bool {
+        self.damage_by(1)
     }
 }
