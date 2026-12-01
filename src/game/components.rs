@@ -8,8 +8,8 @@ use super::io::OpenContainer;
 use crate::{
     config::GameMode,
     game::{
-        CREATIVE_BLOCK_REACH, FoodProperties, HURT_INVULNERABILITY_TICKS, Hand, Inventory, Item,
-        ItemStack, PLAYER_EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
+        CREATIVE_BLOCK_REACH, FoodProperties, Hand, Inventory, Item, ItemStack, PLAYER_EYE_HEIGHT,
+        PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
     },
     protocol::packets::play_entities::EntityPose,
     world::{self, Aabb, BlockPos},
@@ -478,33 +478,6 @@ pub fn add_exhaustion(hunger: &mut Hunger, is_survival: bool, is_dead: bool, amo
     if is_survival && !is_dead && amount > 0.0 && amount.is_finite() {
         hunger.exhaustion = (hunger.exhaustion + amount).min(40.0);
     }
-}
-
-/// Apply Survival damage respecting the 10-tick hurt invulnerability window.
-/// Returns `(damaged, died)`.
-pub fn apply_damage_at_tick(
-    health: &mut Health,
-    movement: &mut MovementState,
-    is_survival: bool,
-    is_dead: bool,
-    amount: f32,
-    tick: u64,
-) -> (bool, bool) {
-    if !is_survival || is_dead || amount <= 0.0 || !amount.is_finite() {
-        return (false, false);
-    }
-    if let Some(last) = health.last_hurt_tick
-        && tick.saturating_sub(last) < HURT_INVULNERABILITY_TICKS
-    {
-        return (false, false);
-    }
-    health.current = (health.current - amount).max(0.0);
-    health.last_hurt_tick = Some(tick);
-    let died = health.current <= 0.0;
-    if died {
-        movement.fall_distance = 0.0;
-    }
-    (true, died)
 }
 
 /// Advance vanilla `FoodData.tick()` by 1 tick for a living Survival player.

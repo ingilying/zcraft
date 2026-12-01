@@ -5,6 +5,8 @@ mod blocks;
 mod containers;
 mod items;
 
+pub(crate) use containers::sync_container_viewers;
+
 use crate::game::{
     InventoryClick, ItemStack,
     components::{

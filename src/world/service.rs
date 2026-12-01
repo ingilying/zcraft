@@ -217,7 +217,7 @@ impl World {
     }
 
     /// Pre-generate and persist the initial spawn chunk area (5x5 = 25 chunks)
-    /// when creating a brand new world, matching vanilla 1.21.1 `spawnChunkRadius = 2`.
+    /// when creating a brand new world, matching vanilla `spawnChunkRadius = 2`.
     fn prepare_spawn_area(&self) -> io::Result<()> {
         const SPAWN_CHUNK_RADIUS: i32 = 2;
         let [scx, scz] = super::chunk_at(self.spawn[0], self.spawn[2]);

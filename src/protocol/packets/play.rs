@@ -1,7 +1,6 @@
-//! Minimal flat-world Play packets for Minecraft Java 1.21.1 (767).
+//! Play-state packets for Minecraft Java 26.3 (protocol 777).
 //!
-//! Field layouts and packet IDs are taken from PrismarineJS/minecraft-data:
-//! https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.1/protocol.json
+//! Field layouts and packet IDs match vanilla Java 26.3 (`net.minecraft.network.protocol.game`).
 //! IDs are documented here for the registry owner; Encode/Decode handles fields only.
 use std::{io, sync::Arc};
 use uuid::Uuid;
@@ -14,7 +13,7 @@ use crate::{
         packets::play_entities::read_lp_vec3,
         put_string, put_varint,
     },
-    world::{BlockPos, SPAWN_X, SPAWN_Y, SPAWN_Z, WORLD_LIMIT},
+    world::{BlockPos, SPAWN_X, SPAWN_Y, SPAWN_Z, TimeSnapshot, WORLD_LIMIT, WeatherEvent},
 };
 
 /// Clientbound 0x00: Bundle Delimiter (empty payload).
@@ -92,7 +91,7 @@ impl Encode for ChangeDifficulty {
     }
 }
 
-/// Clientbound 0x06: Set Block Destroy Stage (`0..=9`, or `0xff` to clear).
+/// Clientbound 0x05: Set Block Destroy Stage (`0..=9`, or `0xff` to clear).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDestruction {
     pub entity_id: i32,
@@ -103,16 +102,13 @@ pub struct BlockDestruction {
 impl Encode for BlockDestruction {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_varint(self.entity_id, out);
-        let [x, y, z] = self.pos.0;
-        let packed =
-            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
-        out.extend_from_slice(&packed.to_be_bytes());
+        out.extend_from_slice(&self.pos.pack_u64().to_be_bytes());
         out.push(self.stage);
         Ok(())
     }
 }
 
-/// Clientbound 0x38: game-mode abilities (including creative flight).
+/// Clientbound 0x41: game-mode abilities (including creative flight).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerAbilities(pub GameMode);
 
@@ -129,7 +125,7 @@ impl Encode for PlayerAbilities {
     }
 }
 
-/// Clientbound 0x5d: Set Health (health, food, saturation).
+/// Clientbound 0x6a: Set Health (health, food, saturation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateHealth {
     health_bits: u32,
@@ -164,7 +160,7 @@ impl Encode for UpdateHealth {
     }
 }
 
-/// Clientbound 0x24: Hurt Animation.
+/// Clientbound 0x2b: Hurt Animation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HurtAnimation {
     id: i32,
@@ -251,10 +247,7 @@ impl DefaultSpawnPosition {
 impl Encode for DefaultSpawnPosition {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_string("minecraft:overworld", out)?;
-        let [x, y, z] = self.0.0;
-        let position =
-            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
-        out.extend_from_slice(&position.to_be_bytes());
+        out.extend_from_slice(&self.0.pack_u64().to_be_bytes());
         out.extend_from_slice(&0f32.to_be_bytes()); // yaw
         out.extend_from_slice(&0f32.to_be_bytes()); // pitch
         Ok(())
@@ -305,7 +298,7 @@ impl Encode for PlayerPosition {
     }
 }
 
-/// Clientbound 0x54.
+/// Clientbound 0x60.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CenterChunk(pub [i32; 2]);
 
@@ -318,7 +311,7 @@ impl Encode for CenterChunk {
     }
 }
 
-/// Clientbound 0x55.
+/// Clientbound 0x61.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkViewDistance(pub i32);
 
@@ -329,7 +322,7 @@ impl Encode for ChunkViewDistance {
     }
 }
 
-/// Clientbound 0x21 uses fixed-width Z before X (unlike ChunkData).
+/// Clientbound 0x26 uses fixed-width Z before X (unlike ChunkData).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgetChunk(pub [i32; 2]);
 
@@ -342,7 +335,7 @@ impl Encode for ForgetChunk {
     }
 }
 
-/// Clientbound 0x27. Coordinates followed by shared encoded terrain/light.
+/// Clientbound 0x2e. Coordinates followed by shared encoded terrain/light.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkData(pub [i32; 2], pub Arc<[u8]>);
 
@@ -356,7 +349,7 @@ impl Encode for ChunkData {
     }
 }
 
-/// Clientbound 0x0d.
+/// Clientbound 0x0c.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkBatchStart;
 
@@ -366,7 +359,7 @@ impl Encode for ChunkBatchStart {
     }
 }
 
-/// Clientbound 0x0c.
+/// Clientbound 0x0b.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkBatchFinished {
     pub count: i32,
@@ -382,7 +375,7 @@ impl Encode for ChunkBatchFinished {
     }
 }
 
-/// Clientbound 0x22 (`game_event`).
+/// Clientbound 0x27 (`game_event`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameEvent {
     pub event: u8,
@@ -438,6 +431,17 @@ impl GameEvent {
     }
 }
 
+impl From<WeatherEvent> for GameEvent {
+    fn from(event: WeatherEvent) -> Self {
+        match event {
+            WeatherEvent::StartRaining => Self::start_raining(),
+            WeatherEvent::StopRaining => Self::stop_raining(),
+            WeatherEvent::RainLevel(level) => Self::rain_level(level),
+            WeatherEvent::ThunderLevel(level) => Self::thunder_level(level),
+        }
+    }
+}
+
 impl Encode for GameEvent {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(self.event);
@@ -452,6 +456,15 @@ impl Encode for GameEvent {
 pub struct TimeUpdate {
     pub world_age: i64,
     pub time_of_day: i64,
+}
+
+impl From<TimeSnapshot> for TimeUpdate {
+    fn from(time: TimeSnapshot) -> Self {
+        Self {
+            world_age: time.world_age,
+            time_of_day: time.day_time,
+        }
+    }
 }
 
 impl Default for TimeUpdate {
@@ -477,7 +490,7 @@ impl Encode for TimeUpdate {
     }
 }
 
-/// Clientbound 0x25. World-scale border centered at the origin.
+/// Clientbound 0x2c. World-scale border centered at the origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldBorder;
 
@@ -495,7 +508,7 @@ impl Encode for WorldBorder {
     }
 }
 
-/// Clientbound 0x26.
+/// Clientbound 0x2d.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeepAlive {
     pub id: i64,
@@ -508,7 +521,7 @@ impl Encode for KeepAlive {
     }
 }
 
-/// Clientbound 0x1d. Anonymous NBT TAG_String; deliberately ASCII-only reasons.
+/// Clientbound 0x20. Anonymous NBT TAG_String; deliberately ASCII-only reasons.
 /// NUL is rejected because Java's Modified UTF-8 requires a special encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayDisconnect {
@@ -532,7 +545,7 @@ impl Encode for PlayDisconnect {
     }
 }
 
-/// Clientbound 0x3e. Add one trusted profile, set spectator game mode, list player.
+/// Clientbound 0x47. Add one trusted profile, set game mode, list player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInfo {
     pub profile: Profile,
@@ -695,7 +708,7 @@ impl Decode for Flying {
     }
 }
 
-/// Serverbound 0x08. An advisory client throughput estimate, not a server limit.
+/// Serverbound 0x0b. An advisory client throughput estimate, not a server limit.
 #[derive(Debug, PartialEq)]
 pub struct ChunkBatchReceived {
     pub chunks_per_tick: f32,
@@ -711,7 +724,7 @@ impl Decode for ChunkBatchReceived {
     }
 }
 
-/// Serverbound 0x23. Clients can only report the flying bit, not grant abilities.
+/// Serverbound 0x28. Clients can only report the flying bit, not grant abilities.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Abilities {
     pub flags: u8,
@@ -920,11 +933,8 @@ pub struct LevelEvent {
 
 impl Encode for LevelEvent {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let [x, y, z] = self.pos.0;
-        let packed =
-            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
         out.extend_from_slice(&self.event_id.to_be_bytes());
-        out.extend_from_slice(&packed.to_be_bytes());
+        out.extend_from_slice(&self.pos.pack_u64().to_be_bytes());
         out.extend_from_slice(&self.data.to_be_bytes());
         out.push(u8::from(self.global));
         Ok(())
@@ -968,7 +978,7 @@ impl Decode for Punch {
     }
 }
 
-/// Serverbound 0x07. Parsed only; this does not authenticate or enable chat.
+/// Serverbound 0x0a. Parsed only; this does not authenticate or enable chat.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChatSessionUpdate {
     pub session_uuid: Uuid,
@@ -981,7 +991,7 @@ impl Decode for ChatSessionUpdate {
     fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
         let session_uuid = Uuid::from_bytes(reader.take(16)?.try_into().unwrap());
         let expires_at = reader.i64()?;
-        // 1.21.1 serverbound profile keys/signatures are bounded to 512/4096 bytes.
+        // Serverbound profile keys/signatures are bounded to 512/4096 bytes.
         let public_key = reader.byte_array(512)?;
         let signature = reader.byte_array(4096)?;
         if public_key.is_empty() || signature.is_empty() {

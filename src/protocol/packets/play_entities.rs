@@ -1,4 +1,4 @@
-//! Player entity packets for Java 1.21.1 (protocol 767).
+//! Entity packets for Minecraft Java 26.3 (protocol 777).
 use crate::{
     game::ItemStack,
     protocol::{Encode, Reader, packets::play_blocks::put_item_stack, put_varint},
@@ -304,7 +304,7 @@ impl Encode for EntityVelocity {
     }
 }
 
-/// Clientbound 0x6f: Pickup Item animation.
+/// Clientbound 0x7f: Pickup Item animation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectItem {
     pub collected_id: i32,

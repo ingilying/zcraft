@@ -1,4 +1,4 @@
-//! Official Java 1.21.1 registries generated at build time.
+//! Official Java 26.3 registries generated at build time.
 //! Acquisition, JSON conversion and NBT encoding live in build_support/.
 //! Runtime only copies pre-encoded packet bodies; no JSON parsing or downloads.
 
@@ -23,7 +23,7 @@ pub fn tags_packet() -> Vec<u8> {
     generated::TAGS_PACKET.to_vec()
 }
 
-/// Resolve a vanilla 1.21.1 biome identifier (with or without `minecraft:`)
+/// Resolve a vanilla 26.3 biome identifier (with or without `minecraft:`)
 /// to its dynamic wire registry ID sent in `minecraft:worldgen/biome`.
 pub fn biome_id(name: &str) -> Option<i32> {
     if name.contains(':') {
@@ -36,7 +36,7 @@ pub fn biome_id(name: &str) -> Option<i32> {
     }
 }
 
-/// Resolve a dynamic wire biome registry ID back to its vanilla 1.21.1 identifier.
+/// Resolve a dynamic wire biome registry ID back to its vanilla 26.3 identifier.
 pub fn biome_name(id: i32) -> Option<&'static str> {
     usize::try_from(id)
         .ok()

@@ -1,4 +1,4 @@
-//! Protocol 767 mappings. Each direction has its own ID namespace.
+//! Protocol 777 (Java 26.3) packet ID mappings. Each direction has its own ID namespace.
 //! Macros generate static matches, not heap-allocated trait objects.
 use super::{
     Decode, Encode, Reader, State, invalid,

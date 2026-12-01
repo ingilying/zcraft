@@ -1,7 +1,7 @@
-//! Data-driven Minecraft Java 1.21.1 crafting & smelting recipe engine.
+//! Data-driven Minecraft Java 26.3 crafting & smelting recipe engine.
 //!
 //! All official `data/minecraft/recipe/*.json` and `data/minecraft/tags/item/*.json`
-//! files are extracted from the pinned official 1.21.1 `server.jar` at build time
+//! files are extracted from the pinned official 26.3 `server.jar` at build time
 //! and zlib-compressed into `OUT_DIR/recipes.json.zlib`.
 use super::{Item, ItemStack};
 use serde::Deserialize;
@@ -321,7 +321,7 @@ fn parse_smelting(
 }
 
 /// Match a `width x height` crafting grid (2x2 for inventory, 3x3 for crafting table)
-/// against all official 1.21.1 shaped and shapeless recipes.
+/// against all official 26.3 shaped and shapeless recipes.
 pub fn match_crafting(
     width: usize,
     height: usize,
@@ -412,7 +412,7 @@ fn match_shapeless_backtrack(
     false
 }
 
-/// Match an input stack against all official 1.21.1 `minecraft:smelting` recipes.
+/// Match an input stack against all official 26.3 `minecraft:smelting` recipes.
 /// Returns `(result_stack, cooking_time_ticks)`.
 pub fn match_smelting(input: Option<ItemStack>) -> Option<(ItemStack, u16)> {
     let stack = input?;
@@ -425,13 +425,13 @@ pub fn match_smelting(input: Option<ItemStack>) -> Option<(ItemStack, u16)> {
     None
 }
 
-/// Data-driven vanilla 1.21.1 furnace fuel burn duration in ticks (`20 ticks = 1s`),
+/// Data-driven vanilla 26.3 furnace fuel burn duration in ticks (`20 ticks = 1s`),
 /// resolved from the furnace fuel table in `game_data.json`.
 pub fn fuel_burn_ticks(item: Item) -> Option<u16> {
     super::registry().fuel_ticks(item)
 }
 
-/// Data-driven vanilla 1.21.1 crafting/fuel container remainder
+/// Data-driven vanilla 26.3 crafting/fuel container remainder
 /// (e.g., `lava_bucket` -> `bucket`, `mushroom_stew` -> `bowl`).
 pub fn container_remainder(item: Item) -> Option<ItemStack> {
     let rem = super::registry().craft_remainder(item)?;

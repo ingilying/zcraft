@@ -4,17 +4,14 @@ use super::sync;
 use crate::{
     config::GameMode,
     game::{
-        DropSnapshot, GameEngine, GameInput, Inventory, PlayerSnapshot,
+        GameEngine, GameInput, Inventory, PlayerSnapshot,
         resources::{EntityIdAllocator, EntityIdLease},
         runtime::{EngineCommand, GameRuntime, Reply, send_command_async},
     },
     players::Players,
     protocol::{
         Clientbound,
-        packets::{
-            play::TimeUpdate,
-            play_entities::{EntityMetadata, EntityVelocity, SpawnEntity},
-        },
+        packets::play::{GameEvent, TimeUpdate},
     },
     world::{self, World},
 };
@@ -599,60 +596,6 @@ impl PlayService {
             .map_err(|_| io::Error::other("game loop terminated"))?
     }
 
-    /// Build spawn/metadata/velocity packets for all active item drop entities.
-    pub fn existing_drop_packets(&self) -> Vec<Clientbound> {
-        let drops = if let Some(tx) = self.current_loop_tx() {
-            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            if tx
-                .send(EngineCommand::ExistingDrops {
-                    reply: Reply::Sync(reply_tx),
-                })
-                .is_ok()
-            {
-                reply_rx.recv().unwrap_or_default()
-            } else {
-                self.engine
-                    .lock()
-                    .expect("game engine poisoned")
-                    .as_mut()
-                    .map_or_else(Vec::new, GameEngine::existing_drops)
-            }
-        } else {
-            self.engine
-                .lock()
-                .expect("game engine poisoned")
-                .as_mut()
-                .map_or_else(Vec::new, GameEngine::existing_drops)
-        };
-        encode_drop_packets(drops)
-    }
-
-    /// Non-blocking async variant of `existing_drop_packets` for Tokio handlers.
-    pub async fn existing_drop_packets_async(&self) -> Vec<Clientbound> {
-        let drops = if let Some(tx) = self.current_loop_tx() {
-            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            let cmd = EngineCommand::ExistingDrops {
-                reply: Reply::Async(reply_tx),
-            };
-            if send_command_async(tx, cmd).await.is_ok() {
-                reply_rx.await.unwrap_or_default()
-            } else {
-                self.engine
-                    .lock()
-                    .expect("game engine poisoned")
-                    .as_mut()
-                    .map_or_else(Vec::new, GameEngine::existing_drops)
-            }
-        } else {
-            self.engine
-                .lock()
-                .expect("game engine poisoned")
-                .as_mut()
-                .map_or_else(Vec::new, GameEngine::existing_drops)
-        };
-        encode_drop_packets(drops)
-    }
-
     pub fn world_time(&self) -> (i64, i64) {
         let time = self.world.time();
         (time.world_age, time.day_time)
@@ -678,7 +621,7 @@ impl PlayService {
             {
                 let _ = done_rx.recv();
                 if let Ok(snap) = reply_rx.recv() {
-                    return sync::encode_time(snap);
+                    return TimeUpdate::from(snap);
                 }
             }
         } else if self
@@ -692,9 +635,9 @@ impl PlayService {
             .is_ok()
             && let Ok(snap) = reply_rx.recv()
         {
-            return sync::encode_time(snap);
+            return TimeUpdate::from(snap);
         }
-        sync::encode_time(self.world.set_day_time(day_time))
+        TimeUpdate::from(self.world.set_day_time(day_time))
     }
 
     pub(crate) fn set_day_time_for(
@@ -713,7 +656,7 @@ impl PlayService {
         let snap = reply_rx
             .recv()
             .map_err(|_| io::Error::other("game loop terminated"))?;
-        Ok(sync::encode_time(snap))
+        Ok(TimeUpdate::from(snap))
     }
 
     pub fn set_weather(&self, raining: bool, thundering: bool, duration: u32) -> Vec<Clientbound> {
@@ -734,7 +677,10 @@ impl PlayService {
             {
                 let _ = done_rx.recv();
                 if let Ok(events) = reply_rx.recv() {
-                    return events.into_iter().map(sync::encode_weather).collect();
+                    return events
+                        .into_iter()
+                        .map(|e| GameEvent::from(e).into())
+                        .collect();
                 }
             }
         } else if self
@@ -750,12 +696,15 @@ impl PlayService {
             .is_ok()
             && let Ok(events) = reply_rx.recv()
         {
-            return events.into_iter().map(sync::encode_weather).collect();
+            return events
+                .into_iter()
+                .map(|e| GameEvent::from(e).into())
+                .collect();
         }
         self.world
             .set_weather(raining, thundering, duration)
             .into_iter()
-            .map(sync::encode_weather)
+            .map(|e| GameEvent::from(e).into())
             .collect()
     }
 
@@ -779,14 +728,17 @@ impl PlayService {
         let events = reply_rx
             .recv()
             .map_err(|_| io::Error::other("game loop terminated"))?;
-        Ok(events.into_iter().map(sync::encode_weather).collect())
+        Ok(events
+            .into_iter()
+            .map(|e| GameEvent::from(e).into())
+            .collect())
     }
 
     pub(super) fn initial_environment_packets(&self) -> Vec<Clientbound> {
         let (time, weather) = self.world.initial_environment();
         let mut packets = Vec::with_capacity(weather.len() + 1);
-        packets.push(sync::encode_time(time).into());
-        packets.extend(weather.into_iter().map(sync::encode_weather));
+        packets.push(TimeUpdate::from(time).into());
+        packets.extend(weather.into_iter().map(|e| GameEvent::from(e).into()));
         packets
     }
 
@@ -824,24 +776,6 @@ fn normalize_op(entry: &str) -> String {
     } else {
         entry.to_ascii_lowercase()
     }
-}
-
-fn encode_drop_packets(drops: Vec<DropSnapshot>) -> Vec<Clientbound> {
-    let mut packets = Vec::with_capacity(drops.len() * 5);
-    for drop in drops {
-        packets.push(crate::protocol::packets::play::BundleDelimiter.into());
-        packets.push(SpawnEntity::item(drop.id, drop.uuid, drop.position, drop.velocity).into());
-        packets.push(
-            EntityMetadata::Item {
-                id: drop.id,
-                stack: drop.stack,
-            }
-            .into(),
-        );
-        packets.push(EntityVelocity::new(drop.id, drop.velocity).into());
-        packets.push(crate::protocol::packets::play::BundleDelimiter.into());
-    }
-    packets
 }
 
 fn enqueue_player_save(
@@ -996,7 +930,6 @@ mod tests {
         let snap = service.player_snapshot(uuid).expect("online snapshot");
         assert_eq!(snap.name, "Alex");
         assert!(service.player_inventory(uuid).is_some());
-        assert!(service.existing_drop_packets().is_empty());
 
         // Shut down the dedicated thread and verify GameEngine ownership returns.
         handle.shutdown();

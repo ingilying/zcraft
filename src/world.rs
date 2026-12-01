@@ -1,21 +1,14 @@
-//! Static, deterministic flat chunks for Minecraft Java 1.21.1 (protocol 767).
+//! Voxel terrain, lighting, chunk encoding, and Anvil persistence for Minecraft Java 26.3 (protocol 777).
 //!
 //! Registry contract: overworld dimension type at dynamic ID 0, min_y -64,
-//! height 384, and plains biome at dynamic ID 0. The terrain is bedrock at y=60,
-//! dirt at y=61..=62, grass at y=63, and air elsewhere. Creative edits are
-//! in memory, with vertical skylight only and no block entities.
+//! height 384, and plains biome at dynamic ID 0.
 //!
-//! Versioned wire/ID references (numeric facts only; no bundled game assets):
-//! - https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.1/protocol.json
-//!   `packet_map_chunk`, clientbound Play ID 0x27; heightmaps are anonymous NBT.
-//! - https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.1/blocks.json
-//!   defaultState IDs: air=0, bedrock=79, dirt=10, grass_block=9 (snowy=false).
-//! - https://minecraft.wiki/w/Java_Edition_protocol/Chunk_format
-//!   Sections bottom-up; x fastest, then z, then y. Packed values do not cross
-//!   64-bit boundaries. Protocol 767 still includes the VarInt long-array length
-//!   (removed in 1.21.5). Heightmap values are first air Y relative to min_y.
-//! - https://minecraft.wiki/w/Java_Edition_protocol/Packets#Chunk_Data_and_Update_Light
-//!   Light bits cover the dimension's sections plus one boundary at each end;
+//! Wire format notes (protocol 777 / Java 26.3):
+//! - `ChunkData` (`ClientboundLevelChunkWithLightPacket`), Play ID 0x2e;
+//!   heightmaps are VarInt-typed packed long arrays (no NBT wrapper since 1.21.5).
+//! - Sections bottom-up; x fastest, then z, then y. Packed values do not cross
+//!   64-bit boundaries, and long-array lengths are inferred from bits-per-entry.
+//! - Light bits cover the dimension's sections plus one boundary at each end;
 //!   arrays follow set bits in ascending order, with 2048 bytes per nibble array.
 
 mod anvil;

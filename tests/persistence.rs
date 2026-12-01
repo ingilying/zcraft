@@ -412,70 +412,132 @@ async fn overworld_seed_and_edits_persist_via_anvil_level_dat() {
 
 #[test]
 fn survival_player_health_food_damage_respawn_and_persistence() {
+    use std::sync::{Arc, mpsc};
+    use zcraft::{
+        game::{GameEngine, GameInput, GameOutput, resources::EntityIdAllocator},
+        protocol::Clientbound,
+    };
+
     let dir = tempfile::tempdir().unwrap();
     let world_dir = dir.path().join("survival");
-    let world = World::open(&world_dir, None).unwrap();
+    let world = Arc::new(World::open(&world_dir, None).unwrap());
+    let mut engine = GameEngine::new(world.clone(), Arc::new(EntityIdAllocator::default()));
 
     let uuid = Uuid::from_u128(0x5047_1001);
     let mut player = Player::at_spawn(1, uuid, "Survivor".into(), GameMode::Survival);
-    let profile = zcraft::game::components::PlayerProfile {
-        name: player.name.clone(),
-        game_mode: player.game_mode,
-        respawn_point: None,
-    };
-    let mut health = zcraft::game::components::Health::default();
-    let mut movement = zcraft::game::components::MovementState::default();
-    assert!(profile.is_survival());
-    assert!(profile.can_interact());
-    assert_eq!(health.current, 20.0);
-
-    // Non-lethal damage via canonical ECS component helper.
-    let (damaged, died) = zcraft::game::components::apply_damage_at_tick(
-        &mut health,
-        &mut movement,
-        profile.is_survival(),
-        false,
-        6.0,
-        10,
-    );
-    assert!(damaged && !died);
-    assert_eq!(health.current, 14.0);
-
-    // Persist mid-health survival player DTO and reload.
-    player.health = health.current;
+    player.position = [8.5, 73.0, 8.5];
+    player.on_ground = false;
     player.food = 15;
     player.saturation = 2.5;
-    let inv = Inventory::default();
-    world.save_player(&player, &inv).unwrap();
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    engine.tick();
 
+    // Non-lethal 9-block fall through the authoritative ECS damage pipeline (9 - 3 = 6 dmg).
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    engine.tick();
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    engine.push_input(GameInput::PlayerLeave {
+        uuid,
+        persist: false,
+        snapshot: Some(tx),
+    });
+    engine.tick();
+    let (mid_player, mid_inv) = rx.recv().unwrap();
+    assert!(!mid_player.dead);
+    assert_eq!(mid_player.health, 14.0);
+    assert_eq!(mid_player.food, 15);
+    assert_eq!(mid_player.saturation, 2.5);
+
+    // Persist mid-health survival player DTO and reload from disk.
+    world.save_player(&mid_player, &mid_inv).unwrap();
     let loaded = world.load_player(uuid).unwrap().unwrap();
     assert_eq!(loaded.game_mode, GameMode::Survival);
     assert_eq!(loaded.health, 14.0);
     assert_eq!(loaded.food, 15);
     assert_eq!(loaded.saturation, 2.5);
 
-    // Lethal damage + dead immunity.
-    let (damaged, died) = zcraft::game::components::apply_damage_at_tick(
-        &mut health,
-        &mut movement,
-        profile.is_survival(),
-        false,
-        20.0,
-        25,
+    // Rejoin from persisted state, wait past hurt invulnerability, then take lethal fall damage.
+    let mut rejoin = Player::at_spawn(2, uuid, "Survivor".into(), loaded.game_mode);
+    rejoin.health = loaded.health;
+    rejoin.food = loaded.food;
+    rejoin.saturation = loaded.saturation;
+    rejoin.position = [8.5, 88.0, 8.5];
+    rejoin.on_ground = false;
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(rejoin),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    for _ in 0..15 {
+        engine.tick();
+    }
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, 64.0, 8.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    let death_out = engine.tick();
+    assert!(death_out.iter().any(|ev| matches!(
+        ev,
+        GameOutput::SendPacket { uuid: target, packet }
+            if *target == uuid
+                && matches!(packet.as_ref(), Clientbound::UpdateHealth(h) if h.health() == 0.0)
+    )));
+    assert!(
+        death_out
+            .iter()
+            .any(|ev| matches!(ev, GameOutput::BroadcastSystemChat(msg) if msg.contains("Survivor")))
     );
-    assert!(damaged && died);
-    health.dead = true;
-    assert_eq!(health.current, 0.0);
-    let is_dead = health.dead;
-    assert_eq!(
-        zcraft::game::components::apply_damage_at_tick(
-            &mut health,
-            &mut movement,
-            profile.is_survival(),
-            is_dead,
-            5.0,
-            40,
-        ),
-        (false, false)
+
+    // Dead player is immune to additional damage and recovers full vitals on respawn.
+    for _ in 0..15 {
+        engine.tick();
+    }
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([8.5, -140.0, 8.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    let dead_out = engine.tick();
+    assert!(
+        !dead_out
+            .iter()
+            .any(|ev| matches!(ev, GameOutput::BroadcastSystemChat(_)))
     );
+
+    engine.push_input(GameInput::PlayerRespawn { uuid });
+    let respawn_out = engine.tick();
+    assert!(respawn_out.iter().any(|ev| matches!(
+        ev,
+        GameOutput::PlayerRespawned {
+            uuid: target,
+            health,
+            food,
+            ..
+        } if *target == uuid && *health == 20.0 && *food == 20
+    )));
 }

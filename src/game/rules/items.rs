@@ -31,7 +31,7 @@ impl Item {
         item_by_name(name).map(Self)
     }
 
-    /// Resolve an item from a protocol-767 wire ID (network boundary only).
+    /// Resolve an item from a protocol-777 wire ID (network boundary only).
     pub fn from_wire_id(id: i32) -> Option<Self> {
         item_by_id(id).map(Self)
     }
@@ -41,7 +41,7 @@ impl Item {
         Self(def)
     }
 
-    /// Protocol-767 numeric wire ID (network boundary only).
+    /// Protocol-777 numeric wire ID (network boundary only).
     pub const fn wire_id(self) -> i32 {
         self.0.id
     }

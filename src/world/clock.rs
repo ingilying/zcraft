@@ -1,4 +1,4 @@
-//! 20 TPS world clock, daylight cycle, and vanilla Java 1.21.1 weather cycle.
+//! 20 TPS world clock, daylight cycle, and vanilla Java 26.3 weather cycle.
 //! Pure domain model: produces protocol-agnostic time and weather events.
 use rand::Rng;
 use std::time::Duration;

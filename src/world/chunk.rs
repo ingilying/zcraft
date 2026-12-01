@@ -1,4 +1,4 @@
-//! Section-based chunk storage model (Java 1.21.1 / protocol 767).
+//! Section-based chunk storage model (Java 26.3 / protocol 777).
 //!
 //! Each chunk owns 24 vertical 16x16x16 sections (`y = -64..320`). Uniform
 //! sections (such as empty air) use `BlockStorage::Single` with zero heap
@@ -28,6 +28,16 @@ impl FurnaceData {
     pub fn slots(&self) -> [Option<ItemStack>; 3] {
         [self.input, self.fuel, self.output]
     }
+
+    /// Vanilla `ContainerSetData` properties `[burn_time, burn_total, cook_time, cook_total]`.
+    pub fn window_properties(&self) -> [i16; 4] {
+        [
+            self.burn_time as i16,
+            self.burn_total as i16,
+            self.cook_time as i16,
+            self.cook_total as i16,
+        ]
+    }
 }
 
 /// Per-block persistent entity data stored inside a `Chunk` (Anvil `block_entities`).
@@ -55,6 +65,20 @@ impl BlockEntity {
 pub struct BlockPos(pub [i32; 3]);
 
 impl BlockPos {
+    /// Vanilla 64-bit packed block position (`x:26 | z:26 | y:12`).
+    #[inline]
+    pub const fn pack_u64(self) -> u64 {
+        let [x, y, z] = self.0;
+        ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff)
+    }
+
+    /// Unpack a vanilla 64-bit block position (`x:26 | z:26 | y:12`) with sign extension.
+    #[inline]
+    pub const fn unpack_u64(v: u64) -> Self {
+        let v = v as i64;
+        Self([(v >> 38) as i32, (v << 52 >> 52) as i32, (v << 26 >> 38) as i32])
+    }
+
     pub(crate) fn chunk(self) -> [i32; 2] {
         [self.0[0].div_euclid(16), self.0[2].div_euclid(16)]
     }
@@ -500,7 +524,7 @@ impl Chunk {
         result
     }
 
-    /// Encode all 24 sections into protocol 767 wire bytes.
+    /// Encode all 24 sections into protocol 777 wire bytes.
     pub fn encode_sections(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2300);
         for sec in self.sections.iter() {
@@ -524,7 +548,7 @@ impl Chunk {
             out.extend_from_slice(&y.to_be_bytes());
             put_varint(type_id, &mut out);
             // Empty anonymous TAG_Compound (0x0a 0x00): sufficient for vanilla
-            // 1.21.1 client BlockEntity rendering (beds, chests, shulkers, etc.).
+            // 26.3 client BlockEntity rendering (beds, chests, shulkers, etc.).
             out.extend_from_slice(&[0x0a, 0x00]);
         }
         out.extend_from_slice(light);

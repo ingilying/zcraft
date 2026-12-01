@@ -1,5 +1,5 @@
 //! Vanilla-aligned sky light and block light propagation over a 3x3 `Chunk`
-//! neighborhood (Java 1.21.1 / protocol 767), independent of terrain generator.
+//! neighborhood (Java 26.3 / protocol 777), independent of terrain generator.
 use super::{
     ALL_LIGHT_SECTIONS, BlockPos, Chunk, HEIGHT, LIGHT_BYTES, LIGHT_SECTION_COUNT, MIN_Y,
     put_bitset, put_varint,
@@ -36,7 +36,7 @@ pub(crate) fn is_uniform_template(neighborhood: &Neighborhood, template: &Arc<Ch
         .all(|chunk| Arc::ptr_eq(chunk, template))
 }
 
-/// Compute protocol 767 sky-light and block-light payload for the center chunk
+/// Compute protocol 777 sky-light and block-light payload for the center chunk
 /// of `neighborhood`, propagating across chunk borders up to 14 blocks.
 pub(crate) fn chunk_light(
     neighborhood: &Neighborhood,

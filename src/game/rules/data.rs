@@ -1,4 +1,4 @@
-//! Generated Java 1.21.1 gameplay metadata and indexed runtime queries.
+//! Generated Java 26.3 gameplay metadata and indexed runtime queries.
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -58,7 +58,7 @@ pub struct FoodProperties {
     pub eat_ticks: u16,
 }
 
-/// Vanilla 1.21.1 default item data components (`DataComponentMap`).
+/// Vanilla 26.3 default item data components (`DataComponentMap`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ItemComponents {
     #[serde(default)]

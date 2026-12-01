@@ -1,4 +1,4 @@
-//! Typed Minecraft Java 1.21.1 command arguments, independent of world access.
+//! Typed Minecraft Java 26.3 command arguments, independent of world access.
 mod block_items;
 mod coordinates;
 mod entities;
@@ -21,7 +21,7 @@ use super::{
 };
 use std::{any::Any, sync::Arc};
 
-/// Minecraft argument descriptors for protocol 767. Centering is server-side;
+/// Minecraft argument descriptors for protocol 777. Centering is server-side;
 /// the protocol has no properties for any of these argument types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinecraftArgument {

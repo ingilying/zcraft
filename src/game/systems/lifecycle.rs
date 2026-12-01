@@ -11,13 +11,12 @@ use crate::{
             Position, Rotation, entity_pose,
         },
         events::SpawnDropMsg,
-        io::{ContainerKind, GameOutput, OpenContainer},
+        io::{ContainerKind, GameOutput},
         resources::{ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
-        rules::encode_weather_packet,
     },
     protocol::packets::{
         play::{GameEvent, PlayerAbilities, SoundSource, TimeUpdate, UpdateHealth},
-        play_blocks::{CloseContainer, InventoryContent, SelectedSlot},
+        play_blocks::{InventoryContent, SelectedSlot},
     },
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
@@ -307,91 +306,28 @@ pub(crate) fn apply_control_add_xp(ctx: &mut PlayerControlCtx, uuid: Uuid, point
     }
 }
 
-fn reconcile_container_at(
-    pos: BlockPos,
-    world: &VoxelWorld,
-    viewers: &mut ChestViewers,
-    registry: &EntityRegistry,
-    players: &mut Query<(&mut PlayerContainer, &PlayerInventory), With<PlayerMarker>>,
-    out: &mut OutputQueue,
-) {
-    if !viewers.0.contains_key(&pos) {
-        return;
-    }
-    let others = viewers.others(pos, Uuid::nil());
-    let chest_items = world.0.chest_items(pos);
-    let furnace_data = world.0.furnace_data(pos);
-
-    for viewer_uuid in others {
-        let Some(&entity) = registry.players.get(&viewer_uuid) else {
-            continue;
-        };
-        let Ok((mut container, inv)) = players.get_mut(entity) else {
-            continue;
-        };
-        let Some(open) = container.open.clone() else {
-            continue;
-        };
-        match open.kind {
-            ContainerKind::Chest(cpos) if cpos == pos => {
-                if let Some(items) = &chest_items {
-                    let next_state_id = open.state_id.wrapping_add(1);
-                    container.open = Some(OpenContainer {
-                        state_id: next_state_id,
-                        ..open
-                    });
-                    let slots = crate::game::containers::container_slots(items, &inv.0);
-                    out.send_to(
-                        viewer_uuid,
-                        InventoryContent::container(
-                            open.window_id,
-                            next_state_id,
-                            slots,
-                            inv.0.carried(),
-                        ),
-                    );
-                } else {
-                    container.open = None;
-                    out.send_to(viewer_uuid, CloseContainer(open.window_id));
-                }
+fn reconcile_container_at(pos: BlockPos, ctx: &mut WorldControlCtx) {
+    let WorldControlCtx {
+        world,
+        viewers,
+        registry,
+        players,
+        out,
+    } = ctx;
+    super::interaction::sync_container_viewers(
+        pos,
+        Uuid::nil(),
+        world,
+        viewers,
+        out,
+        |viewer_uuid, f| {
+            if let Some(&entity) = registry.players.get(&viewer_uuid)
+                && let Ok((mut container, inv)) = players.get_mut(entity)
+            {
+                f(&mut container, &inv.0);
             }
-            ContainerKind::Furnace(fpos) if fpos == pos => {
-                if let Some(furnace) = &furnace_data {
-                    let next_state_id = open.state_id.wrapping_add(1);
-                    container.open = Some(OpenContainer {
-                        state_id: next_state_id,
-                        ..open
-                    });
-                    let slots = crate::game::containers::furnace_slots(furnace, &inv.0);
-                    let props = [
-                        furnace.burn_time as i16,
-                        furnace.burn_total as i16,
-                        furnace.cook_time as i16,
-                        furnace.cook_total as i16,
-                    ];
-                    out.send_to(
-                        viewer_uuid,
-                        InventoryContent::container(
-                            open.window_id,
-                            next_state_id,
-                            slots,
-                            inv.0.carried(),
-                        ),
-                    );
-                    out.send_furnace_props(viewer_uuid, open.window_id, props);
-                } else {
-                    container.open = None;
-                    out.send_to(viewer_uuid, CloseContainer(open.window_id));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if chest_items.is_none() && furnace_data.is_none() {
-        viewers.0.remove(&pos);
-        out.chest_lid(pos, 0);
-    }
+        },
+    );
 }
 
 /// Apply authoritative world commands (`/setblock`, `/fill`, `/time`, `/weather`).
@@ -402,14 +338,7 @@ pub(crate) fn apply_control_set_block(
     reply: Option<SyncSender<bool>>,
 ) {
     let changed = if let Some(mutation) = ctx.world.0.set_block(pos, state) {
-        reconcile_container_at(
-            pos,
-            &ctx.world,
-            &mut ctx.viewers,
-            &ctx.registry,
-            &mut ctx.players,
-            &mut ctx.out,
-        );
+        reconcile_container_at(pos, ctx);
         ctx.out.push(GameOutput::WorldMutated {
             mutation,
             ack: None,
@@ -435,14 +364,7 @@ pub(crate) fn apply_control_fill_blocks(
             let count = mutation.block_changes.len();
             if !ctx.viewers.0.is_empty() {
                 for &(pos, _) in &mutation.block_changes {
-                    reconcile_container_at(
-                        pos,
-                        &ctx.world,
-                        &mut ctx.viewers,
-                        &ctx.registry,
-                        &mut ctx.players,
-                        &mut ctx.out,
-                    );
+                    reconcile_container_at(pos, ctx);
                 }
             }
             ctx.out.push(GameOutput::WorldMutated {
@@ -464,10 +386,7 @@ pub(crate) fn apply_control_set_day_time(
     reply: Option<SyncSender<TimeSnapshot>>,
 ) {
     let snap = ctx.world.0.set_day_time(day_time);
-    ctx.out.broadcast_global(TimeUpdate {
-        world_age: snap.world_age,
-        time_of_day: snap.day_time,
-    });
+    ctx.out.broadcast_global(TimeUpdate::from(snap));
     if let Some(tx) = reply {
         let _ = tx.send(snap);
     }
@@ -482,7 +401,7 @@ pub(crate) fn apply_control_set_weather(
 ) {
     let events = ctx.world.0.set_weather(raining, thundering, duration);
     for &event in &events {
-        ctx.out.broadcast_global(encode_weather_packet(event));
+        ctx.out.broadcast_global(GameEvent::from(event));
     }
     if let Some(tx) = reply {
         let _ = tx.send(events);

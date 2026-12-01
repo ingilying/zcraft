@@ -1,4 +1,4 @@
-//! Minecraft Java 1.21.1 (767) chat and command packets.
+//! Minecraft Java 26.3 (protocol 777) chat and command packets.
 use crate::protocol::{Decode, Encode, Reader, invalid, put_string, put_varint};
 use std::io;
 

@@ -1,4 +1,4 @@
-//! Block interaction and inventory packets for Java 1.21.1 / protocol 767.
+//! Block interaction and inventory packets for Java 26.3 / protocol 777.
 use crate::{
     game::{Inventory, InventoryClick, Item, ItemStack},
     protocol::{Decode, Encode, Reader, invalid, put_varint},
@@ -7,12 +7,7 @@ use crate::{
 use std::{io, sync::Arc};
 
 fn position(r: &mut Reader<'_>) -> io::Result<BlockPos> {
-    let v = r.i64()?;
-    Ok(BlockPos([
-        (v >> 38) as i32,
-        (v << 52 >> 52) as i32,
-        (v << 26 >> 38) as i32,
-    ]))
+    Ok(BlockPos::unpack_u64(r.i64()? as u64))
 }
 fn sequence(r: &mut Reader<'_>) -> io::Result<i32> {
     let n = r.varint()?;
@@ -297,10 +292,7 @@ impl Encode for BlockAck {
 pub struct BlockUpdate(pub BlockPos, pub i32);
 impl Encode for BlockUpdate {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let [x, y, z] = self.0.0;
-        let packed =
-            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
-        out.extend(packed.to_be_bytes());
+        out.extend(self.0.pack_u64().to_be_bytes());
         put_varint(self.1, out);
         Ok(())
     }
@@ -339,10 +331,7 @@ pub struct BlockAction {
 }
 impl Encode for BlockAction {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let [x, y, z] = self.pos.0;
-        let packed =
-            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
-        out.extend(packed.to_be_bytes());
+        out.extend(self.pos.pack_u64().to_be_bytes());
         out.push(self.action_id);
         out.push(self.action_param);
         put_varint(self.block_id, out);
@@ -375,11 +364,42 @@ impl Encode for ContainerSetData {
     }
 }
 
+/// Clientbound 0x3c: Open Screen (`MenuType` static registry IDs for 26.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenScreen {
     pub window_id: i32,
     pub menu_type: i32,
     pub title: String,
+}
+
+impl OpenScreen {
+    pub const MENU_GENERIC_9X3: i32 = 2;
+    pub const MENU_CRAFTING: i32 = 12;
+    pub const MENU_FURNACE: i32 = 14;
+
+    pub fn chest(window_id: u8) -> Self {
+        Self {
+            window_id: i32::from(window_id),
+            menu_type: Self::MENU_GENERIC_9X3,
+            title: "Chest".into(),
+        }
+    }
+
+    pub fn crafting_table(window_id: u8) -> Self {
+        Self {
+            window_id: i32::from(window_id),
+            menu_type: Self::MENU_CRAFTING,
+            title: "Crafting".into(),
+        }
+    }
+
+    pub fn furnace(window_id: u8) -> Self {
+        Self {
+            window_id: i32::from(window_id),
+            menu_type: Self::MENU_FURNACE,
+            title: "Furnace".into(),
+        }
+    }
 }
 impl Encode for OpenScreen {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {

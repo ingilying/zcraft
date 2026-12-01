@@ -7,30 +7,13 @@ use crate::{
     protocol::{
         Clientbound,
         packets::{
-            play::{GameEvent, TimeUpdate},
             play_blocks::{BlockAck, BlockUpdate, LightUpdate},
             play_chat::SystemChat,
         },
     },
-    world::{BlockPos, DimensionId, TimeSnapshot, WeatherEvent, WorldMutation},
+    world::{BlockPos, DimensionId, WorldMutation},
 };
 use std::{collections::BTreeMap, io, sync::Arc};
-
-pub(super) fn encode_time(time: TimeSnapshot) -> TimeUpdate {
-    TimeUpdate {
-        world_age: time.world_age,
-        time_of_day: time.day_time,
-    }
-}
-
-pub(super) fn encode_weather(event: WeatherEvent) -> Clientbound {
-    match event {
-        WeatherEvent::StartRaining => GameEvent::start_raining().into(),
-        WeatherEvent::StopRaining => GameEvent::stop_raining().into(),
-        WeatherEvent::RainLevel(level) => GameEvent::rain_level(level).into(),
-        WeatherEvent::ThunderLevel(level) => GameEvent::thunder_level(level).into(),
-    }
-}
 
 fn encode_packet(packet: Clientbound) -> io::Result<Arc<[u8]>> {
     Ok(packet.encode()?.into())

@@ -16,10 +16,9 @@ use crate::{
         resources::{
             ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
         },
-        rules::encode_weather_packet,
     },
     protocol::packets::{
-        play::{SetExperience, SoundSource, TimeUpdate, UpdateHealth},
+        play::{GameEvent, SetExperience, SoundSource, TimeUpdate, UpdateHealth},
         play_blocks::{InventoryContent},
         play_entities::{CollectItem, EntityEquipment, EntityMetadata},
     },
@@ -128,13 +127,10 @@ pub(crate) struct MergeDrop {
 pub(crate) fn tick_world_clock_system(world: Res<VoxelWorld>, mut out: ResMut<OutputQueue>) {
     let events = world.0.tick();
     if let Some(time) = events.time_sync {
-        out.broadcast_global(TimeUpdate {
-            world_age: time.world_age,
-            time_of_day: time.day_time,
-        });
+        out.broadcast_global(TimeUpdate::from(time));
     }
     for weather in events.weather {
-        out.broadcast_global(encode_weather_packet(weather));
+        out.broadcast_global(GameEvent::from(weather));
     }
 }
 
@@ -727,12 +723,7 @@ pub(crate) fn tick_furnaces_system(
         let Some(furnace) = world.0.furnace_data(pos) else {
             continue;
         };
-        let props = [
-            furnace.burn_time as i16,
-            furnace.burn_total as i16,
-            furnace.cook_time as i16,
-            furnace.cook_total as i16,
-        ];
+        let props = furnace.window_properties();
         for viewer_uuid in viewers.others(pos, uuid::Uuid::nil()) {
             let Some(&entity) = registry.players.get(&viewer_uuid) else {
                 continue;

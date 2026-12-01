@@ -1,7 +1,7 @@
-//! Data-driven Minecraft Java 1.21.1 block loot table evaluator.
+//! Data-driven Minecraft Java 26.3 block loot table evaluator.
 //!
 //! All 982 official `data/minecraft/loot_table/blocks/*.json` definitions are
-//! extracted from the pinned official 1.21.1 `server.jar` at build time and
+//! extracted from the pinned official 26.3 `server.jar` at build time and
 //! zlib-compressed into `OUT_DIR/block_loot_tables.json.zlib`.
 use super::{BlockStateDefinition, Item, ItemStack, registry};
 use rand::Rng;
@@ -196,7 +196,7 @@ struct EvalContext<'a> {
     tool_name: Option<&'a str>,
 }
 
-/// Evaluate the official Minecraft 1.21.1 block loot table for breaking a block
+/// Evaluate the official Minecraft 26.3 block loot table for breaking a block
 /// with `state` using optional held `tool_item`.
 pub fn block_drops(state: i32, tool_item: Option<Item>) -> Vec<ItemStack> {
     let mut rng = rand::thread_rng();

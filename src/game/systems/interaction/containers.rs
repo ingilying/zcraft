@@ -2,88 +2,117 @@
 use super::InteractionCtx;
 use crate::{
     game::{
-        InventoryClick, ItemStack,
+        Inventory, InventoryClick, ItemStack,
+        components::PlayerContainer,
         events::SpawnDropMsg,
         io::{ContainerKind, OpenContainer},
+        resources::{ChestViewers, OutputQueue, VoxelWorld},
     },
     protocol::packets::play_blocks::{CloseContainer, InventoryContent},
     world::BlockPos,
 };
 use uuid::Uuid;
 
-pub(super) fn refresh_container_viewers(ctx: &mut InteractionCtx, pos: BlockPos, exclude: Uuid) {
-    let others = ctx.viewers.others(pos, exclude);
-    if others.is_empty() {
+/// Reconcile open Chest/Furnace screens at `pos` for all viewers except `exclude`:
+/// sends refreshed slot contents + furnace properties if the block entity still exists,
+/// or closes the screen and clears lid/viewer tracking if the container was removed.
+pub(crate) fn sync_container_viewers(
+    pos: BlockPos,
+    exclude: Uuid,
+    world: &VoxelWorld,
+    viewers: &mut ChestViewers,
+    out: &mut OutputQueue,
+    mut with_viewer: impl FnMut(Uuid, &mut dyn FnMut(&mut PlayerContainer, &Inventory)),
+) {
+    if !viewers.0.contains_key(&pos) {
         return;
     }
-    let chest_items = ctx.world.0.chest_items(pos);
-    let furnace_data = ctx.world.0.furnace_data(pos);
+    let others = viewers.others(pos, exclude);
+    let chest_items = world.0.chest_items(pos);
+    let furnace_data = world.0.furnace_data(pos);
 
     for viewer_uuid in others {
-        let Some(entity) = ctx.player_entity(viewer_uuid) else {
-            continue;
-        };
-        let Ok(mut p) = ctx.players.get_mut(entity) else {
-            continue;
-        };
-        let Some(open) = p.container.open.clone() else {
-            continue;
-        };
-        match open.kind {
-            ContainerKind::Chest(cpos) if cpos == pos => {
-                if let Some(items) = &chest_items {
-                    let next_state_id = open.state_id.wrapping_add(1);
-                    p.container.open = Some(OpenContainer {
-                        state_id: next_state_id,
-                        ..open
-                    });
-                    let slots = crate::game::containers::container_slots(items, &p.inv.0);
-                    ctx.out.send_to(
-                        viewer_uuid,
-                        InventoryContent::container(
-                            open.window_id,
-                            next_state_id,
-                            slots,
-                            p.inv.0.carried(),
-                        ),
-                    );
-                } else {
-                    p.container.open = None;
-                    ctx.out.send_to(viewer_uuid, CloseContainer(open.window_id));
+        with_viewer(viewer_uuid, &mut |container, inv| {
+            let Some(open) = container.open.clone() else {
+                return;
+            };
+            match open.kind {
+                ContainerKind::Chest(cpos) if cpos == pos => {
+                    if let Some(items) = &chest_items {
+                        let next_state_id = open.state_id.wrapping_add(1);
+                        container.open = Some(OpenContainer {
+                            state_id: next_state_id,
+                            ..open
+                        });
+                        let slots = crate::game::containers::container_slots(items, inv);
+                        out.send_to(
+                            viewer_uuid,
+                            InventoryContent::container(
+                                open.window_id,
+                                next_state_id,
+                                slots,
+                                inv.carried(),
+                            ),
+                        );
+                    } else {
+                        container.open = None;
+                        out.send_to(viewer_uuid, CloseContainer(open.window_id));
+                    }
                 }
-            }
-            ContainerKind::Furnace(fpos) if fpos == pos => {
-                if let Some(furnace) = &furnace_data {
-                    let next_state_id = open.state_id.wrapping_add(1);
-                    p.container.open = Some(OpenContainer {
-                        state_id: next_state_id,
-                        ..open
-                    });
-                    let slots = crate::game::containers::furnace_slots(furnace, &p.inv.0);
-                    let props = [
-                        furnace.burn_time as i16,
-                        furnace.burn_total as i16,
-                        furnace.cook_time as i16,
-                        furnace.cook_total as i16,
-                    ];
-                    ctx.out.send_to(
-                        viewer_uuid,
-                        InventoryContent::container(
+                ContainerKind::Furnace(fpos) if fpos == pos => {
+                    if let Some(furnace) = &furnace_data {
+                        let next_state_id = open.state_id.wrapping_add(1);
+                        container.open = Some(OpenContainer {
+                            state_id: next_state_id,
+                            ..open
+                        });
+                        let slots = crate::game::containers::furnace_slots(furnace, inv);
+                        out.send_to(
+                            viewer_uuid,
+                            InventoryContent::container(
+                                open.window_id,
+                                next_state_id,
+                                slots,
+                                inv.carried(),
+                            ),
+                        );
+                        out.send_furnace_props(
+                            viewer_uuid,
                             open.window_id,
-                            next_state_id,
-                            slots,
-                            p.inv.0.carried(),
-                        ),
-                    );
-                    ctx.out.send_furnace_props(viewer_uuid, open.window_id, props);
-                } else {
-                    p.container.open = None;
-                    ctx.out.send_to(viewer_uuid, CloseContainer(open.window_id));
+                            furnace.window_properties(),
+                        );
+                    } else {
+                        container.open = None;
+                        out.send_to(viewer_uuid, CloseContainer(open.window_id));
+                    }
                 }
+                _ => {}
             }
-            _ => {}
-        }
+        });
     }
+
+    if chest_items.is_none() && furnace_data.is_none() {
+        viewers.0.remove(&pos);
+        out.chest_lid(pos, 0);
+    }
+}
+
+pub(super) fn refresh_container_viewers(ctx: &mut InteractionCtx, pos: BlockPos, exclude: Uuid) {
+    let InteractionCtx {
+        world,
+        registry,
+        viewers,
+        players,
+        out,
+        ..
+    } = ctx;
+    sync_container_viewers(pos, exclude, world, viewers, out, |viewer_uuid, f| {
+        if let Some(&entity) = registry.players.get(&viewer_uuid)
+            && let Ok(mut p) = players.get_mut(entity)
+        {
+            f(&mut p.container, &p.inv.0);
+        }
+    });
 }
 
 pub(super) fn handle_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_id: u8) {
@@ -274,13 +303,7 @@ pub(super) fn handle_inventory_click(
                         state_id: next_state_id,
                     });
                     let slots = crate::game::containers::furnace_slots(&furnace, &p.inv.0);
-                    let props = [
-                        furnace.burn_time as i16,
-                        furnace.burn_total as i16,
-                        furnace.cook_time as i16,
-                        furnace.cook_total as i16,
-                    ];
-                    (slots, p.inv.0.carried(), props)
+                    (slots, p.inv.0.carried(), furnace.window_properties())
                 };
                 if let Some(stack) = dropped {
                     ctx.throw_from_player(entity, stack);

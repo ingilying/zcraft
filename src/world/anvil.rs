@@ -1,4 +1,4 @@
-//! Vanilla Minecraft Java 1.21.1 (DataVersion 3955) Anvil persistence:
+//! Vanilla Minecraft Java 26.3 (DataVersion 5023) Anvil persistence:
 //! - `level.dat`: GZip-compressed NBT world metadata & generator settings
 //! - `region/r.<rx>.<rz>.mca`: 32x32 chunk region files (lazy single-chunk load & atomic batch save)
 //! - `playerdata/<uuid>.dat`: GZip-compressed NBT per-player state & inventory

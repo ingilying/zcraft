@@ -1,4 +1,4 @@
-//! Data-driven Java 1.21.1 gameplay core. Protocol IDs live at the edge;
+//! Data-driven Java 26.3 gameplay core. Protocol IDs live at the edge;
 //! generated definitions and shared behaviors replace per-item handler branches.
 mod behavior;
 pub mod combat;
@@ -11,11 +11,7 @@ mod placement;
 mod player;
 mod recipes;
 
-pub use behavior::{
-    BlockBehavior, ContainerScreen, InteractionResult, ItemBehavior, ServerLevel, block_behavior,
-    item_behavior,
-};
-pub(crate) use behavior::encode_weather_packet;
+pub use behavior::{BlockBehavior, InteractionResult, ItemBehavior, block_behavior, item_behavior};
 pub use combat::{
     ArmorSlot, ArmorStats, DamageCause, WeaponStats, armor_durability_damage, armor_stats,
     attack_strength_scale, damage_after_armor, knockback_velocity, scale_attack_damage,
@@ -39,7 +35,7 @@ pub use player::{
 };
 pub use recipes::{container_remainder, fuel_burn_ticks, match_crafting, match_smelting};
 
-/// Data-driven food component from `assets/protocol/767/game_data.json`.
+/// Data-driven food component from `assets/protocol/777/game_data.json`.
 pub fn food_properties(item: Item) -> Option<FoodProperties> {
     item.definition().components.food
 }

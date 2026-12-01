@@ -1,4 +1,4 @@
-//! Deterministic Overworld natural terrain generator (Java 1.21.1).
+//! Deterministic Overworld natural terrain generator (Java 26.3).
 //!
 //! Produces multi-biome terrain (oceans, beaches, plains, forests, deserts,
 //! taiga, mountains) with 2D FBM heightmaps, 3D cave carving, deepslate below

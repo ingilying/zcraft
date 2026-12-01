@@ -1,6 +1,6 @@
 //! Dedicated 20 TPS fixed-timestep OS game loop and asynchronous outbound sync
 //! worker, completely decoupled from network sockets and protocol framing.
-use super::{DropSnapshot, GameEngine, GameInput, GameOutput, Inventory, PlayerSnapshot};
+use super::{GameEngine, GameInput, GameOutput, Inventory, PlayerSnapshot};
 use crate::world;
 use std::{
     io,
@@ -68,9 +68,6 @@ pub enum EngineCommand {
     PlayerInventory {
         uuid: Uuid,
         reply: Reply<Option<Inventory>>,
-    },
-    ExistingDrops {
-        reply: Reply<Vec<DropSnapshot>>,
     },
     /// Graceful shutdown signal: drain remaining queued commands and return `GameEngine`.
     Shutdown,
@@ -303,7 +300,7 @@ fn drain_shutdown_batch(
 ///   and executed exclusively on 20 TPS tick boundaries inside `GameEngine::tick()`.
 ///   Once `pending_inputs` reaches `max_pending`, `rx` is no longer drained until the
 ///   next tick boundary so the bounded channel enforces real inbound backpressure.
-/// - Read-only snapshot queries (`PlayerSnapshot`, `PlayerInventory`, `ExistingDrops`)
+/// - Read-only snapshot queries (`PlayerSnapshot`, `PlayerInventory`)
 ///   are served immediately between ticks from the last completed tick's authoritative
 ///   state without flushing or advancing buffered inputs.
 /// - Outbound synchronization runs asynchronously on `zcraft-output-sync` behind a
@@ -370,17 +367,6 @@ fn run_game_loop_thread(
                             );
                         }
                         reply.send(engine.player_inventory(uuid));
-                    }
-                    EngineCommand::ExistingDrops { reply } => {
-                        if !pending_inputs.is_empty() || !pending_barriers.is_empty() {
-                            drain_shutdown_batch(
-                                &mut engine,
-                                &output_tx,
-                                &mut pending_inputs,
-                                &mut pending_barriers,
-                            );
-                        }
-                        reply.send(engine.existing_drops());
                     }
                     EngineCommand::Shutdown => {}
                 }
@@ -472,9 +458,6 @@ fn run_game_loop_thread(
                         }
                         EngineCommand::PlayerInventory { uuid, reply } => {
                             reply.send(engine.player_inventory(uuid));
-                        }
-                        EngineCommand::ExistingDrops { reply } => {
-                            reply.send(engine.existing_drops());
                         }
                         EngineCommand::Shutdown => {
                             shutting_down = true;
