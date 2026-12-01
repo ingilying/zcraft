@@ -25,6 +25,8 @@ pub enum GamePhase {
     WorldSimulation,
     /// Advance dropped item lifecycle, physics, pickup, merging, and network sync.
     DropSimulation,
+    /// Flush coalesced per-tick player sync outputs (e.g. dirty inventories).
+    SyncOutputs,
 }
 
 pub(crate) struct InputSystemStates {

@@ -4,8 +4,14 @@
 //! Behaviors execute domain logic directly against `UseContext` and return a
 //! closed set of primitive `GameEffects`. Adding new interactive blocks or
 //! usable items composes these effects without modifying network packet handlers.
-use super::{Hand, Inventory, Item, ItemStack, Player, block_by_state, registry};
-use crate::world::{BlockPos, DAY_LENGTH, World};
+use super::{Hand, Inventory, Item, ItemStack, block_by_state, registry};
+use crate::{
+    game::components::{
+        EatingState, Health, Hunger, PlayerActivity, PlayerProfile, Position, Rotation, eat_food,
+        player_eye_position,
+    },
+    world::{BlockPos, DAY_LENGTH, FluidClip, World, look_direction},
+};
 
 /// Protocol-agnostic container screen opened by a block interaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,10 +21,15 @@ pub enum ContainerScreen {
     Furnace(BlockPos),
 }
 
-/// Mutable domain context passed into `BlockBehavior::on_use` and `ItemBehavior::on_use`.
+/// Zero-copy mutable domain context borrowing granular ECS player components directly.
 pub struct UseContext<'a> {
     pub world: &'a World,
-    pub player: &'a mut Player,
+    pub profile: &'a mut PlayerProfile,
+    pub position: Position,
+    pub rotation: Rotation,
+    pub health: &'a Health,
+    pub hunger: &'a Hunger,
+    pub activity: &'a mut PlayerActivity,
     pub inventory: &'a mut Inventory,
     pub tick: u64,
 }
@@ -161,8 +172,8 @@ struct BedBlock;
 impl BlockBehavior for BedBlock {
     fn on_use(&self, ctx: &mut UseContext<'_>, pos: BlockPos, _state: i32) -> GameEffects {
         let mut effects = GameEffects::consumed();
-        if ctx.player.respawn_point != Some(pos) {
-            ctx.player.respawn_point = Some(pos);
+        if ctx.profile.respawn_point != Some(pos) {
+            ctx.profile.respawn_point = Some(pos);
             effects.player_messages.push("Respawn point set".into());
         }
         let day_time = ctx.world.time().day_time;
@@ -250,8 +261,14 @@ pub trait ItemBehavior: Send + Sync {
 
     /// Apply effect when continuous use completes (`Item.finishUsingItem`).
     /// Returns `true` if the item was consumed and player state changed.
-    fn on_finish_use(&self, player: &mut Player, stack: ItemStack) -> bool {
-        let _ = (player, stack);
+    fn on_finish_use(
+        &self,
+        profile: &PlayerProfile,
+        health: &Health,
+        hunger: &mut Hunger,
+        stack: ItemStack,
+    ) -> bool {
+        let _ = (profile, health, hunger, stack);
         false
     }
 }
@@ -262,31 +279,42 @@ impl ItemBehavior for DefaultItem {}
 struct FoodItem;
 impl ItemBehavior for FoodItem {
     fn on_use(&self, ctx: &mut UseContext<'_>, hand: Hand, stack: ItemStack) -> GameEffects {
-        if !ctx.player.is_survival() || ctx.player.dead {
+        if !ctx.profile.is_survival() || ctx.health.dead {
             return GameEffects::pass();
         }
         let Some(props) = stack.definition().components.food else {
             return GameEffects::pass();
         };
-        if props.always_edible || ctx.player.food < 20 {
-            ctx.player.eating = Some((hand, stack.item, ctx.tick, props.eat_ticks));
+        if props.always_edible || ctx.hunger.food < 20 {
+            ctx.activity.eating = Some(EatingState {
+                hand,
+                item: stack.item,
+                start_tick: ctx.tick,
+                required_ticks: props.eat_ticks,
+            });
             GameEffects::consumed()
         } else {
             GameEffects::pass()
         }
     }
 
-    fn on_finish_use(&self, player: &mut Player, stack: ItemStack) -> bool {
-        if !player.is_survival() || player.dead {
+    fn on_finish_use(
+        &self,
+        profile: &PlayerProfile,
+        health: &Health,
+        hunger: &mut Hunger,
+        stack: ItemStack,
+    ) -> bool {
+        if !profile.is_survival() || health.dead {
             return false;
         }
         let Some(props) = stack.definition().components.food else {
             return false;
         };
-        if !props.always_edible && player.food >= 20 {
+        if !props.always_edible && hunger.food >= 20 {
             return false;
         }
-        player.eat(props);
+        eat_food(hunger, props);
         true
     }
 }
@@ -294,22 +322,21 @@ impl ItemBehavior for FoodItem {
 struct BucketItem;
 impl ItemBehavior for BucketItem {
     fn on_use(&self, ctx: &mut UseContext<'_>, hand: Hand, stack: ItemStack) -> GameEffects {
-        if !ctx.player.can_interact() || ctx.player.dead {
+        if !ctx.profile.can_interact() || ctx.health.dead {
             return GameEffects::pass();
         }
-        let reach = if ctx.player.is_survival() { 5.0 } else { 5.5 };
+        let reach = if ctx.profile.is_survival() { 5.0 } else { 5.5 };
+        let eye = player_eye_position(ctx.position);
+        let dir = look_direction(ctx.rotation.yaw, ctx.rotation.pitch);
         let action: Option<(BlockPos, i32, Item)> = match stack.item.name() {
             "minecraft:bucket" => {
-                let Some((pos, _)) = raycast_block(
-                    ctx.world,
-                    ctx.player.eye_position(),
-                    ctx.player.yaw,
-                    ctx.player.pitch,
-                    reach,
-                    true,
-                ) else {
+                let Some(hit) = ctx
+                    .world
+                    .raycast_blocks(eye, dir, reach, FluidClip::SourceOnly)
+                else {
                     return GameEffects::pass();
                 };
+                let pos = hit.pos;
                 let state = ctx.world.block_at(pos);
                 let Some((_, bdef, sdef)) = registry().state_by_id(state) else {
                     return GameEffects::pass();
@@ -331,16 +358,10 @@ impl ItemBehavior for BucketItem {
                 }
             }
             "minecraft:water_bucket" => {
-                let Some((hit_pos, normal)) = raycast_block(
-                    ctx.world,
-                    ctx.player.eye_position(),
-                    ctx.player.yaw,
-                    ctx.player.pitch,
-                    reach,
-                    false,
-                ) else {
+                let Some(hit) = ctx.world.raycast_blocks(eye, dir, reach, FluidClip::None) else {
                     return GameEffects::pass();
                 };
+                let (hit_pos, normal) = (hit.pos, hit.normal);
                 let Some(empty) = Item::by_name("bucket") else {
                     return GameEffects::pass();
                 };
@@ -367,16 +388,10 @@ impl ItemBehavior for BucketItem {
                 }
             }
             "minecraft:lava_bucket" => {
-                let Some((hit_pos, normal)) = raycast_block(
-                    ctx.world,
-                    ctx.player.eye_position(),
-                    ctx.player.yaw,
-                    ctx.player.pitch,
-                    reach,
-                    false,
-                ) else {
+                let Some(hit) = ctx.world.raycast_blocks(eye, dir, reach, FluidClip::None) else {
                     return GameEffects::pass();
                 };
+                let (hit_pos, normal) = (hit.pos, hit.normal);
                 let Some(empty) = Item::by_name("bucket") else {
                     return GameEffects::pass();
                 };
@@ -405,7 +420,7 @@ impl ItemBehavior for BucketItem {
         }
         let mut effects = GameEffects::consumed();
         effects.block_updates.push((pos, new_state));
-        if ctx.player.is_survival()
+        if ctx.profile.is_survival()
             && let Some(replacement) = ItemStack::new(result_item, 1)
         {
             if let Some(overflow) = ctx.inventory.replace_hand_one(hand, replacement) {
@@ -435,109 +450,6 @@ fn set_waterlogged_property(state: i32, waterlogged: bool) -> Option<i32> {
     reg.resolve_state(&def.name, &props)
 }
 
-/// 3D voxel DDA raycast from `eye` along `(yaw, pitch)` up to `max_dist`.
-/// Returns `(hit_block_pos, hit_face_normal)`.
-fn raycast_block(
-    world: &World,
-    eye: [f64; 3],
-    yaw: f32,
-    pitch: f32,
-    max_dist: f64,
-    stop_on_fluid_source: bool,
-) -> Option<(BlockPos, [i32; 3])> {
-    let yaw_rad = f64::from(yaw).to_radians();
-    let pitch_rad = f64::from(pitch).to_radians();
-    let dx = -yaw_rad.sin() * pitch_rad.cos();
-    let dy = -pitch_rad.sin();
-    let dz = yaw_rad.cos() * pitch_rad.cos();
-
-    let mut x = eye[0].floor() as i32;
-    let mut y = eye[1].floor() as i32;
-    let mut z = eye[2].floor() as i32;
-
-    let step_x = if dx >= 0.0 { 1 } else { -1 };
-    let step_y = if dy >= 0.0 { 1 } else { -1 };
-    let step_z = if dz >= 0.0 { 1 } else { -1 };
-
-    let t_delta_x = if dx.abs() < 1e-9 {
-        f64::INFINITY
-    } else {
-        1.0 / dx.abs()
-    };
-    let t_delta_y = if dy.abs() < 1e-9 {
-        f64::INFINITY
-    } else {
-        1.0 / dy.abs()
-    };
-    let t_delta_z = if dz.abs() < 1e-9 {
-        f64::INFINITY
-    } else {
-        1.0 / dz.abs()
-    };
-
-    let mut t_max_x = if dx > 1e-9 {
-        (f64::from(x + 1) - eye[0]) * t_delta_x
-    } else if dx < -1e-9 {
-        (eye[0] - f64::from(x)) * t_delta_x
-    } else {
-        f64::INFINITY
-    };
-    let mut t_max_y = if dy > 1e-9 {
-        (f64::from(y + 1) - eye[1]) * t_delta_y
-    } else if dy < -1e-9 {
-        (eye[1] - f64::from(y)) * t_delta_y
-    } else {
-        f64::INFINITY
-    };
-    let mut t_max_z = if dz > 1e-9 {
-        (f64::from(z + 1) - eye[2]) * t_delta_z
-    } else if dz < -1e-9 {
-        (eye[2] - f64::from(z)) * t_delta_z
-    } else {
-        f64::INFINITY
-    };
-
-    let mut normal = [0, 1, 0];
-    let mut t = 0.0;
-    while t <= max_dist {
-        let pos = BlockPos([x, y, z]);
-        if pos.valid() {
-            let state = world.block_at(pos);
-            if let Some((_, bdef, sdef)) = registry().state_by_id(state) {
-                if stop_on_fluid_source {
-                    let is_source = (bdef.name == "minecraft:water"
-                        || bdef.name == "minecraft:lava")
-                        && sdef.properties.get("level").map(String::as_str) == Some("0");
-                    let is_waterlogged =
-                        sdef.properties.get("waterlogged").map(String::as_str) == Some("true");
-                    if is_source || is_waterlogged || sdef.collision {
-                        return Some((pos, normal));
-                    }
-                } else if !sdef.air && !sdef.liquid {
-                    return Some((pos, normal));
-                }
-            }
-        }
-        if t_max_x <= t_max_y && t_max_x <= t_max_z {
-            t = t_max_x;
-            t_max_x += t_delta_x;
-            x += step_x;
-            normal = [-step_x, 0, 0];
-        } else if t_max_y <= t_max_z {
-            t = t_max_y;
-            t_max_y += t_delta_y;
-            y += step_y;
-            normal = [0, -step_y, 0];
-        } else {
-            t = t_max_z;
-            t_max_z += t_delta_z;
-            z += step_z;
-            normal = [0, 0, -step_z];
-        }
-    }
-    None
-}
-
 static DEFAULT_ITEM: DefaultItem = DefaultItem;
 static FOOD_ITEM: FoodItem = FoodItem;
 static BUCKET_ITEM: BucketItem = BucketItem;
@@ -559,63 +471,120 @@ pub fn item_behavior(item: Item) -> &'static dyn ItemBehavior {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::GameMode;
+    use crate::{config::GameMode, game::components::tick_hunger_and_regen, world};
+
+    struct TestActor {
+        profile: PlayerProfile,
+        position: Position,
+        rotation: Rotation,
+        health: Health,
+        hunger: Hunger,
+        activity: PlayerActivity,
+        inventory: Inventory,
+    }
+
+    impl TestActor {
+        fn new(mode: GameMode) -> Self {
+            Self {
+                profile: PlayerProfile {
+                    name: "Steve".into(),
+                    game_mode: mode,
+                    respawn_point: None,
+                },
+                position: Position([world::SPAWN_X, world::SPAWN_Y, world::SPAWN_Z]),
+                rotation: Rotation::default(),
+                health: Health::default(),
+                hunger: Hunger::default(),
+                activity: PlayerActivity::default(),
+                inventory: Inventory::default(),
+            }
+        }
+
+        fn ctx<'a>(&'a mut self, world: &'a World, tick: u64) -> UseContext<'a> {
+            UseContext {
+                world,
+                profile: &mut self.profile,
+                position: self.position,
+                rotation: self.rotation,
+                health: &self.health,
+                hunger: &self.hunger,
+                activity: &mut self.activity,
+                inventory: &mut self.inventory,
+                tick,
+            }
+        }
+    }
 
     #[test]
     fn food_item_behavior_and_hunger_regen_match_vanilla() {
         let world = World::new();
-        let mut player = Player::at_spawn(1, uuid::Uuid::nil(), "Steve".into(), GameMode::Survival);
-        let mut inv = Inventory::default();
-        player.food = 10;
-        player.saturation = 0.0;
-        player.health = 14.0;
+        let mut actor = TestActor::new(GameMode::Survival);
+        actor.hunger.food = 10;
+        actor.hunger.saturation = 0.0;
+        actor.health.current = 14.0;
 
         let steak = Item::by_name("cooked_beef").unwrap();
         let stack = ItemStack::new(steak, 1).unwrap();
-        let mut ctx = UseContext {
-            world: &world,
-            player: &mut player,
-            inventory: &mut inv,
-            tick: 0,
+        let effects = {
+            let mut ctx = actor.ctx(&world, 0);
+            item_behavior(steak).on_use(&mut ctx, Hand::Main, stack)
         };
-        let effects = item_behavior(steak).on_use(&mut ctx, Hand::Main, stack);
         assert!(effects.handled);
-        assert!(matches!(player.eating, Some((Hand::Main, item, _, 32)) if item == steak));
-        assert!(item_behavior(steak).on_finish_use(&mut player, stack));
-        assert_eq!(player.food, 18);
-        assert!((player.saturation - 12.8).abs() < 0.01);
+        assert!(matches!(
+            actor.activity.eating,
+            Some(EatingState {
+                hand: Hand::Main,
+                item,
+                required_ticks: 32,
+                ..
+            }) if item == steak
+        ));
+        assert!(item_behavior(steak).on_finish_use(
+            &actor.profile,
+            &actor.health,
+            &mut actor.hunger,
+            stack
+        ));
+        assert_eq!(actor.hunger.food, 18);
+        assert!((actor.hunger.saturation - 12.8).abs() < 0.01);
 
         // Slow natural regen at food >= 18 heals +1 HP after 80 ticks.
-        let (changed, starved) = player.tick_food(80);
+        let mut changed = false;
+        let mut starved = false;
+        for _ in 0..80 {
+            let (c, s) = tick_hunger_and_regen(&mut actor.health, &mut actor.hunger);
+            changed |= c;
+            starved |= s;
+        }
         assert!(changed && !starved);
-        assert_eq!(player.health, 15.0);
+        assert_eq!(actor.health.current, 15.0);
 
         // Starvation at food == 0 hurts down to 1.0 HP on Normal difficulty.
-        player.food = 0;
-        player.saturation = 0.0;
-        player.health = 2.0;
-        let (changed, starved) = player.tick_food(80);
+        actor.hunger.food = 0;
+        actor.hunger.saturation = 0.0;
+        actor.health.current = 2.0;
+        let mut changed = false;
+        let mut starved = false;
+        for _ in 0..80 {
+            let (c, s) = tick_hunger_and_regen(&mut actor.health, &mut actor.hunger);
+            changed |= c;
+            starved |= s;
+        }
         assert!(changed && starved);
-        assert_eq!(player.health, 1.0);
+        assert_eq!(actor.health.current, 1.0);
     }
 
     #[test]
     fn block_behavior_dispatches_crafting_table_chest_furnace_doors_and_bed() {
         let world = World::new();
-        let mut player = Player::at_spawn(1, uuid::Uuid::nil(), "Steve".into(), GameMode::Survival);
-        let mut inv = Inventory::default();
+        let mut actor = TestActor::new(GameMode::Survival);
         let pos = BlockPos([2, 64, 2]);
         let table = crate::game::block_by_name("crafting_table")
             .unwrap()
             .default_state;
         world.set_block(pos, table);
         {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             let fx = block_behavior(table).on_use(&mut ctx, pos, table);
             assert_eq!(fx.open_screen, Some(ContainerScreen::CraftingTable));
         }
@@ -623,12 +592,7 @@ mod tests {
         let furnace = crate::game::block_by_name("furnace").unwrap().default_state;
         world.set_block(pos, furnace);
         {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             let fx = block_behavior(furnace).on_use(&mut ctx, pos, furnace);
             assert_eq!(fx.open_screen, Some(ContainerScreen::Furnace(pos)));
         }
@@ -650,12 +614,7 @@ mod tests {
         world.set_block(pos, lower);
         world.set_block(pos_up, upper);
         let fx = {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             block_behavior(lower).on_use(&mut ctx, pos, lower)
         };
         assert_eq!(fx.block_updates.len(), 2);
@@ -677,12 +636,7 @@ mod tests {
             .unwrap()
             .default_state;
         {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             assert!(
                 !block_behavior(iron_door)
                     .on_use(&mut ctx, pos, iron_door)
@@ -694,16 +648,11 @@ mod tests {
         let red_bed = crate::game::block_by_name("red_bed").unwrap().default_state;
         world.set_day_time(14_000);
         let fx = {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             block_behavior(red_bed).on_use(&mut ctx, pos, red_bed)
         };
         assert!(fx.handled);
-        assert_eq!(player.respawn_point, Some(pos));
+        assert_eq!(actor.profile.respawn_point, Some(pos));
         assert_eq!(fx.set_day_time, Some(DAY_LENGTH));
 
         // Gravity blocks report falls_with_gravity() == true.
@@ -715,25 +664,21 @@ mod tests {
     #[test]
     fn bucket_item_places_and_scoops_water_via_raycast() {
         let world = World::new();
-        let mut player = Player::at_spawn(1, uuid::Uuid::nil(), "Steve".into(), GameMode::Survival);
-        let mut inv = Inventory::default();
+        let mut actor = TestActor::new(GameMode::Survival);
         // Stand at (8.5, 64.0, 8.5) looking straight down at grass block (8, 63, 8).
-        player.position = [8.5, 64.0, 8.5];
-        player.yaw = 0.0;
-        player.pitch = 90.0;
+        actor.position = Position([8.5, 64.0, 8.5]);
+        actor.rotation = Rotation {
+            yaw: 0.0,
+            pitch: 90.0,
+        };
 
         let water_bucket = Item::by_name("water_bucket").unwrap();
         let bucket = Item::by_name("bucket").unwrap();
         let water_source = crate::game::block_by_name("water").unwrap().default_state;
-        inv.set_slot(36, ItemStack::new(water_bucket, 1));
+        actor.inventory.set_slot(36, ItemStack::new(water_bucket, 1));
 
         let place = {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             item_behavior(water_bucket).on_use(
                 &mut ctx,
                 Hand::Main,
@@ -746,17 +691,12 @@ mod tests {
             vec![(BlockPos([8, 64, 8]), water_source)]
         );
         assert!(place.inventory_changed);
-        assert_eq!(inv.hand(Hand::Main), ItemStack::new(bucket, 1));
+        assert_eq!(actor.inventory.hand(Hand::Main), ItemStack::new(bucket, 1));
         world.set_block(BlockPos([8, 64, 8]), water_source);
 
         // Empty bucket scoops the water source back up.
         let scoop = {
-            let mut ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut inv,
-                tick: 0,
-            };
+            let mut ctx = actor.ctx(&world, 0);
             item_behavior(bucket).on_use(&mut ctx, Hand::Main, ItemStack::new(bucket, 1).unwrap())
         };
         assert!(scoop.handled);
@@ -764,6 +704,9 @@ mod tests {
             scoop.block_updates,
             vec![(BlockPos([8, 64, 8]), crate::game::AIR_STATE)]
         );
-        assert_eq!(inv.hand(Hand::Main), ItemStack::new(water_bucket, 1));
+        assert_eq!(
+            actor.inventory.hand(Hand::Main),
+            ItemStack::new(water_bucket, 1)
+        );
     }
 }

@@ -408,3 +408,127 @@ fn same_tick_causal_order_preserves_move_dig_move_untrack_and_leave_join() {
     assert_eq!(snap.name, "CausalRejoined");
     assert_eq!(snap.position, [12.5, 64.0, 12.5]);
 }
+
+#[test]
+fn multiple_inventory_mutations_in_same_tick_coalesce_to_single_sync() {
+    let (mut engine, _world) = new_engine();
+    let uuid = Uuid::from_u128(777);
+    let player = Player::at_spawn(1, uuid, "Coalesce".into(), GameMode::Survival);
+    let mut inv = Inventory::default();
+    inv.drain_all();
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(inv),
+    });
+    let _ = engine.tick();
+
+    let stone = Item::by_name("stone").unwrap();
+    let dirt = Item::by_name("dirt").unwrap();
+    let coal = Item::by_name("coal").unwrap();
+    engine.push_input(GameInput::ControlGive {
+        uuid,
+        item: stone,
+        count: 4,
+    });
+    engine.push_input(GameInput::ControlGive {
+        uuid,
+        item: dirt,
+        count: 8,
+    });
+    engine.push_input(GameInput::ControlGive {
+        uuid,
+        item: coal,
+        count: 2,
+    });
+    let outputs = engine.tick();
+
+    let inv_syncs: Vec<&Inventory> = outputs
+        .iter()
+        .filter_map(|o| match o {
+            GameOutput::PlayerInventorySynced {
+                uuid: u,
+                inventory,
+            } if *u == uuid => Some(inventory),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inv_syncs.len(),
+        1,
+        "multiple inventory changes in one tick must coalesce into a single PlayerInventorySynced"
+    );
+    let count_of = |item: Item| -> u32 {
+        inv_syncs[0]
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|s| s.item == item)
+            .map(|s| u32::from(s.count))
+            .sum()
+    };
+    assert_eq!(count_of(stone), 4);
+    assert_eq!(count_of(dirt), 8);
+    assert_eq!(count_of(coal), 2);
+}
+
+#[test]
+fn generic_entity_physics_rests_drop_on_slab_and_buoys_in_water() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let slab = crate::game::block_by_name("stone_slab")
+        .unwrap()
+        .default_state;
+    world.set_block(BlockPos([4, 64, 4]), slab);
+
+    // Join a player who throws a block drop directly onto the bottom slab at (4, 64, 4).
+    let uuid = Uuid::from_u128(888);
+    let mut player = Player::at_spawn(1, uuid, "Phys".into(), GameMode::Survival);
+    player.position = [4.5, 65.0, 4.5];
+    player.pitch = 90.0; // straight down
+    let mut inv = Inventory::default();
+    let stone = Item::by_name("stone").unwrap();
+    inv.set_slot(36, ItemStack::new(stone, 1));
+    inv.select(0);
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(inv),
+    });
+    // Throw item straight down, then move player away so it isn't picked up.
+    engine.push_input(GameInput::PlayerDig {
+        uuid,
+        action: 4,
+        pos: BlockPos([0, 0, 0]),
+        face: 0,
+        sequence: 0,
+    });
+    engine.push_input(GameInput::ControlTeleport {
+        uuid,
+        position: [12.5, 64.0, 12.5],
+        yaw: None,
+        pitch: None,
+    });
+    for _ in 0..30 {
+        let _ = engine.tick();
+    }
+    let drops = engine.existing_drops();
+    assert_eq!(drops.len(), 1);
+    assert!(
+        (drops[0].position[1] - 64.5).abs() < 1e-3,
+        "item drop AABB should settle cleanly on bottom slab top y=64.5, got {}",
+        drops[0].position[1]
+    );
+
+    // Now flood (4, 65, 4) with a water source; drop inside water should float upward!
+    let water = crate::game::block_by_name("water").unwrap().default_state;
+    world.set_block(BlockPos([4, 64, 4]), water);
+    world.set_block(BlockPos([4, 65, 4]), water);
+    let y_before = engine.existing_drops()[0].position[1];
+    for _ in 0..25 {
+        let _ = engine.tick();
+    }
+    let y_after = engine.existing_drops()[0].position[1];
+    assert!(
+        y_after > y_before + 0.05,
+        "item drop in water should rise due to buoyancy (before={y_before}, after={y_after})"
+    );
+}

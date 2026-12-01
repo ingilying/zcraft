@@ -374,6 +374,48 @@ impl World {
         Some(chunk.get_block(lx, y, lz))
     }
 
+    /// Non-loading AABB swept collision + step-up query against loaded terrain.
+    pub fn sweep_aabb(
+        &self,
+        aabb: super::Aabb,
+        delta: [f64; 3],
+        step_height: f64,
+        was_on_ground: bool,
+    ) -> super::SweepResult {
+        super::sweep_aabb(aabb, delta, step_height, was_on_ground, |pos| {
+            self.block_at_if_loaded(pos)
+        })
+    }
+
+    /// Non-loading AABB solid-block overlap check against loaded terrain.
+    pub fn has_collision(&self, aabb: super::Aabb) -> bool {
+        super::has_block_collision(aabb, |pos| self.block_at_if_loaded(pos))
+    }
+
+    /// Non-loading fluid immersion depth and current flow query for an entity AABB.
+    pub fn query_fluid(&self, aabb: super::Aabb) -> super::FluidState {
+        super::query_fluid(aabb, |pos| self.block_at_if_loaded(pos))
+    }
+
+    /// Voxel DDA raycast against blocks along `dir` up to `max_dist` (loads
+    /// traversed chunks if needed, e.g. for player bucket interactions).
+    pub fn raycast_blocks(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_dist: f64,
+        fluid_clip: super::FluidClip,
+    ) -> Option<super::RaycastHit> {
+        super::raycast_blocks(origin, dir, max_dist, fluid_clip, |pos| {
+            pos.valid().then(|| self.block_at(pos))
+        })
+    }
+
+    /// Non-loading line-of-sight check between two world-space points.
+    pub fn has_line_of_sight(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        super::has_line_of_sight(from, to, |pos| self.block_at_if_loaded(pos))
+    }
+
     /// Preload a chunk into the in-memory LRU cache (intended to be called from
     /// `tokio::task::spawn_blocking` before dispatching cross-chunk game actions
     /// such as bed respawn verification).

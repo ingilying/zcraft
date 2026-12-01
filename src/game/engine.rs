@@ -8,8 +8,8 @@ use super::{
     events::{init_messages, update_messages},
     io::{DropSnapshot, GameInput, GameOutput, PlayerSnapshot},
     resources::{
-        ChestViewers, EntityIdAllocator, EntityRegistry, InputQueue, OutputQueue, TickClock,
-        VoxelWorld,
+        ChestViewers, DirtyInventories, EntityIdAllocator, EntityRegistry, InputQueue, OutputQueue,
+        TickClock, VoxelWorld,
     },
     systems::{
         GamePhase,
@@ -17,9 +17,9 @@ use super::{
         process_inputs_system,
         world_tick::{
             drop_age_and_despawn_system, drop_merge_system, drop_network_sync_system,
-            drop_physics_system, drop_pickup_system, tick_block_physics_system,
-            tick_furnaces_system, tick_player_eating_system, tick_player_food_system,
-            tick_world_clock_system,
+            drop_pickup_system, entity_physics_system, flush_dirty_inventories_system,
+            tick_block_physics_system, tick_furnaces_system, tick_player_eating_system,
+            tick_player_food_system, tick_world_clock_system,
         },
     },
 };
@@ -54,6 +54,7 @@ impl GameEngine {
         ecs.insert_resource(TickClock::default());
         ecs.insert_resource(InputQueue::default());
         ecs.insert_resource(OutputQueue::default());
+        ecs.insert_resource(DirtyInventories::default());
         init_messages(&mut ecs);
 
         let mut tick_schedule = Schedule::default();
@@ -64,6 +65,7 @@ impl GameEngine {
                 GamePhase::DropSpawn,
                 GamePhase::WorldSimulation,
                 GamePhase::DropSimulation,
+                GamePhase::SyncOutputs,
             )
                 .chain(),
         );
@@ -82,7 +84,7 @@ impl GameEngine {
         tick_schedule.add_systems(
             (
                 drop_age_and_despawn_system,
-                drop_physics_system,
+                entity_physics_system,
                 drop_pickup_system,
                 drop_merge_system,
                 drop_network_sync_system,
@@ -90,10 +92,19 @@ impl GameEngine {
                 .chain()
                 .in_set(GamePhase::DropSimulation),
         );
+        tick_schedule.add_systems(flush_dirty_inventories_system.in_set(GamePhase::SyncOutputs));
 
         let mut drain_schedule = Schedule::default();
-        drain_schedule.configure_sets((GamePhase::GameplayInputs, GamePhase::DropSpawn).chain());
+        drain_schedule.configure_sets(
+            (
+                GamePhase::GameplayInputs,
+                GamePhase::DropSpawn,
+                GamePhase::SyncOutputs,
+            )
+                .chain(),
+        );
         add_input_phases(&mut drain_schedule);
+        drain_schedule.add_systems(flush_dirty_inventories_system.in_set(GamePhase::SyncOutputs));
 
         Self {
             ecs,

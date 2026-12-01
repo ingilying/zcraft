@@ -4,15 +4,15 @@ use crate::{
     game::{
         Hand, Player,
         components::{
-            Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
-            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
-            add_exhaustion, apply_damage_at_tick, entity_pose,
+            BoundingBox, Health, Hunger, MovementState, NetworkEntityId, PlayerActivity,
+            PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState,
+            Position, Rotation, add_exhaustion, apply_damage_at_tick, entity_pose,
         },
         events::SpawnDropMsg,
         io::GameOutput,
-        resources::{EntityRegistry, OutputQueue, TickClock, VoxelWorld},
+        resources::{DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
     },
-    world::{self, BlockPos},
+    world,
 };
 use bevy_ecs::{
     prelude::{MessageWriter, Query, Res, ResMut, With},
@@ -44,6 +44,7 @@ pub(crate) struct MovementCtx<'w, 's> {
     registry: Res<'w, EntityRegistry>,
     players: Query<'w, 's, MovingPlayer, With<PlayerMarker>>,
     drops: MessageWriter<'w, SpawnDropMsg>,
+    dirty_inventories: ResMut<'w, DirtyInventories>,
     out: ResMut<'w, OutputQueue>,
 }
 
@@ -139,14 +140,11 @@ pub(crate) fn apply_move(
                 }
             }
         } else {
-            let feet_pos = BlockPos([px.floor() as i32, py.floor() as i32, pz.floor() as i32]);
-            let in_liquid = ctx
+            let fluid = ctx
                 .world
                 .0
-                .block_at_if_loaded(feet_pos)
-                .and_then(crate::game::block_by_state)
-                .is_some_and(|d| d.liquid);
-            if in_liquid {
+                .query_fluid(BoundingBox::player().aabb_at(*p.pos));
+            if fluid.in_water || fluid.in_lava {
                 p.movement.fall_distance = 0.0;
             } else if on_ground {
                 let fell = std::mem::take(&mut p.movement.fall_distance);
@@ -189,17 +187,13 @@ pub(crate) fn apply_move(
         p.health.dead = true;
         *p.activity = PlayerActivity::default();
         let dropped = p.inv.0.drain_all();
-        let snapshot = p.inv.0.clone();
         let main_hand = p.inv.0.hand(Hand::Main);
         let off_hand = p.inv.0.hand(Hand::Off);
         let drop_pos = [p.pos.0[0], p.pos.0[1] + 0.5, p.pos.0[2]];
         for stack in dropped {
             ctx.drops.write(SpawnDropMsg::scatter(drop_pos, stack, 40));
         }
-        ctx.out.push(GameOutput::PlayerInventorySynced {
-            uuid,
-            inventory: snapshot,
-        });
+        ctx.dirty_inventories.mark(uuid);
         ctx.out.push(GameOutput::PlayerEquipmentChanged {
             uuid,
             entity_id: p.net_id.0,
@@ -312,6 +306,7 @@ pub(crate) fn apply_respawn(ctx: &mut MovementCtx, uuid: Uuid) {
     p.view.pending_teleport = true;
 
     let pose = entity_pose(*p.pos, *p.rot, *p.movement);
+    ctx.dirty_inventories.clear(uuid);
     ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
     ctx.out.push(GameOutput::PlayerRespawned {
         uuid,

@@ -4,12 +4,15 @@
 use crate::{
     game::{
         components::{
-            DropLifecycle, DropSyncState, EntityUuid, Health, Hunger, ItemDropMarker,
-            ItemStackComp, NetworkEntityId, PlayerActivity, PlayerContainer, PlayerInventory,
-            PlayerMarker, PlayerProfile, Position, Velocity, tick_hunger_and_regen,
+            BoundingBox, DropLifecycle, DropSyncState, EntityUuid, Health, Hunger, ItemDropMarker,
+            ItemStackComp, NetworkEntityId, PhysicsBody, PlayerActivity, PlayerContainer,
+            PlayerInventory, PlayerMarker, PlayerProfile, Position, Velocity,
+            tick_hunger_and_regen,
         },
         io::{ContainerKind, GameOutput},
-        resources::{ChestViewers, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
+        resources::{
+            ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
+        },
     },
     world::{self, BlockPos},
 };
@@ -17,6 +20,7 @@ use bevy_ecs::{
     prelude::{Commands, Entity, Query, Res, ResMut, With, Without},
     query::{QueryData, QueryFilter},
 };
+use rand::Rng;
 
 #[derive(QueryFilter)]
 pub(crate) struct PlayerNotDrop {
@@ -98,6 +102,7 @@ pub(crate) fn tick_world_clock_system(world: Res<VoxelWorld>, mut out: ResMut<Ou
 pub(crate) fn tick_player_eating_system(
     clock: Res<TickClock>,
     mut eaters: Query<EatingPlayer, With<PlayerMarker>>,
+    mut dirty_inventories: ResMut<DirtyInventories>,
     mut out: ResMut<OutputQueue>,
 ) {
     let tick = clock.tick;
@@ -122,15 +127,14 @@ pub(crate) fn tick_player_eating_system(
         if stack.item != eating.item {
             continue;
         }
-        let Some(props) = stack.definition().components.food else {
-            continue;
-        };
-        if !props.always_edible && p.hunger.food >= 20 {
+        if !crate::game::item_behavior(stack.item).on_finish_use(
+            p.profile,
+            p.health,
+            &mut p.hunger,
+            stack,
+        ) {
             continue;
         }
-
-        p.hunger.food = (p.hunger.food + props.nutrition).min(20);
-        p.hunger.saturation = (p.hunger.saturation + props.saturation).min(p.hunger.food as f32);
         let _ = p.inv.0.drop_hand(eating.hand, false);
         if let Some(remainder) = crate::game::container_remainder(eating.item) {
             p.inv.0.give_stack(remainder);
@@ -142,10 +146,7 @@ pub(crate) fn tick_player_eating_system(
             food: p.hunger.food,
             saturation: p.hunger.saturation,
         });
-        out.push(GameOutput::PlayerInventorySynced {
-            uuid: p.uuid.0,
-            inventory: p.inv.0.clone(),
-        });
+        dirty_inventories.mark(p.uuid.0);
     }
 }
 
@@ -203,14 +204,23 @@ pub(crate) fn drop_age_and_despawn_system(
     }
 }
 
-/// Drop pipeline stage 2: integrate gravity, air/ground drag, and voxel block collision.
-pub(crate) fn drop_physics_system(
+/// Generic rigid-body voxel physics system for all non-player physics entities
+/// (item drops, future mobs, and projectiles): fluid buoyancy & currents,
+/// gravity, trapped-in-block push-out, swept AABB collision with step-up,
+/// ground friction, and bounce.
+pub(crate) fn entity_physics_system(
     world: Res<VoxelWorld>,
-    mut drops: Query<(&mut Position, &mut Velocity), With<ItemDropMarker>>,
+    mut bodies: Query<
+        (&mut Position, &mut Velocity, &BoundingBox, &mut PhysicsBody),
+        Without<PlayerMarker>,
+    >,
 ) {
-    for (mut pos, mut vel) in &mut drops {
-        // Skip drop physics when its current chunk is not loaded in memory so
-        // item entities never stall the game loop on disk I/O or chunk generation.
+    for (mut pos, mut vel, bbox, mut body) in &mut bodies {
+        if body.no_physics {
+            continue;
+        }
+        // Skip physics when the entity's current chunk is not loaded in memory so
+        // entities never stall the game loop on disk I/O or chunk generation.
         let cur_pos = BlockPos([
             pos.0[0].floor() as i32,
             pos.0[1].floor() as i32,
@@ -220,55 +230,93 @@ pub(crate) fn drop_physics_system(
             continue;
         }
 
-        // Vanilla ItemEntity gravity (0.04/tick) and drag.
-        vel.0[1] = (vel.0[1] - 0.04).max(-1.0);
-        for axis in [0usize, 2usize] {
-            let next = pos.0[axis] + vel.0[axis];
-            let mut test = pos.0;
-            test[axis] = next;
-            let bp = BlockPos([
-                test[0].floor() as i32,
-                test[1].floor() as i32,
-                test[2].floor() as i32,
-            ]);
-            let blocked = bp.valid()
-                && world
-                    .0
-                    .block_at_if_loaded(bp)
-                    .is_none_or(|s| crate::game::block_by_state(s).is_some_and(|d| d.collision));
-            if blocked {
-                vel.0[axis] = 0.0;
-            } else {
-                pos.0[axis] = next;
+        let aabb = bbox.aabb_at(*pos);
+        let fluid = world.0.query_fluid(aabb);
+        body.in_water = fluid.in_water;
+        body.in_lava = fluid.in_lava;
+        let flow = fluid.current_impulse(vel.0, false);
+
+        // Vanilla fluid buoyancy/drag (`ItemEntity.setUnderwaterMovement` / `setUnderLavaMovement`)
+        // or standard gravity when outside deep fluid.
+        if fluid.in_water && fluid.water_height > 0.1 {
+            vel.0[0] = vel.0[0] * 0.99 + flow[0];
+            vel.0[1] += if vel.0[1] < 0.06 { 5.0e-4 } else { 0.0 } + flow[1];
+            vel.0[2] = vel.0[2] * 0.99 + flow[2];
+        } else if fluid.in_lava && fluid.lava_height > 0.1 {
+            vel.0[0] = vel.0[0] * 0.95 + flow[0];
+            vel.0[1] += if vel.0[1] < 0.06 { 5.0e-4 } else { 0.0 } + flow[1];
+            vel.0[2] = vel.0[2] * 0.95 + flow[2];
+        } else {
+            vel.0[1] = (vel.0[1] - body.gravity).max(-3.92);
+            if fluid.in_water || fluid.in_lava {
+                vel.0[0] += flow[0];
+                vel.0[1] += flow[1];
+                vel.0[2] += flow[2];
             }
         }
-        pos.0[1] += vel.0[1];
 
-        let below = BlockPos([
-            pos.0[0].floor() as i32,
-            (pos.0[1] - 0.125).floor() as i32,
-            pos.0[2].floor() as i32,
-        ]);
-        let on_ground = below.valid()
-            && world
-                .0
-                .block_at_if_loaded(below)
-                .is_none_or(|s| crate::game::block_by_state(s).is_some_and(|d| d.collision));
-        if on_ground {
-            pos.0[1] = f64::from(below.0[1] + 1) + 0.125;
-            let ground_drag = 0.6 * 0.98;
-            vel.0[0] *= ground_drag;
-            vel.0[2] *= ground_drag;
-            if vel.0[1] < 0.0 {
-                vel.0[1] *= -0.5;
+        // Mirror vanilla `ItemEntity.tick` + `Entity.moveTowardsClosestSpace`:
+        // when trapped inside a solid block, push toward the nearest open face
+        // (NORTH/SOUTH/WEST/EAST/UP) and apply a `noPhysics` step to escape.
+        if world.0.has_collision(aabb.deflate(world::COLLISION_EPSILON)) {
+            let dir = world::closest_open_space_direction(aabb.center(), |p| {
+                world.0.block_at_if_loaded(p)
+            });
+            let speed = rand::thread_rng().r#gen::<f64>() * 0.2 + 0.1;
+            vel.0[0] *= 0.75;
+            vel.0[1] *= 0.75;
+            vel.0[2] *= 0.75;
+            if dir[0] != 0 {
+                vel.0[0] = f64::from(dir[0]) * speed;
+            } else if dir[1] != 0 {
+                vel.0[1] = f64::from(dir[1]) * speed;
+            } else if dir[2] != 0 {
+                vel.0[2] = f64::from(dir[2]) * speed;
+            }
+            pos.0[0] += vel.0[0];
+            pos.0[1] += vel.0[1];
+            pos.0[2] += vel.0[2];
+            body.on_ground = false;
+            vel.0[0] *= body.air_drag;
+            vel.0[1] *= body.air_drag;
+            vel.0[2] *= body.air_drag;
+            continue;
+        }
+
+        let sweep = world
+            .0
+            .sweep_aabb(aabb, vel.0, body.step_height, body.on_ground);
+        pos.0[0] += sweep.delta[0];
+        pos.0[1] += sweep.delta[1];
+        pos.0[2] += sweep.delta[2];
+        body.on_ground = sweep.on_ground;
+
+        if sweep.collided_x {
+            vel.0[0] = 0.0;
+        }
+        if sweep.collided_z {
+            vel.0[2] = 0.0;
+        }
+
+        let horiz_drag = if sweep.on_ground {
+            body.air_drag * body.ground_friction
+        } else {
+            body.air_drag
+        };
+        vel.0[0] *= horiz_drag;
+        vel.0[2] *= horiz_drag;
+
+        if sweep.collided_y {
+            if sweep.on_ground && vel.0[1] < 0.0 && body.bounce > 0.0 {
+                vel.0[1] *= -body.bounce;
                 if vel.0[1].abs() < 0.05 {
                     vel.0[1] = 0.0;
                 }
+            } else {
+                vel.0[1] = 0.0;
             }
         } else {
-            vel.0[0] *= 0.98;
-            vel.0[1] *= 0.98;
-            vel.0[2] *= 0.98;
+            vel.0[1] *= body.air_drag;
         }
     }
 }
@@ -279,6 +327,7 @@ pub(crate) fn drop_pickup_system(
     mut drops: Query<PickupDrop, ItemDropNotPlayer>,
     mut players: Query<PickupPlayer, PlayerNotDrop>,
     mut commands: Commands,
+    mut dirty_inventories: ResMut<DirtyInventories>,
     mut out: ResMut<OutputQueue>,
 ) {
     let mut removed_ids = Vec::new();
@@ -302,10 +351,7 @@ pub(crate) fn drop_pickup_system(
                         collector_id: player.net_id.0,
                         count: added,
                     });
-                    out.push(GameOutput::PlayerInventorySynced {
-                        uuid: player.uuid.0,
-                        inventory: player.inv.0.clone(),
-                    });
+                    dirty_inventories.mark(player.uuid.0);
                     if added >= drop.stack.0.count {
                         commands.entity(drop.entity).despawn();
                         registry.release_entity_id(drop.net_id.0);
@@ -492,5 +538,25 @@ pub(crate) fn tick_furnaces_system(
 pub(crate) fn tick_block_physics_system(world: Res<VoxelWorld>, mut out: ResMut<OutputQueue>) {
     for mutation in world.0.tick_physics() {
         out.push(GameOutput::WorldMutated(mutation));
+    }
+}
+
+/// Emit at most one coalesced `PlayerInventorySynced` per dirty player at the
+/// end of each ECS step (`GamePhase::SyncOutputs`).
+pub(crate) fn flush_dirty_inventories_system(
+    mut dirty: ResMut<DirtyInventories>,
+    registry: Res<EntityRegistry>,
+    players: Query<&PlayerInventory, With<PlayerMarker>>,
+    mut out: ResMut<OutputQueue>,
+) {
+    for uuid in dirty.drain() {
+        if let Some(&entity) = registry.players.get(&uuid)
+            && let Ok(inv) = players.get(entity)
+        {
+            out.push(GameOutput::PlayerInventorySynced {
+                uuid,
+                inventory: inv.0.clone(),
+            });
+        }
     }
 }

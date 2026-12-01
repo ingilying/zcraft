@@ -35,11 +35,16 @@ pub(crate) enum FluidKind {
     Lava,
 }
 
-/// Deduplicated scheduled tick queue for gravity blocks and fluids.
+/// Deduplicated scheduled tick wheel for gravity blocks and fluids.
+///
+/// `pending` provides O(1) deduplication and earliest-due updates, while
+/// `buckets` (`BTreeMap<due_tick, Vec<...>>`) ensures `pop_due()` only touches
+/// buckets whose scheduled tick is `<= now` (O(1) when idle).
 #[derive(Debug, Default)]
 pub(crate) struct PhysicsScheduler {
     tick: u64,
     pending: HashMap<(BlockPos, TickKind), u64>,
+    buckets: BTreeMap<u64, Vec<(BlockPos, TickKind)>>,
 }
 
 impl PhysicsScheduler {
@@ -55,6 +60,7 @@ impl PhysicsScheduler {
         if let Some(existing) = self.pending.get_mut(&(pos, kind)) {
             if due < *existing {
                 *existing = due;
+                self.buckets.entry(due).or_default().push((pos, kind));
             }
             return;
         }
@@ -62,6 +68,7 @@ impl PhysicsScheduler {
             return;
         }
         self.pending.insert((pos, kind), due);
+        self.buckets.entry(due).or_default().push((pos, kind));
     }
 
     /// Inspect `pos` and its 6 neighbors (passed as pre-read `(pos, state)` pairs)
@@ -87,18 +94,38 @@ impl PhysicsScheduler {
     pub(crate) fn pop_due(&mut self) -> Vec<(BlockPos, TickKind)> {
         self.tick = self.tick.saturating_add(1);
         let now = self.tick;
-        let mut due: Vec<(u64, BlockPos, TickKind)> = self
-            .pending
-            .iter()
-            .filter_map(|(&(pos, kind), &t)| (t <= now).then_some((t, pos, kind)))
-            .collect();
+        if self.buckets.first_key_value().is_none_or(|(&t, _)| t > now) {
+            return Vec::new();
+        }
+
+        let mut due: Vec<(u64, BlockPos, TickKind)> = Vec::new();
+        while let Some((&bucket_tick, _)) = self.buckets.first_key_value() {
+            if bucket_tick > now {
+                break;
+            }
+            let Some((_, entries)) = self.buckets.pop_first() else {
+                break;
+            };
+            for (pos, kind) in entries {
+                // Skip stale entries that were rescheduled earlier or already popped.
+                if self.pending.get(&(pos, kind)) == Some(&bucket_tick) {
+                    due.push((bucket_tick, pos, kind));
+                }
+            }
+        }
         if due.is_empty() {
             return Vec::new();
         }
         // Sort deterministically: earliest due tick first, then lowest Y first so
         // stacked gravity columns fall cleanly from bottom to top.
         due.sort_unstable_by_key(|&(t, pos, kind)| (t, pos.0[1], pos.0[0], pos.0[2], kind));
-        due.truncate(MAX_TICKS_PER_STEP);
+        due.dedup();
+        if due.len() > MAX_TICKS_PER_STEP {
+            let overflow = due.split_off(MAX_TICKS_PER_STEP);
+            for (t, pos, kind) in overflow {
+                self.buckets.entry(t).or_default().push((pos, kind));
+            }
+        }
         for &(_, pos, kind) in &due {
             self.pending.remove(&(pos, kind));
         }
@@ -476,5 +503,30 @@ mod tests {
             world.tick_physics();
         }
         assert_eq!(world.block_at(BlockPos([30, 64, 0])), stone);
+    }
+
+    #[test]
+    fn scheduler_time_wheel_reschedules_earlier_and_preserves_budget_overflow() {
+        let mut sched = PhysicsScheduler::new();
+        let pos = BlockPos([1, 64, 1]);
+        // Schedule at +10, then reschedule earlier at +2 -> fires once at tick 2, never at tick 10.
+        sched.schedule(pos, TickKind::Water, 10);
+        sched.schedule(pos, TickKind::Water, 2);
+        assert!(sched.pop_due().is_empty()); // tick 1
+        assert_eq!(sched.pop_due(), vec![(pos, TickKind::Water)]); // tick 2
+        for _ in 3..=12 {
+            assert!(sched.pop_due().is_empty());
+        }
+
+        // Schedule MAX_TICKS_PER_STEP + 5 items at the same tick -> split across 2 ticks with zero loss.
+        let total = MAX_TICKS_PER_STEP + 5;
+        for i in 0..total {
+            sched.schedule(BlockPos([i as i32, 64, 0]), TickKind::Gravity, 1);
+        }
+        let first = sched.pop_due();
+        let second = sched.pop_due();
+        assert_eq!(first.len(), MAX_TICKS_PER_STEP);
+        assert_eq!(second.len(), 5);
+        assert!(sched.pop_due().is_empty());
     }
 }

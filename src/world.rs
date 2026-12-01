@@ -21,6 +21,7 @@
 mod anvil;
 mod chunk;
 mod clock;
+pub mod collision;
 mod generator;
 mod light;
 mod nbt;
@@ -36,6 +37,11 @@ pub use chunk::{
 pub use clock::{
     DAY_LENGTH, INITIAL_DAY_TIME, PersistedClock, TICK_INTERVAL, TICKS_PER_SECOND,
     TIME_SYNC_INTERVAL, TickEvents, TimeSnapshot, WeatherEvent, WeatherSnapshot, WorldClock,
+};
+pub use collision::{
+    Aabb, COLLISION_EPSILON, FluidClip, FluidState, RaycastHit, SweepResult, block_collision_box,
+    closest_open_space_direction, has_block_collision, has_line_of_sight, look_direction,
+    query_fluid, raycast_blocks, sweep_aabb,
 };
 pub use generator::{
     ChunkGenerator, FlatGenerator, FlatGeneratorConfig, FlatLayerConfig, GeneratorRegistry,

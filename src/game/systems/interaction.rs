@@ -6,15 +6,17 @@ mod containers;
 mod items;
 
 use crate::game::{
-    Hand, InventoryClick, ItemStack, Player, UseContext,
+    Hand, InventoryClick, ItemStack, UseContext,
     components::{
-        EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId, PlayerActivity,
-        PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position,
-        Rotation, player_eye_position,
+        Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
+        PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
+        player_eye_position,
     },
     events::SpawnDropMsg,
     io::GameOutput,
-    resources::{ChestViewers, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
+    resources::{
+        ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
+    },
 };
 use crate::world::BlockPos;
 use bevy_ecs::{
@@ -28,12 +30,11 @@ use uuid::Uuid;
 #[query_data(mutable)]
 pub(crate) struct InteractingPlayer {
     pub(super) net_id: &'static NetworkEntityId,
-    pub(super) uuid: &'static EntityUuid,
     pub(super) profile: &'static mut PlayerProfile,
-    pub(super) pos: &'static mut Position,
-    pub(super) rot: &'static mut Rotation,
-    pub(super) movement: &'static mut MovementState,
-    pub(super) health: &'static mut Health,
+    pub(super) pos: &'static Position,
+    pub(super) rot: &'static Rotation,
+    pub(super) movement: &'static MovementState,
+    pub(super) health: &'static Health,
     pub(super) hunger: &'static mut Hunger,
     pub(super) activity: &'static mut PlayerActivity,
     pub(super) inv: &'static mut PlayerInventory,
@@ -50,6 +51,7 @@ pub(crate) struct InteractionCtx<'w, 's> {
     pub(super) viewers: ResMut<'w, ChestViewers>,
     pub(super) players: Query<'w, 's, InteractingPlayer, With<PlayerMarker>>,
     pub(super) drops: MessageWriter<'w, SpawnDropMsg>,
+    pub(super) dirty_inventories: ResMut<'w, DirtyInventories>,
     pub(super) out: ResMut<'w, OutputQueue>,
 }
 
@@ -77,10 +79,7 @@ impl InteractionCtx<'_, '_> {
         if !p.profile.can_interact() {
             return;
         }
-        self.out.push(GameOutput::PlayerInventorySynced {
-            uuid,
-            inventory: p.inv.0.clone(),
-        });
+        self.dirty_inventories.mark(uuid);
     }
 
     pub(super) fn throw_from_player(&mut self, entity: Entity, stack: ItemStack) {
@@ -104,8 +103,8 @@ impl InteractionCtx<'_, '_> {
         id
     }
 
-    /// Execute a `BlockBehavior` / `ItemBehavior` callback with zero-copy access to
-    /// the player's `Inventory` and automatic write-back of mutated `Player` fields.
+    /// Execute a `BlockBehavior` / `ItemBehavior` callback with zero-copy borrows
+    /// directly onto the player's granular ECS components.
     pub(super) fn with_use_context<R>(
         &mut self,
         entity: Entity,
@@ -116,69 +115,18 @@ impl InteractionCtx<'_, '_> {
         let Ok(mut p) = self.players.get_mut(entity) else {
             return None;
         };
-
-        let mut player = Player {
-            entity_id: p.net_id.0,
-            uuid: p.uuid.0,
-            name: p.profile.name.clone(),
-            game_mode: p.profile.game_mode,
-            position: p.pos.0,
-            yaw: p.rot.yaw,
-            pitch: p.rot.pitch,
-            on_ground: p.movement.on_ground,
-            sneaking: p.movement.sneaking,
-            sprinting: p.movement.sprinting,
-            health: p.health.current,
-            food: p.hunger.food,
-            saturation: p.hunger.saturation,
-            exhaustion: p.hunger.exhaustion,
-            food_tick_timer: p.hunger.tick_timer,
-            eating: p
-                .activity
-                .eating
-                .map(|e| (e.hand, e.item, e.start_tick, e.required_ticks)),
-            fall_distance: p.movement.fall_distance,
-            dead: p.health.dead,
-            last_hurt_tick: p.health.last_hurt_tick,
-            respawn_point: p.profile.respawn_point,
+        let mut use_ctx = UseContext {
+            world: &world,
+            profile: &mut p.profile,
+            position: *p.pos,
+            rotation: *p.rot,
+            health: p.health,
+            hunger: &p.hunger,
+            activity: &mut p.activity,
+            inventory: &mut p.inv.0,
+            tick,
         };
-
-        let result = {
-            let mut use_ctx = UseContext {
-                world: &world,
-                player: &mut player,
-                inventory: &mut p.inv.0,
-                tick,
-            };
-            f(&mut use_ctx)
-        };
-
-        p.pos.0 = player.position;
-        p.rot.yaw = player.yaw;
-        p.rot.pitch = player.pitch;
-        p.movement.on_ground = player.on_ground;
-        p.movement.sneaking = player.sneaking;
-        p.movement.sprinting = player.sprinting;
-        p.movement.fall_distance = player.fall_distance;
-        p.profile.game_mode = player.game_mode;
-        p.profile.respawn_point = player.respawn_point;
-        p.health.current = player.health;
-        p.health.last_hurt_tick = player.last_hurt_tick;
-        p.health.dead = player.dead;
-        p.hunger.food = player.food;
-        p.hunger.saturation = player.saturation;
-        p.hunger.exhaustion = player.exhaustion;
-        p.hunger.tick_timer = player.food_tick_timer;
-        p.activity.eating = player
-            .eating
-            .map(|(hand, item, start_tick, required_ticks)| EatingState {
-                hand,
-                item,
-                start_tick,
-                required_ticks,
-            });
-
-        Some(result)
+        Some(f(&mut use_ctx))
     }
 }
 

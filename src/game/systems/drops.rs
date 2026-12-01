@@ -1,8 +1,8 @@
 //! Declarative ECS system for spawning dropped item entities from `SpawnDropMsg`.
 use crate::game::{
     components::{
-        DropLifecycle, DropSyncState, EntityUuid, ItemDropMarker, ItemStackComp, NetworkEntityId,
-        Position, Velocity,
+        BoundingBox, DropLifecycle, DropSyncState, EntityUuid, ItemDropMarker, ItemStackComp,
+        NetworkEntityId, PhysicsBody, Position, Velocity,
     },
     events::SpawnDropMsg,
     io::GameOutput,
@@ -67,6 +67,8 @@ pub(crate) fn spawn_item_drops_system(
             EntityUuid(uuid),
             Position(req.position),
             Velocity(velocity),
+            BoundingBox::item_drop(),
+            PhysicsBody::item_drop(),
             ItemStackComp(req.stack),
             DropLifecycle {
                 age: 0,

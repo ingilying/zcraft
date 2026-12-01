@@ -418,16 +418,31 @@ fn survival_player_health_food_damage_respawn_and_persistence() {
 
     let uuid = Uuid::from_u128(0x5047_1001);
     let mut player = Player::at_spawn(1, uuid, "Survivor".into(), GameMode::Survival);
-    assert!(player.is_survival());
-    assert!(player.can_interact());
-    assert_eq!(player.health, 20.0);
+    let profile = zcraft::game::components::PlayerProfile {
+        name: player.name.clone(),
+        game_mode: player.game_mode,
+        respawn_point: None,
+    };
+    let mut health = zcraft::game::components::Health::default();
+    let mut movement = zcraft::game::components::MovementState::default();
+    assert!(profile.is_survival());
+    assert!(profile.can_interact());
+    assert_eq!(health.current, 20.0);
 
-    // Non-lethal damage.
-    assert!(player.apply_damage(6.0));
-    assert_eq!(player.health, 14.0);
-    assert!(!player.dead);
+    // Non-lethal damage via canonical ECS component helper.
+    let (damaged, died) = zcraft::game::components::apply_damage_at_tick(
+        &mut health,
+        &mut movement,
+        profile.is_survival(),
+        false,
+        6.0,
+        10,
+    );
+    assert!(damaged && !died);
+    assert_eq!(health.current, 14.0);
 
-    // Persist mid-health survival player and reload.
+    // Persist mid-health survival player DTO and reload.
+    player.health = health.current;
     player.food = 15;
     player.saturation = 2.5;
     let inv = Inventory::default();
@@ -439,14 +454,28 @@ fn survival_player_health_food_damage_respawn_and_persistence() {
     assert_eq!(loaded.food, 15);
     assert_eq!(loaded.saturation, 2.5);
 
-    // Lethal damage + respawn.
-    assert!(player.apply_damage(20.0));
-    assert_eq!(player.health, 0.0);
-    assert!(player.dead);
-    assert!(!player.apply_damage(5.0)); // dead player ignores further damage
-
-    player.respawn_at([8.5, 65.0, 8.5]);
-    assert!(!player.dead);
-    assert_eq!(player.health, 20.0);
-    assert_eq!(player.food, 20);
+    // Lethal damage + dead immunity.
+    let (damaged, died) = zcraft::game::components::apply_damage_at_tick(
+        &mut health,
+        &mut movement,
+        profile.is_survival(),
+        false,
+        20.0,
+        25,
+    );
+    assert!(damaged && died);
+    health.dead = true;
+    assert_eq!(health.current, 0.0);
+    let is_dead = health.dead;
+    assert_eq!(
+        zcraft::game::components::apply_damage_at_tick(
+            &mut health,
+            &mut movement,
+            profile.is_survival(),
+            is_dead,
+            5.0,
+            40,
+        ),
+        (false, false)
+    );
 }

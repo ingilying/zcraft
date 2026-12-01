@@ -4,7 +4,7 @@ use super::{
     AnvilStorage, BlockPos, Chunk, ChunkGenerator, Neighborhood, chunk_light, is_uniform_template,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -86,6 +86,9 @@ pub(crate) struct ChunkStore {
     /// Served from a temporary in-memory fallback and never persisted back to
     /// disk so the original on-disk data is never silently overwritten.
     load_failed: HashSet<[i32; 2]>,
+    /// Deterministic index of loaded furnaces that currently need ticking
+    /// (burning, cooling down, or holding valid fuel + smeltable input).
+    active_furnaces: BTreeSet<BlockPos>,
     access_order: HashMap<[i32; 2], u64>,
     access_clock: u64,
     max_cached_chunks: usize,
@@ -108,6 +111,7 @@ impl ChunkStore {
             light_cache: HashMap::new(),
             dirty: HashSet::new(),
             load_failed: HashSet::new(),
+            active_furnaces: BTreeSet::new(),
             access_order: HashMap::new(),
             access_clock: 0,
             max_cached_chunks: max_cached_chunks.max(16),
@@ -182,6 +186,11 @@ impl ChunkStore {
             self.light_cache.remove(&coords);
             self.load_failed.remove(&coords);
         }
+        if !self.active_furnaces.is_empty() {
+            let chunks = &self.chunks;
+            self.active_furnaces
+                .retain(|pos| chunks.contains_key(&pos.chunk()));
+        }
     }
 
     /// Fast-path cache lookup under a short lock (no disk I/O or generation).
@@ -217,6 +226,13 @@ impl ChunkStore {
                 chunk
             }
         };
+        for (&pos, be) in chunk.block_entities() {
+            if let super::BlockEntity::Furnace(data) = be
+                && furnace_needs_tick(data)
+            {
+                self.active_furnaces.insert(BlockPos(pos));
+            }
+        }
         self.chunks.insert(coords, chunk.clone());
         self.touch(coords);
         self.evict_if_needed();
@@ -338,6 +354,9 @@ impl ChunkStore {
             if !is_chest_state(state) && !is_furnace_state(state) {
                 Arc::make_mut(chunk).remove_block_entity(pos.0);
             }
+            if !is_furnace_state(state) {
+                self.active_furnaces.remove(&pos);
+            }
             self.mark_chunk_dirty(coords);
             self.touch(coords);
         }
@@ -419,36 +438,42 @@ impl ChunkStore {
             _ => super::FurnaceData::default(),
         };
         if mutate(&mut data) {
+            let needs_tick = furnace_needs_tick(&data);
             Arc::make_mut(chunk)
                 .set_block_entity(pos.0, super::BlockEntity::Furnace(Box::new(data.clone())));
+            if needs_tick {
+                self.active_furnaces.insert(pos);
+            } else {
+                self.active_furnaces.remove(&pos);
+            }
             self.mark_chunk_dirty(coords);
             self.touch(coords);
         }
         Some(data)
     }
 
-    /// Advance all loaded furnaces by 1 tick (20 TPS).
+    /// Advance only active loaded furnaces by 1 tick (20 TPS) using `active_furnaces`.
     /// Returns `(pos, state_changed_to)` for furnaces whose progress or `lit` state changed.
     pub(crate) fn tick_furnaces(&mut self) -> Vec<(BlockPos, Option<i32>)> {
-        let mut furnace_positions: Vec<([i32; 2], BlockPos)> = Vec::new();
-        for (&coords, chunk) in &self.chunks {
-            for (&pos, be) in chunk.block_entities() {
-                if matches!(be, super::BlockEntity::Furnace(_)) {
-                    furnace_positions.push((coords, BlockPos(pos)));
-                }
-            }
+        if self.active_furnaces.is_empty() {
+            return Vec::new();
         }
+        let furnace_positions: Vec<BlockPos> = self.active_furnaces.iter().copied().collect();
         let mut updates = Vec::new();
-        for (coords, pos) in furnace_positions {
+        for pos in furnace_positions {
+            let coords = pos.chunk();
             let Some(chunk) = self.chunks.get_mut(&coords) else {
+                self.active_furnaces.remove(&pos);
                 continue;
             };
             let (lx, y, lz) = pos.local();
             let current_state = chunk.get_block(lx, y, lz);
             if !is_furnace_state(current_state) {
+                self.active_furnaces.remove(&pos);
                 continue;
             }
             let Some(super::BlockEntity::Furnace(existing)) = chunk.block_entity(pos.0) else {
+                self.active_furnaces.remove(&pos);
                 continue;
             };
             let mut data = (**existing).clone();
@@ -460,19 +485,7 @@ impl ChunkStore {
                 changed = true;
             }
 
-            let recipe = crate::game::match_smelting(data.input);
-            let can_smelt = recipe.is_some_and(|(result, _)| match data.output {
-                None => true,
-                Some(out) => {
-                    out.item == result.item
-                        && out.damage == result.damage
-                        && u16::from(out.count) + u16::from(result.count)
-                            <= u16::from(out.definition().max_stack)
-                }
-            });
-
-            if can_smelt {
-                let (result, total) = recipe.unwrap();
+            if let Some((result, total)) = furnace_can_smelt(&data) {
                 if data.cook_total != total {
                     data.cook_total = total;
                     changed = true;
@@ -523,6 +536,7 @@ impl ChunkStore {
                 changed = true;
             }
 
+            let still_active = furnace_needs_tick(&data);
             if changed {
                 let is_lit = data.burn_time > 0;
                 let new_block_state = if was_lit != is_lit {
@@ -534,6 +548,9 @@ impl ChunkStore {
                     .set_block_entity(pos.0, super::BlockEntity::Furnace(Box::new(data)));
                 self.mark_chunk_dirty(coords);
                 updates.push((pos, new_block_state));
+            }
+            if !still_active {
+                self.active_furnaces.remove(&pos);
             }
         }
         updates
@@ -576,6 +593,29 @@ impl ChunkStore {
             self.mark_chunk_dirty(coords);
         }
     }
+}
+
+fn furnace_can_smelt(data: &super::FurnaceData) -> Option<(crate::game::ItemStack, u16)> {
+    let (result, total) = crate::game::match_smelting(data.input)?;
+    let fits = match data.output {
+        None => true,
+        Some(out) => {
+            out.item == result.item
+                && out.damage == result.damage
+                && u16::from(out.count) + u16::from(result.count)
+                    <= u16::from(out.definition().max_stack)
+        }
+    };
+    fits.then_some((result, total))
+}
+
+fn furnace_needs_tick(data: &super::FurnaceData) -> bool {
+    data.burn_time > 0
+        || data.cook_time > 0
+        || (data
+            .fuel
+            .is_some_and(|f| crate::game::fuel_burn_ticks(f.item).is_some())
+            && furnace_can_smelt(data).is_some())
 }
 
 pub(crate) fn is_chest_state(state: i32) -> bool {
@@ -668,6 +708,23 @@ mod tests {
             data.output.unwrap().definition().name,
             "minecraft:iron_ingot"
         );
+        // Once fuel finishes burning (1 coal = 1600 ticks), the furnace must drop out of active_furnaces.
+        for _ in 0..1500 {
+            let _ = store.tick_furnaces();
+        }
+        assert!(
+            store.active_furnaces.is_empty(),
+            "idle furnace should deactivate from active_furnaces index"
+        );
+        // Breaking an active furnace immediately removes it from active_furnaces.
+        store.update_furnace(pos, |f| {
+            f.input = crate::game::ItemStack::new(raw_iron, 1);
+            f.fuel = crate::game::ItemStack::new(coal, 1);
+            true
+        });
+        assert!(store.active_furnaces.contains(&pos));
+        store.set_block(pos, crate::game::AIR_STATE);
+        assert!(!store.active_furnaces.contains(&pos));
     }
 
     #[test]

@@ -8,11 +8,11 @@ use super::io::OpenContainer;
 use crate::{
     config::GameMode,
     game::{
-        CREATIVE_BLOCK_REACH, HURT_INVULNERABILITY_TICKS, Hand, Inventory, Item, ItemStack,
-        PLAYER_EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
+        CREATIVE_BLOCK_REACH, FoodProperties, HURT_INVULNERABILITY_TICKS, Hand, Inventory, Item,
+        ItemStack, PLAYER_EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
     },
     protocol::packets::play_entities::EntityPose,
-    world::BlockPos,
+    world::{self, Aabb, BlockPos},
 };
 use bevy_ecs::prelude::Component;
 use std::collections::HashSet;
@@ -56,6 +56,80 @@ pub struct Rotation {
 /// World-space 3D velocity in blocks/tick.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
 pub struct Velocity(pub [f64; 3]);
+
+/// Generic entity collision dimensions (horizontal half-width and total height)
+/// anchored at the entity's feet `Position`.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct BoundingBox {
+    pub half_width: f64,
+    pub height: f64,
+}
+
+impl BoundingBox {
+    pub const fn new(half_width: f64, height: f64) -> Self {
+        Self { half_width, height }
+    }
+
+    pub const fn player() -> Self {
+        Self::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT)
+    }
+
+    pub const fn item_drop() -> Self {
+        Self::new(0.125, 0.25)
+    }
+
+    pub fn aabb_at(self, pos: Position) -> Aabb {
+        Aabb::from_feet(pos.0, self.half_width, self.height)
+    }
+}
+
+/// Generic rigid-body voxel physics parameters and contact flags shared by
+/// dropped items, future mobs, and projectiles.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsBody {
+    pub gravity: f64,
+    pub air_drag: f64,
+    pub ground_friction: f64,
+    pub step_height: f64,
+    pub bounce: f64,
+    pub on_ground: bool,
+    pub in_water: bool,
+    pub in_lava: bool,
+    pub no_physics: bool,
+}
+
+impl PhysicsBody {
+    /// Vanilla `ItemEntity` physics constants (gravity 0.04, air drag 0.98,
+    /// ground friction 0.6, vertical bounce 0.5).
+    pub const fn item_drop() -> Self {
+        Self {
+            gravity: 0.04,
+            air_drag: 0.98,
+            ground_friction: 0.6,
+            step_height: 0.0,
+            bounce: 0.5,
+            on_ground: false,
+            in_water: false,
+            in_lava: false,
+            no_physics: false,
+        }
+    }
+
+    /// Vanilla `LivingEntity` / mob defaults (gravity 0.08, step height 0.6).
+    pub const fn living() -> Self {
+        Self {
+            gravity: 0.08,
+            air_drag: 0.98,
+            ground_friction: 0.6,
+            step_height: 0.6,
+            bounce: 0.0,
+            on_ground: false,
+            in_water: false,
+            in_lava: false,
+            no_physics: false,
+        }
+    }
+}
 
 // ============================================================================
 // Granular Player Components
@@ -228,8 +302,7 @@ pub fn player_eye_position(pos: Position) -> [f64; 3] {
     [pos.0[0], pos.0[1] + PLAYER_EYE_HEIGHT, pos.0[2]]
 }
 
-pub fn player_in_reach(pos: Position, profile: &PlayerProfile, target: BlockPos) -> bool {
-    let reach = profile.block_reach();
+pub fn position_in_reach(pos: Position, reach: f64, target: BlockPos) -> bool {
     player_eye_position(pos)
         .into_iter()
         .zip(target.0)
@@ -241,15 +314,27 @@ pub fn player_in_reach(pos: Position, profile: &PlayerProfile, target: BlockPos)
         <= reach * reach
 }
 
+pub fn player_in_reach(pos: Position, profile: &PlayerProfile, target: BlockPos) -> bool {
+    position_in_reach(pos, profile.block_reach(), target)
+}
+
 pub fn player_intersects_block(pos: Position, target: BlockPos) -> bool {
-    let [x, y, z] = pos.0;
-    let [bx, by, bz] = target.0.map(f64::from);
-    x + PLAYER_HALF_WIDTH > bx
-        && x - PLAYER_HALF_WIDTH < bx + 1.0
-        && y + PLAYER_HEIGHT > by
-        && y < by + 1.0
-        && z + PLAYER_HALF_WIDTH > bz
-        && z - PLAYER_HALF_WIDTH < bz + 1.0
+    BoundingBox::player()
+        .aabb_at(pos)
+        .intersects(Aabb::unit_block(target))
+}
+
+pub fn position_in_bounds([x, y, z]: [f64; 3]) -> bool {
+    (-world::WORLD_LIMIT..=world::WORLD_LIMIT).contains(&x)
+        && (-world::WORLD_LIMIT..=world::WORLD_LIMIT).contains(&z)
+        && y.is_finite()
+        && y.abs() <= 20_000_000.0
+}
+
+/// Apply consumed food nutrition and saturation (vanilla `FoodData.eat`).
+pub fn eat_food(hunger: &mut Hunger, props: FoodProperties) {
+    hunger.food = (hunger.food + props.nutrition).min(20);
+    hunger.saturation = (hunger.saturation + props.saturation).min(hunger.food as f32);
 }
 
 /// Accumulate vanilla `FoodData` exhaustion (clamped at 40.0).

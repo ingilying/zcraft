@@ -5,13 +5,13 @@ use crate::{
     game::{
         Inventory, Item, Player,
         components::{
-            EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
+            BoundingBox, EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
             PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
             PlayerViewState, Position, Rotation, entity_pose,
         },
         events::SpawnDropMsg,
         io::{ContainerKind, GameOutput, OpenContainer},
-        resources::{ChestViewers, EntityRegistry, OutputQueue, VoxelWorld},
+        resources::{ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
     },
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
@@ -68,6 +68,7 @@ pub(crate) struct ViewCtx<'w, 's> {
 pub(crate) struct PlayerControlCtx<'w, 's> {
     registry: Res<'w, EntityRegistry>,
     players: Query<'w, 's, ControlPlayer, With<PlayerMarker>>,
+    dirty_inventories: ResMut<'w, DirtyInventories>,
     out: ResMut<'w, OutputQueue>,
 }
 
@@ -109,6 +110,7 @@ pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventor
                 respawn_point: player.respawn_point,
             },
             Position(player.position),
+            BoundingBox::player(),
             Rotation {
                 yaw: player.yaw,
                 pitch: player.pitch,
@@ -222,10 +224,7 @@ pub(crate) fn apply_control_give(ctx: &mut PlayerControlCtx, uuid: Uuid, item: I
         return;
     };
     p.inv.0.give(item, count);
-    ctx.out.push(GameOutput::PlayerInventorySynced {
-        uuid,
-        inventory: p.inv.0.clone(),
-    });
+    ctx.dirty_inventories.mark(uuid);
 }
 
 pub(crate) fn apply_control_set_game_mode(
@@ -240,6 +239,7 @@ pub(crate) fn apply_control_set_game_mode(
         return;
     };
     p.profile.game_mode = mode;
+    ctx.dirty_inventories.clear(uuid);
     ctx.out.push(GameOutput::PlayerGameModeChanged {
         uuid,
         mode,
@@ -440,6 +440,7 @@ pub(crate) fn apply_player_leave(
     let Some(entity) = world.resource_mut::<EntityRegistry>().players.remove(&uuid) else {
         return;
     };
+    world.resource_mut::<DirtyInventories>().clear(uuid);
     let extracted = {
         let mut query = world.query_filtered::<LeavingPlayer, With<PlayerMarker>>();
         query.get_mut(world, entity).ok().map(|mut p| {

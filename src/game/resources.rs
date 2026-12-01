@@ -187,3 +187,31 @@ impl OutputQueue {
         std::mem::take(&mut self.0)
     }
 }
+
+/// Players whose authoritative inventory changed during the current ECS step
+/// and should receive a single coalesced `PlayerInventorySynced` at the end
+/// of the tick (`GamePhase::SyncOutputs`).
+#[derive(Resource, Default)]
+pub struct DirtyInventories {
+    order: Vec<Uuid>,
+    set: HashSet<Uuid>,
+}
+
+impl DirtyInventories {
+    pub fn mark(&mut self, uuid: Uuid) {
+        if self.set.insert(uuid) {
+            self.order.push(uuid);
+        }
+    }
+
+    pub fn clear(&mut self, uuid: Uuid) {
+        if self.set.remove(&uuid) {
+            self.order.retain(|&id| id != uuid);
+        }
+    }
+
+    pub fn drain(&mut self) -> Vec<Uuid> {
+        self.set.clear();
+        std::mem::take(&mut self.order)
+    }
+}
