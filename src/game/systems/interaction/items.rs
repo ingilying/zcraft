@@ -1,5 +1,5 @@
 //! Item usage, hotbar slot selection, and creative inventory slot updates.
-use super::{InteractionCtx, blocks::apply_game_effects};
+use super::InteractionCtx;
 use crate::game::{Hand, ItemStack, io::GameOutput};
 use uuid::Uuid;
 
@@ -7,18 +7,18 @@ pub(super) fn handle_use_item(ctx: &mut InteractionCtx, uuid: Uuid, hand: i32, s
     let Some(entity) = ctx.player_entity(uuid) else {
         return;
     };
-    let effects = if let Some(hand) = Hand::from_wire(hand)
+    if let Some(hand) = Hand::from_wire(hand)
         && let Ok(p) = ctx.players.get(entity)
         && let Some(stack) = p.inv.0.hand(hand)
     {
-        ctx.with_use_context(entity, |use_ctx| {
-            crate::game::item_behavior(stack.item).on_use(use_ctx, hand, stack)
-        })
-        .unwrap_or_else(crate::game::GameEffects::pass)
-    } else {
-        crate::game::GameEffects::pass()
-    };
-    apply_game_effects(ctx, uuid, entity, effects, sequence);
+        let _ = ctx.with_use_context(uuid, entity, |use_ctx| {
+            crate::game::item_behavior(stack.item).use_item(use_ctx, hand, stack)
+        });
+    }
+    ctx.out.push(GameOutput::BlockAckOnly {
+        player: uuid,
+        sequence,
+    });
 }
 
 pub(super) fn handle_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8) {

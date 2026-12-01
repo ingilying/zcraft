@@ -990,4 +990,51 @@ fn experience_progression_and_audiovisual_feedback_cues() {
             data,
         } if *pos == BlockPos([6, 64, 5]) && *data == stone_state
     )));
+
+    // 4. Vanilla sneaking rule: empty-handed sneak still opens door, while sneaking with an item
+    //    suppresses door interaction and places the held block instead.
+    engine.push_input(GameInput::PlayerEntityAction { uuid, action: 0 }); // start sneaking
+    engine.push_input(GameInput::PlayerPlace {
+        uuid,
+        pos: BlockPos([5, 64, 5]),
+        face: 1,
+        hand: 0,
+        hit: [0.5, 0.5, 0.5],
+        sequence: 4,
+    });
+    let sneak_empty = engine.tick();
+    assert!(sneak_empty.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:block.wooden_door.open",
+            ..
+        }
+    )));
+
+    let dirt = Item::by_name("dirt").unwrap();
+    engine.push_input(GameInput::ControlGive {
+        uuid,
+        item: dirt,
+        count: 1,
+    });
+    engine.push_input(GameInput::PlayerPlace {
+        uuid,
+        pos: BlockPos([5, 64, 5]),
+        face: 1,
+        hand: 0,
+        hit: [0.5, 0.5, 0.5],
+        sequence: 5,
+    });
+    let sneak_with_item = engine.tick();
+    assert!(!sneak_with_item.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:block.wooden_door.close",
+            ..
+        }
+    )));
+    assert_eq!(
+        world.block_at(BlockPos([5, 65, 5])),
+        crate::game::DIRT_STATE
+    );
 }

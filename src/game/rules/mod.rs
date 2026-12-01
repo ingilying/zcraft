@@ -12,8 +12,8 @@ mod player;
 mod recipes;
 
 pub use behavior::{
-    BlockBehavior, ContainerScreen, GameEffects, ItemBehavior, SoundCue, UseContext,
-    block_behavior, item_behavior,
+    BlockBehavior, ContainerScreen, InteractionResult, ItemBehavior, UseContext, block_behavior,
+    item_behavior,
 };
 pub use combat::{
     ArmorSlot, ArmorStats, DamageCause, WeaponStats, armor_durability_damage, armor_stats,

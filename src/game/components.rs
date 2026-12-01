@@ -308,6 +308,14 @@ impl Default for PlayerContainer {
     }
 }
 
+impl PlayerContainer {
+    pub fn allocate_window_id(&mut self) -> u8 {
+        let id = self.next_window_id;
+        self.next_window_id = if id >= 100 { 1 } else { id + 1 };
+        id
+    }
+}
+
 /// Gameplay-relevant view/teleport gating state synced from the transport layer.
 #[derive(Component, Debug, Default, Clone)]
 pub struct PlayerViewState {

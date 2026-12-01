@@ -8,9 +8,9 @@ mod items;
 use crate::game::{
     Hand, InventoryClick, ItemStack, UseContext,
     components::{
-        Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
-        PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
-        player_eye_position,
+        EnvironmentState, Experience, Health, Hunger, MovementState, NetworkEntityId,
+        PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
+        PlayerViewState, Position, Rotation, player_eye_position,
     },
     events::SpawnDropMsg,
     io::GameOutput,
@@ -31,11 +31,13 @@ use uuid::Uuid;
 pub(crate) struct InteractingPlayer {
     pub(super) net_id: &'static NetworkEntityId,
     pub(super) profile: &'static mut PlayerProfile,
-    pub(super) pos: &'static Position,
+    pub(super) pos: &'static mut Position,
     pub(super) rot: &'static Rotation,
-    pub(super) movement: &'static MovementState,
-    pub(super) health: &'static Health,
+    pub(super) movement: &'static mut MovementState,
+    pub(super) health: &'static mut Health,
     pub(super) hunger: &'static mut Hunger,
+    pub(super) env: &'static mut EnvironmentState,
+    pub(super) xp: &'static mut Experience,
     pub(super) activity: &'static mut PlayerActivity,
     pub(super) inv: &'static mut PlayerInventory,
     pub(super) container: &'static mut PlayerContainer,
@@ -97,17 +99,11 @@ impl InteractionCtx<'_, '_> {
             .write(SpawnDropMsg::with_velocity(eye, [vx, vy, vz], stack, 40));
     }
 
-    pub(super) fn allocate_window_id(&mut self, entity: Entity) -> u8 {
-        let mut p = self.players.get_mut(entity).expect("player entity");
-        let id = p.container.next_window_id;
-        p.container.next_window_id = if id >= 100 { 1 } else { id + 1 };
-        id
-    }
-
-    /// Execute a `BlockBehavior` / `ItemBehavior` callback with zero-copy borrows
-    /// directly onto the player's granular ECS components.
+    /// Execute a `BlockBehavior` / `ItemBehavior` callback with direct mutable
+    /// access to the world, acting player ECS components, containers, drops, and outputs.
     pub(super) fn with_use_context<R>(
         &mut self,
+        uuid: Uuid,
         entity: Entity,
         f: impl FnOnce(&mut UseContext<'_>) -> R,
     ) -> Option<R> {
@@ -116,17 +112,30 @@ impl InteractionCtx<'_, '_> {
         let Ok(mut p) = self.players.get_mut(entity) else {
             return None;
         };
-        let mut use_ctx = UseContext {
-            world: &world,
-            profile: &mut p.profile,
-            position: *p.pos,
-            rotation: *p.rot,
-            health: p.health,
-            hunger: &p.hunger,
-            activity: &mut p.activity,
-            inventory: &mut p.inv.0,
-            tick,
+        let mut drop_sink = |msg: SpawnDropMsg| {
+            self.drops.write(msg);
         };
+        let mut use_ctx = UseContext::new(
+            &world,
+            uuid,
+            p.net_id.0,
+            &mut p.profile,
+            &mut p.pos,
+            *p.rot,
+            &mut p.movement,
+            &mut p.health,
+            &mut p.hunger,
+            &mut p.env,
+            &mut p.xp,
+            &mut p.activity,
+            &mut p.inv.0,
+            &mut p.container,
+            &mut self.viewers,
+            &mut self.dirty_inventories,
+            &mut self.out,
+            &mut drop_sink,
+            tick,
+        );
         Some(f(&mut use_ctx))
     }
 }

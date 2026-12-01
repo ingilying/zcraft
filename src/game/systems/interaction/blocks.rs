@@ -2,17 +2,16 @@
 use super::{InteractionCtx, containers::refresh_container_viewers};
 use crate::{
     game::{
-        Hand, ItemStack,
+        Hand, InteractionResult, ItemStack,
         components::{
             MiningState, add_exhaustion, player_eye_position, player_in_reach,
             player_intersects_block, position_in_reach,
         },
         events::SpawnDropMsg,
-        io::{ContainerKind, ContainerOpenSync, GameOutput, OpenContainer},
+        io::GameOutput,
     },
     world::BlockPos,
 };
-use bevy_ecs::prelude::Entity;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -591,30 +590,76 @@ pub(super) fn handle_place(
     let Some(entity) = ctx.player_entity(uuid) else {
         return;
     };
-    let can_use_block = ctx.players.get(entity).is_ok_and(|p| {
-        p.profile.can_interact()
-            && !p.health.dead
-            && !p.movement.sneaking
-            && pos.valid()
-            && p.view.tracked_chunks.contains(&pos.chunk())
-            && player_in_reach(*p.pos, p.profile, pos)
-            && !p.view.pending_teleport
-    });
-
-    let tick = ctx.clock.tick;
-    let effects = if can_use_block {
-        let clicked_state = ctx.world.0.block_at(pos);
-        ctx.with_use_context(entity, |use_ctx| {
-            crate::game::block_behavior(clicked_state).on_use(use_ctx, pos, clicked_state)
-        })
-        .unwrap_or_else(crate::game::GameEffects::pass)
-    } else {
-        crate::game::GameEffects::pass()
+    let wire_hand = Hand::from_wire(hand);
+    let (can_interact_block, suppress_using_block, held_stack) = match ctx.players.get(entity) {
+        Ok(p) => {
+            let valid = p.profile.can_interact()
+                && !p.health.dead
+                && pos.valid()
+                && p.view.tracked_chunks.contains(&pos.chunk())
+                && player_in_reach(*p.pos, p.profile, pos)
+                && !p.view.pending_teleport;
+            // Mirrors vanilla `ServerPlayerGameMode.useItemOn`:
+            // sneaking only suppresses block interaction when at least one hand holds an item.
+            let have_item_in_hands =
+                p.inv.0.hand(Hand::Main).is_some() || p.inv.0.hand(Hand::Off).is_some();
+            let suppress = p.movement.sneaking && have_item_in_hands;
+            let held = wire_hand.and_then(|h| p.inv.0.hand(h));
+            (valid, suppress, held)
+        }
+        Err(_) => (false, true, None),
     };
 
-    if effects.handled {
-        apply_game_effects(ctx, uuid, entity, effects, sequence);
-        return;
+    let tick = ctx.clock.tick;
+    if can_interact_block
+        && let Some(active_hand) = wire_hand
+    {
+        if !suppress_using_block {
+            let clicked_state = ctx.world.0.block_at(pos);
+            let block = crate::game::block_behavior(clicked_state);
+            let item_on_res = ctx
+                .with_use_context(uuid, entity, |use_ctx| {
+                    block.use_item_on(use_ctx, pos, clicked_state, active_hand, held_stack, face, hit)
+                })
+                .unwrap_or(InteractionResult::Pass);
+            if item_on_res.stops_fallback() {
+                ctx.out.push(GameOutput::BlockAckOnly {
+                    player: uuid,
+                    sequence,
+                });
+                return;
+            }
+            if item_on_res == InteractionResult::TryEmptyHand && active_hand == Hand::Main {
+                let without_item_res = ctx
+                    .with_use_context(uuid, entity, |use_ctx| {
+                        block.use_without_item(use_ctx, pos, clicked_state)
+                    })
+                    .unwrap_or(InteractionResult::Pass);
+                if without_item_res.stops_fallback() {
+                    ctx.out.push(GameOutput::BlockAckOnly {
+                        player: uuid,
+                        sequence,
+                    });
+                    return;
+                }
+            }
+        }
+
+        if let Some(stack) = held_stack {
+            let use_on_res = ctx
+                .with_use_context(uuid, entity, |use_ctx| {
+                    crate::game::item_behavior(stack.item)
+                        .use_on(use_ctx, pos, face, active_hand, stack, hit)
+                })
+                .unwrap_or(InteractionResult::Pass);
+            if use_on_res.stops_fallback() {
+                ctx.out.push(GameOutput::BlockAckOnly {
+                    player: uuid,
+                    sequence,
+                });
+                return;
+            }
+        }
     }
 
     interact_block(
@@ -629,152 +674,4 @@ pub(super) fn handle_place(
         sequence,
         tick,
     );
-}
-
-pub(super) fn apply_game_effects(
-    ctx: &mut InteractionCtx,
-    uuid: Uuid,
-    entity: Entity,
-    effects: crate::game::GameEffects,
-    sequence: i32,
-) {
-    let world = ctx.world.0.clone();
-    for (upos, ustate) in effects.block_updates {
-        if let Some(m) = world.set_block(upos, ustate) {
-            ctx.out.push(GameOutput::WorldMutated(m));
-        }
-    }
-    if let Some(day_time) = effects.set_day_time {
-        let time = world.set_day_time(day_time);
-        ctx.out.push(GameOutput::TimeUpdated(time));
-    }
-    if let Some(duration) = effects.clear_weather_ticks {
-        for event in world.set_weather(false, false, duration) {
-            ctx.out.push(GameOutput::WeatherChanged(event));
-        }
-    }
-    for msg in effects.broadcast_messages {
-        ctx.out.push(GameOutput::BroadcastSystemChat(msg));
-    }
-    if !effects.player_drops.is_empty()
-        && let Ok(p) = ctx.players.get(entity)
-    {
-        for stack in effects.player_drops {
-            ctx.drops.write(SpawnDropMsg::scatter(
-                [p.pos.0[0], p.pos.0[1] + 0.5, p.pos.0[2]],
-                stack,
-                10,
-            ));
-        }
-    }
-    for message in effects.player_messages {
-        ctx.out
-            .push(GameOutput::PlayerSystemMessage { uuid, message });
-    }
-    for sound in effects.sounds {
-        ctx.out.push(GameOutput::PlaySound {
-            position: sound.position,
-            sound_id: sound.sound_id,
-            source: sound.source,
-            volume: sound.volume,
-            pitch: sound.pitch,
-        });
-    }
-
-    if let Some(screen) = effects.open_screen {
-        let inv = ctx
-            .players
-            .get(entity)
-            .map(|p| p.inv.0.clone())
-            .expect("player inventory");
-        match screen {
-            crate::game::ContainerScreen::CraftingTable => {
-                let window_id = ctx.allocate_window_id(entity);
-                if let Ok(mut p) = ctx.players.get_mut(entity) {
-                    p.container.open = Some(OpenContainer {
-                        window_id,
-                        kind: ContainerKind::CraftingTable {
-                            grid: [None; 9],
-                            output: None,
-                        },
-                        state_id: 0,
-                    });
-                }
-                let slots = crate::game::containers::crafting_table_slots(None, &[None; 9], &inv);
-                ctx.out.push(GameOutput::ContainerOpened {
-                    uuid,
-                    window_id,
-                    screen: ContainerOpenSync::CraftingTable {
-                        slots,
-                        carried: inv.carried(),
-                    },
-                });
-            }
-            crate::game::ContainerScreen::Furnace(fpos) => {
-                if let Some(furnace) = world.furnace_data(fpos) {
-                    let window_id = ctx.allocate_window_id(entity);
-                    if let Ok(mut p) = ctx.players.get_mut(entity) {
-                        p.container.open = Some(OpenContainer {
-                            window_id,
-                            kind: ContainerKind::Furnace(fpos),
-                            state_id: 0,
-                        });
-                    }
-                    let _ = ctx.viewers.open(fpos, uuid);
-                    let slots = crate::game::containers::furnace_slots(&furnace, &inv);
-                    let properties = [
-                        furnace.burn_time as i16,
-                        furnace.burn_total as i16,
-                        furnace.cook_time as i16,
-                        furnace.cook_total as i16,
-                    ];
-                    ctx.out.push(GameOutput::ContainerOpened {
-                        uuid,
-                        window_id,
-                        screen: ContainerOpenSync::Furnace {
-                            slots,
-                            carried: inv.carried(),
-                            properties,
-                        },
-                    });
-                }
-            }
-            crate::game::ContainerScreen::Chest(cpos) => {
-                if let Some(chest_items) = world.chest_items(cpos) {
-                    let window_id = ctx.allocate_window_id(entity);
-                    if let Ok(mut p) = ctx.players.get_mut(entity) {
-                        p.container.open = Some(OpenContainer {
-                            window_id,
-                            kind: ContainerKind::Chest(cpos),
-                            state_id: 0,
-                        });
-                    }
-                    let viewer_count = ctx.viewers.open(cpos, uuid);
-                    let slots = crate::game::containers::container_slots(&chest_items, &inv);
-                    ctx.out.push(GameOutput::ChestLidUpdated {
-                        pos: cpos,
-                        viewer_count,
-                    });
-                    ctx.out.push(GameOutput::ContainerOpened {
-                        uuid,
-                        window_id,
-                        screen: ContainerOpenSync::Chest {
-                            slots,
-                            carried: inv.carried(),
-                        },
-                    });
-                }
-            }
-        }
-    }
-
-    if effects.inventory_changed {
-        ctx.emit_equipment(uuid, entity);
-        ctx.dirty_inventories.mark(uuid);
-    }
-
-    ctx.out.push(GameOutput::BlockAckOnly {
-        player: uuid,
-        sequence,
-    });
 }
