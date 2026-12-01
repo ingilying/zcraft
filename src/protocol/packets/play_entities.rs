@@ -1,7 +1,7 @@
 //! Player entity packets for Java 1.21.1 (protocol 767).
 use crate::{
     game::ItemStack,
-    protocol::{Encode, packets::play_blocks::put_item_stack, put_varint},
+    protocol::{Encode, Reader, packets::play_blocks::put_item_stack, put_varint},
 };
 use std::io;
 use uuid::Uuid;
@@ -39,6 +39,29 @@ pub(crate) fn put_lp_vec3(velocity: [f64; 3], out: &mut Vec<u8>) {
     if is_partial {
         put_varint((scale >> 2) as i32, out);
     }
+}
+
+/// Decode a 3D vector encoded with Protocol 777's `LpVec3` format (`LpVec3.read`).
+pub(crate) fn read_lp_vec3(reader: &mut Reader<'_>) -> io::Result<[f64; 3]> {
+    let lowest = u64::from(reader.take(1)?[0]);
+    if lowest == 0 {
+        return Ok([0.0; 3]);
+    }
+    let middle = u64::from(reader.take(1)?[0]);
+    let highest = u64::from(u32::from_be_bytes(reader.take(4)?.try_into().unwrap()));
+    let buffer = (highest << 16) | (middle << 8) | lowest;
+    let mut scale = lowest & 3;
+    if (lowest & 4) == 4 {
+        let extra = reader.varint()? as u32;
+        scale |= u64::from(extra) << 2;
+    }
+    let unpack = |v: u64| ((v & 32767) as f64).min(32766.0) * 2.0 / 32766.0 - 1.0;
+    let s = scale as f64;
+    Ok([
+        unpack(buffer >> 3) * s,
+        unpack(buffer >> 18) * s,
+        unpack(buffer >> 33) * s,
+    ])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,13 +317,64 @@ impl Encode for CollectItem {
     }
 }
 
-/// Clientbound 0x58: Set Entity Metadata (player sneak/sprint or dropped item stack).
+/// Clientbound 0x19: Damage Event (`ClientboundDamageEventPacket`, protocol 777).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DamageEvent {
+    pub entity_id: i32,
+    pub source_type_id: i32,
+    pub source_cause_id: i32,
+    pub source_direct_id: i32,
+    source_position_bits: Option<[u64; 3]>,
+}
+
+impl DamageEvent {
+    pub fn new(
+        entity_id: i32,
+        source_type_id: i32,
+        source_cause_id: Option<i32>,
+        source_direct_id: Option<i32>,
+        source_position: Option<[f64; 3]>,
+    ) -> Self {
+        Self {
+            entity_id,
+            source_type_id,
+            source_cause_id: source_cause_id.unwrap_or(-1),
+            source_direct_id: source_direct_id.unwrap_or(-1),
+            source_position_bits: source_position.map(|p| p.map(f64::to_bits)),
+        }
+    }
+}
+
+impl Encode for DamageEvent {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_varint(self.entity_id, out);
+        // `DamageType.STREAM_CODEC` = `ByteBufCodecs.holderRegistry(DAMAGE_TYPE)` (0-based VarInt).
+        put_varint(self.source_type_id, out);
+        // Optional entity IDs are written as `id + 1` (0 = absent).
+        put_varint(self.source_cause_id.saturating_add(1), out);
+        put_varint(self.source_direct_id.saturating_add(1), out);
+        match self.source_position_bits {
+            Some(bits) => {
+                out.push(1);
+                for coord in bits {
+                    out.extend_from_slice(&coord.to_be_bytes());
+                }
+            }
+            None => out.push(0),
+        }
+        Ok(())
+    }
+}
+
+/// Clientbound 0x65: Set Entity Metadata (player flags/air/pose or dropped item stack).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntityMetadata {
     Player {
         id: i32,
+        on_fire: bool,
         sneaking: bool,
         sprinting: bool,
+        air_supply: Option<i32>,
     },
     Item {
         id: i32,
@@ -313,15 +387,25 @@ impl Encode for EntityMetadata {
         match *self {
             Self::Player {
                 id,
+                on_fire,
                 sneaking,
                 sprinting,
+                air_supply,
             } => {
                 put_varint(id, out);
-                // Index 0: Entity shared flags (type 0 = Byte).
-                let flags = (u8::from(sneaking) << 1) | (u8::from(sprinting) << 3);
+                // Index 0: Entity shared flags (type 0 = Byte): bit 0 = on fire, bit 1 = sneaking, bit 3 = sprinting.
+                let flags = u8::from(on_fire)
+                    | (u8::from(sneaking) << 1)
+                    | (u8::from(sprinting) << 3);
                 out.push(0);
                 put_varint(0, out);
                 out.push(flags);
+                // Index 1: Air supply ticks (type 1 = VarInt, 0..=300).
+                if let Some(air) = air_supply {
+                    out.push(1);
+                    put_varint(1, out);
+                    put_varint(air, out);
+                }
                 // Index 6: Entity Pose (type 20 = Pose VarInt in protocol 777; 0 = STANDING, 5 = CROUCHING).
                 out.push(6);
                 put_varint(20, out);
@@ -341,22 +425,44 @@ impl Encode for EntityMetadata {
     }
 }
 
-/// Clientbound 0x5b: Set Equipment (main hand slot 0 + offhand slot 1).
+/// Clientbound 0x68: Set Equipment (main hand, offhand, and 4 humanoid armor slots).
+/// Wire slot ordinals match `EquipmentSlot.ordinal()`:
+/// `0 = MAINHAND, 1 = OFFHAND, 2 = FEET, 3 = LEGS, 4 = CHEST, 5 = HEAD`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityEquipment {
     pub id: i32,
     pub main_hand: Option<ItemStack>,
     pub off_hand: Option<ItemStack>,
+    /// Optional armor slots in `[feet, legs, chest, head]` order.
+    pub armor: Option<[Option<ItemStack>; 4]>,
 }
 
 impl Encode for EntityEquipment {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_varint(self.id, out);
-        // Top-bit-set-terminated array: bit 7 set on slot 0 (more follows), clear on slot 1.
-        out.push(0x80); // slot 0 (main hand) | 0x80
-        put_item_stack(self.main_hand, out);
-        out.push(0x01); // slot 1 (offhand)
-        put_item_stack(self.off_hand, out);
+        match self.armor {
+            None => {
+                out.push(0x80); // slot 0 (main hand) | continue
+                put_item_stack(self.main_hand, out);
+                out.push(0x01); // slot 1 (offhand)
+                put_item_stack(self.off_hand, out);
+            }
+            Some([feet, legs, chest, head]) => {
+                let entries = [
+                    (0u8, self.main_hand),
+                    (1u8, self.off_hand),
+                    (2u8, feet),
+                    (3u8, legs),
+                    (4u8, chest),
+                    (5u8, head),
+                ];
+                for (idx, (slot, stack)) in entries.into_iter().enumerate() {
+                    let cont = if idx + 1 < entries.len() { 0x80 } else { 0 };
+                    out.push(slot | cont);
+                    put_item_stack(stack, out);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -422,8 +528,10 @@ mod tests {
             encode(
                 EntityMetadata::Player {
                     id: 5,
+                    on_fire: false,
                     sneaking: true,
                     sprinting: true,
+                    air_supply: None,
                 }
                 .into()
             ),
@@ -434,9 +542,68 @@ mod tests {
                 id: 5,
                 main_hand: None,
                 off_hand: None,
+                armor: None,
             }
             .into(),
         );
         assert_eq!(eq, [0x68, 5, 0x80, 0, 0x01, 0]);
+
+        // 6-slot EntityEquipment with armor slots 2..=5.
+        let eq_full = encode(
+            EntityEquipment {
+                id: 5,
+                main_hand: None,
+                off_hand: None,
+                armor: Some([None, None, None, None]),
+            }
+            .into(),
+        );
+        assert_eq!(
+            eq_full,
+            [
+                0x68, 5, 0x80, 0, 0x81, 0, 0x82, 0, 0x83, 0, 0x84, 0, 0x05, 0
+            ]
+        );
+
+        // EntityMetadata::Player with on_fire (0x01) + air_supply (index 1, serializer 1, VarInt 150 = [0x96, 0x01]).
+        assert_eq!(
+            encode(
+                EntityMetadata::Player {
+                    id: 5,
+                    on_fire: true,
+                    sneaking: false,
+                    sprinting: false,
+                    air_supply: Some(150),
+                }
+                .into()
+            ),
+            [0x65, 5, 0, 0, 0x01, 1, 1, 0x96, 1, 6, 20, 0, 0xff]
+        );
+
+        // DamageEvent (0x19) without optional entity/position vs with attacker & position.
+        assert_eq!(
+            encode(DamageEvent::new(7, 12, None, None, None).into()),
+            [0x19, 7, 12, 0, 0, 0]
+        );
+        let dmg_full = encode(DamageEvent::new(7, 12, Some(3), Some(3), Some([1.0, 2.0, 3.0])).into());
+        assert_eq!(&dmg_full[..6], &[0x19, 7, 12, 4, 4, 1]);
+        assert_eq!(dmg_full.len(), 6 + 24);
+
+        // LpVec3 encode/decode roundtrip (zero, unit-range, and scaled > 1.0).
+        for vec in [[0.0, 0.0, 0.0], [0.25, -0.5, 0.75], [3.5, -1.25, 2.0]] {
+            let mut buf = Vec::new();
+            put_lp_vec3(vec, &mut buf);
+            let mut reader = Reader::new(&buf);
+            let decoded = read_lp_vec3(&mut reader).unwrap();
+            reader.finish().unwrap();
+            for i in 0..3 {
+                assert!(
+                    (decoded[i] - vec[i]).abs() < 2e-3,
+                    "LpVec3 mismatch at axis {i}: expected {}, got {}",
+                    vec[i],
+                    decoded[i]
+                );
+            }
+        }
     }
 }

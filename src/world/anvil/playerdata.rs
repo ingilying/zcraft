@@ -22,6 +22,11 @@ pub struct SavedPlayer {
     pub health: f32,
     pub food: i32,
     pub saturation: f32,
+    pub fire_ticks: i16,
+    pub air_supply: i16,
+    pub xp_level: i32,
+    pub xp_progress: f32,
+    pub xp_total: i32,
     pub respawn_point: Option<BlockPos>,
     pub inventory: Inventory,
 }
@@ -72,6 +77,31 @@ impl AnvilStorage {
             .and_then(Tag::as_float)
             .unwrap_or(5.0)
             .clamp(0.0, 20.0);
+        let fire_ticks = root
+            .get("Fire")
+            .and_then(Tag::as_short)
+            .unwrap_or(0)
+            .max(0);
+        let air_supply = root
+            .get("Air")
+            .and_then(Tag::as_short)
+            .unwrap_or(crate::game::components::MAX_AIR_SUPPLY)
+            .clamp(-20, crate::game::components::MAX_AIR_SUPPLY);
+        let xp_level = root
+            .get("XpLevel")
+            .and_then(Tag::as_int)
+            .unwrap_or(0)
+            .max(0);
+        let xp_progress = root
+            .get("XpP")
+            .and_then(Tag::as_float)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let xp_total = root
+            .get("XpTotal")
+            .and_then(Tag::as_int)
+            .unwrap_or(0)
+            .max(0);
         let selected = root
             .get("SelectedItemSlot")
             .and_then(Tag::as_int)
@@ -131,6 +161,11 @@ impl AnvilStorage {
             health,
             food,
             saturation,
+            fire_ticks,
+            air_supply,
+            xp_level,
+            xp_progress,
+            xp_total,
             respawn_point,
             inventory,
         }))
@@ -159,6 +194,11 @@ impl AnvilStorage {
         root.insert("Health".into(), Tag::Float(player.health));
         root.insert("foodLevel".into(), Tag::Int(player.food));
         root.insert("foodSaturationLevel".into(), Tag::Float(player.saturation));
+        root.insert("Fire".into(), Tag::Short(player.fire_ticks));
+        root.insert("Air".into(), Tag::Short(player.air_supply));
+        root.insert("XpLevel".into(), Tag::Int(player.xp_level));
+        root.insert("XpP".into(), Tag::Float(player.xp_progress));
+        root.insert("XpTotal".into(), Tag::Int(player.xp_total));
         if let Some(spawn) = player.respawn_point {
             root.insert("SpawnX".into(), Tag::Int(spawn.0[0]));
             root.insert("SpawnY".into(), Tag::Int(spawn.0[1]));

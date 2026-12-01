@@ -671,6 +671,21 @@ impl Registry {
                     }
                 }
             }
+            SyncOp::BroadcastToChunk {
+                dimension,
+                chunk,
+                packet,
+            } => {
+                let viewers: Vec<Uuid> = self.watchers.at((dimension, chunk)).collect();
+                for viewer in viewers {
+                    if let Some(slot) = self.players.get_mut(&viewer)
+                        && !slot.lagged
+                        && !slot.enqueue(Delivery::Packet(packet.clone()))
+                    {
+                        self.deactivate(viewer);
+                    }
+                }
+            }
         }
     }
 }

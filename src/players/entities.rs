@@ -208,4 +208,9 @@ pub(crate) enum SyncOp {
         uuid: Uuid,
         packet: Arc<[u8]>,
     },
+    BroadcastToChunk {
+        dimension: DimensionId,
+        chunk: Chunk,
+        packet: Arc<[u8]>,
+    },
 }

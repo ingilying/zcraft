@@ -1,4 +1,4 @@
-use super::{Hand, Item, ItemStack};
+use super::{ArmorSlot, Hand, Item, ItemStack, armor_stats};
 
 pub const SLOT_COUNT: usize = 46;
 const CRAFT_OUT: usize = 0;
@@ -77,6 +77,93 @@ impl Inventory {
         match hand {
             Hand::Main => self.slots[36 + usize::from(self.selected)],
             Hand::Off => self.slots[OFFHAND],
+        }
+    }
+    /// Equipped armor stacks in `[feet, legs, chest, head]` order (matching `EquipmentSlot` 2..=5).
+    pub fn armor_equipment(&self) -> [Option<ItemStack>; 4] {
+        [self.slots[8], self.slots[7], self.slots[6], self.slots[5]]
+    }
+    /// Sum worn armor `(total_defense, total_toughness, total_knockback_resistance)`.
+    pub fn armor_totals(&self) -> (f32, f32, f32) {
+        let mut defense = 0.0;
+        let mut toughness = 0.0;
+        let mut kb_res = 0.0;
+        for slot in ArmorSlot::ALL {
+            if let Some(stack) = self.slots[slot.inventory_index()]
+                && let Some(stats) = armor_stats(stack.item)
+                && stats.slot == slot
+            {
+                defense += stats.defense;
+                toughness += stats.toughness;
+                kb_res += stats.knockback_resistance;
+            }
+        }
+        (defense, toughness, kb_res)
+    }
+    /// Apply `durability_damage` to every damageable armor piece currently worn.
+    /// Returns `(any_changed, any_broken)`.
+    pub fn damage_armor(&mut self, durability_damage: u32) -> (bool, bool) {
+        if durability_damage == 0 {
+            return (false, false);
+        }
+        let mut any_changed = false;
+        let mut any_broken = false;
+        for slot in ArmorSlot::ALL {
+            let idx = slot.inventory_index();
+            let Some(mut stack) = self.slots[idx] else {
+                continue;
+            };
+            if stack.definition().max_damage == 0 || armor_stats(stack.item).is_none() {
+                continue;
+            }
+            let mut broke = false;
+            for _ in 0..durability_damage {
+                if stack.damage_one() {
+                    broke = true;
+                    break;
+                }
+            }
+            if broke {
+                self.slots[idx] = None;
+                any_broken = true;
+            } else {
+                self.slots[idx] = Some(stack);
+            }
+            any_changed = true;
+        }
+        if any_changed {
+            self.changed();
+        }
+        (any_changed, any_broken)
+    }
+    /// Right-click equip/swap an armor item from `hand` into its corresponding `ArmorSlot`.
+    /// Returns `true` if the item was equipped/swapped.
+    pub fn equip_armor_from_hand(&mut self, hand: Hand, target: ArmorSlot) -> bool {
+        let hand_slot = match hand {
+            Hand::Main => 36 + usize::from(self.selected),
+            Hand::Off => OFFHAND,
+        };
+        let Some(in_hand) = self.slots[hand_slot] else {
+            return false;
+        };
+        if in_hand.count != 1 {
+            return false;
+        }
+        if !armor_stats(in_hand.item).is_some_and(|s| s.slot == target) {
+            return false;
+        }
+        let armor_idx = target.inventory_index();
+        self.slots.swap(hand_slot, armor_idx);
+        self.changed();
+        true
+    }
+    fn accepts_in_slot(slot: usize, stack: Option<ItemStack>) -> bool {
+        let Some(armor_slot) = ArmorSlot::from_inventory_index(slot) else {
+            return true;
+        };
+        match stack {
+            None => true,
+            Some(s) => armor_stats(s.item).is_some_and(|stats| stats.slot == armor_slot),
         }
     }
     pub fn drop_hand(&mut self, hand: Hand, all: bool) -> ClickResult {
@@ -423,6 +510,9 @@ impl Inventory {
         };
         match button {
             0 => {
+                if !Self::accepts_in_slot(slot, self.carried) {
+                    return false;
+                }
                 match (self.carried, self.slots[slot]) {
                     (Some(mut held), Some(mut there))
                         if held.item == there.item
@@ -440,6 +530,9 @@ impl Inventory {
                 true
             }
             1 => {
+                if self.carried.is_some() && !Self::accepts_in_slot(slot, self.carried) {
+                    return false;
+                }
                 match (self.carried, self.slots[slot]) {
                     (None, Some(mut there)) => {
                         let take = there.count.div_ceil(2);
@@ -495,13 +588,27 @@ impl Inventory {
         let Some(source) = Self::index(slot) else {
             return false;
         };
-        let targets = if MAIN.contains(&source) {
+        let Some(mut stack) = self.slots[source] else {
+            return true;
+        };
+        // Shift-clicking an armor piece in main/hotbar equips it into its empty armor slot.
+        if !ARMOR.contains(&source)
+            && stack.count == 1
+            && let Some(stats) = armor_stats(stack.item)
+        {
+            let armor_idx = stats.slot.inventory_index();
+            if self.slots[armor_idx].is_none() {
+                self.slots[armor_idx] = Some(stack);
+                self.slots[source] = None;
+                return true;
+            }
+        }
+        let targets = if ARMOR.contains(&source) {
+            9..45
+        } else if MAIN.contains(&source) {
             HOTBAR.clone()
         } else {
             MAIN.clone()
-        };
-        let Some(mut stack) = self.slots[source] else {
-            return true;
         };
         for target in targets.clone() {
             if let Some(mut there) = self.slots[target]
@@ -539,6 +646,11 @@ impl Inventory {
             40 => OFFHAND,
             _ => return false,
         };
+        if !Self::accepts_in_slot(slot, self.slots[target])
+            || !Self::accepts_in_slot(target, self.slots[slot])
+        {
+            return false;
+        }
         self.slots.swap(slot, target);
         true
     }

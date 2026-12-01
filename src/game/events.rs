@@ -1,10 +1,10 @@
 //! Inbound `GameInput` domain actions and internal cross-system `bevy_ecs` messages.
 use crate::{
     config::GameMode,
-    game::{Inventory, InventoryClick, Item, ItemStack, Player},
+    game::{DamageCause, Inventory, InventoryClick, Item, ItemStack, Player},
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
-use bevy_ecs::prelude::{Message, Messages, World};
+use bevy_ecs::prelude::{Entity, Message, Messages, World};
 use std::{collections::HashSet, io, sync::mpsc::SyncSender};
 use uuid::Uuid;
 
@@ -125,6 +125,30 @@ pub enum GameInput {
         uuid: Uuid,
         window_id: u8,
     },
+    PlayerAttack {
+        uuid: Uuid,
+        target_entity_id: i32,
+    },
+    PlayerInteractEntity {
+        uuid: Uuid,
+        target_entity_id: i32,
+        hand: i32,
+        location: [f64; 3],
+        sneaking: bool,
+    },
+    ControlAddXp {
+        uuid: Uuid,
+        points: i32,
+    },
+}
+
+/// Unified damage message routed through `process_damage_system` (invulnerability,
+/// armor mitigation & durability, knockback, hurt events/sounds, and death).
+#[derive(Message, Debug, Clone)]
+pub struct DamageMsg {
+    pub target: Entity,
+    pub amount: f32,
+    pub cause: DamageCause,
 }
 
 /// Request to spawn a dropped item entity in the ECS world.
@@ -165,9 +189,11 @@ impl SpawnDropMsg {
 /// Register internal cross-system message buffers on `World`.
 pub(crate) fn init_messages(ecs: &mut World) {
     ecs.init_resource::<Messages<SpawnDropMsg>>();
+    ecs.init_resource::<Messages<DamageMsg>>();
 }
 
 /// Advance double-buffered message queues so consumed messages are reclaimed.
 pub(crate) fn update_messages(ecs: &mut World) {
     ecs.resource_mut::<Messages<SpawnDropMsg>>().update();
+    ecs.resource_mut::<Messages<DamageMsg>>().update();
 }

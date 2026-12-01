@@ -147,6 +147,7 @@ fn interact_block(
     let mut extra_edits: Vec<(BlockPos, i32)> = Vec::new();
     let mut broken_chest_pos: Option<BlockPos> = None;
     let mut broken_chest_items: Vec<ItemStack> = Vec::new();
+    let mut broken_block_event: Option<(BlockPos, i32)> = None;
     let mut clear_break_anim: Option<(i32, BlockPos)> = None;
     let mut clear_mining_comp = false;
 
@@ -248,6 +249,7 @@ fn interact_block(
                     None
                 };
                 if edit.is_some() {
+                    broken_block_event = Some((pos, current));
                     dig_exhaustion = is_survival;
                     let drops = crate::game::block_behavior(current).container_drops(&world, pos);
                     if !drops.is_empty()
@@ -411,6 +413,13 @@ fn interact_block(
             mutation,
             sequence,
         });
+        if let Some((bpos, old_state)) = broken_block_event {
+            ctx.out.push(GameOutput::LevelEvent {
+                pos: bpos,
+                event_id: 2001, // vanilla LevelEvent.PARTICLES_DESTROY_BLOCK (break sound + particles)
+                data: old_state,
+            });
+        }
 
         for (epos, estate) in extra_edits {
             if let Some(m) = world.set_block(epos, estate) {
@@ -661,6 +670,15 @@ pub(super) fn apply_game_effects(
     for message in effects.player_messages {
         ctx.out
             .push(GameOutput::PlayerSystemMessage { uuid, message });
+    }
+    for sound in effects.sounds {
+        ctx.out.push(GameOutput::PlaySound {
+            position: sound.position,
+            sound_id: sound.sound_id,
+            source: sound.source,
+            volume: sound.volume,
+            pitch: sound.pitch,
+        });
     }
 
     if let Some(screen) = effects.open_screen {

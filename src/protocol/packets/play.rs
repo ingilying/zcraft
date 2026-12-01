@@ -9,7 +9,11 @@ use uuid::Uuid;
 use crate::{
     config::GameMode,
     identity::Profile,
-    protocol::{Decode, Encode, Reader, invalid, put_string, put_varint},
+    protocol::{
+        Decode, Encode, Reader, invalid,
+        packets::play_entities::read_lp_vec3,
+        put_string, put_varint,
+    },
     world::{BlockPos, SPAWN_X, SPAWN_Y, SPAWN_Z, WORLD_LIMIT},
 };
 
@@ -781,6 +785,171 @@ impl Decode for HeldItemSlot {
     }
 }
 
+/// Serverbound 0x01: Attack Entity (`ServerboundAttackPacket`, protocol 777).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attack {
+    pub entity_id: i32,
+}
+
+impl Decode for Attack {
+    fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
+        let entity_id = reader.varint()?;
+        if entity_id < 0 {
+            return Err(invalid("invalid attack entity id"));
+        }
+        Ok(Self { entity_id })
+    }
+}
+
+/// Serverbound 0x1a: Interact Entity (`ServerboundInteractPacket`, protocol 777).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interact {
+    pub entity_id: i32,
+    pub hand: i32,
+    pub location: [f64; 3],
+    pub sneaking: bool,
+}
+
+impl Decode for Interact {
+    fn decode(reader: &mut Reader<'_>) -> io::Result<Self> {
+        let entity_id = reader.varint()?;
+        let hand = reader.varint()?;
+        let location = read_lp_vec3(reader)?;
+        let sneaking = match reader.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid("invalid interact sneaking boolean")),
+        };
+        if entity_id < 0 || !(0..=1).contains(&hand) {
+            return Err(invalid("invalid interact packet"));
+        }
+        Ok(Self {
+            entity_id,
+            hand,
+            location,
+            sneaking,
+        })
+    }
+}
+
+/// Vanilla `SoundSource` category ordinals (protocol 777).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SoundSource {
+    Master = 0,
+    Music = 1,
+    Records = 2,
+    Weather = 3,
+    Blocks = 4,
+    Hostile = 5,
+    Neutral = 6,
+    Players = 7,
+    Ambient = 8,
+    Voice = 9,
+    Ui = 10,
+}
+
+/// Clientbound 0x77: Sound Effect (`ClientboundSoundPacket`, inline `Holder<SoundEvent>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundEffect {
+    pub sound_id: &'static str,
+    pub source: SoundSource,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    volume_bits: u32,
+    pitch_bits: u32,
+    pub seed: i64,
+}
+
+impl SoundEffect {
+    pub fn new(
+        sound_id: &'static str,
+        source: SoundSource,
+        pos: [f64; 3],
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) -> Self {
+        Self {
+            sound_id,
+            source,
+            x: (pos[0] * 8.0) as i32,
+            y: (pos[1] * 8.0) as i32,
+            z: (pos[2] * 8.0) as i32,
+            volume_bits: volume.to_bits(),
+            pitch_bits: pitch.to_bits(),
+            seed,
+        }
+    }
+}
+
+impl Encode for SoundEffect {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        // Inline `Holder<SoundEvent>`: 0 = direct value (Identifier + Optional<Float> fixedRange).
+        put_varint(0, out);
+        put_string(self.sound_id, out)?;
+        out.push(0); // fixedRange = Optional.empty()
+        put_varint(i32::from(self.source as u8), out);
+        out.extend_from_slice(&self.x.to_be_bytes());
+        out.extend_from_slice(&self.y.to_be_bytes());
+        out.extend_from_slice(&self.z.to_be_bytes());
+        out.extend_from_slice(&self.volume_bits.to_be_bytes());
+        out.extend_from_slice(&self.pitch_bits.to_be_bytes());
+        out.extend_from_slice(&self.seed.to_be_bytes());
+        Ok(())
+    }
+}
+
+/// Clientbound 0x2f: Level Event (`ClientboundLevelEventPacket`, e.g. `2001` = block break particles/sound).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelEvent {
+    pub event_id: i32,
+    pub pos: BlockPos,
+    pub data: i32,
+    pub global: bool,
+}
+
+impl Encode for LevelEvent {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let [x, y, z] = self.pos.0;
+        let packed =
+            ((x as u64 & 0x3ff_ffff) << 38) | ((z as u64 & 0x3ff_ffff) << 12) | (y as u64 & 0xfff);
+        out.extend_from_slice(&self.event_id.to_be_bytes());
+        out.extend_from_slice(&packed.to_be_bytes());
+        out.extend_from_slice(&self.data.to_be_bytes());
+        out.push(u8::from(self.global));
+        Ok(())
+    }
+}
+
+/// Clientbound 0x69: Set Experience (`ClientboundSetExperiencePacket`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetExperience {
+    progress_bits: u32,
+    pub level: i32,
+    pub total: i32,
+}
+
+impl SetExperience {
+    pub fn new(progress: f32, level: i32, total: i32) -> Self {
+        Self {
+            progress_bits: progress.clamp(0.0, 1.0).to_bits(),
+            level: level.max(0),
+            total: total.max(0),
+        }
+    }
+}
+
+impl Encode for SetExperience {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.progress_bits.to_be_bytes());
+        put_varint(self.level, out);
+        put_varint(self.total, out);
+        Ok(())
+    }
+}
+
 /// Serverbound 0x2e: Punch / arm swing (replaces removed `swing` packet in protocol 777).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Punch;
@@ -853,6 +1022,86 @@ fn coordinate(reader: &mut Reader<'_>, limit: f64) -> io::Result<f64> {
         return Err(invalid("invalid player coordinate"));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod combat_packet_tests {
+    use super::*;
+    use crate::protocol::{Clientbound, Serverbound, State, decode};
+
+    #[test]
+    fn protocol_777_combat_audio_and_experience_packets() {
+        // Serverbound Attack (0x01)
+        let mut raw_attack = Vec::new();
+        put_varint(0x01, &mut raw_attack);
+        put_varint(42, &mut raw_attack);
+        assert_eq!(
+            decode(State::Play, &raw_attack).unwrap(),
+            Serverbound::Attack(Attack { entity_id: 42 })
+        );
+
+        // Serverbound Interact (0x1a) with zero LpVec3 and sneaking=true
+        let mut raw_interact = Vec::new();
+        put_varint(0x1a, &mut raw_interact);
+        put_varint(42, &mut raw_interact);
+        put_varint(0, &mut raw_interact); // main hand
+        raw_interact.push(0); // LpVec3::ZERO
+        raw_interact.push(1); // sneaking = true
+        assert_eq!(
+            decode(State::Play, &raw_interact).unwrap(),
+            Serverbound::Interact(Interact {
+                entity_id: 42,
+                hand: 0,
+                location: [0.0, 0.0, 0.0],
+                sneaking: true,
+            })
+        );
+
+        // Clientbound LevelEvent (0x2f)
+        let le = Clientbound::from(LevelEvent {
+            event_id: 2001,
+            pos: BlockPos([1, 64, 2]),
+            data: 10,
+            global: false,
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(le[0], 0x2f);
+        assert_eq!(&le[1..5], &2001i32.to_be_bytes());
+        assert_eq!(&le[13..17], &10i32.to_be_bytes());
+        assert_eq!(le[17], 0);
+
+        // Clientbound SetExperience (0x69)
+        let xp = Clientbound::from(SetExperience::new(0.5, 7, 100))
+            .encode()
+            .unwrap();
+        assert_eq!(xp[0], 0x69);
+        assert_eq!(&xp[1..5], &0.5f32.to_be_bytes());
+        assert_eq!(&xp[5..], &[7, 100]);
+
+        // Clientbound SoundEffect (0x77) inline SoundEvent holder (VarInt(0) + identifier + 0x00)
+        let snd = Clientbound::from(SoundEffect::new(
+            "minecraft:entity.player.burp",
+            SoundSource::Players,
+            [1.0, 64.0, 2.0],
+            0.5,
+            1.0,
+            99,
+        ))
+        .encode()
+        .unwrap();
+        assert_eq!(snd[0], 0x77);
+        assert_eq!(snd[1], 0x00); // inline SoundEvent holder
+        let id_len = "minecraft:entity.player.burp".len();
+        assert_eq!(snd[2] as usize, id_len);
+        assert_eq!(&snd[3..3 + id_len], b"minecraft:entity.player.burp");
+        let after_id = 3 + id_len;
+        assert_eq!(snd[after_id], 0x00); // has_fixed_range = false
+        assert_eq!(snd[after_id + 1], SoundSource::Players as u8);
+        assert_eq!(&snd[after_id + 2..after_id + 6], &8i32.to_be_bytes()); // 1.0 * 8
+        assert_eq!(&snd[after_id + 6..after_id + 10], &512i32.to_be_bytes()); // 64.0 * 8
+        assert_eq!(&snd[after_id + 10..after_id + 14], &16i32.to_be_bytes()); // 2.0 * 8
+    }
 }
 
 #[cfg(test)]

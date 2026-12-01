@@ -1,4 +1,5 @@
 //! Modular `bevy_ecs` systems organized into ordered `GamePhase` `SystemSet`s.
+pub(crate) mod combat;
 pub(crate) mod drops;
 pub(crate) mod interaction;
 pub(crate) mod lifecycle;
@@ -17,12 +18,14 @@ pub enum GamePhase {
     /// Advance world clock and weather cycle.
     WorldClock,
     /// Drain `InputQueue` in strict FIFO arrival order (preserving cross-category
-    /// causality across joins, leaves, view updates, controls, movement, and interactions).
+    /// causality across joins, leaves, view updates, controls, movement, combat, and interactions).
     GameplayInputs,
+    /// Advance periodic player & world simulation (eating, hunger, environment hazards, furnaces, block physics).
+    WorldSimulation,
+    /// Resolve deferred `DamageMsg` events emitted by periodic simulation systems.
+    DamageResolution,
     /// Spawn newly requested item drop entities from `SpawnDropMsg`.
     DropSpawn,
-    /// Advance periodic player & world simulation (eating, hunger, furnaces, block physics).
-    WorldSimulation,
     /// Advance dropped item lifecycle, physics, pickup, merging, and network sync.
     DropSimulation,
     /// Flush coalesced per-tick player sync outputs (e.g. dirty inventories).
@@ -34,6 +37,7 @@ pub(crate) struct InputSystemStates {
     player_control: SystemState<lifecycle::PlayerControlCtx<'static, 'static>>,
     world_control: SystemState<lifecycle::WorldControlCtx<'static, 'static>>,
     movement: SystemState<movement::MovementCtx<'static, 'static>>,
+    combat: SystemState<combat::CombatCtx<'static, 'static>>,
     interaction: SystemState<interaction::InteractionCtx<'static, 'static>>,
 }
 
@@ -44,6 +48,7 @@ impl InputSystemStates {
             player_control: SystemState::new(world),
             world_control: SystemState::new(world),
             movement: SystemState::new(world),
+            combat: SystemState::new(world),
             interaction: SystemState::new(world),
         }
     }
@@ -112,6 +117,13 @@ pub(crate) fn process_inputs_system(
                     .expect("player control system state");
                 lifecycle::apply_control_set_game_mode(&mut ctx, uuid, mode);
             }
+            GameInput::ControlAddXp { uuid, points } => {
+                let mut ctx = states
+                    .player_control
+                    .get_mut(world)
+                    .expect("player control system state");
+                lifecycle::apply_control_add_xp(&mut ctx, uuid, points);
+            }
             GameInput::ControlSetBlock { pos, state, reply } => {
                 let mut ctx = states
                     .world_control
@@ -170,6 +182,30 @@ pub(crate) fn process_inputs_system(
             GameInput::PlayerRespawn { uuid } => {
                 let mut ctx = states.movement.get_mut(world).expect("movement system state");
                 movement::apply_respawn(&mut ctx, uuid);
+            }
+            GameInput::PlayerAttack {
+                uuid,
+                target_entity_id,
+            } => {
+                let mut ctx = states.combat.get_mut(world).expect("combat system state");
+                combat::apply_attack(&mut ctx, uuid, target_entity_id);
+            }
+            GameInput::PlayerInteractEntity {
+                uuid,
+                target_entity_id,
+                hand,
+                location,
+                sneaking,
+            } => {
+                let mut ctx = states.combat.get_mut(world).expect("combat system state");
+                combat::apply_interact_entity(
+                    &mut ctx,
+                    uuid,
+                    target_entity_id,
+                    hand,
+                    location,
+                    sneaking,
+                );
             }
             GameInput::PlayerDig {
                 uuid,

@@ -69,6 +69,7 @@ impl InteractionCtx<'_, '_> {
             entity_id: p.net_id.0,
             main_hand: p.inv.0.hand(Hand::Main),
             off_hand: p.inv.0.hand(Hand::Off),
+            armor: p.inv.0.armor_equipment(),
         });
     }
 

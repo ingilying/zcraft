@@ -1,6 +1,7 @@
 //! Data-driven Java 1.21.1 gameplay core. Protocol IDs live at the edge;
 //! generated definitions and shared behaviors replace per-item handler branches.
 mod behavior;
+pub mod combat;
 pub mod containers;
 mod data;
 mod inventory;
@@ -11,8 +12,13 @@ mod player;
 mod recipes;
 
 pub use behavior::{
-    BlockBehavior, ContainerScreen, GameEffects, ItemBehavior, UseContext, block_behavior,
-    item_behavior,
+    BlockBehavior, ContainerScreen, GameEffects, ItemBehavior, SoundCue, UseContext,
+    block_behavior, item_behavior,
+};
+pub use combat::{
+    ArmorSlot, ArmorStats, DamageCause, WeaponStats, armor_durability_damage, armor_stats,
+    attack_strength_scale, damage_after_armor, knockback_velocity, scale_attack_damage,
+    weapon_stats,
 };
 pub use data::{
     BlockDefinition, BlockStateDefinition, FoodProperties, GameRegistry, ItemComponents,

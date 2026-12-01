@@ -13,13 +13,14 @@ use super::{
     },
     systems::{
         GamePhase,
+        combat::process_damage_system,
         drops::spawn_item_drops_system,
         process_inputs_system,
         world_tick::{
             drop_age_and_despawn_system, drop_merge_system, drop_network_sync_system,
             drop_pickup_system, entity_physics_system, flush_dirty_inventories_system,
-            tick_block_physics_system, tick_furnaces_system, tick_player_eating_system,
-            tick_player_food_system, tick_world_clock_system,
+            tick_block_physics_system, tick_environment_system, tick_furnaces_system,
+            tick_player_eating_system, tick_player_food_system, tick_world_clock_system,
         },
     },
 };
@@ -30,6 +31,7 @@ use uuid::Uuid;
 
 fn add_input_phases(schedule: &mut Schedule) {
     schedule.add_systems(process_inputs_system.in_set(GamePhase::GameplayInputs));
+    schedule.add_systems(process_damage_system.in_set(GamePhase::DamageResolution));
     schedule.add_systems(spawn_item_drops_system.in_set(GamePhase::DropSpawn));
 }
 
@@ -62,8 +64,9 @@ impl GameEngine {
             (
                 GamePhase::WorldClock,
                 GamePhase::GameplayInputs,
-                GamePhase::DropSpawn,
                 GamePhase::WorldSimulation,
+                GamePhase::DamageResolution,
+                GamePhase::DropSpawn,
                 GamePhase::DropSimulation,
                 GamePhase::SyncOutputs,
             )
@@ -75,6 +78,7 @@ impl GameEngine {
             (
                 tick_player_eating_system,
                 tick_player_food_system,
+                tick_environment_system,
                 tick_furnaces_system,
                 tick_block_physics_system,
             )
@@ -98,6 +102,7 @@ impl GameEngine {
         drain_schedule.configure_sets(
             (
                 GamePhase::GameplayInputs,
+                GamePhase::DamageResolution,
                 GamePhase::DropSpawn,
                 GamePhase::SyncOutputs,
             )

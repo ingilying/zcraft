@@ -179,6 +179,7 @@ pub struct MovementState {
 pub struct Health {
     pub current: f32,
     pub last_hurt_tick: Option<u64>,
+    pub last_hurt_amount: f32,
     pub dead: bool,
 }
 
@@ -187,8 +188,83 @@ impl Default for Health {
         Self {
             current: 20.0,
             last_hurt_tick: None,
+            last_hurt_amount: 0.0,
             dead: false,
         }
+    }
+}
+
+/// Vanilla `Entity.TOTAL_AIR_SUPPLY` = 300 ticks (15 seconds underwater).
+pub const MAX_AIR_SUPPLY: i16 = 300;
+
+/// Melee attack cooldown tracker (ticks since last attack).
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CombatState {
+    pub last_attack_tick: u64,
+}
+
+/// Environmental hazard timers: burning ticks remaining and underwater air supply.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvironmentState {
+    pub fire_ticks: i16,
+    pub air_supply: i16,
+}
+
+impl Default for EnvironmentState {
+    fn default() -> Self {
+        Self {
+            fire_ticks: 0,
+            air_supply: MAX_AIR_SUPPLY,
+        }
+    }
+}
+
+/// Vanilla player experience progress (`Player.experienceLevel/Progress/Total`).
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
+pub struct Experience {
+    pub level: i32,
+    pub progress: f32,
+    pub total: i32,
+}
+
+impl Experience {
+    pub fn xp_needed_for_next_level(&self) -> i32 {
+        if self.level >= 30 {
+            112 + (self.level - 30) * 9
+        } else if self.level >= 15 {
+            37 + (self.level - 15) * 5
+        } else {
+            7 + self.level * 2
+        }
+    }
+
+    /// Add experience points matching `Player.giveExperiencePoints`.
+    /// Returns `true` if the player gained at least one level.
+    pub fn add_points(&mut self, points: i32) -> bool {
+        if points == 0 {
+            return false;
+        }
+        let prev_level = self.level;
+        self.progress += points as f32 / self.xp_needed_for_next_level() as f32;
+        self.total = self.total.saturating_add(points).max(0);
+
+        while self.progress < 0.0 {
+            let remaining = self.progress * self.xp_needed_for_next_level() as f32;
+            if self.level > 0 {
+                self.level -= 1;
+                self.progress = 1.0 + remaining / self.xp_needed_for_next_level() as f32;
+            } else {
+                self.level = 0;
+                self.progress = 0.0;
+                self.total = 0;
+            }
+        }
+        while self.progress >= 1.0 {
+            self.progress = (self.progress - 1.0) * self.xp_needed_for_next_level() as f32;
+            self.level = self.level.saturating_add(1);
+            self.progress /= self.xp_needed_for_next_level() as f32;
+        }
+        self.level > prev_level
     }
 }
 

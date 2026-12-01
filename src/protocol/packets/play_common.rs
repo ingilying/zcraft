@@ -18,7 +18,6 @@ macro_rules! ignored {
 }
 ignored!(
     IgnoredAdvancementTab,
-    IgnoredAttack,
     IgnoredChangeGameMode,
     IgnoredClientTickEnd,
     IgnoredDebugSubscriptionRequest,

@@ -195,6 +195,9 @@ struct BeginReplyContext {
     health: f32,
     food: i32,
     saturation: f32,
+    xp_level: i32,
+    xp_progress: f32,
+    xp_total: i32,
     spawn_chunk: [i32; 2],
     command_source: crate::command::CommandSource,
     inventory_snapshot: crate::game::Inventory,
@@ -242,6 +245,11 @@ fn prepare_begin(
             player.health = saved.health;
             player.food = saved.food;
             player.saturation = saved.saturation;
+            player.fire_ticks = saved.fire_ticks;
+            player.air_supply = saved.air_supply;
+            player.xp_level = saved.xp_level;
+            player.xp_progress = saved.xp_progress;
+            player.xp_total = saved.xp_total;
             player.respawn_point = saved.respawn_point;
             player.dead = saved.health <= 0.0;
             player
@@ -264,6 +272,9 @@ fn prepare_begin(
     let health = player.health;
     let food = player.food;
     let saturation = player.saturation;
+    let xp_level = player.xp_level;
+    let xp_progress = player.xp_progress;
+    let xp_total = player.xp_total;
     let spawn_chunk = world::chunk_at(position[0], position[2]);
     if let Some(slot) = &ctx.session.reservation {
         slot.set_view(spawn_chunk, view_distance);
@@ -309,6 +320,9 @@ fn prepare_begin(
             health,
             food,
             saturation,
+            xp_level,
+            xp_progress,
+            xp_total,
             spawn_chunk,
             command_source,
             inventory_snapshot,
@@ -355,6 +369,7 @@ fn build_begin_outcome(
     }
     if info.game_mode != GameMode::Spectator {
         replies.extend([
+            SetExperience::new(info.xp_progress, info.xp_level, info.xp_total).into(),
             Clientbound::from(InventoryContent::player(&info.inventory_snapshot)),
             SelectedSlot(info.inventory_snapshot.selected()).into(),
         ]);
@@ -890,6 +905,33 @@ pub async fn handle_punch(ctx: &mut Context<'_>, _packet: Punch) -> io::Result<O
     let uuid = check_gameplay_rate(ctx.session)?;
     ctx.server.play.dispatch_input(
         GameInput::PlayerArmAnimation { uuid, hand: 0 },
+        ctx.server.players(),
+    )?;
+    Ok(Outcome::empty())
+}
+
+pub async fn handle_attack(ctx: &mut Context<'_>, packet: Attack) -> io::Result<Outcome> {
+    let uuid = check_gameplay_rate(ctx.session)?;
+    ctx.server.play.dispatch_input(
+        GameInput::PlayerAttack {
+            uuid,
+            target_entity_id: packet.entity_id,
+        },
+        ctx.server.players(),
+    )?;
+    Ok(Outcome::empty())
+}
+
+pub async fn handle_interact(ctx: &mut Context<'_>, packet: Interact) -> io::Result<Outcome> {
+    let uuid = check_gameplay_rate(ctx.session)?;
+    ctx.server.play.dispatch_input(
+        GameInput::PlayerInteractEntity {
+            uuid,
+            target_entity_id: packet.entity_id,
+            hand: packet.hand,
+            location: packet.location,
+            sneaking: packet.sneaking,
+        },
         ctx.server.players(),
     )?;
     Ok(Outcome::empty())

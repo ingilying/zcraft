@@ -367,10 +367,17 @@ mod tests {
         player.yaw = 90.0;
         player.pitch = -15.5;
         player.on_ground = true;
+        player.fire_ticks = 45;
+        player.air_supply = 180;
+        player.xp_level = 5;
+        player.xp_progress = 0.25;
+        player.xp_total = 60;
         let mut inv = Inventory::default();
         inv.select(3);
         let pickaxe = Item::by_name("iron_pickaxe").unwrap();
+        let chestplate = Item::by_name("diamond_chestplate").unwrap();
         inv.set_creative(45, ItemStack::with_damage(pickaxe, 1, 17));
+        inv.set_creative(6, ItemStack::with_damage(chestplate, 1, 9));
 
         storage.save_player(&player, &inv).unwrap();
         let loaded_player = storage.load_player(uuid).unwrap().unwrap();
@@ -379,10 +386,19 @@ mod tests {
         assert_eq!(loaded_player.pitch, player.pitch);
         assert!(loaded_player.on_ground);
         assert_eq!(loaded_player.game_mode, GameMode::Creative);
+        assert_eq!(loaded_player.fire_ticks, 45);
+        assert_eq!(loaded_player.air_supply, 180);
+        assert_eq!(loaded_player.xp_level, 5);
+        assert!((loaded_player.xp_progress - 0.25).abs() < 1e-6);
+        assert_eq!(loaded_player.xp_total, 60);
         assert_eq!(loaded_player.inventory.selected(), 3);
         assert_eq!(
             loaded_player.inventory.slots()[45],
             ItemStack::with_damage(pickaxe, 1, 17)
+        );
+        assert_eq!(
+            loaded_player.inventory.slots()[6],
+            ItemStack::with_damage(chestplate, 1, 9)
         );
     }
 }

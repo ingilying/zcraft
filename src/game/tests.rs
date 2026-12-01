@@ -532,3 +532,462 @@ fn generic_entity_physics_rests_drop_on_slab_and_buoys_in_water() {
         "item drop in water should rise due to buoyancy (before={y_before}, after={y_after})"
     );
 }
+
+#[test]
+fn pvp_combat_cooldown_crit_knockback_armor_mitigation_and_kill_drops() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let attacker_id = Uuid::from_u128(1001);
+    let victim_id = Uuid::from_u128(1002);
+
+    let mut attacker = Player::at_spawn(11, attacker_id, "Attacker".into(), GameMode::Survival);
+    attacker.position = [4.5, 64.0, 4.5];
+    let mut attacker_inv = Inventory::default();
+    let sword = Item::by_name("diamond_sword").unwrap();
+    attacker_inv.set_slot(36, ItemStack::new(sword, 1));
+    attacker_inv.select(0);
+
+    let mut victim = Player::at_spawn(12, victim_id, "Victim".into(), GameMode::Survival);
+    victim.position = [6.0, 64.0, 4.5];
+    let mut victim_inv = Inventory::default();
+    let chest = Item::by_name("iron_chestplate").unwrap(); // armor 6
+    let legs = Item::by_name("iron_leggings").unwrap(); // armor 5 (total 11)
+    let apple = Item::by_name("apple").unwrap();
+    victim_inv.set_slot(6, ItemStack::new(chest, 1));
+    victim_inv.set_slot(7, ItemStack::new(legs, 1));
+    victim_inv.set_slot(36, ItemStack::new(apple, 3));
+
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(attacker),
+        inventory: Box::new(attacker_inv),
+    });
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(victim),
+        inventory: Box::new(victim_inv),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: attacker_id });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: victim_id });
+    // Advance > 13 ticks so diamond sword cooldown (12.5 ticks) is fully charged.
+    for _ in 0..15 {
+        let _ = engine.tick();
+    }
+
+    // 1. Critical hit: move attacker up then fall airborne (fall_distance > 0, !on_ground).
+    engine.push_input(GameInput::PlayerMove {
+        uuid: attacker_id,
+        position: Some([4.5, 65.5, 4.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid: attacker_id,
+        position: Some([4.5, 64.8, 4.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerAttack {
+        uuid: attacker_id,
+        target_entity_id: 12,
+    });
+    let out = engine.tick();
+
+    // Diamond sword (7.0) * crit (1.5) = 10.5 raw; iron chest+legs (armor=11, toughness=0):
+    // effective_defense = max(11/5, 11 - 10.5/2) = max(2.2, 5.75) = 5.75 -> 10.5 * (1 - 5.75/25) = 8.085
+    let hp_after_crit = out
+        .iter()
+        .find_map(|e| match e {
+            GameOutput::PlayerVitalsUpdated { uuid, health, .. } if *uuid == victim_id => {
+                Some(*health)
+            }
+            _ => None,
+        })
+        .expect("victim vitals updated");
+    assert!(
+        (hp_after_crit - (20.0 - 8.085)).abs() < 1e-2,
+        "expected armor-mitigated crit HP ~11.915, got {hp_after_crit}"
+    );
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerHurt {
+            uuid,
+            attacker_entity_id: Some(11),
+            ..
+        } if *uuid == victim_id
+    )));
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerKnockback { uuid, velocity, .. } if *uuid == victim_id && velocity[0] > 0.1
+    )));
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::EntityAnimated {
+            uuid,
+            animation: 1,
+            ..
+        } if *uuid == victim_id
+    )));
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:entity.player.attack.crit",
+            ..
+        }
+    )));
+    // Attacker weapon took 1 durability damage; victim armor took floor(10.5/4)=2 durability damage.
+    assert_eq!(
+        engine.player_inventory(attacker_id).unwrap().slots()[36]
+            .unwrap()
+            .damage,
+        1
+    );
+    assert_eq!(
+        engine.player_inventory(victim_id).unwrap().slots()[6]
+            .unwrap()
+            .damage,
+        2
+    );
+
+    // 2. Immediate follow-up strike during 10-tick hurt invulnerability with lower damage is rejected.
+    engine.push_input(GameInput::PlayerAttack {
+        uuid: attacker_id,
+        target_entity_id: 12,
+    });
+    let invuln_out = engine.tick();
+    assert!(!invuln_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerHurt { uuid, .. } if *uuid == victim_id
+    )));
+    assert!(invuln_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:entity.player.attack.nodamage",
+            ..
+        }
+    )));
+
+    // 3. Wait past invulnerability + cooldown, land lethal hits and confirm death chat + drops.
+    let mut killed_chat = None;
+    for _ in 0..4 {
+        for _ in 0..14 {
+            let _ = engine.tick();
+        }
+        engine.push_input(GameInput::PlayerAttack {
+            uuid: attacker_id,
+            target_entity_id: 12,
+        });
+        let hit_out = engine.tick();
+        if let Some(msg) = hit_out.iter().find_map(|e| match e {
+            GameOutput::BroadcastSystemChat(m) => Some(m.clone()),
+            _ => None,
+        }) {
+            killed_chat = Some(msg);
+            assert!(hit_out.iter().any(|e| matches!(
+                e,
+                GameOutput::PlaySound {
+                    sound_id: "minecraft:entity.player.death",
+                    ..
+                }
+            )));
+            break;
+        }
+    }
+    assert_eq!(
+        killed_chat.as_deref(),
+        Some("Victim was slain by Attacker")
+    );
+    assert!(!engine.existing_drops().is_empty());
+}
+
+#[test]
+fn armor_slots_validation_shift_click_and_right_click_equip_with_sound() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let uuid = Uuid::from_u128(2001);
+    let player = Player::at_spawn(21, uuid, "Knight".into(), GameMode::Survival);
+    let mut inv = Inventory::default();
+    let stone = Item::by_name("stone").unwrap();
+    let copper_chest = Item::by_name("copper_chestplate").unwrap();
+    let iron_helm = Item::by_name("iron_helmet").unwrap();
+    inv.set_slot(36, ItemStack::new(copper_chest, 1));
+    inv.set_slot(37, ItemStack::new(iron_helm, 1));
+    inv.set_slot(38, ItemStack::new(stone, 4));
+    inv.select(0);
+
+    // Armor slot validation via authoritative click: stone cannot be placed into chestplate slot 6.
+    let mut probe_inv = inv.clone();
+    assert_eq!(
+        probe_inv.click(InventoryClick {
+            slot: 38,
+            button: 0,
+            mode: 0,
+        }),
+        ClickResult::Changed
+    );
+    assert_eq!(
+        probe_inv.click(InventoryClick {
+            slot: 6,
+            button: 0,
+            mode: 0,
+        }),
+        ClickResult::Rejected
+    );
+    assert!(probe_inv.slots()[6].is_none());
+
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(inv),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    let _ = engine.tick();
+
+    // Right-click with copper chestplate equips it into slot 6 and plays armor equip sound.
+    engine.push_input(GameInput::PlayerUseItem {
+        uuid,
+        hand: 0,
+        sequence: 1,
+    });
+    let out = engine.tick();
+    assert_eq!(
+        engine.player_inventory(uuid).unwrap().slots()[6].map(|s| s.item),
+        Some(copper_chest)
+    );
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:item.armor.equip_copper",
+            ..
+        }
+    )));
+    assert!(out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerEquipmentChanged { armor, .. } if armor[2].map(|s| s.item) == Some(copper_chest)
+    )));
+
+    // Shift-click iron helmet from hotbar slot 37 equips it into helmet slot 5.
+    let state_id = engine.player_inventory(uuid).unwrap().state_id();
+    engine.push_input(GameInput::PlayerInventoryClick {
+        uuid,
+        window: 0,
+        state_id,
+        click: InventoryClick {
+            slot: 37,
+            button: 0,
+            mode: 1,
+        },
+    });
+    let _ = engine.tick();
+    assert_eq!(
+        engine.player_inventory(uuid).unwrap().slots()[5].map(|s| s.item),
+        Some(iron_helm)
+    );
+
+    // Shift-click helmet slot 5 un-equips it back to inventory.
+    let state_id = engine.player_inventory(uuid).unwrap().state_id();
+    engine.push_input(GameInput::PlayerInventoryClick {
+        uuid,
+        window: 0,
+        state_id,
+        click: InventoryClick {
+            slot: 5,
+            button: 0,
+            mode: 1,
+        },
+    });
+    let _ = engine.tick();
+    assert!(engine.player_inventory(uuid).unwrap().slots()[5].is_none());
+}
+
+#[test]
+fn environmental_hazards_lava_water_extinguish_drowning_and_suffocation() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let lava = crate::game::block_by_name("lava").unwrap().default_state;
+    let water = crate::game::block_by_name("water").unwrap().default_state;
+    let stone = crate::game::block_by_name("stone").unwrap().default_state;
+    // Place lava and a 2-deep water well recessed into the flat terrain (y=62..=63)
+    // so fluids stay contained without flooding the open flat world.
+    world.set_block(BlockPos([2, 63, 2]), lava);
+    world.set_block(BlockPos([6, 62, 2]), water);
+    world.set_block(BlockPos([6, 63, 2]), water);
+    world.set_block(BlockPos([10, 65, 2]), stone);
+
+    let uuid = Uuid::from_u128(3001);
+    let mut player = Player::at_spawn(31, uuid, "Explorer".into(), GameMode::Survival);
+    player.position = [2.5, 63.0, 2.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+
+    // 1. Standing in lava ignites player and deals 4.0 lava damage.
+    let lava_out = engine.tick();
+    assert!(lava_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerMetadataChanged {
+            uuid: u,
+            on_fire: true,
+            ..
+        } if *u == uuid
+    )));
+    assert!(lava_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerVitalsUpdated { uuid: u, health, .. } if *u == uuid && (*health - 16.0).abs() < 1e-3
+    )));
+
+    // 2. Moving into the 2-deep water well extinguishes fire and plays extinguish sound.
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([6.5, 62.0, 2.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    let water_out = engine.tick();
+    assert!(water_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:entity.generic.extinguish_fire",
+            ..
+        }
+    )));
+    assert!(water_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerMetadataChanged {
+            uuid: u,
+            on_fire: false,
+            air_supply: Some(air),
+            ..
+        } if *u == uuid && *air < 300
+    )));
+
+    // 3. Stay submerged for 320 ticks -> air depletes and drowning triggers!
+    let mut drowned = false;
+    for _ in 0..325 {
+        let out = engine.tick();
+        if out.iter().any(|e| matches!(
+            e,
+            GameOutput::PlaySound {
+                sound_id: "minecraft:entity.player.hurt_drown",
+                ..
+            }
+        )) {
+            drowned = true;
+            break;
+        }
+    }
+    assert!(drowned, "player submerged underwater should eventually take drown damage");
+
+    // 4. Move head into solid stone block -> suffocation damage after invuln expires.
+    for _ in 0..12 {
+        let _ = engine.tick();
+    }
+    engine.push_input(GameInput::PlayerMove {
+        uuid,
+        position: Some([10.5, 64.0, 2.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    let suffocate_out = engine.tick();
+    assert!(suffocate_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerHurt { uuid: u, .. } if *u == uuid
+    )));
+}
+
+#[test]
+fn experience_progression_and_audiovisual_feedback_cues() {
+    let (mut engine, world) = new_engine();
+    world.ensure_chunk_loaded([0, 0]);
+    let door_state = crate::game::block_by_name("oak_door")
+        .unwrap()
+        .default_state;
+    let stone_state = crate::game::block_by_name("stone").unwrap().default_state;
+    world.set_block(BlockPos([5, 64, 5]), door_state);
+    world.set_block(BlockPos([6, 64, 5]), stone_state);
+
+    let uuid = Uuid::from_u128(4001);
+    let mut player = Player::at_spawn(41, uuid, "Artisan".into(), GameMode::Creative);
+    player.position = [4.5, 64.0, 5.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerChunkTracked {
+        uuid,
+        chunk: [0, 0],
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid });
+    let _ = engine.tick();
+
+    // 1. Add XP enough to level up (7 pts for lvl 0->1, 9 pts for lvl 1->2 => 16 pts = lvl 2).
+    engine.push_input(GameInput::ControlAddXp { uuid, points: 20 });
+    let xp_out = engine.tick();
+    assert!(xp_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlayerExperienceUpdated {
+            uuid: u,
+            level: 2,
+            total: 20,
+            ..
+        } if *u == uuid
+    )));
+    assert!(xp_out.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:entity.player.levelup",
+            ..
+        }
+    )));
+
+    // 2. Toggle oak_door open and closed -> plays wooden_door open/close sounds.
+    engine.push_input(GameInput::PlayerPlace {
+        uuid,
+        pos: BlockPos([5, 64, 5]),
+        face: 1,
+        hand: 0,
+        hit: [0.5, 0.5, 0.5],
+        sequence: 1,
+    });
+    let door_open = engine.tick();
+    assert!(door_open.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:block.wooden_door.open",
+            ..
+        }
+    )));
+    engine.push_input(GameInput::PlayerPlace {
+        uuid,
+        pos: BlockPos([5, 64, 5]),
+        face: 1,
+        hand: 0,
+        hit: [0.5, 0.5, 0.5],
+        sequence: 2,
+    });
+    let door_close = engine.tick();
+    assert!(door_close.iter().any(|e| matches!(
+        e,
+        GameOutput::PlaySound {
+            sound_id: "minecraft:block.wooden_door.close",
+            ..
+        }
+    )));
+
+    // 3. Break stone block in Creative -> emits LevelEvent(2001, stone_state).
+    engine.push_input(GameInput::PlayerDig {
+        uuid,
+        action: 0,
+        pos: BlockPos([6, 64, 5]),
+        face: 1,
+        sequence: 3,
+    });
+    let break_out = engine.tick();
+    assert!(break_out.iter().any(|e| matches!(
+        e,
+        GameOutput::LevelEvent {
+            pos,
+            event_id: 2001,
+            data,
+        } if *pos == BlockPos([6, 64, 5]) && *data == stone_state
+    )));
+}

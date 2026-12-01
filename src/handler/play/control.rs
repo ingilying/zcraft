@@ -11,7 +11,7 @@ use crate::{
         packets::{
             play::{
                 CenterChunk, ChangeDifficulty, DefaultSpawnPosition, GameEvent, PlayerAbilities,
-                PlayerPosition, Respawn, UpdateHealth,
+                PlayerPosition, Respawn, SetExperience, UpdateHealth,
             },
             play_blocks::{InventoryContent, SelectedSlot},
             play_chat::DeclareCommands,
@@ -137,6 +137,7 @@ pub(crate) async fn apply_control(
                 GameEvent::level_chunks_load_start().into(),
             ]);
             if game_mode != GameMode::Spectator {
+                replies.push(SetExperience::new(0.0, 0, 0).into());
                 replies.push(InventoryContent::player(&inventory).into());
                 replies.push(SelectedSlot(inventory.selected()).into());
             }

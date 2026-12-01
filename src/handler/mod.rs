@@ -127,7 +127,8 @@ impl Dispatcher {
             }
             Serverbound::KnownPacksResponse(p) => configuration::handle_known_packs(ctx, p).await?,
             Serverbound::TeleportConfirm(p) => play::handle_teleport(ctx, p).await?,
-            Serverbound::IgnoredAttack(p) => play::ignore(ctx, p).await?,
+            Serverbound::Attack(p) => play::handle_attack(ctx, p).await?,
+            Serverbound::Interact(p) => play::handle_interact(ctx, p).await?,
             Serverbound::IgnoredChangeGameMode(p) => play::ignore(ctx, p).await?,
             Serverbound::ChatAcknowledgement(p) => play::ignore(ctx, p).await?,
             Serverbound::ChatCommand(p) => play::chat::handle_command(ctx, p).await?,

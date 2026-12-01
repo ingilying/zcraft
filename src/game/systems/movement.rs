@@ -1,12 +1,14 @@
 //! Declarative ECS handlers for player movement, survival exhaustion, void/fall
 //! damage, death, entity actions, arm swings, and respawn.
+use super::combat::apply_damage_to_player;
 use crate::{
     game::{
-        Hand, Player,
+        DamageCause, Player,
         components::{
-            BoundingBox, Health, Hunger, MovementState, NetworkEntityId, PlayerActivity,
-            PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState,
-            Position, Rotation, add_exhaustion, apply_damage_at_tick, entity_pose,
+            BoundingBox, CombatState, EnvironmentState, Experience, Health, Hunger,
+            MAX_AIR_SUPPLY, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
+            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
+            add_exhaustion, entity_pose,
         },
         events::SpawnDropMsg,
         io::GameOutput,
@@ -31,6 +33,9 @@ pub(crate) struct MovingPlayer {
     movement: &'static mut MovementState,
     health: &'static mut Health,
     hunger: &'static mut Hunger,
+    combat: &'static mut CombatState,
+    env: &'static mut EnvironmentState,
+    xp: &'static mut Experience,
     activity: &'static mut PlayerActivity,
     inv: &'static mut PlayerInventory,
     container: &'static mut PlayerContainer,
@@ -97,7 +102,9 @@ pub(crate) fn apply_move(
 
     let is_survival = p.profile.is_survival();
     let is_dead = p.health.dead || p.health.current <= 0.0;
-    let mut death_reason: Option<&'static str> = None;
+
+    let pose = entity_pose(*p.pos, *p.rot, *p.movement);
+    ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
 
     if is_survival && !is_dead {
         let [old_x, old_y, old_z] = old_pos;
@@ -116,29 +123,25 @@ pub(crate) fn apply_move(
         }
 
         if py < f64::from(world::MIN_Y) - 64.0 {
-            let (damaged, died) = apply_damage_at_tick(
-                &mut p.health,
+            apply_damage_to_player(
+                uuid,
+                p.net_id.0,
+                &p.profile,
+                *p.pos,
                 &mut p.movement,
-                true,
-                false,
+                &mut p.health,
+                &p.hunger,
+                &mut p.env,
+                &mut p.xp,
+                &mut p.activity,
+                &mut p.inv,
                 4.0,
+                &DamageCause::OutOfWorld,
                 tick,
+                &mut ctx.drops,
+                &mut ctx.dirty_inventories,
+                &mut ctx.out,
             );
-            if damaged {
-                ctx.out.push(GameOutput::PlayerHurt {
-                    uuid,
-                    entity_id: p.net_id.0,
-                });
-                ctx.out.push(GameOutput::PlayerVitalsUpdated {
-                    uuid,
-                    health: p.health.current,
-                    food: p.hunger.food,
-                    saturation: p.hunger.saturation,
-                });
-                if died {
-                    death_reason = Some("fell out of the world");
-                }
-            }
         } else {
             let fluid = ctx
                 .world
@@ -150,60 +153,30 @@ pub(crate) fn apply_move(
                 let fell = std::mem::take(&mut p.movement.fall_distance);
                 if fell > 3.0 {
                     let damage = (fell - 3.0).ceil() as f32;
-                    let (damaged, died) = apply_damage_at_tick(
-                        &mut p.health,
+                    apply_damage_to_player(
+                        uuid,
+                        p.net_id.0,
+                        &p.profile,
+                        *p.pos,
                         &mut p.movement,
-                        true,
-                        false,
+                        &mut p.health,
+                        &p.hunger,
+                        &mut p.env,
+                        &mut p.xp,
+                        &mut p.activity,
+                        &mut p.inv,
                         damage,
+                        &DamageCause::Fall,
                         tick,
+                        &mut ctx.drops,
+                        &mut ctx.dirty_inventories,
+                        &mut ctx.out,
                     );
-                    if damaged {
-                        ctx.out.push(GameOutput::PlayerHurt {
-                            uuid,
-                            entity_id: p.net_id.0,
-                        });
-                        ctx.out.push(GameOutput::PlayerVitalsUpdated {
-                            uuid,
-                            health: p.health.current,
-                            food: p.hunger.food,
-                            saturation: p.hunger.saturation,
-                        });
-                        if died {
-                            death_reason = Some("fell from a high place");
-                        }
-                    }
                 }
             } else if py < old_y {
                 p.movement.fall_distance += old_y - py;
             }
         }
-    }
-
-    let pose = entity_pose(*p.pos, *p.rot, *p.movement);
-    ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
-
-    if let Some(reason) = death_reason {
-        p.health.dead = true;
-        *p.activity = PlayerActivity::default();
-        let dropped = p.inv.0.drain_all();
-        let main_hand = p.inv.0.hand(Hand::Main);
-        let off_hand = p.inv.0.hand(Hand::Off);
-        let drop_pos = [p.pos.0[0], p.pos.0[1] + 0.5, p.pos.0[2]];
-        for stack in dropped {
-            ctx.drops.write(SpawnDropMsg::scatter(drop_pos, stack, 40));
-        }
-        ctx.dirty_inventories.mark(uuid);
-        ctx.out.push(GameOutput::PlayerEquipmentChanged {
-            uuid,
-            entity_id: p.net_id.0,
-            main_hand,
-            off_hand,
-        });
-        ctx.out.push(GameOutput::BroadcastSystemChat(format!(
-            "{} {reason}",
-            p.profile.name
-        )));
     }
 }
 
@@ -238,8 +211,10 @@ pub(crate) fn apply_entity_action(ctx: &mut MovementCtx, uuid: Uuid, action: i32
         ctx.out.push(GameOutput::PlayerMetadataChanged {
             uuid,
             entity_id: p.net_id.0,
+            on_fire: p.env.fire_ticks > 0,
             sneaking: p.movement.sneaking,
             sprinting: p.movement.sprinting,
+            air_supply: None,
         });
     }
 }
@@ -300,6 +275,9 @@ pub(crate) fn apply_respawn(ctx: &mut MovementCtx, uuid: Uuid) {
     *p.movement = MovementState::default();
     *p.health = Health::default();
     *p.hunger = Hunger::default();
+    *p.combat = CombatState::default();
+    *p.env = EnvironmentState::default();
+    *p.xp = Experience::default();
     *p.activity = PlayerActivity::default();
     p.container.open = None;
     p.view.tracked_chunks.clear();
@@ -308,6 +286,20 @@ pub(crate) fn apply_respawn(ctx: &mut MovementCtx, uuid: Uuid) {
     let pose = entity_pose(*p.pos, *p.rot, *p.movement);
     ctx.dirty_inventories.clear(uuid);
     ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
+    ctx.out.push(GameOutput::PlayerMetadataChanged {
+        uuid,
+        entity_id: p.net_id.0,
+        on_fire: false,
+        sneaking: false,
+        sprinting: false,
+        air_supply: Some(i32::from(MAX_AIR_SUPPLY)),
+    });
+    ctx.out.push(GameOutput::PlayerExperienceUpdated {
+        uuid,
+        progress: 0.0,
+        level: 0,
+        total: 0,
+    });
     ctx.out.push(GameOutput::PlayerRespawned {
         uuid,
         spawn,

@@ -9,18 +9,21 @@ use crate::{
         Clientbound,
         packets::{
             play::{
-                BlockDestruction, GameEvent, HurtAnimation, PlayerAbilities, TimeUpdate,
-                UpdateHealth,
+                BlockDestruction, GameEvent, HurtAnimation, LevelEvent, PlayerAbilities,
+                SetExperience, SoundEffect, TimeUpdate, UpdateHealth,
             },
             play_blocks::{
                 BlockAck, BlockAction, BlockUpdate, CloseContainer, ContainerSetData,
                 InventoryContent, LightUpdate, OpenScreen, SelectedSlot, SetInventorySlot,
             },
             play_chat::SystemChat,
-            play_entities::{CollectItem, EntityEquipment, EntityMetadata, SwingAnimation},
+            play_entities::{
+                CollectItem, DamageEvent, EntityAnimation, EntityEquipment, EntityMetadata,
+                EntityVelocity, SwingAnimation,
+            },
         },
     },
-    world::{BlockPos, DimensionId, TimeSnapshot, WeatherEvent, WorldMutation},
+    world::{BlockPos, DimensionId, TimeSnapshot, WeatherEvent, WorldMutation, chunk_at},
 };
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -381,32 +384,157 @@ pub(crate) fn apply_outputs(
                     )?],
                 });
             }
-            GameOutput::PlayerHurt { uuid, entity_id } => {
-                let hurt = encode_packet(HurtAnimation::new(entity_id, 0.0).into())?;
+            GameOutput::PlayerHurt {
+                uuid,
+                entity_id,
+                damage_type_id,
+                attacker_entity_id,
+                source_pos,
+                yaw,
+            } => {
+                let damage_event = encode_packet(
+                    DamageEvent::new(
+                        entity_id,
+                        damage_type_id,
+                        attacker_entity_id,
+                        attacker_entity_id,
+                        source_pos,
+                    )
+                    .into(),
+                )?;
+                let hurt = encode_packet(HurtAnimation::new(entity_id, yaw).into())?;
+                ops.push(SyncOp::BroadcastToViewersOf {
+                    uuid,
+                    packet: damage_event.clone(),
+                });
                 ops.push(SyncOp::BroadcastToViewersOf {
                     uuid,
                     packet: hurt.clone(),
                 });
                 ops.push(SyncOp::SendPackets {
                     uuid,
-                    packets: vec![hurt],
+                    packets: vec![damage_event, hurt],
+                });
+            }
+            GameOutput::PlayerKnockback {
+                uuid,
+                entity_id,
+                velocity,
+            } => {
+                let packet = encode_packet(EntityVelocity::new(entity_id, velocity).into())?;
+                ops.push(SyncOp::BroadcastToViewersOf {
+                    uuid,
+                    packet: packet.clone(),
+                });
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![packet],
+                });
+            }
+            GameOutput::PlayerExperienceUpdated {
+                uuid,
+                progress,
+                level,
+                total,
+            } => {
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![encode_packet(
+                        SetExperience::new(progress, level, total).into(),
+                    )?],
+                });
+            }
+            GameOutput::EntityAnimated {
+                uuid,
+                entity_id,
+                animation,
+            } => {
+                let packet = encode_packet(
+                    EntityAnimation {
+                        id: entity_id,
+                        animation,
+                    }
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToViewersOf {
+                    uuid,
+                    packet: packet.clone(),
+                });
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![packet],
+                });
+            }
+            GameOutput::PlaySound {
+                position,
+                sound_id,
+                source,
+                volume,
+                pitch,
+            } => {
+                let packet = encode_packet(
+                    SoundEffect::new(
+                        sound_id,
+                        source,
+                        position,
+                        volume,
+                        pitch,
+                        rand::random::<i64>(),
+                    )
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToChunk {
+                    dimension,
+                    chunk: chunk_at(position[0], position[2]),
+                    packet,
+                });
+            }
+            GameOutput::LevelEvent {
+                pos,
+                event_id,
+                data,
+            } => {
+                let packet = encode_packet(
+                    LevelEvent {
+                        event_id,
+                        pos,
+                        data,
+                        global: false,
+                    }
+                    .into(),
+                )?;
+                ops.push(SyncOp::BroadcastToChunk {
+                    dimension,
+                    chunk: pos.chunk(),
+                    packet,
                 });
             }
             GameOutput::PlayerMetadataChanged {
                 uuid,
                 entity_id,
+                on_fire,
                 sneaking,
                 sprinting,
+                air_supply,
             } => {
                 let packet = encode_packet(
                     EntityMetadata::Player {
                         id: entity_id,
+                        on_fire,
                         sneaking,
                         sprinting,
+                        air_supply,
                     }
                     .into(),
                 )?;
-                ops.push(SyncOp::BroadcastToViewersOf { uuid, packet });
+                ops.push(SyncOp::BroadcastToViewersOf {
+                    uuid,
+                    packet: packet.clone(),
+                });
+                ops.push(SyncOp::SendPackets {
+                    uuid,
+                    packets: vec![packet],
+                });
             }
             GameOutput::PlayerArmSwing {
                 uuid,
@@ -427,12 +555,14 @@ pub(crate) fn apply_outputs(
                 entity_id,
                 main_hand,
                 off_hand,
+                armor,
             } => {
                 let packet = encode_packet(
                     EntityEquipment {
                         id: entity_id,
                         main_hand,
                         off_hand,
+                        armor: Some(armor),
                     }
                     .into(),
                 )?;

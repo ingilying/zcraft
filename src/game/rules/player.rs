@@ -45,6 +45,11 @@ pub struct Player {
     pub dead: bool,
     pub last_hurt_tick: Option<u64>,
     pub respawn_point: Option<BlockPos>,
+    pub fire_ticks: i16,
+    pub air_supply: i16,
+    pub xp_level: i32,
+    pub xp_progress: f32,
+    pub xp_total: i32,
 }
 
 impl Player {
@@ -70,6 +75,11 @@ impl Player {
             dead: false,
             last_hurt_tick: None,
             respawn_point: None,
+            fire_ticks: 0,
+            air_supply: crate::game::components::MAX_AIR_SUPPLY,
+            xp_level: 0,
+            xp_progress: 0.0,
+            xp_total: 0,
         }
     }
 

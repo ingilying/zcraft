@@ -4,14 +4,25 @@
 //! Behaviors execute domain logic directly against `UseContext` and return a
 //! closed set of primitive `GameEffects`. Adding new interactive blocks or
 //! usable items composes these effects without modifying network packet handlers.
-use super::{Hand, Inventory, Item, ItemStack, block_by_state, registry};
+use super::{Hand, Inventory, Item, ItemStack, armor_stats, block_by_state, registry};
 use crate::{
     game::components::{
         EatingState, Health, Hunger, PlayerActivity, PlayerProfile, Position, Rotation, eat_food,
         player_eye_position,
     },
+    protocol::packets::play::SoundSource,
     world::{BlockPos, DAY_LENGTH, FluidClip, World, look_direction},
 };
+
+/// Sound effect emitted by a block/item behavior (`GameEffects::sounds`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundCue {
+    pub sound_id: &'static str,
+    pub source: SoundSource,
+    pub position: [f64; 3],
+    pub volume: f32,
+    pub pitch: f32,
+}
 
 /// Protocol-agnostic container screen opened by a block interaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +50,7 @@ pub struct UseContext<'a> {
 /// The session layer applies these effects uniformly (broadcasting block updates,
 /// opening screens, syncing inventory, sending chat messages) without branching
 /// on individual block or item types.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct GameEffects {
     /// True if the interaction was consumed (prevents fallthrough to block placement).
     pub handled: bool,
@@ -57,6 +68,8 @@ pub struct GameEffects {
     pub clear_weather_ticks: Option<u32>,
     /// Overflow items to drop at the acting player's position.
     pub player_drops: Vec<ItemStack>,
+    /// Sound cues to broadcast to nearby players.
+    pub sounds: Vec<SoundCue>,
     /// True if the acting player's inventory/equipment changed and should be resynced.
     pub inventory_changed: bool,
 }
@@ -153,17 +166,28 @@ impl BlockBehavior for FurnaceBlock {
 struct ToggleOpenBlock;
 impl BlockBehavior for ToggleOpenBlock {
     fn on_use(&self, ctx: &mut UseContext<'_>, pos: BlockPos, state: i32) -> GameEffects {
-        let Some(next) = toggle_open_property(state) else {
+        let Some((next, now_open, sound_id)) = toggle_open_property(state) else {
             return GameEffects::pass();
         };
         let mut effects = GameEffects::consumed();
         effects.block_updates.push((pos, next));
         if let Some(other) = super::paired_block_pos(pos, state)
             && other.valid()
-            && let Some(other_next) = toggle_open_property(ctx.world.block_at(other))
+            && let Some((other_next, _, _)) = toggle_open_property(ctx.world.block_at(other))
         {
             effects.block_updates.push((other, other_next));
         }
+        effects.sounds.push(SoundCue {
+            sound_id,
+            source: SoundSource::Blocks,
+            position: [
+                f64::from(pos.0[0]) + 0.5,
+                f64::from(pos.0[1]) + 0.5,
+                f64::from(pos.0[2]) + 0.5,
+            ],
+            volume: 1.0,
+            pitch: if now_open { 1.0 } else { 0.95 },
+        });
         effects
     }
 }
@@ -204,18 +228,38 @@ impl BlockBehavior for FallingBlock {
     }
 }
 
-fn toggle_open_property(state: i32) -> Option<i32> {
+fn toggle_open_property(state: i32) -> Option<(i32, bool, &'static str)> {
     let reg = registry();
     let (_, def, sdef) = reg.state_by_id(state)?;
     let current = sdef.properties.get("open")?.as_str();
-    let next_val = if current == "true" { "false" } else { "true" };
+    let now_open = current != "true";
+    let next_val = if now_open { "true" } else { "false" };
     let mut props: std::collections::BTreeMap<String, String> = sdef
         .properties
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     props.insert("open".into(), next_val.into());
-    reg.resolve_state(&def.name, &props)
+    let next_state = reg.resolve_state(&def.name, &props)?;
+    let path = def.name.strip_prefix("minecraft:").unwrap_or(&def.name);
+    let sound = if path.ends_with("_trapdoor") {
+        if now_open {
+            "minecraft:block.wooden_trapdoor.open"
+        } else {
+            "minecraft:block.wooden_trapdoor.close"
+        }
+    } else if path.ends_with("_fence_gate") {
+        if now_open {
+            "minecraft:block.fence_gate.open"
+        } else {
+            "minecraft:block.fence_gate.close"
+        }
+    } else if now_open {
+        "minecraft:block.wooden_door.open"
+    } else {
+        "minecraft:block.wooden_door.close"
+    };
+    Some((next_state, now_open, sound))
 }
 
 static DEFAULT_BLOCK: DefaultBlock = DefaultBlock;
@@ -450,9 +494,35 @@ fn set_waterlogged_property(state: i32, waterlogged: bool) -> Option<i32> {
     reg.resolve_state(&def.name, &props)
 }
 
+struct ArmorItem;
+impl ItemBehavior for ArmorItem {
+    fn on_use(&self, ctx: &mut UseContext<'_>, hand: Hand, stack: ItemStack) -> GameEffects {
+        if !ctx.profile.can_interact() || ctx.health.dead {
+            return GameEffects::pass();
+        }
+        let Some(stats) = armor_stats(stack.item) else {
+            return GameEffects::pass();
+        };
+        if !ctx.inventory.equip_armor_from_hand(hand, stats.slot) {
+            return GameEffects::pass();
+        }
+        let mut effects = GameEffects::consumed();
+        effects.inventory_changed = true;
+        effects.sounds.push(SoundCue {
+            sound_id: stats.equip_sound,
+            source: SoundSource::Players,
+            position: ctx.position.0,
+            volume: 1.0,
+            pitch: 1.0,
+        });
+        effects
+    }
+}
+
 static DEFAULT_ITEM: DefaultItem = DefaultItem;
 static FOOD_ITEM: FoodItem = FoodItem;
 static BUCKET_ITEM: BucketItem = BucketItem;
+static ARMOR_ITEM: ArmorItem = ArmorItem;
 
 /// Resolve the unified `ItemBehavior` for an `Item` (data-driven via `ItemComponents`).
 pub fn item_behavior(item: Item) -> &'static dyn ItemBehavior {
@@ -463,6 +533,8 @@ pub fn item_behavior(item: Item) -> &'static dyn ItemBehavior {
         "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
     ) {
         &BUCKET_ITEM
+    } else if armor_stats(item).is_some() {
+        &ARMOR_ITEM
     } else {
         &DEFAULT_ITEM
     }

@@ -5,7 +5,7 @@ pub use super::events::GameInput;
 use crate::{
     config::GameMode,
     game::{Inventory, ItemStack, Player},
-    protocol::packets::play_entities::EntityPose,
+    protocol::packets::{play::SoundSource, play_entities::EntityPose},
     world::{BlockPos, TimeSnapshot, WeatherEvent, WorldMutation},
 };
 use uuid::Uuid;
@@ -167,12 +167,46 @@ pub enum GameOutput {
     PlayerHurt {
         uuid: Uuid,
         entity_id: i32,
+        damage_type_id: i32,
+        attacker_entity_id: Option<i32>,
+        source_pos: Option<[f64; 3]>,
+        yaw: f32,
+    },
+    PlayerKnockback {
+        uuid: Uuid,
+        entity_id: i32,
+        velocity: [f64; 3],
+    },
+    PlayerExperienceUpdated {
+        uuid: Uuid,
+        progress: f32,
+        level: i32,
+        total: i32,
+    },
+    EntityAnimated {
+        uuid: Uuid,
+        entity_id: i32,
+        animation: u8,
+    },
+    PlaySound {
+        position: [f64; 3],
+        sound_id: &'static str,
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+    },
+    LevelEvent {
+        pos: BlockPos,
+        event_id: i32,
+        data: i32,
     },
     PlayerMetadataChanged {
         uuid: Uuid,
         entity_id: i32,
+        on_fire: bool,
         sneaking: bool,
         sprinting: bool,
+        air_supply: Option<i32>,
     },
     PlayerArmSwing {
         uuid: Uuid,
@@ -184,6 +218,7 @@ pub enum GameOutput {
         entity_id: i32,
         main_hand: Option<ItemStack>,
         off_hand: Option<ItemStack>,
+        armor: [Option<ItemStack>; 4],
     },
     PlayerInventorySynced {
         uuid: Uuid,

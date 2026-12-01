@@ -5,14 +5,16 @@ use crate::{
     game::{
         Inventory, Item, Player,
         components::{
-            BoundingBox, EatingState, EntityUuid, Health, Hunger, MovementState, NetworkEntityId,
-            PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
-            PlayerViewState, Position, Rotation, entity_pose,
+            BoundingBox, CombatState, EatingState, EntityUuid, EnvironmentState, Experience,
+            Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
+            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
+            entity_pose,
         },
         events::SpawnDropMsg,
         io::{ContainerKind, GameOutput, OpenContainer},
         resources::{ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
     },
+    protocol::packets::play::SoundSource,
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
 use bevy_ecs::{
@@ -32,6 +34,7 @@ pub(crate) struct ControlPlayer {
     profile: &'static mut PlayerProfile,
     health: &'static Health,
     hunger: &'static Hunger,
+    xp: &'static mut Experience,
     inv: &'static mut PlayerInventory,
     view: &'static mut PlayerViewState,
 }
@@ -47,6 +50,8 @@ pub(crate) struct LeavingPlayer {
     movement: &'static MovementState,
     health: &'static Health,
     hunger: &'static Hunger,
+    env: &'static EnvironmentState,
+    xp: &'static Experience,
     activity: &'static PlayerActivity,
     inv: &'static PlayerInventory,
     container: &'static mut PlayerContainer,
@@ -89,6 +94,12 @@ pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventor
     let entity_id = player.entity_id;
     let existing = world.resource_mut::<EntityRegistry>().players.remove(&uuid);
     if let Some(existing) = existing {
+        if let Some(old_net_id) = world.get::<NetworkEntityId>(existing).map(|id| id.0) {
+            world
+                .resource_mut::<EntityRegistry>()
+                .by_net_id
+                .remove(&old_net_id);
+        }
         let _ = world.despawn(existing);
     }
     let eating = player
@@ -101,53 +112,67 @@ pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventor
         });
     let entity = world
         .spawn((
-            PlayerMarker,
-            NetworkEntityId(entity_id),
-            EntityUuid(uuid),
-            PlayerProfile {
-                name: player.name.clone(),
-                game_mode: player.game_mode,
-                respawn_point: player.respawn_point,
-            },
-            Position(player.position),
-            BoundingBox::player(),
-            Rotation {
-                yaw: player.yaw,
-                pitch: player.pitch,
-            },
-            MovementState {
-                on_ground: player.on_ground,
-                sneaking: player.sneaking,
-                sprinting: player.sprinting,
-                fall_distance: player.fall_distance,
-            },
-            Health {
-                current: player.health,
-                last_hurt_tick: player.last_hurt_tick,
-                dead: player.dead,
-            },
-            Hunger {
-                food: player.food,
-                saturation: player.saturation,
-                exhaustion: player.exhaustion,
-                tick_timer: player.food_tick_timer,
-            },
-            PlayerActivity {
-                eating,
-                mining: None,
-            },
-            PlayerInventory(inventory.as_ref().clone()),
-            PlayerContainer::default(),
-            PlayerViewState {
-                tracked_chunks: HashSet::new(),
-                pending_teleport: true,
-            },
+            (
+                PlayerMarker,
+                NetworkEntityId(entity_id),
+                EntityUuid(uuid),
+                PlayerProfile {
+                    name: player.name.clone(),
+                    game_mode: player.game_mode,
+                    respawn_point: player.respawn_point,
+                },
+                Position(player.position),
+                BoundingBox::player(),
+                Rotation {
+                    yaw: player.yaw,
+                    pitch: player.pitch,
+                },
+                MovementState {
+                    on_ground: player.on_ground,
+                    sneaking: player.sneaking,
+                    sprinting: player.sprinting,
+                    fall_distance: player.fall_distance,
+                },
+            ),
+            (
+                Health {
+                    current: player.health,
+                    last_hurt_tick: player.last_hurt_tick,
+                    last_hurt_amount: 0.0,
+                    dead: player.dead,
+                },
+                Hunger {
+                    food: player.food,
+                    saturation: player.saturation,
+                    exhaustion: player.exhaustion,
+                    tick_timer: player.food_tick_timer,
+                },
+                CombatState::default(),
+                EnvironmentState {
+                    fire_ticks: player.fire_ticks,
+                    air_supply: player.air_supply,
+                },
+                Experience {
+                    level: player.xp_level,
+                    progress: player.xp_progress,
+                    total: player.xp_total,
+                },
+                PlayerActivity {
+                    eating,
+                    mining: None,
+                },
+                PlayerInventory(inventory.as_ref().clone()),
+                PlayerContainer::default(),
+                PlayerViewState {
+                    tracked_chunks: HashSet::new(),
+                    pending_teleport: true,
+                },
+            ),
         ))
         .id();
-    world
-        .resource_mut::<EntityRegistry>()
-        .players
-        .insert(uuid, entity);
+    let mut registry = world.resource_mut::<EntityRegistry>();
+    registry.players.insert(uuid, entity);
+    registry.by_net_id.insert(entity_id, entity);
 }
 
 /// Apply one transport-edge chunk tracking or teleport confirmation update.
@@ -248,6 +273,31 @@ pub(crate) fn apply_control_set_game_mode(
         saturation: p.hunger.saturation,
         inventory: p.inv.0.clone(),
     });
+}
+
+pub(crate) fn apply_control_add_xp(ctx: &mut PlayerControlCtx, uuid: Uuid, points: i32) {
+    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+        return;
+    };
+    let Ok(mut p) = ctx.players.get_mut(entity) else {
+        return;
+    };
+    let leveled_up = p.xp.add_points(points);
+    ctx.out.push(GameOutput::PlayerExperienceUpdated {
+        uuid,
+        progress: p.xp.progress,
+        level: p.xp.level,
+        total: p.xp.total,
+    });
+    if leveled_up {
+        ctx.out.push(GameOutput::PlaySound {
+            position: p.pos.0,
+            sound_id: "minecraft:entity.player.levelup",
+            source: SoundSource::Players,
+            volume: 0.75,
+            pitch: 1.0,
+        });
+    }
 }
 
 fn reconcile_container_at(
@@ -468,12 +518,23 @@ pub(crate) fn apply_player_leave(
                 dead: p.health.dead,
                 last_hurt_tick: p.health.last_hurt_tick,
                 respawn_point: p.profile.respawn_point,
+                fire_ticks: p.env.fire_ticks,
+                air_supply: p.env.air_supply,
+                xp_level: p.xp.level,
+                xp_progress: p.xp.progress,
+                xp_total: p.xp.total,
             };
             let inventory = p.inv.0.clone();
             let open_container = p.container.open.take();
             (player, inventory, open_container)
         })
     };
+    if let Some((ref player, _, _)) = extracted {
+        world
+            .resource_mut::<EntityRegistry>()
+            .by_net_id
+            .remove(&player.entity_id);
+    }
     let _ = world.despawn(entity);
     let Some((player, mut inventory, open_container)) = extracted else {
         return;

@@ -95,10 +95,11 @@ impl Drop for EntityIdLease {
     }
 }
 
-/// Fast player entity lookup index + wrapping protocol entity ID allocator.
+/// Fast player entity lookup indexes + wrapping protocol entity ID allocator.
 #[derive(Resource)]
 pub struct EntityRegistry {
     pub players: HashMap<Uuid, Entity>,
+    pub by_net_id: HashMap<i32, Entity>,
     pub entity_ids: Arc<EntityIdAllocator>,
 }
 
@@ -106,6 +107,7 @@ impl EntityRegistry {
     pub fn new(entity_ids: Arc<EntityIdAllocator>) -> Self {
         Self {
             players: HashMap::new(),
+            by_net_id: HashMap::new(),
             entity_ids,
         }
     }

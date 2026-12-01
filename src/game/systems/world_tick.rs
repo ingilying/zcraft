@@ -3,21 +3,24 @@
 //! (age/despawn → physics → pickup → stack merge → throttled network sync).
 use crate::{
     game::{
+        DamageCause,
         components::{
-            BoundingBox, DropLifecycle, DropSyncState, EntityUuid, Health, Hunger, ItemDropMarker,
-            ItemStackComp, NetworkEntityId, PhysicsBody, PlayerActivity, PlayerContainer,
-            PlayerInventory, PlayerMarker, PlayerProfile, Position, Velocity,
-            tick_hunger_and_regen,
+            BoundingBox, DropLifecycle, DropSyncState, EntityUuid, EnvironmentState, Health,
+            Hunger, ItemDropMarker, ItemStackComp, MAX_AIR_SUPPLY, MovementState, NetworkEntityId,
+            PhysicsBody, PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker,
+            PlayerProfile, PlayerViewState, Position, Velocity, tick_hunger_and_regen,
         },
+        events::DamageMsg,
         io::{ContainerKind, GameOutput},
         resources::{
             ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
         },
     },
-    world::{self, BlockPos},
+    protocol::packets::play::SoundSource,
+    world::{self, Aabb, BlockPos},
 };
 use bevy_ecs::{
-    prelude::{Commands, Entity, Query, Res, ResMut, With, Without},
+    prelude::{Commands, Entity, MessageWriter, Query, Res, ResMut, With, Without},
     query::{QueryData, QueryFilter},
 };
 use rand::Rng;
@@ -39,6 +42,7 @@ pub(crate) struct ItemDropNotPlayer {
 pub(crate) struct EatingPlayer {
     uuid: &'static EntityUuid,
     profile: &'static PlayerProfile,
+    pos: &'static Position,
     activity: &'static mut PlayerActivity,
     health: &'static Health,
     hunger: &'static mut Hunger,
@@ -48,11 +52,26 @@ pub(crate) struct EatingPlayer {
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub(crate) struct FoodPlayer {
+    entity: Entity,
     uuid: &'static EntityUuid,
-    net_id: &'static NetworkEntityId,
     profile: &'static PlayerProfile,
     health: &'static mut Health,
     hunger: &'static mut Hunger,
+}
+
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub(crate) struct EnvironmentPlayer {
+    entity: Entity,
+    uuid: &'static EntityUuid,
+    net_id: &'static NetworkEntityId,
+    profile: &'static PlayerProfile,
+    pos: &'static Position,
+    bbox: &'static BoundingBox,
+    movement: &'static MovementState,
+    health: &'static Health,
+    env: &'static mut EnvironmentState,
+    view: &'static PlayerViewState,
 }
 
 #[derive(QueryData)]
@@ -146,6 +165,13 @@ pub(crate) fn tick_player_eating_system(
             food: p.hunger.food,
             saturation: p.hunger.saturation,
         });
+        out.push(GameOutput::PlaySound {
+            position: p.pos.0,
+            sound_id: "minecraft:entity.player.burp",
+            source: SoundSource::Players,
+            volume: 0.5,
+            pitch: 1.0,
+        });
         dirty_inventories.mark(p.uuid.0);
     }
 }
@@ -153,25 +179,223 @@ pub(crate) fn tick_player_eating_system(
 /// Advance vanilla `FoodData` (exhaustion, regen, starvation) for living players (20 TPS).
 pub(crate) fn tick_player_food_system(
     mut players: Query<FoodPlayer, With<PlayerMarker>>,
+    mut damage: MessageWriter<DamageMsg>,
     mut out: ResMut<OutputQueue>,
 ) {
     for mut p in &mut players {
         if p.health.dead || !p.profile.is_survival() {
             continue;
         }
+        let prev_health = p.health.current;
         let (vitals_changed, starved) = tick_hunger_and_regen(&mut p.health, &mut p.hunger);
         if starved {
-            out.push(GameOutput::PlayerHurt {
-                uuid: p.uuid.0,
-                entity_id: p.net_id.0,
-            });
-        }
-        if vitals_changed {
+            // Route starvation through the unified damage pipeline while preserving
+            // vanilla Normal-difficulty 1 HP floor.
+            p.health.current = prev_health;
+            let dmg = (prev_health - 1.0).min(1.0);
+            if dmg > 0.0 {
+                damage.write(DamageMsg {
+                    target: p.entity,
+                    amount: dmg,
+                    cause: DamageCause::Starve,
+                });
+            }
+        } else if vitals_changed {
             out.push(GameOutput::PlayerVitalsUpdated {
                 uuid: p.uuid.0,
                 health: p.health.current,
                 food: p.hunger.food,
                 saturation: p.hunger.saturation,
+            });
+        }
+    }
+}
+
+/// Advance environmental hazards for living Survival players (20 TPS):
+/// void, lava ignition + contact damage, fire/soul-fire/lit-campfire contact,
+/// water fire-extinguish, burning tick, underwater air depletion + drowning,
+/// and solid-block head suffocation (`Entity.isInWall`).
+pub(crate) fn tick_environment_system(
+    world: Res<VoxelWorld>,
+    mut players: Query<EnvironmentPlayer, With<PlayerMarker>>,
+    mut damage: MessageWriter<DamageMsg>,
+    mut out: ResMut<OutputQueue>,
+) {
+    let reg = crate::game::registry();
+    for mut p in &mut players {
+        if !p.profile.is_survival() || p.health.dead || p.view.pending_teleport {
+            continue;
+        }
+
+        // 1. Out-of-world void check (also handled on movement, repeated here for stationary players).
+        if p.pos.0[1] < f64::from(world::MIN_Y) - 64.0 {
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: 4.0,
+                cause: DamageCause::OutOfWorld,
+            });
+            continue;
+        }
+
+        // Skip block/fluid sampling if the player's current chunk is not loaded in memory.
+        let feet_pos = BlockPos([
+            p.pos.0[0].floor() as i32,
+            p.pos.0[1].floor() as i32,
+            p.pos.0[2].floor() as i32,
+        ]);
+        if feet_pos.valid() && world.0.block_at_if_loaded(feet_pos).is_none() {
+            continue;
+        }
+
+        let prev_on_fire = p.env.fire_ticks > 0;
+        let prev_air = p.env.air_supply;
+        let aabb = p.bbox.aabb_at(*p.pos);
+        let fluid = world.0.query_fluid(aabb);
+
+        // 2. Lava contact (vanilla `Entity.lavaIgnite`: 15s = 300 ticks, `lavaHurt`: 4.0 dmg).
+        if fluid.in_lava {
+            p.env.fire_ticks = p.env.fire_ticks.max(300);
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: 4.0,
+                cause: DamageCause::Lava,
+            });
+        }
+
+        // 3. Fire / Soul Fire / Lit Campfire overlap (`Entity.checkInsideBlocks`).
+        let inner = aabb.deflate(0.001);
+        let min_x = inner.min[0].floor() as i32;
+        let max_x = inner.max[0].floor() as i32;
+        let min_y = inner.min[1].floor() as i32;
+        let max_y = inner.max[1].floor() as i32;
+        let min_z = inner.min[2].floor() as i32;
+        let max_z = inner.max[2].floor() as i32;
+        let mut fire_damage: f32 = 0.0;
+        'fire_scan: for y in min_y..=max_y {
+            for z in min_z..=max_z {
+                for x in min_x..=max_x {
+                    let bpos = BlockPos([x, y, z]);
+                    let Some(state) = world.0.block_at_if_loaded(bpos) else {
+                        continue;
+                    };
+                    let Some((_, bdef, sdef)) = reg.state_by_id(state) else {
+                        continue;
+                    };
+                    match bdef.name.as_str() {
+                        "minecraft:fire" => {
+                            fire_damage = fire_damage.max(1.0);
+                        }
+                        "minecraft:soul_fire" => {
+                            fire_damage = fire_damage.max(2.0);
+                            break 'fire_scan;
+                        }
+                        "minecraft:campfire" if sdef.light_emission > 0 => {
+                            fire_damage = fire_damage.max(1.0);
+                        }
+                        "minecraft:soul_campfire" if sdef.light_emission > 0 => {
+                            fire_damage = fire_damage.max(2.0);
+                            break 'fire_scan;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if fire_damage > 0.0 {
+            p.env.fire_ticks = p.env.fire_ticks.max(160);
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: fire_damage,
+                cause: DamageCause::InFire,
+            });
+        }
+
+        // 4. Water extinguishes active fire (`Entity.clearFire` + extinguish sound).
+        if fluid.in_water && p.env.fire_ticks > 0 {
+            p.env.fire_ticks = 0;
+            out.push(GameOutput::PlaySound {
+                position: p.pos.0,
+                sound_id: "minecraft:entity.generic.extinguish_fire",
+                source: SoundSource::Players,
+                volume: 0.7,
+                pitch: 1.6,
+            });
+        }
+
+        // 5. Periodic burning tick (1 HP per second while on fire outside lava).
+        if p.env.fire_ticks > 0 {
+            if !fluid.in_lava && p.env.fire_ticks % 20 == 0 {
+                damage.write(DamageMsg {
+                    target: p.entity,
+                    amount: 1.0,
+                    cause: DamageCause::OnFire,
+                });
+            }
+            p.env.fire_ticks -= 1;
+        }
+
+        // 6. Drowning: check eye immersion in water (respects partial fluid heights).
+        let eye_y = p.pos.0[1] + if p.movement.sneaking { 1.27 } else { 1.62 };
+        let eye_probe = Aabb::new(
+            [p.pos.0[0] - 0.01, eye_y - 0.01, p.pos.0[2] - 0.01],
+            [p.pos.0[0] + 0.01, eye_y + 0.01, p.pos.0[2] + 0.01],
+        );
+        if world.0.query_fluid(eye_probe).in_water {
+            p.env.air_supply -= 1;
+            if p.env.air_supply <= -20 {
+                p.env.air_supply = 0;
+                damage.write(DamageMsg {
+                    target: p.entity,
+                    amount: 2.0,
+                    cause: DamageCause::Drown,
+                });
+            }
+        } else if p.env.air_supply < MAX_AIR_SUPPLY {
+            p.env.air_supply = (p.env.air_supply + 4).min(MAX_AIR_SUPPLY);
+        }
+
+        // 7. Suffocation (`Entity.isInWall`): 0.48 x 1e-6 x 0.48 box around eye height.
+        let eye_box = Aabb::new(
+            [p.pos.0[0] - 0.24, eye_y - 0.5e-6, p.pos.0[2] - 0.24],
+            [p.pos.0[0] + 0.24, eye_y + 0.5e-6, p.pos.0[2] + 0.24],
+        );
+        let mut suffocating = false;
+        'wall_scan: for y in (eye_box.min[1].floor() as i32)..=(eye_box.max[1].floor() as i32) {
+            for z in (eye_box.min[2].floor() as i32)..=(eye_box.max[2].floor() as i32) {
+                for x in (eye_box.min[0].floor() as i32)..=(eye_box.max[0].floor() as i32) {
+                    let bpos = BlockPos([x, y, z]);
+                    let Some(state) = world.0.block_at_if_loaded(bpos) else {
+                        continue;
+                    };
+                    if let Some((_, _, sdef)) = reg.state_by_id(state)
+                        && sdef.occludes
+                        && sdef.collision
+                    {
+                        suffocating = true;
+                        break 'wall_scan;
+                    }
+                }
+            }
+        }
+        if suffocating {
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: 1.0,
+                cause: DamageCause::InWall,
+            });
+        }
+
+        // 8. Sync fire flag & air supply metadata when changed.
+        let now_on_fire = p.env.fire_ticks > 0;
+        let air_changed = p.env.air_supply != prev_air;
+        if now_on_fire != prev_on_fire || air_changed {
+            out.push(GameOutput::PlayerMetadataChanged {
+                uuid: p.uuid.0,
+                entity_id: p.net_id.0,
+                on_fire: now_on_fire,
+                sneaking: p.movement.sneaking,
+                sprinting: p.movement.sprinting,
+                air_supply: air_changed.then_some(i32::from(p.env.air_supply)),
             });
         }
     }

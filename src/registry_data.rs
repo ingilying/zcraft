@@ -44,23 +44,43 @@ pub fn biome_name(id: i32) -> Option<&'static str> {
         .map(String::as_str)
 }
 
-struct BiomeTables {
+/// Resolve a vanilla 26.3 damage type identifier (with or without `minecraft:`)
+/// to its dynamic wire registry ID sent in `minecraft:damage_type`.
+pub fn damage_type_id(name: &str) -> Option<i32> {
+    if name.contains(':') {
+        damage_type_tables().by_name.get(name).copied()
+    } else {
+        damage_type_tables()
+            .by_name
+            .get(&format!("minecraft:{name}"))
+            .copied()
+    }
+}
+
+struct RegistryTables {
     by_name: std::collections::HashMap<String, i32>,
     by_id: Vec<String>,
 }
 
-fn biome_tables() -> &'static BiomeTables {
-    static TABLES: std::sync::LazyLock<BiomeTables> = std::sync::LazyLock::new(parse_biome_tables);
+fn biome_tables() -> &'static RegistryTables {
+    static TABLES: std::sync::LazyLock<RegistryTables> =
+        std::sync::LazyLock::new(|| parse_registry_tables("minecraft:worldgen/biome"));
     &TABLES
 }
 
-fn parse_biome_tables() -> BiomeTables {
+fn damage_type_tables() -> &'static RegistryTables {
+    static TABLES: std::sync::LazyLock<RegistryTables> =
+        std::sync::LazyLock::new(|| parse_registry_tables("minecraft:damage_type"));
+    &TABLES
+}
+
+fn parse_registry_tables(target: &str) -> RegistryTables {
     let mut by_name = std::collections::HashMap::new();
     let mut by_id = Vec::new();
     for packet in generated::REGISTRY_PACKETS {
         let mut cursor = RegistryCursor(packet);
         let reg_name = cursor.string();
-        if reg_name != "minecraft:worldgen/biome" {
+        if reg_name != target {
             continue;
         }
         let count = cursor.varint();
@@ -71,13 +91,12 @@ fn parse_biome_tables() -> BiomeTables {
             by_id.push(key);
             if cursor.byte() != 0 {
                 let tag = cursor.byte();
-                debug_assert_eq!(tag, 10);
-                cursor.skip_nbt(10);
+                cursor.skip_nbt(tag);
             }
         }
         break;
     }
-    BiomeTables { by_name, by_id }
+    RegistryTables { by_name, by_id }
 }
 
 struct RegistryCursor<'a>(&'a [u8]);
