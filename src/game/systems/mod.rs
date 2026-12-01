@@ -228,22 +228,22 @@ pub(crate) fn process_inputs_system(
                 hit,
                 sequence,
             } => {
-                let mut ctx = states
-                    .interaction
-                    .get_mut(world)
-                    .expect("interaction system state");
-                interaction::apply_place(&mut ctx, uuid, pos, face, hand, hit, sequence);
+                if !interaction::try_use_block_or_item_on(
+                    world, uuid, pos, face, hand, hit, sequence,
+                ) {
+                    let mut ctx = states
+                        .interaction
+                        .get_mut(world)
+                        .expect("interaction system state");
+                    interaction::apply_place_block(&mut ctx, uuid, pos, face, hand, hit, sequence);
+                }
             }
             GameInput::PlayerUseItem {
                 uuid,
                 hand,
                 sequence,
             } => {
-                let mut ctx = states
-                    .interaction
-                    .get_mut(world)
-                    .expect("interaction system state");
-                interaction::apply_use_item(&mut ctx, uuid, hand, sequence);
+                interaction::apply_use_item(world, uuid, hand, sequence);
             }
             GameInput::PlayerSelectSlot { uuid, slot } => {
                 let mut ctx = states

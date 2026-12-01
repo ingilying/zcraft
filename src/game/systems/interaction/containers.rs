@@ -4,8 +4,9 @@ use crate::{
     game::{
         InventoryClick, ItemStack,
         events::SpawnDropMsg,
-        io::{ContainerKind, GameOutput, OpenContainer},
+        io::{ContainerKind, OpenContainer},
     },
+    protocol::packets::play_blocks::{CloseContainer, InventoryContent},
     world::BlockPos,
 };
 use uuid::Uuid;
@@ -37,20 +38,18 @@ pub(super) fn refresh_container_viewers(ctx: &mut InteractionCtx, pos: BlockPos,
                         ..open
                     });
                     let slots = crate::game::containers::container_slots(items, &p.inv.0);
-                    ctx.out.push(GameOutput::ContainerSynced {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                        state_id: next_state_id,
-                        slots,
-                        carried: p.inv.0.carried(),
-                        furnace_props: None,
-                    });
+                    ctx.out.send_to(
+                        viewer_uuid,
+                        InventoryContent::container(
+                            open.window_id,
+                            next_state_id,
+                            slots,
+                            p.inv.0.carried(),
+                        ),
+                    );
                 } else {
                     p.container.open = None;
-                    ctx.out.push(GameOutput::ContainerClosed {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                    });
+                    ctx.out.send_to(viewer_uuid, CloseContainer(open.window_id));
                 }
             }
             ContainerKind::Furnace(fpos) if fpos == pos => {
@@ -67,20 +66,19 @@ pub(super) fn refresh_container_viewers(ctx: &mut InteractionCtx, pos: BlockPos,
                         furnace.cook_time as i16,
                         furnace.cook_total as i16,
                     ];
-                    ctx.out.push(GameOutput::ContainerSynced {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                        state_id: next_state_id,
-                        slots,
-                        carried: p.inv.0.carried(),
-                        furnace_props: Some(props),
-                    });
+                    ctx.out.send_to(
+                        viewer_uuid,
+                        InventoryContent::container(
+                            open.window_id,
+                            next_state_id,
+                            slots,
+                            p.inv.0.carried(),
+                        ),
+                    );
+                    ctx.out.send_furnace_props(viewer_uuid, open.window_id, props);
                 } else {
                     p.container.open = None;
-                    ctx.out.push(GameOutput::ContainerClosed {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                    });
+                    ctx.out.send_to(viewer_uuid, CloseContainer(open.window_id));
                 }
             }
             _ => {}
@@ -117,10 +115,7 @@ pub(super) fn handle_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_i
         match open.kind {
             ContainerKind::Chest(chest_pos) => {
                 let count = ctx.viewers.close(chest_pos, uuid);
-                ctx.out.push(GameOutput::ChestLidUpdated {
-                    pos: chest_pos,
-                    viewer_count: count,
-                });
+                ctx.out.chest_lid(chest_pos, count);
             }
             ContainerKind::Furnace(furnace_pos) => {
                 let _ = ctx.viewers.close(furnace_pos, uuid);
@@ -149,7 +144,6 @@ pub(super) fn handle_close_window(ctx: &mut InteractionCtx, uuid: Uuid, window_i
                 40,
             ));
         }
-        ctx.emit_equipment(uuid, entity);
         ctx.emit_inventory_if_can_interact(uuid, entity);
     }
 }
@@ -198,10 +192,7 @@ pub(super) fn handle_inventory_click(
                     });
                     let Some(chest_items) = updated else {
                         p.container.open = None;
-                        ctx.out.push(GameOutput::ContainerClosed {
-                            uuid,
-                            window_id: open.window_id,
-                        });
+                        ctx.out.send_to(uuid, CloseContainer(open.window_id));
                         return;
                     };
                     p.container.open = Some(OpenContainer {
@@ -219,15 +210,10 @@ pub(super) fn handle_inventory_click(
                     ctx.throw_from_player(entity, stack);
                 }
                 refresh_container_viewers(ctx, cpos, uuid);
-                ctx.emit_equipment(uuid, entity);
-                ctx.out.push(GameOutput::ContainerSynced {
+                ctx.out.send_to(
                     uuid,
-                    window_id: open.window_id,
-                    state_id: next_state_id,
-                    slots,
-                    carried,
-                    furnace_props: None,
-                });
+                    InventoryContent::container(open.window_id, next_state_id, slots, carried),
+                );
                 return;
             }
             ContainerKind::CraftingTable {
@@ -256,15 +242,10 @@ pub(super) fn handle_inventory_click(
                 if let Some(stack) = dropped {
                     ctx.throw_from_player(entity, stack);
                 }
-                ctx.emit_equipment(uuid, entity);
-                ctx.out.push(GameOutput::ContainerSynced {
+                ctx.out.send_to(
                     uuid,
-                    window_id: open.window_id,
-                    state_id: next_state_id,
-                    slots,
-                    carried,
-                    furnace_props: None,
-                });
+                    InventoryContent::container(open.window_id, next_state_id, slots, carried),
+                );
                 return;
             }
             ContainerKind::Furnace(fpos) => {
@@ -284,10 +265,7 @@ pub(super) fn handle_inventory_click(
                     });
                     let Some(furnace) = updated else {
                         p.container.open = None;
-                        ctx.out.push(GameOutput::ContainerClosed {
-                            uuid,
-                            window_id: open.window_id,
-                        });
+                        ctx.out.send_to(uuid, CloseContainer(open.window_id));
                         return;
                     };
                     p.container.open = Some(OpenContainer {
@@ -308,22 +286,17 @@ pub(super) fn handle_inventory_click(
                     ctx.throw_from_player(entity, stack);
                 }
                 refresh_container_viewers(ctx, fpos, uuid);
-                ctx.emit_equipment(uuid, entity);
-                ctx.out.push(GameOutput::ContainerSynced {
+                ctx.out.send_to(
                     uuid,
-                    window_id: open.window_id,
-                    state_id: next_state_id,
-                    slots,
-                    carried,
-                    furnace_props: Some(props),
-                });
+                    InventoryContent::container(open.window_id, next_state_id, slots, carried),
+                );
+                ctx.out.send_furnace_props(uuid, open.window_id, props);
                 return;
             }
         }
     }
 
     let mut dropped = None;
-    let mut changed = false;
     if let Ok(mut p) = ctx.players.get_mut(entity)
         && window == 0
         && state_id == p.inv.0.state_id()
@@ -331,14 +304,10 @@ pub(super) fn handle_inventory_click(
         let preview = crate::game::containers::preview_player_drop(&p.inv.0, click);
         if p.inv.0.click(click) == crate::game::ClickResult::Changed {
             dropped = preview;
-            changed = true;
         }
     }
     if let Some(stack) = dropped {
         ctx.throw_from_player(entity, stack);
-    }
-    if changed {
-        ctx.emit_equipment(uuid, entity);
     }
     ctx.emit_inventory_if_can_interact(uuid, entity);
 }

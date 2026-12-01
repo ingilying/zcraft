@@ -145,6 +145,14 @@ impl UpdateHealth {
             saturation_bits: saturation.to_bits(),
         }
     }
+
+    pub fn health(&self) -> f32 {
+        f32::from_bits(self.health_bits)
+    }
+
+    pub fn food(&self) -> i32 {
+        self.food
+    }
 }
 
 impl Encode for UpdateHealth {

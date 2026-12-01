@@ -4,6 +4,15 @@ use super::*;
 use crate::{
     config::GameMode,
     game::{Hand, Inventory, Item, ItemStack, Player, resources::EntityIdAllocator},
+    protocol::{
+        Clientbound,
+        packets::{
+            play::{BlockDestruction, LevelEvent, SetExperience, SoundEffect, UpdateHealth},
+            play_entities::{
+                CollectItem, DamageEvent, EntityAnimation, EntityEquipment, EntityMetadata,
+            },
+        },
+    },
     world::{BlockPos, World as VoxelWorld},
 };
 use std::sync::Arc;
@@ -13,6 +22,38 @@ fn new_engine() -> (GameEngine, Arc<VoxelWorld>) {
     let world = Arc::new(VoxelWorld::new());
     let engine = GameEngine::new(world.clone(), Arc::new(EntityIdAllocator::default()));
     (engine, world)
+}
+
+fn has_sound(outputs: &[GameOutput], id: &str) -> bool {
+    outputs.iter().any(|o| {
+        matches!(
+            o,
+            GameOutput::BroadcastToChunk { packet, .. }
+                if matches!(packet.as_ref(), Clientbound::SoundEffect(SoundEffect { sound_id, .. }) if *sound_id == id)
+        )
+    })
+}
+
+fn sent_health(outputs: &[GameOutput], target: Uuid) -> Option<UpdateHealth> {
+    outputs.iter().find_map(|o| match o {
+        GameOutput::SendPacket { uuid, packet } if *uuid == target => match packet.as_ref() {
+            Clientbound::UpdateHealth(h) => Some(*h),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn hurt_event(outputs: &[GameOutput], target: Uuid) -> Option<DamageEvent> {
+    outputs.iter().find_map(|o| match o {
+        GameOutput::BroadcastToViewers { uuid, packet, .. } if *uuid == target => {
+            match packet.as_ref() {
+                Clientbound::DamageEvent(d) => Some(*d),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
 }
 
 #[test]
@@ -52,20 +93,15 @@ fn ecs_handles_movement_fall_damage_death_and_item_drop_pickup_without_network()
     });
     let outputs = engine.tick();
 
-    assert!(
-        outputs
-            .iter()
-            .any(|o| matches!(o, GameOutput::PlayerHurt { uuid, .. } if *uuid == alice_id))
-    );
+    assert!(hurt_event(&outputs, alice_id).is_some());
     assert!(outputs.iter().any(|o| matches!(
         o,
         GameOutput::BroadcastSystemChat(msg) if msg.contains("Alice fell from a high place")
     )));
-    assert!(
-        outputs
-            .iter()
-            .any(|o| matches!(o, GameOutput::ItemDropSpawned { .. }))
-    );
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::SpawnItemDrop { .. })
+    )));
     assert!(!engine.existing_drops().is_empty());
 
     // Join Bob at the floor surface; advance past pickup_delay (40) and walk Bob
@@ -97,10 +133,8 @@ fn ecs_handles_movement_fall_damage_death_and_item_drop_pickup_without_network()
         if tick_out.iter().any(|o| {
             matches!(
                 o,
-                GameOutput::ItemDropCollected {
-                    collector_id: 2,
-                    ..
-                }
+                GameOutput::WorldEntity(WorldEntitySync::Event { packet, .. })
+                    if matches!(packet.as_ref(), Clientbound::CollectItem(CollectItem { collector_id: 2, .. }))
             )
         }) {
             collected = true;
@@ -157,10 +191,7 @@ fn ecs_ticks_food_eating_and_block_interaction_end_to_end() {
     for _ in 0..32 {
         outputs.extend(engine.tick());
     }
-    assert!(outputs.iter().any(|o| matches!(
-        o,
-        GameOutput::PlayerVitalsUpdated { uuid: u, food, .. } if *u == uuid && *food == 18
-    )));
+    assert_eq!(sent_health(&outputs, uuid).map(|h| h.food()), Some(18));
     let inv_after = engine.player_inventory(uuid).unwrap();
     assert_eq!(inv_after.hand(Hand::Main).unwrap().count, 1);
 
@@ -179,7 +210,7 @@ fn ecs_ticks_food_eating_and_block_interaction_end_to_end() {
     let outputs = engine.tick();
     assert!(outputs.iter().any(|o| matches!(
         o,
-        GameOutput::WorldMutatedWithAck { actor, sequence: 2, .. } if *actor == uuid
+        GameOutput::WorldMutated { ack: Some((actor, _, 2)), .. } if *actor == uuid
     )));
     assert_eq!(world.block_at(BlockPos([8, 63, 8])), crate::game::AIR_STATE);
 }
@@ -320,11 +351,13 @@ fn same_tick_mining_start_and_cancel_avoids_deferred_race() {
 
     assert!(outputs.iter().any(|o| matches!(
         o,
-        GameOutput::BlockDestruction { pos, stage: 0, .. } if *pos == target
+        GameOutput::BroadcastToChunk { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::BlockDestruction(BlockDestruction { pos, stage: 0, .. }) if *pos == target)
     )));
     assert!(outputs.iter().any(|o| matches!(
         o,
-        GameOutput::BlockDestruction { pos, stage: 0xff, .. } if *pos == target
+        GameOutput::BroadcastToChunk { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::BlockDestruction(BlockDestruction { pos, stage: 0xff, .. }) if *pos == target)
     )));
 }
 
@@ -379,7 +412,7 @@ fn same_tick_causal_order_preserves_move_dig_move_untrack_and_leave_join() {
 
     assert!(outputs.iter().any(|o| matches!(
         o,
-        GameOutput::WorldMutatedWithAck { actor, sequence: 10, .. } if *actor == uuid
+        GameOutput::WorldMutated { ack: Some((actor, _, 10)), .. } if *actor == uuid
     )));
     assert_eq!(world.block_at(target), crate::game::AIR_STATE);
     assert_eq!(
@@ -442,23 +475,23 @@ fn multiple_inventory_mutations_in_same_tick_coalesce_to_single_sync() {
     });
     let outputs = engine.tick();
 
-    let inv_syncs: Vec<&Inventory> = outputs
+    let inv_sync_count = outputs
         .iter()
-        .filter_map(|o| match o {
-            GameOutput::PlayerInventorySynced {
-                uuid: u,
-                inventory,
-            } if *u == uuid => Some(inventory),
-            _ => None,
+        .filter(|o| {
+            matches!(
+                o,
+                GameOutput::SendPacket { uuid: u, packet }
+                    if *u == uuid && matches!(packet.as_ref(), Clientbound::InventoryContent(_))
+            )
         })
-        .collect();
+        .count();
     assert_eq!(
-        inv_syncs.len(),
-        1,
-        "multiple inventory changes in one tick must coalesce into a single PlayerInventorySynced"
+        inv_sync_count, 1,
+        "multiple inventory changes in one tick must coalesce into a single InventoryContent"
     );
+    let final_inv = engine.player_inventory(uuid).unwrap();
     let count_of = |item: Item| -> u32 {
-        inv_syncs[0]
+        final_inv
             .slots()
             .iter()
             .flatten()
@@ -593,46 +626,30 @@ fn pvp_combat_cooldown_crit_knockback_armor_mitigation_and_kill_drops() {
 
     // Diamond sword (7.0) * crit (1.5) = 10.5 raw; iron chest+legs (armor=11, toughness=0):
     // effective_defense = max(11/5, 11 - 10.5/2) = max(2.2, 5.75) = 5.75 -> 10.5 * (1 - 5.75/25) = 8.085
-    let hp_after_crit = out
-        .iter()
-        .find_map(|e| match e {
-            GameOutput::PlayerVitalsUpdated { uuid, health, .. } if *uuid == victim_id => {
-                Some(*health)
-            }
-            _ => None,
-        })
-        .expect("victim vitals updated");
+    let hp_after_crit = sent_health(&out, victim_id)
+        .expect("victim vitals auto-synced")
+        .health();
     assert!(
         (hp_after_crit - (20.0 - 8.085)).abs() < 1e-2,
         "expected armor-mitigated crit HP ~11.915, got {hp_after_crit}"
     );
+    assert_eq!(
+        hurt_event(&out, victim_id).map(|d| d.source_cause_id),
+        Some(11)
+    );
     assert!(out.iter().any(|e| matches!(
         e,
-        GameOutput::PlayerHurt {
-            uuid,
-            attacker_entity_id: Some(11),
-            ..
-        } if *uuid == victim_id
+        GameOutput::BroadcastToViewers { uuid, packet, .. }
+            if *uuid == victim_id
+                && matches!(packet.as_ref(), Clientbound::EntityVelocity(v) if v.velocity()[0] > 0.1)
     )));
     assert!(out.iter().any(|e| matches!(
         e,
-        GameOutput::PlayerKnockback { uuid, velocity, .. } if *uuid == victim_id && velocity[0] > 0.1
+        GameOutput::BroadcastToViewers { uuid, packet, .. }
+            if *uuid == victim_id
+                && matches!(packet.as_ref(), Clientbound::EntityAnimation(EntityAnimation { animation: 1, .. }))
     )));
-    assert!(out.iter().any(|e| matches!(
-        e,
-        GameOutput::EntityAnimated {
-            uuid,
-            animation: 1,
-            ..
-        } if *uuid == victim_id
-    )));
-    assert!(out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:entity.player.attack.crit",
-            ..
-        }
-    )));
+    assert!(has_sound(&out, "minecraft:entity.player.attack.crit"));
     // Attacker weapon took 1 durability damage; victim armor took floor(10.5/4)=2 durability damage.
     assert_eq!(
         engine.player_inventory(attacker_id).unwrap().slots()[36]
@@ -653,17 +670,8 @@ fn pvp_combat_cooldown_crit_knockback_armor_mitigation_and_kill_drops() {
         target_entity_id: 12,
     });
     let invuln_out = engine.tick();
-    assert!(!invuln_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlayerHurt { uuid, .. } if *uuid == victim_id
-    )));
-    assert!(invuln_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:entity.player.attack.nodamage",
-            ..
-        }
-    )));
+    assert!(hurt_event(&invuln_out, victim_id).is_none());
+    assert!(has_sound(&invuln_out, "minecraft:entity.player.attack.nodamage"));
 
     // 3. Wait past invulnerability + cooldown, land lethal hits and confirm death chat + drops.
     let mut killed_chat = None;
@@ -681,13 +689,7 @@ fn pvp_combat_cooldown_crit_knockback_armor_mitigation_and_kill_drops() {
             _ => None,
         }) {
             killed_chat = Some(msg);
-            assert!(hit_out.iter().any(|e| matches!(
-                e,
-                GameOutput::PlaySound {
-                    sound_id: "minecraft:entity.player.death",
-                    ..
-                }
-            )));
+            assert!(has_sound(&hit_out, "minecraft:entity.player.death"));
             break;
         }
     }
@@ -751,16 +753,11 @@ fn armor_slots_validation_shift_click_and_right_click_equip_with_sound() {
         engine.player_inventory(uuid).unwrap().slots()[6].map(|s| s.item),
         Some(copper_chest)
     );
+    assert!(has_sound(&out, "minecraft:item.armor.equip_copper"));
     assert!(out.iter().any(|e| matches!(
         e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:item.armor.equip_copper",
-            ..
-        }
-    )));
-    assert!(out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlayerEquipmentChanged { armor, .. } if armor[2].map(|s| s.item) == Some(copper_chest)
+        GameOutput::BroadcastToViewers { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::EntityEquipment(EntityEquipment { armor: Some(armor), .. }) if armor[2].map(|s| s.item) == Some(copper_chest))
     )));
 
     // Shift-click iron helmet from hotbar slot 37 equips it into helmet slot 5.
@@ -824,16 +821,13 @@ fn environmental_hazards_lava_water_extinguish_drowning_and_suffocation() {
     let lava_out = engine.tick();
     assert!(lava_out.iter().any(|e| matches!(
         e,
-        GameOutput::PlayerMetadataChanged {
-            uuid: u,
-            on_fire: true,
-            ..
-        } if *u == uuid
+        GameOutput::BroadcastToViewers { uuid: u, packet, .. }
+            if *u == uuid
+                && matches!(packet.as_ref(), Clientbound::EntityMetadata(EntityMetadata::Player { on_fire: true, .. }))
     )));
-    assert!(lava_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlayerVitalsUpdated { uuid: u, health, .. } if *u == uuid && (*health - 16.0).abs() < 1e-3
-    )));
+    assert!(
+        (sent_health(&lava_out, uuid).unwrap().health() - 16.0).abs() < 1e-3
+    );
 
     // 2. Moving into the 2-deep water well extinguishes fire and plays extinguish sound.
     engine.push_input(GameInput::PlayerMove {
@@ -843,34 +837,22 @@ fn environmental_hazards_lava_water_extinguish_drowning_and_suffocation() {
         on_ground: false,
     });
     let water_out = engine.tick();
+    assert!(has_sound(
+        &water_out,
+        "minecraft:entity.generic.extinguish_fire"
+    ));
     assert!(water_out.iter().any(|e| matches!(
         e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:entity.generic.extinguish_fire",
-            ..
-        }
-    )));
-    assert!(water_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlayerMetadataChanged {
-            uuid: u,
-            on_fire: false,
-            air_supply: Some(air),
-            ..
-        } if *u == uuid && *air < 300
+        GameOutput::BroadcastToViewers { uuid: u, packet, .. }
+            if *u == uuid
+                && matches!(packet.as_ref(), Clientbound::EntityMetadata(EntityMetadata::Player { on_fire: false, air_supply: Some(air), .. }) if *air < 300)
     )));
 
     // 3. Stay submerged for 320 ticks -> air depletes and drowning triggers!
     let mut drowned = false;
     for _ in 0..325 {
         let out = engine.tick();
-        if out.iter().any(|e| matches!(
-            e,
-            GameOutput::PlaySound {
-                sound_id: "minecraft:entity.player.hurt_drown",
-                ..
-            }
-        )) {
+        if has_sound(&out, "minecraft:entity.player.hurt_drown") {
             drowned = true;
             break;
         }
@@ -888,10 +870,7 @@ fn environmental_hazards_lava_water_extinguish_drowning_and_suffocation() {
         on_ground: true,
     });
     let suffocate_out = engine.tick();
-    assert!(suffocate_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlayerHurt { uuid: u, .. } if *u == uuid
-    )));
+    assert!(hurt_event(&suffocate_out, uuid).is_some());
 }
 
 #[test]
@@ -924,20 +903,11 @@ fn experience_progression_and_audiovisual_feedback_cues() {
     let xp_out = engine.tick();
     assert!(xp_out.iter().any(|e| matches!(
         e,
-        GameOutput::PlayerExperienceUpdated {
-            uuid: u,
-            level: 2,
-            total: 20,
-            ..
-        } if *u == uuid
+        GameOutput::SendPacket { uuid: u, packet }
+            if *u == uuid
+                && matches!(packet.as_ref(), Clientbound::SetExperience(SetExperience { level: 2, total: 20, .. }))
     )));
-    assert!(xp_out.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:entity.player.levelup",
-            ..
-        }
-    )));
+    assert!(has_sound(&xp_out, "minecraft:entity.player.levelup"));
 
     // 2. Toggle oak_door open and closed -> plays wooden_door open/close sounds.
     engine.push_input(GameInput::PlayerPlace {
@@ -949,13 +919,7 @@ fn experience_progression_and_audiovisual_feedback_cues() {
         sequence: 1,
     });
     let door_open = engine.tick();
-    assert!(door_open.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:block.wooden_door.open",
-            ..
-        }
-    )));
+    assert!(has_sound(&door_open, "minecraft:block.wooden_door.open"));
     engine.push_input(GameInput::PlayerPlace {
         uuid,
         pos: BlockPos([5, 64, 5]),
@@ -965,13 +929,7 @@ fn experience_progression_and_audiovisual_feedback_cues() {
         sequence: 2,
     });
     let door_close = engine.tick();
-    assert!(door_close.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:block.wooden_door.close",
-            ..
-        }
-    )));
+    assert!(has_sound(&door_close, "minecraft:block.wooden_door.close"));
 
     // 3. Break stone block in Creative -> emits LevelEvent(2001, stone_state).
     engine.push_input(GameInput::PlayerDig {
@@ -984,11 +942,12 @@ fn experience_progression_and_audiovisual_feedback_cues() {
     let break_out = engine.tick();
     assert!(break_out.iter().any(|e| matches!(
         e,
-        GameOutput::LevelEvent {
-            pos,
-            event_id: 2001,
-            data,
-        } if *pos == BlockPos([6, 64, 5]) && *data == stone_state
+        GameOutput::BroadcastToChunk { packet, .. }
+            if matches!(
+                packet.as_ref(),
+                Clientbound::LevelEvent(LevelEvent { pos, event_id: 2001, data, .. })
+                    if *pos == BlockPos([6, 64, 5]) && *data == stone_state
+            )
     )));
 
     // 4. Vanilla sneaking rule: empty-handed sneak still opens door, while sneaking with an item
@@ -1003,13 +962,7 @@ fn experience_progression_and_audiovisual_feedback_cues() {
         sequence: 4,
     });
     let sneak_empty = engine.tick();
-    assert!(sneak_empty.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:block.wooden_door.open",
-            ..
-        }
-    )));
+    assert!(has_sound(&sneak_empty, "minecraft:block.wooden_door.open"));
 
     let dirt = Item::by_name("dirt").unwrap();
     engine.push_input(GameInput::ControlGive {
@@ -1026,13 +979,10 @@ fn experience_progression_and_audiovisual_feedback_cues() {
         sequence: 5,
     });
     let sneak_with_item = engine.tick();
-    assert!(!sneak_with_item.iter().any(|e| matches!(
-        e,
-        GameOutput::PlaySound {
-            sound_id: "minecraft:block.wooden_door.close",
-            ..
-        }
-    )));
+    assert!(!has_sound(
+        &sneak_with_item,
+        "minecraft:block.wooden_door.close"
+    ));
     assert_eq!(
         world.block_at(BlockPos([5, 65, 5])),
         crate::game::DIRT_STATE

@@ -5,15 +5,16 @@ use crate::{
     game::{
         DamageCause, Player,
         components::{
-            BoundingBox, CombatState, EnvironmentState, Experience, Health, Hunger,
-            MAX_AIR_SUPPLY, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
-            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
-            add_exhaustion, entity_pose,
+            BoundingBox, CombatState, EnvironmentState, Experience, Health, Hunger, MovementState,
+            NetworkEntityId, PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker,
+            PlayerProfile, PlayerSyncTracker, PlayerViewState, Position, Rotation, add_exhaustion,
+            entity_pose,
         },
         events::SpawnDropMsg,
         io::GameOutput,
         resources::{DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
     },
+    protocol::packets::play_entities::SwingAnimation,
     world,
 };
 use bevy_ecs::{
@@ -40,6 +41,7 @@ pub(crate) struct MovingPlayer {
     inv: &'static mut PlayerInventory,
     container: &'static mut PlayerContainer,
     view: &'static mut PlayerViewState,
+    sync: &'static mut PlayerSyncTracker,
 }
 
 #[derive(SystemParam)]
@@ -130,7 +132,6 @@ pub(crate) fn apply_move(
                 *p.pos,
                 &mut p.movement,
                 &mut p.health,
-                &p.hunger,
                 &mut p.env,
                 &mut p.xp,
                 &mut p.activity,
@@ -160,7 +161,6 @@ pub(crate) fn apply_move(
                         *p.pos,
                         &mut p.movement,
                         &mut p.health,
-                        &p.hunger,
                         &mut p.env,
                         &mut p.xp,
                         &mut p.activity,
@@ -187,35 +187,12 @@ pub(crate) fn apply_entity_action(ctx: &mut MovementCtx, uuid: Uuid, action: i32
     let Ok(mut p) = ctx.players.get_mut(entity) else {
         return;
     };
-    let mut changed = false;
     match action {
-        0 if !p.movement.sneaking => {
-            p.movement.sneaking = true;
-            changed = true;
-        }
-        1 if p.movement.sneaking => {
-            p.movement.sneaking = false;
-            changed = true;
-        }
-        3 if !p.movement.sprinting => {
-            p.movement.sprinting = true;
-            changed = true;
-        }
-        4 if p.movement.sprinting => {
-            p.movement.sprinting = false;
-            changed = true;
-        }
+        0 => p.movement.sneaking = true,
+        1 => p.movement.sneaking = false,
+        3 => p.movement.sprinting = true,
+        4 => p.movement.sprinting = false,
         _ => {}
-    }
-    if changed {
-        ctx.out.push(GameOutput::PlayerMetadataChanged {
-            uuid,
-            entity_id: p.net_id.0,
-            on_fire: p.env.fire_ticks > 0,
-            sneaking: p.movement.sneaking,
-            sprinting: p.movement.sprinting,
-            air_supply: None,
-        });
     }
 }
 
@@ -224,11 +201,14 @@ pub(crate) fn apply_arm_animation(ctx: &mut MovementCtx, uuid: Uuid, hand: i32) 
         return;
     };
     if let Ok(p) = ctx.players.get(entity) {
-        ctx.out.push(GameOutput::PlayerArmSwing {
+        ctx.out.broadcast_viewers(
             uuid,
-            entity_id: p.net_id.0,
-            hand,
-        });
+            false,
+            SwingAnimation {
+                id: p.net_id.0,
+                hand,
+            },
+        );
     }
 }
 
@@ -284,22 +264,12 @@ pub(crate) fn apply_respawn(ctx: &mut MovementCtx, uuid: Uuid) {
     p.view.pending_teleport = true;
 
     let pose = entity_pose(*p.pos, *p.rot, *p.movement);
+    // `PlayerRespawned` sends fresh UpdateHealth, SetExperience, and InventoryContent directly.
+    p.sync
+        .record_vitals(p.health.current, p.hunger.food, p.hunger.saturation);
+    p.sync.record_experience(*p.xp);
     ctx.dirty_inventories.clear(uuid);
     ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
-    ctx.out.push(GameOutput::PlayerMetadataChanged {
-        uuid,
-        entity_id: p.net_id.0,
-        on_fire: false,
-        sneaking: false,
-        sprinting: false,
-        air_supply: Some(i32::from(MAX_AIR_SUPPLY)),
-    });
-    ctx.out.push(GameOutput::PlayerExperienceUpdated {
-        uuid,
-        progress: 0.0,
-        level: 0,
-        total: 0,
-    });
     ctx.out.push(GameOutput::PlayerRespawned {
         uuid,
         spawn,
@@ -308,6 +278,6 @@ pub(crate) fn apply_respawn(ctx: &mut MovementCtx, uuid: Uuid) {
         food: p.hunger.food,
         saturation: p.hunger.saturation,
         missing_bed,
-        inventory: p.inv.0.clone(),
+        inventory: Box::new(p.inv.0.clone()),
     });
 }

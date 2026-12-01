@@ -1,17 +1,21 @@
-//! Block digging, placement, and unified `GameEffects` application.
+//! Block digging, placement, and vanilla 3-stage block/item right-click dispatch.
 use super::{InteractionCtx, containers::refresh_container_viewers};
 use crate::{
     game::{
-        Hand, InteractionResult, ItemStack,
+        Hand, InteractionResult, ItemStack, ServerLevel,
         components::{
-            MiningState, add_exhaustion, player_eye_position, player_in_reach,
+            Health, MiningState, MovementState, PlayerInventory, PlayerProfile, PlayerViewState,
+            Position, add_exhaustion, player_eye_position, player_in_reach,
             player_intersects_block, position_in_reach,
         },
         events::SpawnDropMsg,
         io::GameOutput,
+        resources::{EntityRegistry, OutputQueue, VoxelWorld},
     },
+    protocol::packets::play::BlockDestruction,
     world::BlockPos,
 };
+use bevy_ecs::prelude::World;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -77,10 +81,7 @@ fn interact_block(
     };
 
     if !can_interact || dead {
-        ctx.out.push(GameOutput::BlockAckOnly {
-            player: uuid,
-            sequence,
-        });
+        ctx.out.block_ack(uuid, sequence);
         return;
     }
 
@@ -93,16 +94,16 @@ fn interact_block(
                 if let Ok(mut p) = ctx.players.get_mut(entity) {
                     p.activity.mining = None;
                 }
-                ctx.out.push(GameOutput::BlockDestruction {
-                    entity_id,
-                    pos: mining.target,
-                    stage: 0xff,
-                });
+                ctx.out.broadcast_chunk(
+                    mining.target.chunk(),
+                    BlockDestruction {
+                        entity_id,
+                        pos: mining.target,
+                        stage: 0xff,
+                    },
+                );
             }
-            ctx.out.push(GameOutput::BlockAckOnly {
-                player: uuid,
-                sequence,
-            });
+            ctx.out.block_ack(uuid, sequence);
             return;
         }
         if kind == 0 {
@@ -125,15 +126,15 @@ fn interact_block(
                         start_tick: tick,
                     });
                 }
-                ctx.out.push(GameOutput::BlockDestruction {
-                    entity_id,
-                    pos,
-                    stage: 0,
-                });
-                ctx.out.push(GameOutput::BlockAckOnly {
-                    player: uuid,
-                    sequence,
-                });
+                ctx.out.broadcast_chunk(
+                    pos.chunk(),
+                    BlockDestruction {
+                        entity_id,
+                        pos,
+                        stage: 0,
+                    },
+                );
+                ctx.out.block_ack(uuid, sequence);
                 return;
             }
         }
@@ -395,34 +396,35 @@ fn interact_block(
         }
     }
     if let Some((eid, mpos)) = clear_break_anim {
-        ctx.out.push(GameOutput::BlockDestruction {
-            entity_id: eid,
-            pos: mpos,
-            stage: 0xff,
-        });
+        ctx.out.broadcast_chunk(
+            mpos.chunk(),
+            BlockDestruction {
+                entity_id: eid,
+                pos: mpos,
+                stage: 0xff,
+            },
+        );
     }
 
     if !pending_teleport
         && let Some((pos, material)) = edit
         && let Some(mutation) = world.set_block(pos, material)
     {
-        ctx.out.push(GameOutput::WorldMutatedWithAck {
-            actor: uuid,
-            chunk: pos.chunk(),
+        ctx.out.push(GameOutput::WorldMutated {
             mutation,
-            sequence,
+            ack: Some((uuid, pos.chunk(), sequence)),
         });
         if let Some((bpos, old_state)) = broken_block_event {
-            ctx.out.push(GameOutput::LevelEvent {
-                pos: bpos,
-                event_id: 2001, // vanilla LevelEvent.PARTICLES_DESTROY_BLOCK (break sound + particles)
-                data: old_state,
-            });
+            // Vanilla LevelEvent.PARTICLES_DESTROY_BLOCK (break sound + particles).
+            ctx.out.level_event(bpos, 2001, old_state);
         }
 
         for (epos, estate) in extra_edits {
             if let Some(m) = world.set_block(epos, estate) {
-                ctx.out.push(GameOutput::WorldMutated(m));
+                ctx.out.push(GameOutput::WorldMutated {
+                    mutation: m,
+                    ack: None,
+                });
             }
         }
         let neighbor_stairs: Vec<(BlockPos, i32)> = {
@@ -454,7 +456,10 @@ fn interact_block(
         };
         for (npos, updated) in neighbor_stairs {
             if let Some(m) = world.set_block(npos, updated) {
-                ctx.out.push(GameOutput::WorldMutated(m));
+                ctx.out.push(GameOutput::WorldMutated {
+                    mutation: m,
+                    ack: None,
+                });
             }
         }
 
@@ -489,7 +494,6 @@ fn interact_block(
             ctx.drops.write(SpawnDropMsg::scatter(drop_xyz, stack, 10));
         }
         if inv_changed {
-            ctx.emit_equipment(uuid, entity);
             ctx.emit_inventory_if_can_interact(uuid, entity);
         }
         return;
@@ -559,7 +563,6 @@ pub(super) fn handle_dig(
             if let Some(stack) = dropped {
                 ctx.throw_from_player(entity, stack);
             }
-            ctx.emit_equipment(uuid, entity);
             ctx.emit_inventory_if_can_interact(uuid, entity);
         }
         5 => {
@@ -571,14 +574,118 @@ pub(super) fn handle_dig(
             if let Ok(mut p) = ctx.players.get_mut(entity) {
                 p.inv.0.swap_hands();
             }
-            ctx.emit_equipment(uuid, entity);
             ctx.emit_inventory_if_can_interact(uuid, entity);
         }
         _ => ctx.emit_inventory_if_can_interact(uuid, entity),
     }
 }
 
-pub(super) fn handle_place(
+/// Vanilla 3-stage block/item right-click dispatch running directly on `&mut World` (`ServerLevel`).
+/// Returns `true` if handled or explicitly failed (blocking block-placement fallback).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_use_block_or_item_on(
+    world: &mut World,
+    uuid: Uuid,
+    pos: BlockPos,
+    face: i32,
+    hand: i32,
+    hit: [f32; 3],
+    sequence: i32,
+) -> bool {
+    let Some(&entity) = world.resource::<EntityRegistry>().players.get(&uuid) else {
+        return false;
+    };
+    let Some(active_hand) = Hand::from_wire(hand) else {
+        return false;
+    };
+    let (can_interact, suppress_using_block, held_stack) = {
+        let Some(profile) = world.get::<PlayerProfile>(entity) else {
+            return false;
+        };
+        let Some(&player_pos) = world.get::<Position>(entity) else {
+            return false;
+        };
+        let Some(&movement) = world.get::<MovementState>(entity) else {
+            return false;
+        };
+        let Some(&health) = world.get::<Health>(entity) else {
+            return false;
+        };
+        let Some(view) = world.get::<PlayerViewState>(entity) else {
+            return false;
+        };
+        let Some(inv) = world.get::<PlayerInventory>(entity) else {
+            return false;
+        };
+        let valid = profile.can_interact()
+            && !health.dead
+            && pos.valid()
+            && view.tracked_chunks.contains(&pos.chunk())
+            && player_in_reach(player_pos, profile, pos)
+            && !view.pending_teleport;
+        let have_item_in_hands = inv.0.hand(Hand::Main).is_some() || inv.0.hand(Hand::Off).is_some();
+        (
+            valid,
+            movement.sneaking && have_item_in_hands,
+            inv.0.hand(active_hand),
+        )
+    };
+
+    if !can_interact {
+        return false;
+    }
+
+    if !suppress_using_block {
+        let clicked_state = world.resource::<VoxelWorld>().0.block_at(pos);
+        let block = crate::game::block_behavior(clicked_state);
+        let item_on_res = block.use_item_on(
+            &mut ServerLevel(world),
+            entity,
+            pos,
+            clicked_state,
+            active_hand,
+            held_stack,
+            face,
+            hit,
+        );
+        if item_on_res.stops_fallback() {
+            world.resource_mut::<OutputQueue>().block_ack(uuid, sequence);
+            return true;
+        }
+        if item_on_res == InteractionResult::TryEmptyHand && active_hand == Hand::Main {
+            let without_item_res = block.use_without_item(
+                &mut ServerLevel(world),
+                entity,
+                pos,
+                clicked_state,
+            );
+            if without_item_res.stops_fallback() {
+                world.resource_mut::<OutputQueue>().block_ack(uuid, sequence);
+                return true;
+            }
+        }
+    }
+
+    if let Some(stack) = held_stack {
+        let use_on_res = crate::game::item_behavior(stack.item).use_on(
+            &mut ServerLevel(world),
+            entity,
+            pos,
+            face,
+            active_hand,
+            stack,
+            hit,
+        );
+        if use_on_res.stops_fallback() {
+            world.resource_mut::<OutputQueue>().block_ack(uuid, sequence);
+            return true;
+        }
+    }
+
+    false
+}
+
+pub(super) fn handle_place_block(
     ctx: &mut InteractionCtx,
     uuid: Uuid,
     pos: BlockPos,
@@ -587,81 +694,7 @@ pub(super) fn handle_place(
     hit: [f32; 3],
     sequence: i32,
 ) {
-    let Some(entity) = ctx.player_entity(uuid) else {
-        return;
-    };
-    let wire_hand = Hand::from_wire(hand);
-    let (can_interact_block, suppress_using_block, held_stack) = match ctx.players.get(entity) {
-        Ok(p) => {
-            let valid = p.profile.can_interact()
-                && !p.health.dead
-                && pos.valid()
-                && p.view.tracked_chunks.contains(&pos.chunk())
-                && player_in_reach(*p.pos, p.profile, pos)
-                && !p.view.pending_teleport;
-            // Mirrors vanilla `ServerPlayerGameMode.useItemOn`:
-            // sneaking only suppresses block interaction when at least one hand holds an item.
-            let have_item_in_hands =
-                p.inv.0.hand(Hand::Main).is_some() || p.inv.0.hand(Hand::Off).is_some();
-            let suppress = p.movement.sneaking && have_item_in_hands;
-            let held = wire_hand.and_then(|h| p.inv.0.hand(h));
-            (valid, suppress, held)
-        }
-        Err(_) => (false, true, None),
-    };
-
     let tick = ctx.clock.tick;
-    if can_interact_block
-        && let Some(active_hand) = wire_hand
-    {
-        if !suppress_using_block {
-            let clicked_state = ctx.world.0.block_at(pos);
-            let block = crate::game::block_behavior(clicked_state);
-            let item_on_res = ctx
-                .with_use_context(uuid, entity, |use_ctx| {
-                    block.use_item_on(use_ctx, pos, clicked_state, active_hand, held_stack, face, hit)
-                })
-                .unwrap_or(InteractionResult::Pass);
-            if item_on_res.stops_fallback() {
-                ctx.out.push(GameOutput::BlockAckOnly {
-                    player: uuid,
-                    sequence,
-                });
-                return;
-            }
-            if item_on_res == InteractionResult::TryEmptyHand && active_hand == Hand::Main {
-                let without_item_res = ctx
-                    .with_use_context(uuid, entity, |use_ctx| {
-                        block.use_without_item(use_ctx, pos, clicked_state)
-                    })
-                    .unwrap_or(InteractionResult::Pass);
-                if without_item_res.stops_fallback() {
-                    ctx.out.push(GameOutput::BlockAckOnly {
-                        player: uuid,
-                        sequence,
-                    });
-                    return;
-                }
-            }
-        }
-
-        if let Some(stack) = held_stack {
-            let use_on_res = ctx
-                .with_use_context(uuid, entity, |use_ctx| {
-                    crate::game::item_behavior(stack.item)
-                        .use_on(use_ctx, pos, face, active_hand, stack, hit)
-                })
-                .unwrap_or(InteractionResult::Pass);
-            if use_on_res.stops_fallback() {
-                ctx.out.push(GameOutput::BlockAckOnly {
-                    player: uuid,
-                    sequence,
-                });
-                return;
-            }
-        }
-    }
-
     interact_block(
         ctx,
         uuid,

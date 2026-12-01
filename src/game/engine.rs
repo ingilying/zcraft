@@ -18,7 +18,7 @@ use super::{
         process_inputs_system,
         world_tick::{
             drop_age_and_despawn_system, drop_merge_system, drop_network_sync_system,
-            drop_pickup_system, entity_physics_system, flush_dirty_inventories_system,
+            drop_pickup_system, entity_physics_system, sync_player_state_system,
             tick_block_physics_system, tick_environment_system, tick_furnaces_system,
             tick_player_eating_system, tick_player_food_system, tick_world_clock_system,
         },
@@ -96,7 +96,7 @@ impl GameEngine {
                 .chain()
                 .in_set(GamePhase::DropSimulation),
         );
-        tick_schedule.add_systems(flush_dirty_inventories_system.in_set(GamePhase::SyncOutputs));
+        tick_schedule.add_systems(sync_player_state_system.in_set(GamePhase::SyncOutputs));
 
         let mut drain_schedule = Schedule::default();
         drain_schedule.configure_sets(
@@ -109,7 +109,7 @@ impl GameEngine {
                 .chain(),
         );
         add_input_phases(&mut drain_schedule);
-        drain_schedule.add_systems(flush_dirty_inventories_system.in_set(GamePhase::SyncOutputs));
+        drain_schedule.add_systems(sync_player_state_system.in_set(GamePhase::SyncOutputs));
 
         Self {
             ecs,

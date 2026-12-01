@@ -1,6 +1,15 @@
 //! ECS Resources for the voxel world, entity indexes, container viewers, and IO queues.
 use super::io::{GameInput, GameOutput};
-use crate::world::{BlockPos, World as VoxelTerrain};
+use crate::{
+    protocol::{
+        Clientbound,
+        packets::{
+            play::{LevelEvent, SoundEffect, SoundSource},
+            play_blocks::{BlockAction, ContainerSetData},
+        },
+    },
+    world::{BlockPos, World as VoxelTerrain, chunk_at},
+};
 use bevy_ecs::prelude::{Entity, Resource};
 use std::{
     collections::{HashMap, HashSet},
@@ -183,6 +192,112 @@ pub struct OutputQueue(pub Vec<GameOutput>);
 impl OutputQueue {
     pub fn push(&mut self, output: GameOutput) {
         self.0.push(output);
+    }
+
+    pub fn send_to(&mut self, uuid: Uuid, packet: impl Into<Clientbound>) {
+        self.push(GameOutput::SendPacket {
+            uuid,
+            packet: Box::new(packet.into()),
+        });
+    }
+
+    pub fn broadcast_viewers(
+        &mut self,
+        uuid: Uuid,
+        include_self: bool,
+        packet: impl Into<Clientbound>,
+    ) {
+        self.push(GameOutput::BroadcastToViewers {
+            uuid,
+            include_self,
+            packet: Box::new(packet.into()),
+        });
+    }
+
+    pub fn broadcast_chunk(&mut self, chunk: [i32; 2], packet: impl Into<Clientbound>) {
+        self.push(GameOutput::BroadcastToChunk {
+            chunk,
+            packet: Box::new(packet.into()),
+        });
+    }
+
+    pub fn broadcast_global(&mut self, packet: impl Into<Clientbound>) {
+        self.push(GameOutput::BroadcastGlobal(Box::new(packet.into())));
+    }
+
+    pub fn broadcast_chat(&mut self, message: impl Into<String>) {
+        self.push(GameOutput::BroadcastSystemChat(message.into()));
+    }
+
+    pub fn play_sound(
+        &mut self,
+        sound_id: &'static str,
+        source: SoundSource,
+        position: [f64; 3],
+        volume: f32,
+        pitch: f32,
+    ) {
+        self.broadcast_chunk(
+            chunk_at(position[0], position[2]),
+            SoundEffect::new(
+                sound_id,
+                source,
+                position,
+                volume,
+                pitch,
+                rand::random::<i64>(),
+            ),
+        );
+    }
+
+    pub fn level_event(&mut self, pos: BlockPos, event_id: i32, data: i32) {
+        self.broadcast_chunk(
+            pos.chunk(),
+            LevelEvent {
+                event_id,
+                pos,
+                data,
+                global: false,
+            },
+        );
+    }
+
+    pub fn block_ack(&mut self, player: Uuid, sequence: i32) {
+        self.push(GameOutput::BlockCorrected {
+            player,
+            corrections: Vec::new(),
+            sequence,
+        });
+    }
+
+    pub fn chest_lid(&mut self, pos: BlockPos, viewer_count: usize) {
+        if let Some(chest_block_id) = crate::game::registry()
+            .block_by_name("chest")
+            .map(|(id, _)| id as i32)
+        {
+            self.broadcast_chunk(
+                pos.chunk(),
+                BlockAction {
+                    pos,
+                    action_id: 1,
+                    action_param: viewer_count.min(255) as u8,
+                    block_id: chest_block_id,
+                },
+            );
+        }
+    }
+
+    pub fn send_furnace_props(&mut self, uuid: Uuid, window_id: u8, props: [i16; 4]) {
+        for (property, value) in props.into_iter().enumerate() {
+            self.send_to(
+                uuid,
+                ContainerSetData {
+                    window_id,
+                    property: property as i16,
+                    value,
+                },
+            );
+        }
     }
 
     pub fn drain(&mut self) -> Vec<GameOutput> {

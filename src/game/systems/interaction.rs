@@ -6,21 +6,20 @@ mod containers;
 mod items;
 
 use crate::game::{
-    Hand, InventoryClick, ItemStack, UseContext,
+    InventoryClick, ItemStack,
     components::{
-        EnvironmentState, Experience, Health, Hunger, MovementState, NetworkEntityId,
-        PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker, PlayerProfile,
-        PlayerViewState, Position, Rotation, player_eye_position,
+        Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
+        PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
+        player_eye_position,
     },
     events::SpawnDropMsg,
-    io::GameOutput,
     resources::{
         ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
     },
 };
 use crate::world::BlockPos;
 use bevy_ecs::{
-    prelude::{Entity, MessageWriter, Query, Res, ResMut, With},
+    prelude::{Entity, MessageWriter, Query, Res, ResMut, With, World},
     query::QueryData,
     system::SystemParam,
 };
@@ -31,20 +30,18 @@ use uuid::Uuid;
 pub(crate) struct InteractingPlayer {
     pub(super) net_id: &'static NetworkEntityId,
     pub(super) profile: &'static mut PlayerProfile,
-    pub(super) pos: &'static mut Position,
+    pub(super) pos: &'static Position,
     pub(super) rot: &'static Rotation,
-    pub(super) movement: &'static mut MovementState,
-    pub(super) health: &'static mut Health,
+    pub(super) movement: &'static MovementState,
+    pub(super) health: &'static Health,
     pub(super) hunger: &'static mut Hunger,
-    pub(super) env: &'static mut EnvironmentState,
-    pub(super) xp: &'static mut Experience,
     pub(super) activity: &'static mut PlayerActivity,
     pub(super) inv: &'static mut PlayerInventory,
     pub(super) container: &'static mut PlayerContainer,
     pub(super) view: &'static PlayerViewState,
 }
 
-/// Bundled declarative ECS parameters shared across all player interaction handlers.
+/// Bundled declarative ECS parameters shared across block-dig/place and container handlers.
 #[derive(SystemParam)]
 pub(crate) struct InteractionCtx<'w, 's> {
     pub(super) clock: Res<'w, TickClock>,
@@ -60,19 +57,6 @@ pub(crate) struct InteractionCtx<'w, 's> {
 impl InteractionCtx<'_, '_> {
     pub(super) fn player_entity(&self, uuid: Uuid) -> Option<Entity> {
         self.registry.players.get(&uuid).copied()
-    }
-
-    pub(super) fn emit_equipment(&mut self, uuid: Uuid, entity: Entity) {
-        let Ok(p) = self.players.get(entity) else {
-            return;
-        };
-        self.out.push(GameOutput::PlayerEquipmentChanged {
-            uuid,
-            entity_id: p.net_id.0,
-            main_hand: p.inv.0.hand(Hand::Main),
-            off_hand: p.inv.0.hand(Hand::Off),
-            armor: p.inv.0.armor_equipment(),
-        });
     }
 
     pub(super) fn emit_inventory_if_can_interact(&mut self, uuid: Uuid, entity: Entity) {
@@ -98,46 +82,6 @@ impl InteractionCtx<'_, '_> {
         self.drops
             .write(SpawnDropMsg::with_velocity(eye, [vx, vy, vz], stack, 40));
     }
-
-    /// Execute a `BlockBehavior` / `ItemBehavior` callback with direct mutable
-    /// access to the world, acting player ECS components, containers, drops, and outputs.
-    pub(super) fn with_use_context<R>(
-        &mut self,
-        uuid: Uuid,
-        entity: Entity,
-        f: impl FnOnce(&mut UseContext<'_>) -> R,
-    ) -> Option<R> {
-        let world = self.world.0.clone();
-        let tick = self.clock.tick;
-        let Ok(mut p) = self.players.get_mut(entity) else {
-            return None;
-        };
-        let mut drop_sink = |msg: SpawnDropMsg| {
-            self.drops.write(msg);
-        };
-        let mut use_ctx = UseContext::new(
-            &world,
-            uuid,
-            p.net_id.0,
-            &mut p.profile,
-            &mut p.pos,
-            *p.rot,
-            &mut p.movement,
-            &mut p.health,
-            &mut p.hunger,
-            &mut p.env,
-            &mut p.xp,
-            &mut p.activity,
-            &mut p.inv.0,
-            &mut p.container,
-            &mut self.viewers,
-            &mut self.dirty_inventories,
-            &mut self.out,
-            &mut drop_sink,
-            tick,
-        );
-        Some(f(&mut use_ctx))
-    }
 }
 
 pub(crate) fn apply_dig(
@@ -152,7 +96,22 @@ pub(crate) fn apply_dig(
     blocks::handle_dig(ctx, uuid, action, pos, face, sequence, tick);
 }
 
-pub(crate) fn apply_place(
+/// Run vanilla 3-stage block/item interaction (`use_item_on` -> `use_without_item` -> `item.use_on`)
+/// directly on `&mut World` (`ServerLevel`). Returns `true` if handled/failed (no block placement fallback).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_use_block_or_item_on(
+    world: &mut World,
+    uuid: Uuid,
+    pos: BlockPos,
+    face: i32,
+    hand: i32,
+    hit: [f32; 3],
+    sequence: i32,
+) -> bool {
+    blocks::try_use_block_or_item_on(world, uuid, pos, face, hand, hit, sequence)
+}
+
+pub(crate) fn apply_place_block(
     ctx: &mut InteractionCtx,
     uuid: Uuid,
     pos: BlockPos,
@@ -161,11 +120,11 @@ pub(crate) fn apply_place(
     hit: [f32; 3],
     sequence: i32,
 ) {
-    blocks::handle_place(ctx, uuid, pos, face, hand, hit, sequence);
+    blocks::handle_place_block(ctx, uuid, pos, face, hand, hit, sequence);
 }
 
-pub(crate) fn apply_use_item(ctx: &mut InteractionCtx, uuid: Uuid, hand: i32, sequence: i32) {
-    items::handle_use_item(ctx, uuid, hand, sequence);
+pub(crate) fn apply_use_item(world: &mut World, uuid: Uuid, hand: i32, sequence: i32) {
+    items::handle_use_item(world, uuid, hand, sequence);
 }
 
 pub(crate) fn apply_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8) {

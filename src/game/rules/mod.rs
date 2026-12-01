@@ -12,9 +12,10 @@ mod player;
 mod recipes;
 
 pub use behavior::{
-    BlockBehavior, ContainerScreen, InteractionResult, ItemBehavior, UseContext, block_behavior,
+    BlockBehavior, ContainerScreen, InteractionResult, ItemBehavior, ServerLevel, block_behavior,
     item_behavior,
 };
+pub(crate) use behavior::encode_weather_packet;
 pub use combat::{
     ArmorSlot, ArmorStats, DamageCause, WeaponStats, armor_durability_damage, armor_stats,
     attack_strength_scale, damage_after_armor, knockback_velocity, scale_attack_damage,

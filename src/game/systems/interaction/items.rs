@@ -1,24 +1,33 @@
 //! Item usage, hotbar slot selection, and creative inventory slot updates.
 use super::InteractionCtx;
-use crate::game::{Hand, ItemStack, io::GameOutput};
+use crate::{
+    game::{
+        Hand, ItemStack, ServerLevel,
+        components::PlayerInventory,
+        resources::{EntityRegistry, OutputQueue},
+    },
+    protocol::packets::play_blocks::SetInventorySlot,
+};
+use bevy_ecs::prelude::World;
 use uuid::Uuid;
 
-pub(super) fn handle_use_item(ctx: &mut InteractionCtx, uuid: Uuid, hand: i32, sequence: i32) {
-    let Some(entity) = ctx.player_entity(uuid) else {
+pub(super) fn handle_use_item(world: &mut World, uuid: Uuid, hand: i32, sequence: i32) {
+    let Some(&entity) = world.resource::<EntityRegistry>().players.get(&uuid) else {
         return;
     };
     if let Some(hand) = Hand::from_wire(hand)
-        && let Ok(p) = ctx.players.get(entity)
-        && let Some(stack) = p.inv.0.hand(hand)
+        && let Some(stack) = world
+            .get::<PlayerInventory>(entity)
+            .and_then(|inv| inv.0.hand(hand))
     {
-        let _ = ctx.with_use_context(uuid, entity, |use_ctx| {
-            crate::game::item_behavior(stack.item).use_item(use_ctx, hand, stack)
-        });
+        let _ = crate::game::item_behavior(stack.item).use_item(
+            &mut ServerLevel(world),
+            entity,
+            hand,
+            stack,
+        );
     }
-    ctx.out.push(GameOutput::BlockAckOnly {
-        player: uuid,
-        sequence,
-    });
+    world.resource_mut::<OutputQueue>().block_ack(uuid, sequence);
 }
 
 pub(super) fn handle_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8) {
@@ -29,7 +38,6 @@ pub(super) fn handle_select_slot(ctx: &mut InteractionCtx, uuid: Uuid, slot: u8)
         p.activity.eating = None;
         p.inv.0.select(slot);
     }
-    ctx.emit_equipment(uuid, entity);
 }
 
 pub(super) fn handle_creative_slot(
@@ -47,32 +55,21 @@ pub(super) fn handle_creative_slot(
     if !p.profile.is_creative() {
         return;
     }
-    let mut equipment_dirty = false;
     if let Some(supported) = item {
         p.inv.0.set_creative(slot, supported);
-        equipment_dirty = true;
     }
     let Ok(slot_idx) = usize::try_from(slot) else {
-        if equipment_dirty {
-            ctx.emit_equipment(uuid, entity);
-        }
         return;
     };
-    let slot_sync = p
-        .inv
-        .0
-        .slots()
-        .get(slot_idx)
-        .map(|&s| (p.inv.0.state_id(), s));
-    if equipment_dirty {
-        ctx.emit_equipment(uuid, entity);
-    }
-    if let Some((state_id, slot_item)) = slot_sync {
-        ctx.out.push(GameOutput::PlayerSlotSynced {
+    if let Some(&slot_item) = p.inv.0.slots().get(slot_idx) {
+        let state_id = p.inv.0.state_id();
+        ctx.out.send_to(
             uuid,
-            state_id,
-            slot,
-            item: slot_item,
-        });
+            SetInventorySlot {
+                state_id,
+                slot,
+                item: slot_item,
+            },
+        );
     }
 }

@@ -16,14 +16,16 @@ use crate::{
             player_eye_position,
         },
         events::{DamageMsg, SpawnDropMsg},
-        io::GameOutput,
         resources::{DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
         rules::{
             armor_durability_damage, attack_strength_scale, damage_after_armor, knockback_velocity,
             scale_attack_damage, weapon_stats,
         },
     },
-    protocol::packets::play::SoundSource,
+    protocol::packets::{
+        play::{HurtAnimation, SoundSource},
+        play_entities::{DamageEvent, EntityAnimation, EntityVelocity},
+    },
     registry_data::damage_type_id,
 };
 use bevy_ecs::{
@@ -84,7 +86,6 @@ pub(crate) fn apply_damage_to_player(
     pos: Position,
     movement: &mut MovementState,
     health: &mut Health,
-    hunger: &Hunger,
     env: &mut EnvironmentState,
     xp: &mut Experience,
     activity: &mut PlayerActivity,
@@ -141,20 +142,13 @@ pub(crate) fn apply_damage_to_player(
             dirty_inventories.mark(uuid);
         }
         if armor_broke {
-            out.push(GameOutput::PlayerEquipmentChanged {
-                uuid,
-                entity_id,
-                main_hand: inv.0.hand(Hand::Main),
-                off_hand: inv.0.hand(Hand::Off),
-                armor: inv.0.armor_equipment(),
-            });
-            out.push(GameOutput::PlaySound {
-                position: pos.0,
-                sound_id: "minecraft:entity.item.break",
-                source: SoundSource::Players,
-                volume: 0.8,
-                pitch: 0.9,
-            });
+            out.play_sound(
+                "minecraft:entity.item.break",
+                SoundSource::Players,
+                pos.0,
+                0.8,
+                0.9,
+            );
         }
         damage_after_armor(raw_damage, total_armor, total_toughness)
     };
@@ -164,14 +158,6 @@ pub(crate) fn apply_damage_to_player(
     if died {
         movement.fall_distance = 0.0;
     }
-
-    // Emit `PlayerVitalsUpdated` (health/food/saturation).
-    out.push(GameOutput::PlayerVitalsUpdated {
-        uuid,
-        health: health.current,
-        food: hunger.food,
-        saturation: hunger.saturation,
-    });
 
     if full_hit {
         let dtype_id = damage_type_id(cause.damage_type_key())
@@ -190,14 +176,18 @@ pub(crate) fn apply_damage_to_player(
             }
             _ => (None, None, 0.0),
         };
-        out.push(GameOutput::PlayerHurt {
+        out.broadcast_viewers(
             uuid,
-            entity_id,
-            damage_type_id: dtype_id,
-            attacker_entity_id,
-            source_pos,
-            yaw: hurt_yaw,
-        });
+            true,
+            DamageEvent::new(
+                entity_id,
+                dtype_id,
+                attacker_entity_id,
+                attacker_entity_id,
+                source_pos,
+            ),
+        );
+        out.broadcast_viewers(uuid, true, HurtAnimation::new(entity_id, hurt_yaw));
 
         // Knockback velocity for melee hits (vanilla base power 0.4 + sprint extra 0.5).
         if !cause.no_knockback()
@@ -229,72 +219,39 @@ pub(crate) fn apply_damage_to_player(
                     f64::from(kb_resistance),
                 );
             }
-            out.push(GameOutput::PlayerKnockback {
-                uuid,
-                entity_id,
-                velocity: kb,
-            });
+            out.broadcast_viewers(uuid, true, EntityVelocity::new(entity_id, kb));
         }
     }
 
     if died {
         health.dead = true;
         *activity = PlayerActivity::default();
-        let was_on_fire = env.fire_ticks > 0;
         env.fire_ticks = 0;
         env.air_supply = MAX_AIR_SUPPLY;
-        if was_on_fire {
-            out.push(GameOutput::PlayerMetadataChanged {
-                uuid,
-                entity_id,
-                on_fire: false,
-                sneaking: movement.sneaking,
-                sprinting: movement.sprinting,
-                air_supply: Some(i32::from(MAX_AIR_SUPPLY)),
-            });
-        }
         *xp = Experience::default();
-        out.push(GameOutput::PlayerExperienceUpdated {
-            uuid,
-            progress: 0.0,
-            level: 0,
-            total: 0,
-        });
 
         let dropped = inv.0.drain_all();
-        let main_hand = inv.0.hand(Hand::Main);
-        let off_hand = inv.0.hand(Hand::Off);
-        let armor = inv.0.armor_equipment();
         let drop_pos = [pos.0[0], pos.0[1] + 0.5, pos.0[2]];
         for stack in dropped {
             drops.write(SpawnDropMsg::scatter(drop_pos, stack, 40));
         }
         dirty_inventories.mark(uuid);
-        out.push(GameOutput::PlayerEquipmentChanged {
-            uuid,
-            entity_id,
-            main_hand,
-            off_hand,
-            armor,
-        });
-        out.push(GameOutput::PlaySound {
-            position: pos.0,
-            sound_id: "minecraft:entity.player.death",
-            source: SoundSource::Players,
-            volume: 1.0,
-            pitch: 1.0,
-        });
-        out.push(GameOutput::BroadcastSystemChat(
-            cause.death_message(&profile.name),
-        ));
+        out.play_sound(
+            "minecraft:entity.player.death",
+            SoundSource::Players,
+            pos.0,
+            1.0,
+            1.0,
+        );
+        out.broadcast_chat(cause.death_message(&profile.name));
     } else if full_hit {
-        out.push(GameOutput::PlaySound {
-            position: pos.0,
-            sound_id: cause.hurt_sound(final_damage),
-            source: SoundSource::Players,
-            volume: 1.0,
-            pitch: 1.0,
-        });
+        out.play_sound(
+            cause.hurt_sound(final_damage),
+            SoundSource::Players,
+            pos.0,
+            1.0,
+            1.0,
+        );
     }
 
     DamageOutcome {
@@ -326,7 +283,6 @@ pub(crate) fn process_damage_system(
             *p.pos,
             &mut p.movement,
             &mut p.health,
-            &p.hunger,
             &mut p.env,
             &mut p.xp,
             &mut p.activity,
@@ -450,7 +406,6 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
             *target.pos,
             &mut target.movement,
             &mut target.health,
-            &target.hunger,
             &mut target.env,
             &mut target.xp,
             &mut target.activity,
@@ -479,78 +434,66 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
                         == crate::game::ClickResult::Changed
                 {
                     ctx.dirty_inventories.mark(attacker_uuid);
-                    ctx.out.push(GameOutput::PlayerEquipmentChanged {
-                        uuid: attacker_uuid,
-                        entity_id: attacker.net_id.0,
-                        main_hand: attacker.inv.0.hand(Hand::Main),
-                        off_hand: attacker.inv.0.hand(Hand::Off),
-                        armor: attacker.inv.0.armor_equipment(),
-                    });
                 }
             }
-            if sprint_knockback && attacker.movement.sprinting {
+            if sprint_knockback {
                 attacker.movement.sprinting = false;
-                ctx.out.push(GameOutput::PlayerMetadataChanged {
-                    uuid: attacker_uuid,
-                    entity_id: attacker.net_id.0,
-                    on_fire: attacker.env.fire_ticks > 0,
-                    sneaking: attacker.movement.sneaking,
-                    sprinting: false,
-                    air_supply: None,
-                });
             }
         }
         if sprint_knockback {
-            ctx.out.push(GameOutput::PlaySound {
-                position: attacker_pos.0,
-                sound_id: "minecraft:entity.player.attack.knockback",
-                source: SoundSource::Players,
-                volume: 1.0,
-                pitch: 1.0,
-            });
+            ctx.out.play_sound(
+                "minecraft:entity.player.attack.knockback",
+                SoundSource::Players,
+                attacker_pos.0,
+                1.0,
+                1.0,
+            );
         }
         if critical {
-            ctx.out.push(GameOutput::PlaySound {
-                position: attacker_pos.0,
-                sound_id: "minecraft:entity.player.attack.crit",
-                source: SoundSource::Players,
-                volume: 1.0,
-                pitch: 1.0,
-            });
+            ctx.out.play_sound(
+                "minecraft:entity.player.attack.crit",
+                SoundSource::Players,
+                attacker_pos.0,
+                1.0,
+                1.0,
+            );
             if let Ok(target) = ctx.players.get(target_entity) {
-                ctx.out.push(GameOutput::EntityAnimated {
-                    uuid: target.uuid.0,
-                    entity_id: target.net_id.0,
-                    animation: 1, // critical hit particle burst
-                });
+                ctx.out.broadcast_viewers(
+                    target.uuid.0,
+                    true,
+                    EntityAnimation {
+                        id: target.net_id.0,
+                        animation: 1, // critical hit particle burst
+                    },
+                );
             }
         } else {
-            ctx.out.push(GameOutput::PlaySound {
-                position: target_pos.0,
-                sound_id: if scale > 0.9 {
+            ctx.out.play_sound(
+                if scale > 0.9 {
                     "minecraft:entity.player.attack.strong"
                 } else {
                     "minecraft:entity.player.attack.weak"
                 },
-                source: SoundSource::Players,
-                volume: 1.0,
-                pitch: 1.0,
-            });
+                SoundSource::Players,
+                target_pos.0,
+                1.0,
+                1.0,
+            );
         }
     } else {
-        ctx.out.push(GameOutput::PlaySound {
-            position: attacker_pos.0,
-            sound_id: "minecraft:entity.player.attack.nodamage",
-            source: SoundSource::Players,
-            volume: 1.0,
-            pitch: 1.0,
-        });
+        ctx.out.play_sound(
+            "minecraft:entity.player.attack.nodamage",
+            SoundSource::Players,
+            attacker_pos.0,
+            1.0,
+            1.0,
+        );
     }
 }
 
 /// Handle `ServerboundInteractPacket` (right-click on an entity).
-/// Currently syncs secondary-action sneak flag and validates reach; extensible
-/// for future mob feeding/shearing/trading interactions.
+/// Currently syncs secondary-action sneak flag; extensible for future mob
+/// feeding/shearing/trading interactions.
 pub(crate) fn apply_interact_entity(
     ctx: &mut CombatCtx,
     actor_uuid: Uuid,
@@ -568,17 +511,7 @@ pub(crate) fn apply_interact_entity(
     if actor_entity == target_entity {
         return;
     }
-    if let Ok(mut actor) = ctx.players.get_mut(actor_entity)
-        && actor.movement.sneaking != sneaking
-    {
+    if let Ok(mut actor) = ctx.players.get_mut(actor_entity) {
         actor.movement.sneaking = sneaking;
-        ctx.out.push(GameOutput::PlayerMetadataChanged {
-            uuid: actor_uuid,
-            entity_id: actor.net_id.0,
-            on_fire: actor.env.fire_ticks > 0,
-            sneaking,
-            sprinting: actor.movement.sprinting,
-            air_supply: None,
-        });
     }
 }

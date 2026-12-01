@@ -3,20 +3,26 @@
 //! (age/despawn → physics → pickup → stack merge → throttled network sync).
 use crate::{
     game::{
-        DamageCause,
+        DamageCause, Hand,
         components::{
-            BoundingBox, DropLifecycle, DropSyncState, EntityUuid, EnvironmentState, Health,
-            Hunger, ItemDropMarker, ItemStackComp, MAX_AIR_SUPPLY, MovementState, NetworkEntityId,
-            PhysicsBody, PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker,
-            PlayerProfile, PlayerViewState, Position, Velocity, tick_hunger_and_regen,
+            BoundingBox, DropLifecycle, DropSyncState, EntityUuid, EnvironmentState, Experience,
+            Health, Hunger, ItemDropMarker, ItemStackComp, MAX_AIR_SUPPLY, MovementState,
+            NetworkEntityId, PhysicsBody, PlayerActivity, PlayerContainer, PlayerInventory,
+            PlayerMarker, PlayerProfile, PlayerSyncTracker, PlayerViewState, Position, Velocity,
+            tick_hunger_and_regen,
         },
         events::DamageMsg,
-        io::{ContainerKind, GameOutput},
+        io::{ContainerKind, GameOutput, WorldEntitySync},
         resources::{
             ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld,
         },
+        rules::encode_weather_packet,
     },
-    protocol::packets::play::SoundSource,
+    protocol::packets::{
+        play::{SetExperience, SoundSource, TimeUpdate, UpdateHealth},
+        play_blocks::{InventoryContent},
+        play_entities::{CollectItem, EntityEquipment, EntityMetadata},
+    },
     world::{self, Aabb, BlockPos},
 };
 use bevy_ecs::{
@@ -53,7 +59,6 @@ pub(crate) struct EatingPlayer {
 #[query_data(mutable)]
 pub(crate) struct FoodPlayer {
     entity: Entity,
-    uuid: &'static EntityUuid,
     profile: &'static PlayerProfile,
     health: &'static mut Health,
     hunger: &'static mut Hunger,
@@ -63,8 +68,6 @@ pub(crate) struct FoodPlayer {
 #[query_data(mutable)]
 pub(crate) struct EnvironmentPlayer {
     entity: Entity,
-    uuid: &'static EntityUuid,
-    net_id: &'static NetworkEntityId,
     profile: &'static PlayerProfile,
     pos: &'static Position,
     bbox: &'static BoundingBox,
@@ -72,6 +75,21 @@ pub(crate) struct EnvironmentPlayer {
     health: &'static Health,
     env: &'static mut EnvironmentState,
     view: &'static PlayerViewState,
+}
+
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub(crate) struct SyncPlayer {
+    uuid: &'static EntityUuid,
+    net_id: &'static NetworkEntityId,
+    profile: &'static PlayerProfile,
+    movement: &'static MovementState,
+    health: &'static Health,
+    hunger: &'static Hunger,
+    env: &'static EnvironmentState,
+    xp: &'static Experience,
+    inv: &'static PlayerInventory,
+    sync: &'static mut PlayerSyncTracker,
 }
 
 #[derive(QueryData)]
@@ -110,10 +128,13 @@ pub(crate) struct MergeDrop {
 pub(crate) fn tick_world_clock_system(world: Res<VoxelWorld>, mut out: ResMut<OutputQueue>) {
     let events = world.0.tick();
     if let Some(time) = events.time_sync {
-        out.push(GameOutput::TimeUpdated(time));
+        out.broadcast_global(TimeUpdate {
+            world_age: time.world_age,
+            time_of_day: time.day_time,
+        });
     }
     for weather in events.weather {
-        out.push(GameOutput::WeatherChanged(weather));
+        out.broadcast_global(encode_weather_packet(weather));
     }
 }
 
@@ -159,19 +180,13 @@ pub(crate) fn tick_player_eating_system(
             p.inv.0.give_stack(remainder);
         }
 
-        out.push(GameOutput::PlayerVitalsUpdated {
-            uuid: p.uuid.0,
-            health: p.health.current,
-            food: p.hunger.food,
-            saturation: p.hunger.saturation,
-        });
-        out.push(GameOutput::PlaySound {
-            position: p.pos.0,
-            sound_id: "minecraft:entity.player.burp",
-            source: SoundSource::Players,
-            volume: 0.5,
-            pitch: 1.0,
-        });
+        out.play_sound(
+            "minecraft:entity.player.burp",
+            SoundSource::Players,
+            p.pos.0,
+            0.5,
+            1.0,
+        );
         dirty_inventories.mark(p.uuid.0);
     }
 }
@@ -180,14 +195,13 @@ pub(crate) fn tick_player_eating_system(
 pub(crate) fn tick_player_food_system(
     mut players: Query<FoodPlayer, With<PlayerMarker>>,
     mut damage: MessageWriter<DamageMsg>,
-    mut out: ResMut<OutputQueue>,
 ) {
     for mut p in &mut players {
         if p.health.dead || !p.profile.is_survival() {
             continue;
         }
         let prev_health = p.health.current;
-        let (vitals_changed, starved) = tick_hunger_and_regen(&mut p.health, &mut p.hunger);
+        let (_vitals_changed, starved) = tick_hunger_and_regen(&mut p.health, &mut p.hunger);
         if starved {
             // Route starvation through the unified damage pipeline while preserving
             // vanilla Normal-difficulty 1 HP floor.
@@ -200,13 +214,6 @@ pub(crate) fn tick_player_food_system(
                     cause: DamageCause::Starve,
                 });
             }
-        } else if vitals_changed {
-            out.push(GameOutput::PlayerVitalsUpdated {
-                uuid: p.uuid.0,
-                health: p.health.current,
-                food: p.hunger.food,
-                saturation: p.hunger.saturation,
-            });
         }
     }
 }
@@ -247,8 +254,6 @@ pub(crate) fn tick_environment_system(
             continue;
         }
 
-        let prev_on_fire = p.env.fire_ticks > 0;
-        let prev_air = p.env.air_supply;
         let aabb = p.bbox.aabb_at(*p.pos);
         let fluid = world.0.query_fluid(aabb);
 
@@ -313,13 +318,13 @@ pub(crate) fn tick_environment_system(
         // 4. Water extinguishes active fire (`Entity.clearFire` + extinguish sound).
         if fluid.in_water && p.env.fire_ticks > 0 {
             p.env.fire_ticks = 0;
-            out.push(GameOutput::PlaySound {
-                position: p.pos.0,
-                sound_id: "minecraft:entity.generic.extinguish_fire",
-                source: SoundSource::Players,
-                volume: 0.7,
-                pitch: 1.6,
-            });
+            out.play_sound(
+                "minecraft:entity.generic.extinguish_fire",
+                SoundSource::Players,
+                p.pos.0,
+                0.7,
+                1.6,
+            );
         }
 
         // 5. Periodic burning tick (1 HP per second while on fire outside lava).
@@ -384,20 +389,6 @@ pub(crate) fn tick_environment_system(
                 cause: DamageCause::InWall,
             });
         }
-
-        // 8. Sync fire flag & air supply metadata when changed.
-        let now_on_fire = p.env.fire_ticks > 0;
-        let air_changed = p.env.air_supply != prev_air;
-        if now_on_fire != prev_on_fire || air_changed {
-            out.push(GameOutput::PlayerMetadataChanged {
-                uuid: p.uuid.0,
-                entity_id: p.net_id.0,
-                on_fire: now_on_fire,
-                sneaking: p.movement.sneaking,
-                sprinting: p.movement.sprinting,
-                air_supply: air_changed.then_some(i32::from(p.env.air_supply)),
-            });
-        }
     }
 }
 
@@ -424,7 +415,7 @@ pub(crate) fn drop_age_and_despawn_system(
         life.pickup_delay = life.pickup_delay.saturating_sub(1);
     }
     if !removed_ids.is_empty() {
-        out.push(GameOutput::EntitiesRemoved(removed_ids));
+        out.push(GameOutput::WorldEntity(WorldEntitySync::Remove(removed_ids)));
     }
 }
 
@@ -570,11 +561,17 @@ pub(crate) fn drop_pickup_system(
             if dx * dx + dy * dy + dz * dz <= 2.25 {
                 let added = player.inv.0.give_stack(drop.stack.0);
                 if added > 0 {
-                    out.push(GameOutput::ItemDropCollected {
-                        drop_id: drop.net_id.0,
-                        collector_id: player.net_id.0,
-                        count: added,
-                    });
+                    out.push(GameOutput::WorldEntity(WorldEntitySync::Event {
+                        entity_id: drop.net_id.0,
+                        packet: Box::new(
+                            CollectItem {
+                                collected_id: drop.net_id.0,
+                                collector_id: player.net_id.0,
+                                count: i32::from(added),
+                            }
+                            .into(),
+                        ),
+                    }));
                     dirty_inventories.mark(player.uuid.0);
                     if added >= drop.stack.0.count {
                         commands.entity(drop.entity).despawn();
@@ -582,10 +579,10 @@ pub(crate) fn drop_pickup_system(
                         removed_ids.push(drop.net_id.0);
                     } else {
                         drop.stack.0.count -= added;
-                        out.push(GameOutput::ItemDropUpdated {
+                        out.push(GameOutput::WorldEntity(WorldEntitySync::PatchItemDrop {
                             id: drop.net_id.0,
                             stack: drop.stack.0,
-                        });
+                        }));
                     }
                     break;
                 }
@@ -594,7 +591,7 @@ pub(crate) fn drop_pickup_system(
     }
 
     if !removed_ids.is_empty() {
-        out.push(GameOutput::EntitiesRemoved(removed_ids));
+        out.push(GameOutput::WorldEntity(WorldEntitySync::Remove(removed_ids)));
     }
 }
 
@@ -659,10 +656,10 @@ pub(crate) fn drop_merge_system(
                     cur_count = di.stack.0.count;
                     di.life.age = di.life.age.min(dj.life.age);
                     di.life.pickup_delay = di.life.pickup_delay.max(dj.life.pickup_delay);
-                    out.push(GameOutput::ItemDropUpdated {
+                    out.push(GameOutput::WorldEntity(WorldEntitySync::PatchItemDrop {
                         id: id_i,
                         stack: di.stack.0,
-                    });
+                    }));
                     if take == dj.stack.0.count {
                         commands.entity(e_j).despawn();
                         registry.release_entity_id(id_j);
@@ -670,10 +667,10 @@ pub(crate) fn drop_merge_system(
                         merged[j] = true;
                     } else {
                         dj.stack.0.count -= take;
-                        out.push(GameOutput::ItemDropUpdated {
+                        out.push(GameOutput::WorldEntity(WorldEntitySync::PatchItemDrop {
                             id: id_j,
                             stack: dj.stack.0,
-                        });
+                        }));
                     }
                 }
             }
@@ -681,11 +678,11 @@ pub(crate) fn drop_merge_system(
     }
 
     if !removed_ids.is_empty() {
-        out.push(GameOutput::EntitiesRemoved(removed_ids));
+        out.push(GameOutput::WorldEntity(WorldEntitySync::Remove(removed_ids)));
     }
 }
 
-/// Drop pipeline stage 5: emit throttled `ItemDropMoved` updates when drops move.
+/// Drop pipeline stage 5: emit throttled `WorldEntitySync::Move` updates when drops move.
 pub(crate) fn drop_network_sync_system(
     mut drops: Query<
         (&NetworkEntityId, &Position, &Velocity, &mut DropSyncState),
@@ -702,11 +699,11 @@ pub(crate) fn drop_network_sync_system(
         if moved_sq > 0.04 || (sync.ticks_since_sync >= 20 && moved_sq > 1e-4) {
             sync.last_synced_pos = pos.0;
             sync.ticks_since_sync = 0;
-            out.push(GameOutput::ItemDropMoved {
+            out.push(GameOutput::WorldEntity(WorldEntitySync::Move {
                 id: net_id.0,
                 position: pos.0,
                 velocity: vel.0,
-            });
+            }));
         }
     }
 }
@@ -721,7 +718,10 @@ pub(crate) fn tick_furnaces_system(
 ) {
     let (changed_positions, mutations) = world.0.tick_furnaces();
     for mutation in mutations {
-        out.push(GameOutput::WorldMutated(mutation));
+        out.push(GameOutput::WorldMutated {
+            mutation,
+            ack: None,
+        });
     }
     for pos in changed_positions {
         let Some(furnace) = world.0.furnace_data(pos) else {
@@ -745,14 +745,16 @@ pub(crate) fn tick_furnaces_system(
             {
                 open.state_id = open.state_id.wrapping_add(1);
                 let slots = crate::game::containers::furnace_slots(&furnace, &inv.0);
-                out.push(GameOutput::ContainerSynced {
-                    uuid: viewer_uuid,
-                    window_id: open.window_id,
-                    state_id: open.state_id,
-                    slots,
-                    carried: inv.0.carried(),
-                    furnace_props: Some(props),
-                });
+                out.send_to(
+                    viewer_uuid,
+                    InventoryContent::container(
+                        open.window_id,
+                        open.state_id,
+                        slots,
+                        inv.0.carried(),
+                    ),
+                );
+                out.send_furnace_props(viewer_uuid, open.window_id, props);
             }
         }
     }
@@ -761,26 +763,118 @@ pub(crate) fn tick_furnaces_system(
 /// Advance scheduled block & fluid physics by 1 tick (20 TPS).
 pub(crate) fn tick_block_physics_system(world: Res<VoxelWorld>, mut out: ResMut<OutputQueue>) {
     for mutation in world.0.tick_physics() {
-        out.push(GameOutput::WorldMutated(mutation));
+        out.push(GameOutput::WorldMutated {
+            mutation,
+            ack: None,
+        });
     }
 }
 
-/// Emit at most one coalesced `PlayerInventorySynced` per dirty player at the
-/// end of each ECS step (`GamePhase::SyncOutputs`).
-pub(crate) fn flush_dirty_inventories_system(
-    mut dirty: ResMut<DirtyInventories>,
+/// Tick-end automatic diff synchronization (`GamePhase::SyncOutputs`), mirroring
+/// vanilla `ServerPlayer.doTick()` + `ServerEntity.sendChanges()` +
+/// `LivingEntity.detectEquipmentUpdates()`:
+/// - Survival vitals (`UpdateHealth`)
+/// - Experience (`SetExperience`)
+/// - Entity flags & air supply (`EntityMetadata::Player`)
+/// - Held items & armor (`EntityEquipment`)
+/// - Coalesced player inventory (`InventoryContent`)
+pub(crate) fn sync_player_state_system(
+    mut dirty_inventories: ResMut<DirtyInventories>,
     registry: Res<EntityRegistry>,
-    players: Query<&PlayerInventory, With<PlayerMarker>>,
+    mut players: Query<SyncPlayer, With<PlayerMarker>>,
     mut out: ResMut<OutputQueue>,
 ) {
-    for uuid in dirty.drain() {
-        if let Some(&entity) = registry.players.get(&uuid)
-            && let Ok(inv) = players.get(entity)
+    for mut p in &mut players {
+        let uuid = p.uuid.0;
+        let entity_id = p.net_id.0;
+
+        // 1. Survival vitals (health / food / saturation).
+        let health_bits = p.health.current.to_bits();
+        let sat_bits = p.hunger.saturation.to_bits();
+        if p.profile.is_survival()
+            && (health_bits != p.sync.last_health_bits
+                || p.hunger.food != p.sync.last_food
+                || sat_bits != p.sync.last_saturation_bits)
         {
-            out.push(GameOutput::PlayerInventorySynced {
+            p.sync.last_health_bits = health_bits;
+            p.sync.last_food = p.hunger.food;
+            p.sync.last_saturation_bits = sat_bits;
+            out.send_to(
                 uuid,
-                inventory: inv.0.clone(),
-            });
+                UpdateHealth::new(p.health.current, p.hunger.food, p.hunger.saturation),
+            );
+        }
+
+        // 2. Experience (level / progress / total).
+        let xp_prog_bits = p.xp.progress.to_bits();
+        if p.xp.level != p.sync.last_xp_level
+            || xp_prog_bits != p.sync.last_xp_progress_bits
+            || p.xp.total != p.sync.last_xp_total
+        {
+            p.sync.last_xp_level = p.xp.level;
+            p.sync.last_xp_progress_bits = xp_prog_bits;
+            p.sync.last_xp_total = p.xp.total;
+            out.send_to(
+                uuid,
+                SetExperience::new(p.xp.progress, p.xp.level, p.xp.total),
+            );
+        }
+
+        // 3. Shared entity metadata (on_fire / sneaking / sprinting / air_supply).
+        let on_fire = p.env.fire_ticks > 0;
+        let air_changed = p.env.air_supply != p.sync.last_air_supply;
+        if on_fire != p.sync.last_on_fire
+            || p.movement.sneaking != p.sync.last_sneaking
+            || p.movement.sprinting != p.sync.last_sprinting
+            || air_changed
+        {
+            p.sync.last_on_fire = on_fire;
+            p.sync.last_sneaking = p.movement.sneaking;
+            p.sync.last_sprinting = p.movement.sprinting;
+            p.sync.last_air_supply = p.env.air_supply;
+            out.broadcast_viewers(
+                uuid,
+                true,
+                EntityMetadata::Player {
+                    id: entity_id,
+                    on_fire,
+                    sneaking: p.movement.sneaking,
+                    sprinting: p.movement.sprinting,
+                    air_supply: air_changed.then_some(i32::from(p.env.air_supply)),
+                },
+            );
+        }
+
+        // 4. Equipment (main hand / off hand / 4 armor slots).
+        let main_hand = p.inv.0.hand(Hand::Main);
+        let off_hand = p.inv.0.hand(Hand::Off);
+        let armor = p.inv.0.armor_equipment();
+        if main_hand != p.sync.last_main_hand
+            || off_hand != p.sync.last_off_hand
+            || armor != p.sync.last_armor
+        {
+            p.sync.last_main_hand = main_hand;
+            p.sync.last_off_hand = off_hand;
+            p.sync.last_armor = armor;
+            out.broadcast_viewers(
+                uuid,
+                false,
+                EntityEquipment {
+                    id: entity_id,
+                    main_hand,
+                    off_hand,
+                    armor: Some(armor),
+                },
+            );
+        }
+    }
+
+    // 5. Coalesced player inventory sync (at most once per dirty player per tick).
+    for uuid in dirty_inventories.drain() {
+        if let Some(&entity) = registry.players.get(&uuid)
+            && let Ok(p) = players.get(entity)
+        {
+            out.send_to(uuid, InventoryContent::player(&p.inv.0));
         }
     }
 }

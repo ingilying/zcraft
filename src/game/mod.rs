@@ -13,7 +13,7 @@ mod tests;
 
 pub use engine::GameEngine;
 pub use io::{
-    ContainerKind, ContainerOpenSync, DropSnapshot, GameInput, GameOutput, OpenContainer,
-    PlayerSnapshot,
+    ContainerKind, DropSnapshot, GameInput, GameOutput, OpenContainer, PlayerSnapshot,
+    WorldEntitySync,
 };
 pub use rules::*;

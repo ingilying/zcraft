@@ -290,6 +290,10 @@ impl EntityVelocity {
             velocity_bits: velocity.map(f64::to_bits),
         }
     }
+
+    pub fn velocity(&self) -> [f64; 3] {
+        self.velocity_bits.map(f64::from_bits)
+    }
 }
 
 impl Encode for EntityVelocity {

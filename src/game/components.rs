@@ -323,6 +323,58 @@ pub struct PlayerViewState {
     pub pending_teleport: bool,
 }
 
+/// Last network-synced snapshot per player (mirrors vanilla
+/// `ServerPlayer.lastSentHealth/Food/Exp` + `ServerEntity` dirty metadata/equipment).
+/// Diffed automatically in `GamePhase::SyncOutputs` so gameplay systems only mutate components.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct PlayerSyncTracker {
+    pub last_health_bits: u32,
+    pub last_food: i32,
+    pub last_saturation_bits: u32,
+    pub last_xp_level: i32,
+    pub last_xp_progress_bits: u32,
+    pub last_xp_total: i32,
+    pub last_on_fire: bool,
+    pub last_sneaking: bool,
+    pub last_sprinting: bool,
+    pub last_air_supply: i16,
+    pub last_main_hand: Option<ItemStack>,
+    pub last_off_hand: Option<ItemStack>,
+    pub last_armor: [Option<ItemStack>; 4],
+}
+
+impl PlayerSyncTracker {
+    pub fn from_initial(player: &super::Player, inv: &Inventory) -> Self {
+        Self {
+            last_health_bits: player.health.to_bits(),
+            last_food: player.food,
+            last_saturation_bits: player.saturation.to_bits(),
+            last_xp_level: player.xp_level,
+            last_xp_progress_bits: player.xp_progress.to_bits(),
+            last_xp_total: player.xp_total,
+            last_on_fire: player.fire_ticks > 0,
+            last_sneaking: player.sneaking,
+            last_sprinting: player.sprinting,
+            last_air_supply: player.air_supply,
+            last_main_hand: inv.hand(Hand::Main),
+            last_off_hand: inv.hand(Hand::Off),
+            last_armor: inv.armor_equipment(),
+        }
+    }
+
+    pub fn record_vitals(&mut self, health: f32, food: i32, saturation: f32) {
+        self.last_health_bits = health.to_bits();
+        self.last_food = food;
+        self.last_saturation_bits = saturation.to_bits();
+    }
+
+    pub fn record_experience(&mut self, xp: Experience) {
+        self.last_xp_level = xp.level;
+        self.last_xp_progress_bits = xp.progress.to_bits();
+        self.last_xp_total = xp.total;
+    }
+}
+
 // ============================================================================
 // High-Frequency Transient Player Activity (mutated in-place, zero archetype churn)
 // ============================================================================

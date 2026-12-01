@@ -5,7 +5,7 @@ use crate::game::{
         NetworkEntityId, PhysicsBody, Position, Velocity,
     },
     events::SpawnDropMsg,
-    io::GameOutput,
+    io::{GameOutput, WorldEntitySync},
     resources::{EntityRegistry, MAX_ITEM_DROPS, OutputQueue},
 };
 use bevy_ecs::prelude::{Commands, Entity, MessageReader, Query, Res, ResMut, With};
@@ -81,16 +81,16 @@ pub(crate) fn spawn_item_drops_system(
         ));
         live_count += 1;
 
-        out.push(GameOutput::ItemDropSpawned {
+        out.push(GameOutput::WorldEntity(WorldEntitySync::SpawnItemDrop {
             id,
             uuid,
             position: req.position,
             velocity,
             stack: req.stack,
-        });
+        }));
     }
 
     if !evicted_ids.is_empty() {
-        out.push(GameOutput::EntitiesRemoved(evicted_ids));
+        out.push(GameOutput::WorldEntity(WorldEntitySync::Remove(evicted_ids)));
     }
 }

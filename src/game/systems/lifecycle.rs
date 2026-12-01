@@ -7,14 +7,18 @@ use crate::{
         components::{
             BoundingBox, CombatState, EatingState, EntityUuid, EnvironmentState, Experience,
             Health, Hunger, MovementState, NetworkEntityId, PlayerActivity, PlayerContainer,
-            PlayerInventory, PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation,
-            entity_pose,
+            PlayerInventory, PlayerMarker, PlayerProfile, PlayerSyncTracker, PlayerViewState,
+            Position, Rotation, entity_pose,
         },
         events::SpawnDropMsg,
         io::{ContainerKind, GameOutput, OpenContainer},
         resources::{ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
+        rules::encode_weather_packet,
     },
-    protocol::packets::play::SoundSource,
+    protocol::packets::{
+        play::{GameEvent, PlayerAbilities, SoundSource, TimeUpdate, UpdateHealth},
+        play_blocks::{CloseContainer, InventoryContent, SelectedSlot},
+    },
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
 use bevy_ecs::{
@@ -37,6 +41,7 @@ pub(crate) struct ControlPlayer {
     xp: &'static mut Experience,
     inv: &'static mut PlayerInventory,
     view: &'static mut PlayerViewState,
+    sync: &'static mut PlayerSyncTracker,
 }
 
 #[derive(QueryData)]
@@ -167,6 +172,7 @@ pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventor
                     tracked_chunks: HashSet::new(),
                     pending_teleport: true,
                 },
+                PlayerSyncTracker::from_initial(player, inventory.as_ref()),
             ),
         ))
         .id();
@@ -265,14 +271,22 @@ pub(crate) fn apply_control_set_game_mode(
     };
     p.profile.game_mode = mode;
     ctx.dirty_inventories.clear(uuid);
-    ctx.out.push(GameOutput::PlayerGameModeChanged {
-        uuid,
-        mode,
-        health: p.health.current,
-        food: p.hunger.food,
-        saturation: p.hunger.saturation,
-        inventory: p.inv.0.clone(),
-    });
+    ctx.out
+        .push(GameOutput::PlayerGameModeChanged { uuid, mode });
+    ctx.out.send_to(uuid, GameEvent::change_game_mode(mode));
+    ctx.out.send_to(uuid, PlayerAbilities(mode));
+    if mode == GameMode::Survival {
+        p.sync
+            .record_vitals(p.health.current, p.hunger.food, p.hunger.saturation);
+        ctx.out.send_to(
+            uuid,
+            UpdateHealth::new(p.health.current, p.hunger.food, p.hunger.saturation),
+        );
+    }
+    if mode != GameMode::Spectator {
+        ctx.out.send_to(uuid, InventoryContent::player(&p.inv.0));
+        ctx.out.send_to(uuid, SelectedSlot(p.inv.0.selected()));
+    }
 }
 
 pub(crate) fn apply_control_add_xp(ctx: &mut PlayerControlCtx, uuid: Uuid, points: i32) {
@@ -282,21 +296,14 @@ pub(crate) fn apply_control_add_xp(ctx: &mut PlayerControlCtx, uuid: Uuid, point
     let Ok(mut p) = ctx.players.get_mut(entity) else {
         return;
     };
-    let leveled_up = p.xp.add_points(points);
-    ctx.out.push(GameOutput::PlayerExperienceUpdated {
-        uuid,
-        progress: p.xp.progress,
-        level: p.xp.level,
-        total: p.xp.total,
-    });
-    if leveled_up {
-        ctx.out.push(GameOutput::PlaySound {
-            position: p.pos.0,
-            sound_id: "minecraft:entity.player.levelup",
-            source: SoundSource::Players,
-            volume: 0.75,
-            pitch: 1.0,
-        });
+    if p.xp.add_points(points) {
+        ctx.out.play_sound(
+            "minecraft:entity.player.levelup",
+            SoundSource::Players,
+            p.pos.0,
+            0.75,
+            1.0,
+        );
     }
 }
 
@@ -334,20 +341,18 @@ fn reconcile_container_at(
                         ..open
                     });
                     let slots = crate::game::containers::container_slots(items, &inv.0);
-                    out.push(GameOutput::ContainerSynced {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                        state_id: next_state_id,
-                        slots,
-                        carried: inv.0.carried(),
-                        furnace_props: None,
-                    });
+                    out.send_to(
+                        viewer_uuid,
+                        InventoryContent::container(
+                            open.window_id,
+                            next_state_id,
+                            slots,
+                            inv.0.carried(),
+                        ),
+                    );
                 } else {
                     container.open = None;
-                    out.push(GameOutput::ContainerClosed {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                    });
+                    out.send_to(viewer_uuid, CloseContainer(open.window_id));
                 }
             }
             ContainerKind::Furnace(fpos) if fpos == pos => {
@@ -364,20 +369,19 @@ fn reconcile_container_at(
                         furnace.cook_time as i16,
                         furnace.cook_total as i16,
                     ];
-                    out.push(GameOutput::ContainerSynced {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                        state_id: next_state_id,
-                        slots,
-                        carried: inv.0.carried(),
-                        furnace_props: Some(props),
-                    });
+                    out.send_to(
+                        viewer_uuid,
+                        InventoryContent::container(
+                            open.window_id,
+                            next_state_id,
+                            slots,
+                            inv.0.carried(),
+                        ),
+                    );
+                    out.send_furnace_props(viewer_uuid, open.window_id, props);
                 } else {
                     container.open = None;
-                    out.push(GameOutput::ContainerClosed {
-                        uuid: viewer_uuid,
-                        window_id: open.window_id,
-                    });
+                    out.send_to(viewer_uuid, CloseContainer(open.window_id));
                 }
             }
             _ => {}
@@ -386,10 +390,7 @@ fn reconcile_container_at(
 
     if chest_items.is_none() && furnace_data.is_none() {
         viewers.0.remove(&pos);
-        out.push(GameOutput::ChestLidUpdated {
-            pos,
-            viewer_count: 0,
-        });
+        out.chest_lid(pos, 0);
     }
 }
 
@@ -409,7 +410,10 @@ pub(crate) fn apply_control_set_block(
             &mut ctx.players,
             &mut ctx.out,
         );
-        ctx.out.push(GameOutput::WorldMutated(mutation));
+        ctx.out.push(GameOutput::WorldMutated {
+            mutation,
+            ack: None,
+        });
         true
     } else {
         false
@@ -441,7 +445,10 @@ pub(crate) fn apply_control_fill_blocks(
                     );
                 }
             }
-            ctx.out.push(GameOutput::WorldMutated(mutation));
+            ctx.out.push(GameOutput::WorldMutated {
+                mutation,
+                ack: None,
+            });
             Ok(count)
         }
         Err(error) => Err(error),
@@ -457,7 +464,10 @@ pub(crate) fn apply_control_set_day_time(
     reply: Option<SyncSender<TimeSnapshot>>,
 ) {
     let snap = ctx.world.0.set_day_time(day_time);
-    ctx.out.push(GameOutput::TimeUpdated(snap));
+    ctx.out.broadcast_global(TimeUpdate {
+        world_age: snap.world_age,
+        time_of_day: snap.day_time,
+    });
     if let Some(tx) = reply {
         let _ = tx.send(snap);
     }
@@ -472,7 +482,7 @@ pub(crate) fn apply_control_set_weather(
 ) {
     let events = ctx.world.0.set_weather(raining, thundering, duration);
     for &event in &events {
-        ctx.out.push(GameOutput::WeatherChanged(event));
+        ctx.out.broadcast_global(encode_weather_packet(event));
     }
     if let Some(tx) = reply {
         let _ = tx.send(events);
@@ -571,10 +581,7 @@ pub(crate) fn apply_player_leave(
     let mut out = world.resource_mut::<OutputQueue>();
     for (container_pos, count) in closed_containers {
         if voxel.chest_items(container_pos).is_some() {
-            out.push(GameOutput::ChestLidUpdated {
-                pos: container_pos,
-                viewer_count: count,
-            });
+            out.chest_lid(container_pos, count);
         }
     }
 
