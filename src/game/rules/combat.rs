@@ -32,7 +32,7 @@ impl ArmorSlot {
     }
 }
 
-/// Vanilla 26.3 armor item protection statistics (`ArmorMaterials`).
+/// Vanilla 26.3 armor item protection statistics (data-driven from `ItemComponents.equippable`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArmorStats {
     pub slot: ArmorSlot,
@@ -40,14 +40,17 @@ pub struct ArmorStats {
     pub toughness: f32,
     pub knockback_resistance: f32,
     pub equip_sound: &'static str,
+    pub swappable: bool,
+    pub damage_on_hurt: bool,
 }
 
-/// Vanilla 26.3 melee weapon statistics (`ToolMaterial` / `Items`).
+/// Vanilla 26.3 melee weapon statistics (data-driven from `ItemComponents.weapon`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeaponStats {
     pub attack_damage: f32,
     pub attack_speed: f32,
     pub durability_cost: u32,
+    pub disable_blocking_ticks: u16,
 }
 
 impl WeaponStats {
@@ -55,6 +58,7 @@ impl WeaponStats {
         attack_damage: 1.0,
         attack_speed: 4.0,
         durability_cost: 0,
+        disable_blocking_ticks: 0,
     };
 }
 
@@ -146,160 +150,38 @@ impl DamageCause {
     }
 }
 
-/// Resolve vanilla 26.3 armor stats for an item, or `None` if it is not equippable armor.
+/// Resolve data-driven vanilla 26.3 armor/equippable stats from `game_data.json` item components.
 pub fn armor_stats(item: Item) -> Option<ArmorStats> {
-    let name = item.name().strip_prefix("minecraft:").unwrap_or(item.name());
-    if name == "turtle_helmet" {
-        return Some(ArmorStats {
-            slot: ArmorSlot::Head,
-            defense: 2.0,
-            toughness: 0.0,
-            knockback_resistance: 0.0,
-            equip_sound: "minecraft:item.armor.equip_turtle",
-        });
-    }
-    if name == "elytra" {
-        return Some(ArmorStats {
-            slot: ArmorSlot::Chest,
-            defense: 0.0,
-            toughness: 0.0,
-            knockback_resistance: 0.0,
-            equip_sound: "minecraft:item.armor.equip_elytra",
-        });
-    }
-    let (mat, slot) = if let Some(m) = name.strip_suffix("_helmet") {
-        (m, ArmorSlot::Head)
-    } else if let Some(m) = name.strip_suffix("_chestplate") {
-        (m, ArmorSlot::Chest)
-    } else if let Some(m) = name.strip_suffix("_leggings") {
-        (m, ArmorSlot::Legs)
-    } else {
-        let m = name.strip_suffix("_boots")?;
-        (m, ArmorSlot::Feet)
-    };
-
-    // Exact vanilla 26.3 `ArmorMaterials` (boots, legs, chest, helm, toughness, kb_res, sound).
-    let (boots, legs, chest, helm, toughness, kb_res, equip_sound) = match mat {
-        "leather" => (1.0, 2.0, 3.0, 1.0, 0.0, 0.0, "minecraft:item.armor.equip_leather"),
-        "copper" => (1.0, 3.0, 4.0, 2.0, 0.0, 0.0, "minecraft:item.armor.equip_copper"),
-        "chainmail" => (1.0, 4.0, 5.0, 2.0, 0.0, 0.0, "minecraft:item.armor.equip_chain"),
-        "iron" => (2.0, 5.0, 6.0, 2.0, 0.0, 0.0, "minecraft:item.armor.equip_iron"),
-        "golden" => (1.0, 3.0, 5.0, 2.0, 0.0, 0.0, "minecraft:item.armor.equip_gold"),
-        "diamond" => (3.0, 6.0, 8.0, 3.0, 2.0, 0.0, "minecraft:item.armor.equip_diamond"),
-        "netherite" => (3.0, 6.0, 8.0, 3.0, 3.0, 0.1, "minecraft:item.armor.equip_netherite"),
+    let eq = item.definition().components.equippable.as_ref()?;
+    let slot = match eq.slot.as_str() {
+        "head" => ArmorSlot::Head,
+        "chest" => ArmorSlot::Chest,
+        "legs" => ArmorSlot::Legs,
+        "feet" => ArmorSlot::Feet,
         _ => return None,
-    };
-
-    let defense = match slot {
-        ArmorSlot::Head => helm,
-        ArmorSlot::Chest => chest,
-        ArmorSlot::Legs => legs,
-        ArmorSlot::Feet => boots,
     };
     Some(ArmorStats {
         slot,
-        defense,
-        toughness,
-        knockback_resistance: kb_res,
-        equip_sound,
+        defense: eq.defense,
+        toughness: eq.toughness,
+        knockback_resistance: eq.knockback_resistance,
+        equip_sound: eq.equip_sound.as_str(),
+        swappable: eq.swappable,
+        damage_on_hurt: eq.damage_on_hurt,
     })
 }
 
-/// Resolve vanilla 26.3 melee weapon damage, attack speed, and hit durability cost.
+/// Resolve data-driven vanilla 26.3 melee weapon stats from `game_data.json` item components.
 pub fn weapon_stats(item: Option<Item>) -> WeaponStats {
-    let Some(item) = item else {
+    let Some(wp) = item.and_then(|i| i.definition().components.weapon) else {
         return WeaponStats::UNARMED;
     };
-    let name = item.name().strip_prefix("minecraft:").unwrap_or(item.name());
-    if name == "trident" {
-        return WeaponStats {
-            attack_damage: 9.0,
-            attack_speed: 1.1,
-            durability_cost: 1,
-        };
+    WeaponStats {
+        attack_damage: wp.attack_damage,
+        attack_speed: wp.attack_speed,
+        durability_cost: wp.durability_cost,
+        disable_blocking_ticks: wp.disable_blocking_ticks,
     }
-    if name == "mace" {
-        return WeaponStats {
-            attack_damage: 6.0,
-            attack_speed: 0.6,
-            durability_cost: 1,
-        };
-    }
-
-    let tier_bonus = |mat: &str| -> Option<f32> {
-        match mat {
-            "wooden" | "golden" => Some(0.0),
-            "stone" | "copper" => Some(1.0),
-            "iron" => Some(2.0),
-            "diamond" => Some(3.0),
-            "netherite" => Some(4.0),
-            _ => None,
-        }
-    };
-
-    if let Some(mat) = name.strip_suffix("_sword")
-        && let Some(bonus) = tier_bonus(mat)
-    {
-        return WeaponStats {
-            attack_damage: 4.0 + bonus,
-            attack_speed: 1.6,
-            durability_cost: 1,
-        };
-    }
-    if let Some(mat) = name.strip_suffix("_axe") {
-        let stats = match mat {
-            "wooden" => Some((7.0, 0.8)),
-            "golden" => Some((7.0, 1.0)),
-            "stone" | "copper" => Some((9.0, 0.8)),
-            "iron" => Some((9.0, 0.9)),
-            "diamond" => Some((9.0, 1.0)),
-            "netherite" => Some((10.0, 1.0)),
-            _ => None,
-        };
-        if let Some((attack_damage, attack_speed)) = stats {
-            return WeaponStats {
-                attack_damage,
-                attack_speed,
-                durability_cost: 2,
-            };
-        }
-    }
-    if let Some(mat) = name.strip_suffix("_pickaxe")
-        && let Some(bonus) = tier_bonus(mat)
-    {
-        return WeaponStats {
-            attack_damage: 2.0 + bonus,
-            attack_speed: 1.2,
-            durability_cost: 2,
-        };
-    }
-    if let Some(mat) = name.strip_suffix("_shovel")
-        && let Some(bonus) = tier_bonus(mat)
-    {
-        return WeaponStats {
-            attack_damage: 2.5 + bonus,
-            attack_speed: 1.0,
-            durability_cost: 2,
-        };
-    }
-    if let Some(mat) = name.strip_suffix("_hoe") {
-        let speed = match mat {
-            "wooden" | "golden" => Some(1.0),
-            "stone" | "copper" => Some(2.0),
-            "iron" => Some(3.0),
-            "diamond" | "netherite" => Some(4.0),
-            _ => None,
-        };
-        if let Some(attack_speed) = speed {
-            return WeaponStats {
-                attack_damage: 1.0,
-                attack_speed,
-                durability_cost: 2,
-            };
-        }
-    }
-
-    WeaponStats::UNARMED
 }
 
 /// Vanilla `Player.getAttackStrengthScale(0.5F)`: attack cooldown progress in `0.0..=1.0`.
@@ -383,10 +265,28 @@ mod tests {
         let dmg = damage_after_armor(20.0, 20.0, 8.0);
         assert!((dmg - 8.0).abs() < 1e-4, "got {dmg}");
 
-        // Copper armor (new in 26.3): 1+3+4+2 = 10 defense.
+        // Copper armor (new in 26.3): 1+3+4+2 = 10 defense, data-driven from game_data.json.
         let copper_chest = armor_stats(Item::by_name("copper_chestplate").unwrap()).unwrap();
         assert_eq!(copper_chest.slot, ArmorSlot::Chest);
         assert_eq!(copper_chest.defense, 4.0);
+        assert!(copper_chest.swappable && copper_chest.damage_on_hurt);
+
+        // Elytra is chest-equippable with damage_on_hurt = false; carved_pumpkin is head-equippable with swappable = false.
+        let elytra = armor_stats(Item::by_name("elytra").unwrap()).unwrap();
+        assert_eq!(elytra.slot, ArmorSlot::Chest);
+        assert!(!elytra.damage_on_hurt);
+        let pumpkin = armor_stats(Item::by_name("carved_pumpkin").unwrap()).unwrap();
+        assert_eq!(pumpkin.slot, ArmorSlot::Head);
+        assert!(!pumpkin.swappable);
+
+        // Data-driven weapons including 26.3 copper spear and axe shield-disable ticks.
+        let spear = weapon_stats(Item::by_name("copper_spear"));
+        assert_eq!(spear.attack_damage, 2.0);
+        assert_eq!(spear.durability_cost, 1);
+        let iron_axe = weapon_stats(Item::by_name("iron_axe"));
+        assert_eq!(iron_axe.attack_damage, 9.0);
+        assert_eq!(iron_axe.durability_cost, 2);
+        assert_eq!(iron_axe.disable_blocking_ticks, 100);
 
         // Durability damage: floor(damage / 4).max(1).
         assert_eq!(armor_durability_damage(2.0), 1);

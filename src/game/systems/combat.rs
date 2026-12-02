@@ -1,148 +1,129 @@
-//! Unified damage pipeline (`apply_damage_to_player` / `process_damage_system`),
-//! melee combat (`apply_attack`), and entity interaction (`apply_interact_entity`).
+//! Unified damage pipeline (`ServerLevel::hurt` / `hurt_entity` / `process_damage_system`),
+//! PvP melee combat (`apply_attack`), and entity interaction (`apply_interact_entity`).
 //!
 //! All damage sources — melee PvP, fall damage, void, starvation, fire, lava,
-//! drowning, and suffocation — flow through the same vanilla-26.3 damage
-//! resolution rules (10-tick hurt invulnerability with higher-damage override,
-//! armor mitigation & durability consumption, knockback velocity, `DamageEvent`
-//! + `HurtAnimation`, hurt/death sounds, inventory drop scatter, and death chat).
+//! drowning, and suffocation — flow through `ServerLevel::hurt(target, amount, cause)`
+//! mirroring vanilla 26.3 `LivingEntity.hurtServer(ServerLevel, DamageSource, float)`.
 use crate::{
     game::{
-        DamageCause, HURT_INVULNERABILITY_TICKS, Hand,
+        DamageCause, HURT_INVULNERABILITY_TICKS, Hand, ServerLevel,
         components::{
             BoundingBox, CombatState, EntityUuid, EnvironmentState, Experience, Health, Hunger,
             MAX_AIR_SUPPLY, MovementState, NetworkEntityId, PlayerActivity, PlayerInventory,
-            PlayerMarker, PlayerProfile, PlayerViewState, Position, Rotation, add_exhaustion,
+            PlayerProfile, PlayerViewState, Position, Rotation, add_exhaustion,
             player_eye_position,
         },
         events::{DamageMsg, SpawnDropMsg},
-        resources::{DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
+        resources::{DirtyInventories, EntityRegistry, OutputQueue},
         rules::{
             armor_durability_damage, attack_strength_scale, damage_after_armor, knockback_velocity,
             scale_attack_damage, weapon_stats,
         },
     },
     protocol::packets::{
-        play::{HurtAnimation, SoundSource},
+        play::{HurtAnimation, PlayerCombatKill, SoundSource},
         play_entities::{DamageEvent, EntityAnimation, EntityVelocity},
     },
     registry_data::damage_type_id,
 };
-use bevy_ecs::{
-    prelude::{MessageReader, MessageWriter, Query, Res, ResMut, With},
-    query::QueryData,
-    system::SystemParam,
-};
+use bevy_ecs::prelude::{Entity, Messages, World};
 use uuid::Uuid;
 
 /// Vanilla 26.3 base melee reach (3.0) + `ServerGamePacketListenerImpl` server leniency (3.0).
 const MAX_MELEE_REACH: f64 = 6.0;
 
-#[derive(QueryData)]
-#[query_data(mutable)]
-pub(crate) struct DamageablePlayer {
-    pub(crate) uuid: &'static EntityUuid,
-    pub(crate) net_id: &'static NetworkEntityId,
-    pub(crate) profile: &'static PlayerProfile,
-    pub(crate) pos: &'static Position,
-    pub(crate) rot: &'static Rotation,
-    pub(crate) bbox: &'static BoundingBox,
-    pub(crate) movement: &'static mut MovementState,
-    pub(crate) health: &'static mut Health,
-    pub(crate) hunger: &'static mut Hunger,
-    pub(crate) combat: &'static mut CombatState,
-    pub(crate) env: &'static mut EnvironmentState,
-    pub(crate) xp: &'static mut Experience,
-    pub(crate) activity: &'static mut PlayerActivity,
-    pub(crate) inv: &'static mut PlayerInventory,
-    pub(crate) view: &'static PlayerViewState,
-}
-
-#[derive(SystemParam)]
-pub(crate) struct CombatCtx<'w, 's> {
-    pub(crate) clock: Res<'w, TickClock>,
-    pub(crate) world: Res<'w, VoxelWorld>,
-    pub(crate) registry: Res<'w, EntityRegistry>,
-    pub(crate) players: Query<'w, 's, DamageablePlayer, With<PlayerMarker>>,
-    pub(crate) drops: MessageWriter<'w, SpawnDropMsg>,
-    pub(crate) dirty_inventories: ResMut<'w, DirtyInventories>,
-    pub(crate) out: ResMut<'w, OutputQueue>,
-}
-
 /// Outcome of running a damage event through the unified damage pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DamageOutcome {
+pub struct DamageOutcome {
     pub applied: bool,
     pub died: bool,
 }
 
-/// Canonical unified damage resolver for a player entity (mirrors vanilla 26.3
-/// `LivingEntity.hurtServer` + `actuallyHurt` + `CombatRules` + `die`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_damage_to_player(
-    uuid: Uuid,
-    entity_id: i32,
-    profile: &PlayerProfile,
-    pos: Position,
-    movement: &mut MovementState,
-    health: &mut Health,
-    env: &mut EnvironmentState,
-    xp: &mut Experience,
-    activity: &mut PlayerActivity,
-    inv: &mut PlayerInventory,
+impl DamageOutcome {
+    const IGNORED: Self = Self {
+        applied: false,
+        died: false,
+    };
+}
+
+/// Canonical unified damage resolver (`LivingEntity.hurtServer` + `actuallyHurt` + `CombatRules` + `die`).
+///
+/// Separates generic living-entity damage resolution (invulnerability window,
+/// armor mitigation, damage/hurt packets, knockback, hurt/death sounds) from
+/// player-specific death side effects (`PlayerCombatKill`, inventory scatter,
+/// death chat) so future non-player mobs can share the exact same pipeline.
+pub(crate) fn hurt_entity(
+    level: &mut ServerLevel<'_>,
+    target: Entity,
     amount: f32,
     cause: &DamageCause,
-    tick: u64,
-    drops: &mut MessageWriter<'_, SpawnDropMsg>,
-    dirty_inventories: &mut DirtyInventories,
-    out: &mut OutputQueue,
 ) -> DamageOutcome {
-    if !profile.is_survival() || health.dead || health.current <= 0.0 {
-        return DamageOutcome {
-            applied: false,
-            died: false,
-        };
-    }
     if amount <= 0.0 || !amount.is_finite() {
-        return DamageOutcome {
-            applied: false,
-            died: false,
-        };
+        return DamageOutcome::IGNORED;
     }
 
-    // Vanilla 10-tick hurt invulnerability window with higher-damage differential override
-    // (`LivingEntity.hurtServer`, lines 1486-1521).
-    let in_invuln = health
-        .last_hurt_tick
-        .is_some_and(|last| tick.saturating_sub(last) < HURT_INVULNERABILITY_TICKS);
-    let (raw_damage, full_hit) = if in_invuln {
-        if amount <= health.last_hurt_amount {
-            return DamageOutcome {
-                applied: false,
-                died: false,
-            };
-        }
-        let delta = amount - health.last_hurt_amount;
-        health.last_hurt_amount = amount;
-        (delta, false)
-    } else {
-        health.last_hurt_tick = Some(tick);
-        health.last_hurt_amount = amount;
-        (amount, true)
+    // Player-specific survival gate (non-player living entities have no `PlayerProfile`).
+    let player_name = match level.get::<PlayerProfile>(target) {
+        Some(profile) if !profile.is_survival() => return DamageOutcome::IGNORED,
+        Some(profile) => Some(profile.name.clone()),
+        None => None,
     };
 
-    // Armor mitigation & durability consumption (`CombatRules.getDamageAfterAbsorb` + `doHurtEquipment`).
-    let (total_armor, total_toughness, kb_resistance) = inv.armor_totals();
+    let Some(entity_id) = level.get::<NetworkEntityId>(target).map(|id| id.0) else {
+        return DamageOutcome::IGNORED;
+    };
+    let uuid = level.get::<EntityUuid>(target).map(|u| u.0);
+    let Some(pos) = level.get::<Position>(target).copied() else {
+        return DamageOutcome::IGNORED;
+    };
+    let victim_yaw = level.get::<Rotation>(target).map_or(0.0, |r| r.yaw);
+    let on_ground = level
+        .get::<MovementState>(target)
+        .is_some_and(|m| m.on_ground);
+    let tick = level.tick();
+
+    // 1. Vanilla 10-tick hurt invulnerability window with higher-damage differential override
+    //    (`LivingEntity.hurtServer`).
+    let (raw_damage, full_hit) = {
+        let Some(mut health) = level.get_mut::<Health>(target) else {
+            return DamageOutcome::IGNORED;
+        };
+        if health.dead || health.current <= 0.0 {
+            return DamageOutcome::IGNORED;
+        }
+        let in_invuln = health
+            .last_hurt_tick
+            .is_some_and(|last| tick.saturating_sub(last) < HURT_INVULNERABILITY_TICKS);
+        if in_invuln {
+            if amount <= health.last_hurt_amount {
+                return DamageOutcome::IGNORED;
+            }
+            let delta = amount - health.last_hurt_amount;
+            health.last_hurt_amount = amount;
+            (delta, false)
+        } else {
+            health.last_hurt_tick = Some(tick);
+            health.last_hurt_amount = amount;
+            (amount, true)
+        }
+    };
+
+    // 2. Armor mitigation & durability consumption (`CombatRules.getDamageAfterAbsorb` + `doHurtEquipment`).
+    let (total_armor, total_toughness, kb_resistance) = level
+        .get::<PlayerInventory>(target)
+        .map_or((0.0, 0.0, 0.0), |inv| inv.armor_totals());
     let final_damage = if cause.bypasses_armor() {
         raw_damage
     } else {
         let armor_dmg = armor_durability_damage(raw_damage);
-        let (armor_changed, armor_broke) = inv.damage_armor(armor_dmg);
+        let (armor_changed, armor_broke) = level
+            .get_mut::<PlayerInventory>(target)
+            .map_or((false, false), |mut inv| inv.damage_armor(armor_dmg));
         if armor_changed {
-            dirty_inventories.mark(uuid);
+            level.mark_inventory_dirty(target);
         }
         if armor_broke {
-            out.play_sound(
+            level.play_sound(
                 "minecraft:entity.item.break",
                 SoundSource::Players,
                 pos.0,
@@ -153,13 +134,22 @@ pub(crate) fn apply_damage_to_player(
         damage_after_armor(raw_damage, total_armor, total_toughness)
     };
 
-    health.current = (health.current - final_damage).max(0.0);
-    let died = health.current <= 0.0;
-    if died {
+    // 3. Apply final health loss.
+    let died = {
+        let mut health = level.get_mut::<Health>(target).expect("health exists");
+        health.current = (health.current - final_damage).max(0.0);
+        let died = health.current <= 0.0;
+        if died {
+            health.dead = true;
+        }
+        died
+    };
+    if died && let Some(mut movement) = level.get_mut::<MovementState>(target) {
         movement.fall_distance = 0.0;
     }
 
-    if full_hit {
+    // 4. Broadcast hurt/damage packets and melee knockback velocity on full hits.
+    if full_hit && let Some(target_uuid) = uuid {
         let dtype_id = damage_type_id(cause.damage_type_key())
             .or_else(|| damage_type_id("minecraft:generic"))
             .unwrap_or(0);
@@ -171,26 +161,31 @@ pub(crate) fn apply_damage_to_player(
             } => {
                 let dx = source_pos[0] - pos.0[0];
                 let dz = source_pos[2] - pos.0[2];
-                let yaw = (dz.atan2(dx).to_degrees() as f32) - 90.0;
+                // Vanilla `Player.indicateDamage(xd, zd)`: relative angle to victim facing.
+                let yaw = (dz.atan2(dx).to_degrees() as f32) - victim_yaw;
                 (Some(*attacker_entity_id), Some(*source_pos), yaw)
             }
             _ => (None, None, 0.0),
         };
-        out.broadcast_viewers(
-            uuid,
-            true,
-            DamageEvent::new(
-                entity_id,
-                dtype_id,
-                attacker_entity_id,
-                attacker_entity_id,
-                source_pos,
-            ),
-        );
-        out.broadcast_viewers(uuid, true, HurtAnimation::new(entity_id, hurt_yaw));
+        {
+            let mut out = level.resource_mut::<OutputQueue>();
+            out.broadcast_viewers(
+                target_uuid,
+                true,
+                DamageEvent::new(
+                    entity_id,
+                    dtype_id,
+                    attacker_entity_id,
+                    attacker_entity_id,
+                    source_pos,
+                ),
+            );
+            out.broadcast_viewers(target_uuid, true, HurtAnimation::new(entity_id, hurt_yaw));
+        }
 
-        // Knockback velocity for melee hits (vanilla base power 0.4 + sprint extra 0.5).
+        // Vanilla base knockback (0.4) + sprint extra knockback (0.5), skipped if 100% kb resistant.
         if !cause.no_knockback()
+            && kb_resistance < 1.0
             && let DamageCause::Melee {
                 source_pos,
                 sprint_knockback,
@@ -202,7 +197,7 @@ pub(crate) fn apply_damage_to_player(
             let zd = source_pos[2] - pos.0[2];
             let mut kb = knockback_velocity(
                 [0.0; 3],
-                movement.on_ground,
+                on_ground,
                 0.4,
                 xd,
                 zd,
@@ -212,40 +207,66 @@ pub(crate) fn apply_damage_to_player(
                 let rad = f64::from(*attacker_yaw).to_radians();
                 kb = knockback_velocity(
                     kb,
-                    movement.on_ground,
+                    on_ground,
                     0.5,
                     rad.sin(),
                     -rad.cos(),
                     f64::from(kb_resistance),
                 );
             }
-            out.broadcast_viewers(uuid, true, EntityVelocity::new(entity_id, kb));
+            level.resource_mut::<OutputQueue>().broadcast_viewers(
+                target_uuid,
+                true,
+                EntityVelocity::new(entity_id, kb),
+            );
         }
     }
 
+    // 5. Death cleanup & audio-visual feedback.
     if died {
-        health.dead = true;
-        *activity = PlayerActivity::default();
-        env.fire_ticks = 0;
-        env.air_supply = MAX_AIR_SUPPLY;
-        *xp = Experience::default();
-
-        let dropped = inv.drain_all();
-        let drop_pos = [pos.0[0], pos.0[1] + 0.5, pos.0[2]];
-        for stack in dropped {
-            drops.write(SpawnDropMsg::scatter(drop_pos, stack, 40));
+        if let Some(mut activity) = level.get_mut::<PlayerActivity>(target) {
+            *activity = PlayerActivity::default();
         }
-        dirty_inventories.mark(uuid);
-        out.play_sound(
+        if let Some(mut env) = level.get_mut::<EnvironmentState>(target) {
+            env.fire_ticks = 0;
+            env.air_supply = MAX_AIR_SUPPLY;
+        }
+        if let Some(mut xp) = level.get_mut::<Experience>(target) {
+            *xp = Experience::default();
+        }
+        if let Some(dropped) = level
+            .get_mut::<PlayerInventory>(target)
+            .map(|mut inv| inv.drain_all())
+        {
+            let drop_pos = [pos.0[0], pos.0[1] + 0.5, pos.0[2]];
+            for stack in dropped {
+                level.spawn_drop(SpawnDropMsg::scatter(drop_pos, stack, 40));
+            }
+            level.mark_inventory_dirty(target);
+        }
+
+        level.play_sound(
             "minecraft:entity.player.death",
             SoundSource::Players,
             pos.0,
             1.0,
             1.0,
         );
-        out.broadcast_chat(cause.death_message(&profile.name));
+        if let Some(name) = player_name {
+            let death_msg = cause.death_message(&name);
+            if let Some(target_uuid) = uuid {
+                level.send_to(
+                    target_uuid,
+                    PlayerCombatKill {
+                        player_id: entity_id,
+                        message: death_msg.clone(),
+                    },
+                );
+            }
+            level.broadcast_chat(death_msg);
+        }
     } else if full_hit {
-        out.play_sound(
+        level.play_sound(
             cause.hurt_sound(final_damage),
             SoundSource::Players,
             pos.0,
@@ -262,186 +283,183 @@ pub(crate) fn apply_damage_to_player(
 
 /// ECS system draining cross-system `DamageMsg` events (starvation, fire, lava,
 /// drowning, suffocation, void, and future mob/projectile attacks).
-pub(crate) fn process_damage_system(
-    mut messages: MessageReader<DamageMsg>,
-    clock: Res<TickClock>,
-    mut players: Query<DamageablePlayer, With<PlayerMarker>>,
-    mut drops: MessageWriter<SpawnDropMsg>,
-    mut dirty_inventories: ResMut<DirtyInventories>,
-    mut out: ResMut<OutputQueue>,
-) {
-    let tick = clock.tick;
-    let pending: Vec<DamageMsg> = messages.read().cloned().collect();
+pub(crate) fn process_damage_system(world: &mut World) {
+    let pending: Vec<DamageMsg> = {
+        let mut msgs = world.resource_mut::<Messages<DamageMsg>>();
+        msgs.drain().collect()
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let mut level = ServerLevel(world);
     for msg in pending {
-        let Ok(mut p) = players.get_mut(msg.target) else {
-            continue;
-        };
-        apply_damage_to_player(
-            p.uuid.0,
-            p.net_id.0,
-            p.profile,
-            *p.pos,
-            &mut p.movement,
-            &mut p.health,
-            &mut p.env,
-            &mut p.xp,
-            &mut p.activity,
-            &mut p.inv,
-            msg.amount,
-            &msg.cause,
-            tick,
-            &mut drops,
-            &mut dirty_inventories,
-            &mut out,
-        );
+        level.hurt(msg.target, msg.amount, &msg.cause);
     }
 }
 
 /// Handle `ServerboundAttackPacket` (PvP melee combat, aligned with vanilla 26.3
 /// `ServerGamePacketListenerImpl.handleAttack` + `Player.attack`).
-pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_entity_id: i32) {
-    let tick = ctx.clock.tick;
-    let Some(&attacker_entity) = ctx.registry.players.get(&attacker_uuid) else {
-        return;
-    };
-    let Some(&target_entity) = ctx.registry.by_net_id.get(&target_entity_id) else {
-        return;
+pub(crate) fn apply_attack(world: &mut World, attacker_uuid: Uuid, target_entity_id: i32) {
+    let mut level = ServerLevel(world);
+    let tick = level.tick();
+    let (attacker_entity, target_entity) = {
+        let reg = level.resource::<EntityRegistry>();
+        let Some(&attacker) = reg.players.get(&attacker_uuid) else {
+            return;
+        };
+        let Some(&target) = reg.by_net_id.get(&target_entity_id) else {
+            return;
+        };
+        (attacker, target)
     };
     if attacker_entity == target_entity {
         return;
     }
 
-    // Snapshot attacker combat inputs & validate reach against target AABB.
-    let (
-        attacker_net_id,
-        attacker_name,
-        attacker_pos,
-        attacker_yaw,
-        attacker_survival,
-        scale,
-        base_damage,
-        durability_cost,
-        critical,
-        sprint_knockback,
-        target_pos,
-    ) = {
-        let Ok([attacker, target]) = ctx.players.get_many([attacker_entity, target_entity]) else {
-            return;
-        };
-        if !attacker.profile.can_interact()
-            || attacker.health.dead
-            || attacker.view.pending_teleport
-            || target.health.dead
-        {
-            return;
-        }
-        // Server-side reach check: distance from attacker eye to target AABB <= 6.0.
-        let eye = player_eye_position(*attacker.pos);
-        let target_aabb = target.bbox.aabb_at(*target.pos);
-        let dist_sq: f64 = (0..3)
-            .map(|i| {
-                let c = eye[i].clamp(target_aabb.min[i], target_aabb.max[i]);
-                (eye[i] - c).powi(2)
-            })
-            .sum();
-        if dist_sq > MAX_MELEE_REACH * MAX_MELEE_REACH {
-            return;
-        }
+    let terrain = level.terrain();
 
-        let weapon = attacker.inv.hand(Hand::Main);
-        let stats = weapon_stats(weapon.map(|s| s.item));
-        let ticks_since = tick.saturating_sub(attacker.combat.last_attack_tick);
-        let scale = attack_strength_scale(ticks_since, stats.attack_speed);
-        let full_strength = scale > 0.9;
-        let sprint_knockback = attacker.movement.sprinting && full_strength;
-        let attacker_in_water = ctx
-            .world
-            .0
-            .query_fluid(attacker.bbox.aabb_at(*attacker.pos))
-            .in_water;
-        let critical = full_strength
-            && attacker.movement.fall_distance > 0.0
-            && !attacker.movement.on_ground
-            && !attacker.movement.sprinting
-            && !attacker_in_water;
-        let mut dmg = scale_attack_damage(stats.attack_damage, scale);
-        if critical {
-            dmg *= 1.5;
-        }
-        (
-            attacker.net_id.0,
-            attacker.profile.name.clone(),
-            *attacker.pos,
-            attacker.rot.yaw,
-            attacker.profile.is_survival(),
-            scale,
-            dmg,
-            stats.durability_cost,
-            critical,
-            sprint_knockback,
-            *target.pos,
-        )
+    // Validate reach + line-of-sight and compute attack strength / crit / sprint state.
+    let (Some(attacker_profile), Some(attacker_health), Some(attacker_view)) = (
+        level.get::<PlayerProfile>(attacker_entity),
+        level.get::<Health>(attacker_entity),
+        level.get::<PlayerViewState>(attacker_entity),
+    ) else {
+        return;
+    };
+    if !attacker_profile.can_interact()
+        || attacker_health.dead
+        || attacker_view.pending_teleport
+        || level
+            .get::<Health>(target_entity)
+            .is_none_or(|h| h.dead)
+    {
+        return;
+    }
+
+    let (
+        Some(&attacker_net_id),
+        Some(&attacker_pos),
+        Some(&attacker_rot),
+        Some(&attacker_bbox),
+        Some(&attacker_move),
+        Some(&attacker_combat),
+        Some(attacker_inv),
+    ) = (
+        level.get::<NetworkEntityId>(attacker_entity),
+        level.get::<Position>(attacker_entity),
+        level.get::<Rotation>(attacker_entity),
+        level.get::<BoundingBox>(attacker_entity),
+        level.get::<MovementState>(attacker_entity),
+        level.get::<CombatState>(attacker_entity),
+        level.get::<PlayerInventory>(attacker_entity),
+    )
+    else {
+        return;
+    };
+    let (Some(&target_pos), Some(&target_bbox)) = (
+        level.get::<Position>(target_entity),
+        level.get::<BoundingBox>(target_entity),
+    ) else {
+        return;
     };
 
+    // 1. Distance check: eye-to-target AABB <= 6.0 blocks.
+    let eye = player_eye_position(attacker_pos);
+    let target_aabb = target_bbox.aabb_at(target_pos);
+    let dist_sq: f64 = (0..3)
+        .map(|i| {
+            let c = eye[i].clamp(target_aabb.min[i], target_aabb.max[i]);
+            (eye[i] - c).powi(2)
+        })
+        .sum();
+    if dist_sq > MAX_MELEE_REACH * MAX_MELEE_REACH {
+        return;
+    }
+
+    // 2. Line-of-sight check (feet/center/eye probe points so slabs/fences don't false-reject,
+    //    while solid walls reliably block attacks).
+    let has_los = [0.2, 0.9, 1.62].into_iter().any(|y_off| {
+        terrain.has_line_of_sight(eye, [target_pos.0[0], target_pos.0[1] + y_off, target_pos.0[2]])
+    });
+    if !has_los {
+        return;
+    }
+
+    let attacker_name = attacker_profile.name.clone();
+    let attacker_survival = attacker_profile.is_survival();
+    let weapon = attacker_inv.hand(Hand::Main);
+    let stats = weapon_stats(weapon.map(|s| s.item));
+    let ticks_since = tick.saturating_sub(attacker_combat.last_attack_tick);
+    let scale = attack_strength_scale(ticks_since, stats.attack_speed);
+    let full_strength = scale > 0.9;
+    let sprint_knockback = attacker_move.sprinting && full_strength;
+    let attacker_in_water = terrain
+        .query_fluid(attacker_bbox.aabb_at(attacker_pos))
+        .in_water;
+    let critical = full_strength
+        && attacker_move.fall_distance > 0.0
+        && !attacker_move.on_ground
+        && !attacker_move.sprinting
+        && !attacker_in_water;
+    let mut base_damage = scale_attack_damage(stats.attack_damage, scale);
+    if critical {
+        base_damage *= 1.5;
+    }
+
     // Reset attacker cooldown immediately (even if target was invulnerable/Creative).
-    if let Ok(mut attacker) = ctx.players.get_mut(attacker_entity) {
-        attacker.combat.last_attack_tick = tick;
+    if let Some(mut combat) = level.get_mut::<CombatState>(attacker_entity) {
+        combat.last_attack_tick = tick;
     }
 
     let cause = DamageCause::Melee {
         attacker: attacker_uuid,
-        attacker_entity_id: attacker_net_id,
+        attacker_entity_id: attacker_net_id.0,
         attacker_name,
         critical,
         sprint_knockback,
         source_pos: attacker_pos.0,
-        attacker_yaw,
+        attacker_yaw: attacker_rot.yaw,
     };
 
-    let outcome = if let Ok(mut target) = ctx.players.get_mut(target_entity) {
-        apply_damage_to_player(
-            target.uuid.0,
-            target.net_id.0,
-            target.profile,
-            *target.pos,
-            &mut target.movement,
-            &mut target.health,
-            &mut target.env,
-            &mut target.xp,
-            &mut target.activity,
-            &mut target.inv,
-            base_damage,
-            &cause,
-            tick,
-            &mut ctx.drops,
-            &mut ctx.dirty_inventories,
-            &mut ctx.out,
-        )
-    } else {
-        DamageOutcome {
-            applied: false,
-            died: false,
-        }
-    };
+    let outcome = level.hurt(target_entity, base_damage, &cause);
 
     if outcome.applied {
-        // Post-attack attacker side effects: exhaustion, weapon durability, sprint interrupt, sounds & crit particles.
-        if let Ok(mut attacker) = ctx.players.get_mut(attacker_entity) {
-            if attacker_survival {
-                add_exhaustion(&mut attacker.hunger, true, false, 0.1);
-                if durability_cost > 0
-                    && attacker.inv.damage_hand(Hand::Main, durability_cost)
+        // Post-attack attacker side effects: exhaustion, weapon durability & break sound, sprint interrupt.
+        let mut weapon_broke = false;
+        if attacker_survival {
+            if let Some(mut hunger) = level.get_mut::<Hunger>(attacker_entity) {
+                add_exhaustion(&mut hunger, true, false, 0.1);
+            }
+            if stats.durability_cost > 0 {
+                let mut changed = false;
+                if let Some(mut inv) = level.get_mut::<PlayerInventory>(attacker_entity) {
+                    let had_weapon = inv.hand(Hand::Main).is_some();
+                    if inv.damage_hand(Hand::Main, stats.durability_cost)
                         == crate::game::ClickResult::Changed
-                {
-                    ctx.dirty_inventories.mark(attacker_uuid);
+                    {
+                        changed = true;
+                        weapon_broke = had_weapon && inv.hand(Hand::Main).is_none();
+                    }
+                }
+                if changed {
+                    level.resource_mut::<DirtyInventories>().mark(attacker_uuid);
                 }
             }
-            if sprint_knockback {
-                attacker.movement.sprinting = false;
-            }
+        }
+        if weapon_broke {
+            level.play_sound(
+                "minecraft:entity.item.break",
+                SoundSource::Players,
+                attacker_pos.0,
+                0.8,
+                0.9,
+            );
         }
         if sprint_knockback {
-            ctx.out.play_sound(
+            if let Some(mut mv) = level.get_mut::<MovementState>(attacker_entity) {
+                mv.sprinting = false;
+            }
+            level.play_sound(
                 "minecraft:entity.player.attack.knockback",
                 SoundSource::Players,
                 attacker_pos.0,
@@ -450,26 +468,29 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
             );
         }
         if critical {
-            ctx.out.play_sound(
+            level.play_sound(
                 "minecraft:entity.player.attack.crit",
                 SoundSource::Players,
                 attacker_pos.0,
                 1.0,
                 1.0,
             );
-            if let Ok(target) = ctx.players.get(target_entity) {
-                ctx.out.broadcast_viewers(
-                    target.uuid.0,
+            if let (Some(target_uuid), Some(target_net_id)) = (
+                level.get::<EntityUuid>(target_entity).map(|u| u.0),
+                level.get::<NetworkEntityId>(target_entity).map(|id| id.0),
+            ) {
+                level.resource_mut::<OutputQueue>().broadcast_viewers(
+                    target_uuid,
                     true,
                     EntityAnimation {
-                        id: target.net_id.0,
+                        id: target_net_id,
                         animation: 1, // critical hit particle burst
                     },
                 );
             }
         } else {
-            ctx.out.play_sound(
-                if scale > 0.9 {
+            level.play_sound(
+                if full_strength {
                     "minecraft:entity.player.attack.strong"
                 } else {
                     "minecraft:entity.player.attack.weak"
@@ -481,7 +502,7 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
             );
         }
     } else {
-        ctx.out.play_sound(
+        level.play_sound(
             "minecraft:entity.player.attack.nodamage",
             SoundSource::Players,
             attacker_pos.0,
@@ -495,23 +516,27 @@ pub(crate) fn apply_attack(ctx: &mut CombatCtx, attacker_uuid: Uuid, target_enti
 /// Currently syncs secondary-action sneak flag; extensible for future mob
 /// feeding/shearing/trading interactions.
 pub(crate) fn apply_interact_entity(
-    ctx: &mut CombatCtx,
+    world: &mut World,
     actor_uuid: Uuid,
     target_entity_id: i32,
     _hand: i32,
     _location: [f64; 3],
     sneaking: bool,
 ) {
-    let Some(&actor_entity) = ctx.registry.players.get(&actor_uuid) else {
-        return;
-    };
-    let Some(&target_entity) = ctx.registry.by_net_id.get(&target_entity_id) else {
-        return;
+    let (actor_entity, target_entity) = {
+        let reg = world.resource::<EntityRegistry>();
+        let Some(&actor) = reg.players.get(&actor_uuid) else {
+            return;
+        };
+        let Some(&target) = reg.by_net_id.get(&target_entity_id) else {
+            return;
+        };
+        (actor, target)
     };
     if actor_entity == target_entity {
         return;
     }
-    if let Ok(mut actor) = ctx.players.get_mut(actor_entity) {
-        actor.movement.sneaking = sneaking;
+    if let Some(mut mv) = world.get_mut::<MovementState>(actor_entity) {
+        mv.sneaking = sneaking;
     }
 }

@@ -1,24 +1,22 @@
 //! Declarative ECS handlers for player movement, survival exhaustion, void/fall
 //! damage, death, entity actions, arm swings, and respawn.
-use super::combat::apply_damage_to_player;
 use crate::{
     game::{
-        DamageCause, Player,
+        DamageCause, Player, ServerLevel,
         components::{
             BoundingBox, CombatState, EnvironmentState, Experience, Health, Hunger, MovementState,
             NetworkEntityId, PlayerActivity, PlayerContainer, PlayerInventory, PlayerMarker,
             PlayerProfile, PlayerSyncTracker, PlayerViewState, Position, Rotation, add_exhaustion,
             entity_pose,
         },
-        events::SpawnDropMsg,
         io::GameOutput,
-        resources::{DirtyInventories, EntityRegistry, OutputQueue, TickClock, VoxelWorld},
+        resources::{DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
     },
     protocol::packets::play_entities::SwingAnimation,
     world,
 };
 use bevy_ecs::{
-    prelude::{MessageWriter, Query, Res, ResMut, With},
+    prelude::{Query, Res, ResMut, With, World},
     query::QueryData,
     system::SystemParam,
 };
@@ -38,7 +36,7 @@ pub(crate) struct MovingPlayer {
     env: &'static mut EnvironmentState,
     xp: &'static mut Experience,
     activity: &'static mut PlayerActivity,
-    inv: &'static mut PlayerInventory,
+    inv: &'static PlayerInventory,
     container: &'static mut PlayerContainer,
     view: &'static mut PlayerViewState,
     sync: &'static mut PlayerSyncTracker,
@@ -46,135 +44,149 @@ pub(crate) struct MovingPlayer {
 
 #[derive(SystemParam)]
 pub(crate) struct MovementCtx<'w, 's> {
-    clock: Res<'w, TickClock>,
     world: Res<'w, VoxelWorld>,
     registry: Res<'w, EntityRegistry>,
     players: Query<'w, 's, MovingPlayer, With<PlayerMarker>>,
-    drops: MessageWriter<'w, SpawnDropMsg>,
     dirty_inventories: ResMut<'w, DirtyInventories>,
     out: ResMut<'w, OutputQueue>,
 }
 
 pub(crate) fn apply_move(
-    ctx: &mut MovementCtx,
+    world: &mut World,
     uuid: Uuid,
     position: Option<[f64; 3]>,
     rotation: Option<[f32; 2]>,
     on_ground: bool,
 ) {
-    let tick = ctx.clock.tick;
-    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+    let Some(&entity) = world.resource::<EntityRegistry>().players.get(&uuid) else {
         return;
     };
-    let Ok(mut p) = ctx.players.get_mut(entity) else {
-        return;
-    };
-    if p.view.pending_teleport {
+    if world
+        .get::<PlayerViewState>(entity)
+        .is_none_or(|v| v.pending_teleport)
+    {
         return;
     }
+
+    let terrain = world.resource::<VoxelWorld>().0.clone();
 
     if let Some(target_pos) = position
         && !Player::position_in_bounds(target_pos)
     {
-        let spawn = ctx.world.0.spawn_position();
-        p.pos.0 = spawn;
-        *p.rot = Rotation::default();
-        p.movement.on_ground = false;
-        p.movement.fall_distance = 0.0;
-        p.view.pending_teleport = true;
-        ctx.out.push(GameOutput::PlayerTeleported {
-            uuid,
-            position: spawn,
-            yaw: 0.0,
-            pitch: 0.0,
-        });
+        let spawn = terrain.spawn_position();
+        if let Some(mut pos) = world.get_mut::<Position>(entity) {
+            pos.0 = spawn;
+        }
+        if let Some(mut rot) = world.get_mut::<Rotation>(entity) {
+            *rot = Rotation::default();
+        }
+        if let Some(mut mv) = world.get_mut::<MovementState>(entity) {
+            mv.on_ground = false;
+            mv.fall_distance = 0.0;
+        }
+        if let Some(mut view) = world.get_mut::<PlayerViewState>(entity) {
+            view.pending_teleport = true;
+        }
+        world
+            .resource_mut::<OutputQueue>()
+            .push(GameOutput::PlayerTeleported {
+                uuid,
+                position: spawn,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
         return;
     }
 
-    let old_pos = p.pos.0;
-    let was_on_ground = p.movement.on_ground;
-    if let Some(pos) = position {
-        p.pos.0 = pos;
-    }
-    if let Some([yaw, pitch]) = rotation {
-        p.rot.yaw = yaw;
-        p.rot.pitch = pitch;
-    }
-    p.movement.on_ground = on_ground;
+    let Some(old_pos) = world.get::<Position>(entity).map(|p| p.0) else {
+        return;
+    };
+    let Some(old_move) = world.get::<MovementState>(entity).copied() else {
+        return;
+    };
+    let was_on_ground = old_move.on_ground;
 
-    let is_survival = p.profile.is_survival();
-    let is_dead = p.health.dead || p.health.current <= 0.0;
+    if let Some(pos) = position
+        && let Some(mut p) = world.get_mut::<Position>(entity)
+    {
+        p.0 = pos;
+    }
+    if let Some([yaw, pitch]) = rotation
+        && let Some(mut r) = world.get_mut::<Rotation>(entity)
+    {
+        r.yaw = yaw;
+        r.pitch = pitch;
+    }
+    if let Some(mut mv) = world.get_mut::<MovementState>(entity) {
+        mv.on_ground = on_ground;
+    }
 
-    let pose = entity_pose(*p.pos, *p.rot, *p.movement);
-    ctx.out.push(GameOutput::PlayerPoseUpdated { uuid, pose });
+    let (Some(&cur_pos), Some(&cur_rot), Some(&cur_move)) = (
+        world.get::<Position>(entity),
+        world.get::<Rotation>(entity),
+        world.get::<MovementState>(entity),
+    ) else {
+        return;
+    };
+
+    let pose = entity_pose(cur_pos, cur_rot, cur_move);
+    world
+        .resource_mut::<OutputQueue>()
+        .push(GameOutput::PlayerPoseUpdated { uuid, pose });
+
+    let is_survival = world
+        .get::<PlayerProfile>(entity)
+        .is_some_and(PlayerProfile::is_survival);
+    let is_dead = world
+        .get::<Health>(entity)
+        .is_none_or(|h| h.dead || h.current <= 0.0);
 
     if is_survival && !is_dead {
         let [old_x, old_y, old_z] = old_pos;
-        let [px, py, pz] = p.pos.0;
+        let [px, py, pz] = cur_pos.0;
         let horiz = ((px - old_x).powi(2) + (pz - old_z).powi(2)).sqrt();
-        if p.movement.sprinting && horiz > 0.0 && horiz < 10.0 {
-            add_exhaustion(&mut p.hunger, true, false, 0.1 * horiz as f32);
-        }
-        if was_on_ground && !on_ground && py > old_y {
-            add_exhaustion(
-                &mut p.hunger,
-                true,
-                false,
-                if p.movement.sprinting { 0.2 } else { 0.05 },
-            );
+        if let Some(mut hunger) = world.get_mut::<Hunger>(entity) {
+            if cur_move.sprinting && horiz > 0.0 && horiz < 10.0 {
+                add_exhaustion(&mut hunger, true, false, 0.1 * horiz as f32);
+            }
+            if was_on_ground && !on_ground && py > old_y {
+                add_exhaustion(
+                    &mut hunger,
+                    true,
+                    false,
+                    if cur_move.sprinting { 0.2 } else { 0.05 },
+                );
+            }
         }
 
         if py < f64::from(world::MIN_Y) - 64.0 {
-            apply_damage_to_player(
-                uuid,
-                p.net_id.0,
-                &p.profile,
-                *p.pos,
-                &mut p.movement,
-                &mut p.health,
-                &mut p.env,
-                &mut p.xp,
-                &mut p.activity,
-                &mut p.inv,
-                4.0,
-                &DamageCause::OutOfWorld,
-                tick,
-                &mut ctx.drops,
-                &mut ctx.dirty_inventories,
-                &mut ctx.out,
-            );
+            ServerLevel(world).hurt(entity, 4.0, &DamageCause::OutOfWorld);
         } else {
-            let fluid = ctx
-                .world
-                .0
-                .query_fluid(BoundingBox::player().aabb_at(*p.pos));
-            if fluid.in_water || fluid.in_lava {
-                p.movement.fall_distance = 0.0;
-            } else if on_ground {
-                let fell = std::mem::take(&mut p.movement.fall_distance);
-                if fell > 3.0 {
-                    let damage = (fell - 3.0).ceil() as f32;
-                    apply_damage_to_player(
-                        uuid,
-                        p.net_id.0,
-                        &p.profile,
-                        *p.pos,
-                        &mut p.movement,
-                        &mut p.health,
-                        &mut p.env,
-                        &mut p.xp,
-                        &mut p.activity,
-                        &mut p.inv,
-                        damage,
-                        &DamageCause::Fall,
-                        tick,
-                        &mut ctx.drops,
-                        &mut ctx.dirty_inventories,
-                        &mut ctx.out,
-                    );
+            let fluid = terrain.query_fluid(BoundingBox::player().aabb_at(cur_pos));
+            if fluid.in_water {
+                if let Some(mut mv) = world.get_mut::<MovementState>(entity) {
+                    mv.fall_distance = 0.0;
                 }
-            } else if py < old_y {
-                p.movement.fall_distance += old_y - py;
+            } else {
+                // Vanilla `Entity.baseTick`: lava halves `fallDistance` rather than clearing it.
+                if fluid.in_lava
+                    && let Some(mut mv) = world.get_mut::<MovementState>(entity)
+                {
+                    mv.fall_distance *= 0.5;
+                }
+                if on_ground {
+                    let fell = world
+                        .get_mut::<MovementState>(entity)
+                        .map_or(0.0, |mut mv| std::mem::take(&mut mv.fall_distance));
+                    if fell > 3.0 {
+                        let damage = (fell - 3.0).ceil() as f32;
+                        ServerLevel(world).hurt(entity, damage, &DamageCause::Fall);
+                    }
+                } else if py < old_y
+                    && let Some(mut mv) = world.get_mut::<MovementState>(entity)
+                {
+                    mv.fall_distance += old_y - py;
+                }
             }
         }
     }

@@ -184,6 +184,21 @@ impl Encode for HurtAnimation {
     }
 }
 
+/// Clientbound 0x45: Player Combat Kill (`ClientboundPlayerCombatKillPacket`).
+/// Displays the authoritative death reason on the client's death screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerCombatKill {
+    pub player_id: i32,
+    pub message: String,
+}
+
+impl Encode for PlayerCombatKill {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_varint(self.player_id, out);
+        super::common::put_nbt_text(&self.message, out)
+    }
+}
+
 /// Clientbound 0x54: Respawn (Java 26.3 / protocol 777).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Respawn {
@@ -1119,6 +1134,20 @@ mod combat_packet_tests {
         assert_eq!(&snd[after_id + 2..after_id + 6], &8i32.to_be_bytes()); // 1.0 * 8
         assert_eq!(&snd[after_id + 6..after_id + 10], &512i32.to_be_bytes()); // 64.0 * 8
         assert_eq!(&snd[after_id + 10..after_id + 14], &16i32.to_be_bytes()); // 2.0 * 8
+
+        // Clientbound PlayerCombatKill (0x45): VarInt player_id + anonymous NBT text component.
+        let kill = Clientbound::from(PlayerCombatKill {
+            player_id: 7,
+            message: "Steve fell from a high place".into(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(kill[0], 0x45);
+        assert_eq!(kill[1], 7);
+        assert_eq!(kill[2], 8); // TAG_String
+        let msg = b"Steve fell from a high place";
+        assert_eq!(&kill[3..5], &(msg.len() as u16).to_be_bytes());
+        assert_eq!(&kill[5..], msg);
     }
 }
 

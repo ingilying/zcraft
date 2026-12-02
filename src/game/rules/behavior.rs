@@ -617,7 +617,7 @@ pub fn item_behavior(item: Item) -> &'static dyn ItemBehavior {
         "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
     ) {
         &BUCKET_ITEM
-    } else if armor_stats(item).is_some() {
+    } else if armor_stats(item).is_some_and(|s| s.swappable) {
         &ARMOR_ITEM
     } else {
         &DEFAULT_ITEM

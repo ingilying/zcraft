@@ -252,15 +252,39 @@ pub(crate) fn tick_environment_system(
 
         let aabb = p.bbox.aabb_at(*p.pos);
         let fluid = world.0.query_fluid(aabb);
+        let is_raining = world.0.weather().raining;
 
-        // 2. Lava contact (vanilla `Entity.lavaIgnite`: 15s = 300 ticks, `lavaHurt`: 4.0 dmg).
-        if fluid.in_lava {
-            p.env.fire_ticks = p.env.fire_ticks.max(300);
-            damage.write(DamageMsg {
-                target: p.entity,
-                amount: 4.0,
-                cause: DamageCause::Lava,
-            });
+        // 2. Water or rain (exposed to sky) extinguishes active fire (`Entity.isInWaterOrRain`).
+        let exposed_to_rain = is_raining && !fluid.in_lava && {
+            let head_y = (aabb.max[1].floor() as i32) + 1;
+            let mut sheltered = false;
+            for y in head_y..(world::MIN_Y + world::HEIGHT) {
+                let Some(st) = world
+                    .0
+                    .block_at_if_loaded(BlockPos([feet_pos.0[0], y, feet_pos.0[2]]))
+                else {
+                    break;
+                };
+                if st != crate::game::AIR_STATE
+                    && reg
+                        .state_by_id(st)
+                        .is_some_and(|(_, _, sdef)| sdef.collision || sdef.light_block > 0)
+                {
+                    sheltered = true;
+                    break;
+                }
+            }
+            !sheltered
+        };
+        if (fluid.in_water || exposed_to_rain) && p.env.fire_ticks > 0 {
+            p.env.fire_ticks = 0;
+            out.play_sound(
+                "minecraft:entity.generic.extinguish_fire",
+                SoundSource::Players,
+                p.pos.0,
+                0.7,
+                1.6,
+            );
         }
 
         // 3. Fire / Soul Fire / Lit Campfire overlap (`Entity.checkInsideBlocks`).
@@ -302,30 +326,11 @@ pub(crate) fn tick_environment_system(
                 }
             }
         }
-        if fire_damage > 0.0 {
-            p.env.fire_ticks = p.env.fire_ticks.max(160);
-            damage.write(DamageMsg {
-                target: p.entity,
-                amount: fire_damage,
-                cause: DamageCause::InFire,
-            });
-        }
 
-        // 4. Water extinguishes active fire (`Entity.clearFire` + extinguish sound).
-        if fluid.in_water && p.env.fire_ticks > 0 {
-            p.env.fire_ticks = 0;
-            out.play_sound(
-                "minecraft:entity.generic.extinguish_fire",
-                SoundSource::Players,
-                p.pos.0,
-                0.7,
-                1.6,
-            );
-        }
-
-        // 5. Periodic burning tick (1 HP per second while on fire outside lava).
+        // 4. Periodic burning tick (vanilla `Entity.baseTick`: runs before block-contact ignition,
+        //    so standing in fire/lava never emits both `InFire`/`Lava` and `OnFire` on the same tick).
         if p.env.fire_ticks > 0 {
-            if !fluid.in_lava && p.env.fire_ticks % 20 == 0 {
+            if !fluid.in_lava && fire_damage == 0.0 && p.env.fire_ticks % 20 == 0 {
                 damage.write(DamageMsg {
                     target: p.entity,
                     amount: 1.0,
@@ -333,6 +338,28 @@ pub(crate) fn tick_environment_system(
                 });
             }
             p.env.fire_ticks -= 1;
+        }
+
+        // 5. Lava contact (vanilla `Entity.lavaIgnite`: 15s = 300 ticks, `lavaHurt`: 4.0 dmg).
+        if fluid.in_lava {
+            p.env.fire_ticks = p.env.fire_ticks.max(300);
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: 4.0,
+                cause: DamageCause::Lava,
+            });
+        }
+
+        // 6. Fire block contact ignition & damage.
+        if fire_damage > 0.0 {
+            if !fluid.in_water && !exposed_to_rain {
+                p.env.fire_ticks = p.env.fire_ticks.max(160);
+            }
+            damage.write(DamageMsg {
+                target: p.entity,
+                amount: fire_damage,
+                cause: DamageCause::InFire,
+            });
         }
 
         // 6. Drowning: check eye immersion in water (respects partial fluid heights).

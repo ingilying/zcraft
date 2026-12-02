@@ -37,7 +37,6 @@ pub(crate) struct InputSystemStates {
     player_control: SystemState<lifecycle::PlayerControlCtx<'static, 'static>>,
     world_control: SystemState<lifecycle::WorldControlCtx<'static, 'static>>,
     movement: SystemState<movement::MovementCtx<'static, 'static>>,
-    combat: SystemState<combat::CombatCtx<'static, 'static>>,
     interaction: SystemState<interaction::InteractionCtx<'static, 'static>>,
 }
 
@@ -48,7 +47,6 @@ impl InputSystemStates {
             player_control: SystemState::new(world),
             world_control: SystemState::new(world),
             movement: SystemState::new(world),
-            combat: SystemState::new(world),
             interaction: SystemState::new(world),
         }
     }
@@ -168,8 +166,7 @@ pub(crate) fn process_inputs_system(
                 rotation,
                 on_ground,
             } => {
-                let mut ctx = states.movement.get_mut(world).expect("movement system state");
-                movement::apply_move(&mut ctx, uuid, position, rotation, on_ground);
+                movement::apply_move(world, uuid, position, rotation, on_ground);
             }
             GameInput::PlayerEntityAction { uuid, action } => {
                 let mut ctx = states.movement.get_mut(world).expect("movement system state");
@@ -187,8 +184,7 @@ pub(crate) fn process_inputs_system(
                 uuid,
                 target_entity_id,
             } => {
-                let mut ctx = states.combat.get_mut(world).expect("combat system state");
-                combat::apply_attack(&mut ctx, uuid, target_entity_id);
+                combat::apply_attack(world, uuid, target_entity_id);
             }
             GameInput::PlayerInteractEntity {
                 uuid,
@@ -197,9 +193,8 @@ pub(crate) fn process_inputs_system(
                 location,
                 sneaking,
             } => {
-                let mut ctx = states.combat.get_mut(world).expect("combat system state");
                 combat::apply_interact_entity(
-                    &mut ctx,
+                    world,
                     uuid,
                     target_entity_id,
                     hand,

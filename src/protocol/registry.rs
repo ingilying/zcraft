@@ -231,6 +231,7 @@ clientbound_packets! {
         0x39 => EntityLook(EntityLook),
         0x3c => OpenScreen(OpenScreen),
         0x41 => PlayerAbilities(PlayerAbilities),
+        0x45 => PlayerCombatKill(PlayerCombatKill),
         0x46 => RemovePlayerInfo(RemovePlayerInfo),
         0x47 => PlayerInfo(PlayerInfo),
         0x49 => PlayerPosition(PlayerPosition),

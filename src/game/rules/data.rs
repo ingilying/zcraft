@@ -58,11 +58,37 @@ pub struct FoodProperties {
     pub eat_ticks: u16,
 }
 
+/// Data-driven `minecraft:equippable` + armor attribute modifiers from official 26.3 item components.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EquippableProperties {
+    pub slot: String,
+    pub defense: f32,
+    pub toughness: f32,
+    pub knockback_resistance: f32,
+    pub equip_sound: String,
+    pub swappable: bool,
+    pub damage_on_hurt: bool,
+}
+
+/// Data-driven `minecraft:weapon` + mainhand combat attribute modifiers from official 26.3 item components.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct WeaponProperties {
+    pub attack_damage: f32,
+    pub attack_speed: f32,
+    pub durability_cost: u32,
+    #[serde(default)]
+    pub disable_blocking_ticks: u16,
+}
+
 /// Vanilla 26.3 default item data components (`DataComponentMap`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ItemComponents {
     #[serde(default)]
     pub food: Option<FoodProperties>,
+    #[serde(default)]
+    pub equippable: Option<EquippableProperties>,
+    #[serde(default)]
+    pub weapon: Option<WeaponProperties>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

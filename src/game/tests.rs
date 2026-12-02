@@ -992,3 +992,136 @@ fn experience_progression_and_audiovisual_feedback_cues() {
         crate::game::DIRT_STATE
     );
 }
+
+#[test]
+fn combat_los_weapon_break_combat_kill_lava_fall_and_rain_extinguish() {
+    use crate::protocol::{
+        Clientbound,
+        packets::play::{PlayerCombatKill, SoundEffect},
+    };
+
+    let world = Arc::new(crate::world::World::new());
+    let mut engine = GameEngine::new(world.clone(), Arc::new(EntityIdAllocator::default()));
+
+    let a_uuid = Uuid::from_u128(0xC0B1);
+    let b_uuid = Uuid::from_u128(0xC0B2);
+    let mut alice = Player::at_spawn(11, a_uuid, "Alice".into(), GameMode::Survival);
+    alice.position = [4.5, 64.0, 8.5];
+    alice.on_ground = true;
+    let mut bob = Player::at_spawn(12, b_uuid, "Bob".into(), GameMode::Survival);
+    bob.position = [8.5, 64.0, 8.5];
+    bob.on_ground = true;
+    bob.health = 3.0;
+    bob.food = 10;
+    bob.saturation = 0.0;
+
+    let wood_sword = Item::by_name("wooden_sword").unwrap();
+    let max_dmg = wood_sword.definition().max_damage;
+    let mut alice_inv = Inventory::default();
+    // 1 durability remaining so a single hit breaks the sword.
+    alice_inv.set_slot(36, ItemStack::with_damage(wood_sword, 1, max_dmg - 1));
+
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(alice),
+        inventory: Box::new(alice_inv),
+    });
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(bob),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: a_uuid });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: b_uuid });
+    for _ in 0..20 {
+        engine.tick();
+    }
+
+    // 1. Solid wall between Alice (x=4.5) and Bob (x=8.5) blocks melee attack via LOS check.
+    for y in 64..=66 {
+        world.set_block(BlockPos([6, y, 8]), crate::game::STONE_STATE);
+    }
+    engine.push_input(GameInput::PlayerAttack {
+        uuid: a_uuid,
+        target_entity_id: 12,
+    });
+    let wall_out = engine.tick();
+    assert!(!wall_out.iter().any(|e| matches!(
+        e,
+        GameOutput::BroadcastToViewers { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::DamageEvent(_))
+    )));
+
+    // 2. Remove wall: fatal hit breaks Alice's sword (item.break sound) and sends PlayerCombatKill (0x45) to Bob.
+    for y in 64..=66 {
+        world.set_block(BlockPos([6, y, 8]), crate::game::AIR_STATE);
+    }
+    engine.push_input(GameInput::PlayerAttack {
+        uuid: a_uuid,
+        target_entity_id: 12,
+    });
+    let kill_out = engine.tick();
+    assert!(kill_out.iter().any(|e| matches!(
+        e,
+        GameOutput::BroadcastToChunk { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::SoundEffect(SoundEffect { sound_id: "minecraft:entity.item.break", .. }))
+    )));
+    assert!(kill_out.iter().any(|e| matches!(
+        e,
+        GameOutput::SendPacket { uuid, packet }
+            if *uuid == b_uuid
+                && matches!(
+                    packet.as_ref(),
+                    Clientbound::PlayerCombatKill(PlayerCombatKill { player_id: 12, message })
+                        if message.contains("Bob was slain by Alice")
+                )
+    )));
+    assert!(engine.player_inventory(a_uuid).unwrap().hand(Hand::Main).is_none());
+
+    // 3. Falling 16 blocks into a 1-block lava pool halves fall_distance (8.0 -> 5 dmg) instead of clearing it.
+    let lava_state = crate::game::block_by_name("lava").unwrap().default_state;
+    world.set_block(BlockPos([4, 64, 4]), lava_state);
+    engine.push_input(GameInput::PlayerMove {
+        uuid: a_uuid,
+        position: Some([4.5, 80.0, 4.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.tick();
+    engine.push_input(GameInput::PlayerMove {
+        uuid: a_uuid,
+        position: Some([4.5, 64.0, 4.5]),
+        rotation: None,
+        on_ground: false,
+    });
+    engine.push_input(GameInput::PlayerMove {
+        uuid: a_uuid,
+        position: Some([4.5, 64.0, 4.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    let lava_fall_out = engine.tick();
+    assert!(lava_fall_out.iter().any(|e| matches!(
+        e,
+        GameOutput::BroadcastToViewers { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::DamageEvent(_))
+    )));
+
+    // 4. Move Alice out of lava while burning, start rain: sky-exposed rain extinguishes fire.
+    engine.push_input(GameInput::PlayerMove {
+        uuid: a_uuid,
+        position: Some([10.5, 64.0, 10.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    engine.push_input(GameInput::ControlSetWeather {
+        raining: true,
+        thundering: false,
+        duration: 600,
+        reply: None,
+    });
+    let rain_out = engine.tick();
+    assert!(rain_out.iter().any(|e| matches!(
+        e,
+        GameOutput::BroadcastToChunk { packet, .. }
+            if matches!(packet.as_ref(), Clientbound::SoundEffect(SoundEffect { sound_id: "minecraft:entity.generic.extinguish_fire", .. }))
+    )));
+}

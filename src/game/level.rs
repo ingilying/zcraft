@@ -6,12 +6,13 @@
 //! world mutations and packet helpers concise.
 use crate::{
     game::{
-        Hand, ItemStack,
+        DamageCause, Hand, ItemStack,
         components::{EntityUuid, PlayerContainer, PlayerInventory, PlayerProfile, Position},
         containers,
         events::SpawnDropMsg,
         io::{ContainerKind, GameOutput, OpenContainer},
         resources::{ChestViewers, DirtyInventories, OutputQueue, TickClock, VoxelWorld},
+        systems::combat::{DamageOutcome, hurt_entity},
     },
     protocol::{
         Clientbound,
@@ -141,6 +142,12 @@ impl ServerLevel<'_> {
         self.0
             .resource_mut::<OutputQueue>()
             .level_event(pos, event_id, data);
+    }
+
+    /// Resolve a damage event synchronously through the unified damage pipeline
+    /// (mirrors vanilla `LivingEntity.hurtServer(ServerLevel, DamageSource, float)`).
+    pub fn hurt(&mut self, target: Entity, amount: f32, cause: &DamageCause) -> DamageOutcome {
+        hurt_entity(self, target, amount, cause)
     }
 
     /// Queue an item drop spawn immediately.

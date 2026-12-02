@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate compact gameplay metadata from the official Java 1.21.1 server.
+"""Generate compact gameplay metadata from the official Java 26.3 server.
 
 This runs only Mojang's data generator and a read-only reflection oracle; it does
 not start a game server, modify eula.txt, or access a user account.
@@ -207,6 +207,62 @@ def main() -> None:
                     "saturation": float(food["saturation"]),
                     "always_edible": bool(food.get("can_always_eat", False)),
                     "eat_ticks": max(1, round(consume_seconds * 20.0)),
+                }
+
+            attr_mods = components.get("minecraft:attribute_modifiers") or []
+            equippable = components.get("minecraft:equippable")
+            if (
+                isinstance(equippable, dict)
+                and equippable.get("slot") in ("head", "chest", "legs", "feet")
+                and "allowed_entities" not in equippable
+            ):
+                slot_name = equippable["slot"]
+                defense = 0.0
+                toughness = 0.0
+                kb_res = 0.0
+                for mod in attr_mods:
+                    if mod.get("operation") == "add_value" and mod.get("slot") in (slot_name, "armor", "any"):
+                        atype = mod.get("type")
+                        amt = float(mod.get("amount", 0.0))
+                        if atype == "minecraft:armor":
+                            defense += amt
+                        elif atype == "minecraft:armor_toughness":
+                            toughness += amt
+                        elif atype == "minecraft:knockback_resistance":
+                            kb_res += amt
+                equip_sound = equippable.get("equip_sound", "minecraft:item.armor.equip_generic")
+                if isinstance(equip_sound, dict):
+                    equip_sound = equip_sound.get("sound_id", "minecraft:item.armor.equip_generic")
+                item_components["equippable"] = {
+                    "slot": slot_name,
+                    "defense": round(defense, 4),
+                    "toughness": round(toughness, 4),
+                    "knockback_resistance": round(kb_res, 4),
+                    "equip_sound": str(equip_sound),
+                    "swappable": bool(equippable.get("swappable", True)),
+                    "damage_on_hurt": bool(equippable.get("damage_on_hurt", True)),
+                }
+
+            weapon = components.get("minecraft:weapon")
+            dmg_delta = 0.0
+            speed_delta = 0.0
+            has_combat_attr = False
+            for mod in attr_mods:
+                if mod.get("operation") == "add_value" and mod.get("slot") in ("mainhand", "hand", "any"):
+                    atype = mod.get("type")
+                    amt = float(mod.get("amount", 0.0))
+                    if atype == "minecraft:attack_damage":
+                        dmg_delta += amt
+                        has_combat_attr = True
+                    elif atype == "minecraft:attack_speed":
+                        speed_delta += amt
+                        has_combat_attr = True
+            if isinstance(weapon, dict) or has_combat_attr:
+                item_components["weapon"] = {
+                    "attack_damage": round(1.0 + dmg_delta, 4),
+                    "attack_speed": round(max(0.1, 4.0 + speed_delta), 4),
+                    "durability_cost": int(weapon.get("item_damage_per_attack", 1)) if isinstance(weapon, dict) else 0,
+                    "disable_blocking_ticks": max(0, round(float(weapon.get("disable_blocking_for_seconds", 0.0)) * 20.0)) if isinstance(weapon, dict) else 0,
                 }
             entry = {
                 "name": name, "id": item_ids[name]["protocol_id"],

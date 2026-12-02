@@ -221,7 +221,9 @@ impl Inventory {
             let Some(mut stack) = self.slots[idx] else {
                 continue;
             };
-            if stack.definition().max_damage == 0 || armor_stats(stack.item).is_none() {
+            if stack.definition().max_damage == 0
+                || !armor_stats(stack.item).is_some_and(|s| s.damage_on_hurt)
+            {
                 continue;
             }
             if stack.damage_by(durability_damage) {
