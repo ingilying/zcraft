@@ -8,13 +8,17 @@ use super::{
     events::{init_messages, update_messages},
     io::{DropSnapshot, GameInput, GameOutput, PlayerSnapshot},
     resources::{
-        ChestViewers, DirtyInventories, EntityIdAllocator, EntityRegistry, InputQueue, OutputQueue,
-        TickClock, VoxelWorld,
+        ChestViewers, DirtyInventories, EntityIdAllocator, EntityRegistry, InputQueue,
+        LoadedEntityChunks, OutputQueue, TickClock, VoxelWorld,
     },
     systems::{
         GamePhase,
         combat::process_damage_system,
         drops::spawn_item_drops_system,
+        mobs::{
+            active_chunk_mob_snapshots, snapshot_mobs, sync_mobs_system, tick_mob_spawning_system,
+            tick_mobs_system,
+        },
         process_inputs_system,
         world_tick::{
             drop_age_and_despawn_system, drop_merge_system, drop_network_sync_system,
@@ -53,6 +57,7 @@ impl GameEngine {
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(EntityRegistry::new(entity_ids));
         ecs.insert_resource(ChestViewers::default());
+        ecs.insert_resource(LoadedEntityChunks::default());
         ecs.insert_resource(TickClock::default());
         ecs.insert_resource(InputQueue::default());
         ecs.insert_resource(OutputQueue::default());
@@ -79,6 +84,8 @@ impl GameEngine {
                 tick_player_eating_system,
                 tick_player_food_system,
                 tick_environment_system,
+                tick_mobs_system,
+                tick_mob_spawning_system,
                 tick_furnaces_system,
                 tick_block_physics_system,
             )
@@ -96,7 +103,9 @@ impl GameEngine {
                 .chain()
                 .in_set(GamePhase::DropSimulation),
         );
-        tick_schedule.add_systems(sync_player_state_system.in_set(GamePhase::SyncOutputs));
+        tick_schedule.add_systems(
+            (sync_player_state_system, sync_mobs_system).in_set(GamePhase::SyncOutputs),
+        );
 
         let mut drain_schedule = Schedule::default();
         drain_schedule.configure_sets(
@@ -109,7 +118,9 @@ impl GameEngine {
                 .chain(),
         );
         add_input_phases(&mut drain_schedule);
-        drain_schedule.add_systems(sync_player_state_system.in_set(GamePhase::SyncOutputs));
+        drain_schedule.add_systems(
+            (sync_player_state_system, sync_mobs_system).in_set(GamePhase::SyncOutputs),
+        );
 
         Self {
             ecs,
@@ -198,5 +209,17 @@ impl GameEngine {
     pub fn player_inventory(&self, uuid: Uuid) -> Option<Inventory> {
         let &entity = self.ecs.resource::<EntityRegistry>().players.get(&uuid)?;
         self.ecs.get::<PlayerInventory>(entity).map(|i| i.0.clone())
+    }
+
+    /// Snapshot all living mobs for inspection/testing.
+    pub fn mob_snapshots(&mut self) -> Vec<crate::world::SavedMob> {
+        snapshot_mobs(&mut self.ecs)
+    }
+
+    /// Snapshot living mobs grouped by chunk for `/save-all` and shutdown:
+    /// covers active entity chunks (including emptied ones) without overwriting
+    /// unloaded chunks on disk.
+    pub fn active_chunk_mob_snapshots(&mut self) -> Vec<([i32; 2], Vec<crate::world::SavedMob>)> {
+        active_chunk_mob_snapshots(&mut self.ecs)
     }
 }

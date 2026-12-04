@@ -3,9 +3,11 @@
 //! - `region/r.<rx>.<rz>.mca`: 32x32 chunk region files (lazy single-chunk load & atomic batch save)
 //! - `playerdata/<uuid>.dat`: GZip-compressed NBT per-player state & inventory
 mod chunk_codec;
+mod entities;
 mod playerdata;
 mod region;
 
+pub use entities::SavedMob;
 pub use playerdata::SavedPlayer;
 
 use super::{
@@ -400,5 +402,59 @@ mod tests {
             loaded_player.inventory.slots()[6],
             ItemStack::with_damage(chestplate, 1, 9)
         );
+    }
+
+    #[test]
+    fn entities_mca_roundtrip_and_chunk_clearing() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = AnvilStorage::new(dir.path());
+        let pig = SavedMob {
+            kind: crate::game::MobKind::Pig,
+            uuid: Uuid::from_u128(0x1111_2222_3333_4444),
+            position: [8.5, 64.0, 12.25],
+            velocity: [0.05, 0.0, -0.02],
+            yaw: 135.5,
+            pitch: -4.0,
+            health: 7.5,
+            fire_ticks: 0,
+            on_ground: true,
+            fall_distance: 0.0,
+        };
+        let zombie = SavedMob {
+            kind: crate::game::MobKind::Zombie,
+            uuid: Uuid::from_u128(0x5555_6666_7777_8888),
+            position: [-18.5, 64.0, -24.75],
+            velocity: [0.0, -0.08, 0.0],
+            yaw: -90.0,
+            pitch: 12.0,
+            health: 15.0,
+            fire_ticks: 80,
+            on_ground: false,
+            fall_distance: 2.5,
+        };
+
+        let saved = storage
+            .save_chunk_entities(&[([0, 0], vec![pig.clone()]), ([-2, -2], vec![zombie.clone()])])
+            .unwrap();
+        assert_eq!(saved, 2);
+        assert!(dir.path().join("entities/r.0.0.mca").exists());
+        assert!(dir.path().join("entities/r.-1.-1.mca").exists());
+
+        assert_eq!(storage.load_chunk_entities(0, 0).unwrap(), vec![pig.clone()]);
+        assert_eq!(
+            storage.load_chunk_entities(-2, -2).unwrap(),
+            vec![zombie.clone()]
+        );
+
+        let (chunks, all) = storage.load_all_entities().unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&pig));
+        assert!(all.contains(&zombie));
+
+        // Clear chunk [0, 0] while preserving [-2, -2].
+        storage.save_chunk_entities(&[([0, 0], Vec::new())]).unwrap();
+        assert!(storage.load_chunk_entities(0, 0).unwrap().is_empty());
+        assert_eq!(storage.load_chunk_entities(-2, -2).unwrap(), vec![zombie]);
     }
 }

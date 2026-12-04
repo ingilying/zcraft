@@ -1,7 +1,7 @@
 //! Inbound `GameInput` domain actions and internal cross-system `bevy_ecs` messages.
 use crate::{
     config::GameMode,
-    game::{DamageCause, Inventory, InventoryClick, Item, ItemStack, Player},
+    game::{DamageCause, Inventory, InventoryClick, Item, ItemStack, MobKind, Player},
     world::{BlockPos, TimeSnapshot, WeatherEvent},
 };
 use bevy_ecs::prelude::{Entity, Message, Messages, World};
@@ -139,6 +139,17 @@ pub enum GameInput {
     ControlAddXp {
         uuid: Uuid,
         points: i32,
+    },
+    ControlSummonMob {
+        kind: MobKind,
+        position: [f64; 3],
+        yaw: f32,
+        reply: Option<SyncSender<Option<i32>>>,
+    },
+    /// Asynchronously loaded living mobs for a newly-active chunk from `entities/r.<rx>.<rz>.mca`.
+    ChunkEntitiesLoaded {
+        chunk: [i32; 2],
+        mobs: Vec<crate::world::SavedMob>,
     },
 }
 

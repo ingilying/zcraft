@@ -48,6 +48,7 @@ pub(super) fn builder() -> CommandRegistryBuilder {
     world::register_weather(&mut builder);
     world::register_setblock(&mut builder);
     world::register_fill(&mut builder);
+    world::register_summon(&mut builder);
     admin::register_tp(&mut builder);
     admin::register_give(&mut builder);
     admin::register_gamemode(&mut builder);

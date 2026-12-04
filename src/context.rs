@@ -184,6 +184,16 @@ impl<H: crate::command::CommandHost> crate::command::WorldCommandHost for Server
             state,
         )
     }
+    fn summon_mob(
+        &mut self,
+        kind: crate::game::MobKind,
+        position: [f64; 3],
+        yaw: f32,
+    ) -> std::io::Result<Option<i32>> {
+        self.server
+            .play
+            .summon_mob(self.server.players(), kind, position, yaw)
+    }
 }
 
 impl<H: crate::command::CommandHost> crate::command::AdminCommandHost for ServerCommandHost<'_, H> {

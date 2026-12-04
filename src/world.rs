@@ -22,7 +22,7 @@ mod overworld;
 mod physics;
 mod service;
 mod store;
-pub use anvil::{AnvilStorage, SavedPlayer};
+pub use anvil::{AnvilStorage, SavedMob, SavedPlayer};
 pub use chunk::{
     BiomeStorage, BlockEntity, BlockPos, BlockStorage, CHEST_SLOTS, Chunk, ChunkSection,
     FurnaceData,

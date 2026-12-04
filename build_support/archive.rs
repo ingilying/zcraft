@@ -91,6 +91,42 @@ pub fn extract_block_loot_tables(jar: &Path) -> io::Result<Vec<(String, Vec<u8>)
     Ok(out)
 }
 
+/// Extract all official `data/minecraft/loot_table/entities/**/*.json` files
+/// from the pinned bundler JAR as sorted `("minecraft:entities/...", raw_json_bytes)` pairs.
+#[allow(dead_code)]
+pub fn extract_entity_loot_tables(jar: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let bytes = read_inner_jar(jar)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(invalid)?;
+        let Some(stem) = entry
+            .name()
+            .strip_prefix("data/minecraft/loot_table/entities/")
+            .and_then(|rest| rest.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if !valid_nested_stem(stem) {
+            return Err(invalid("invalid entity loot table entry name"));
+        }
+        let key = format!("minecraft:entities/{stem}");
+        if !entry.is_file() || entry.is_symlink() || entry.size() > MAX_JSON_BYTES {
+            return Err(invalid("invalid entity loot table archive entry"));
+        }
+        let mut raw = Vec::new();
+        entry.take(MAX_JSON_BYTES + 1).read_to_end(&mut raw)?;
+        total += raw.len();
+        if raw.len() as u64 > MAX_JSON_BYTES || total > MAX_TOTAL_BYTES || out.len() >= 1024 {
+            return Err(invalid("entity loot table archive data exceeds limit"));
+        }
+        out.push((key, raw));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 #[allow(dead_code)]
 pub type ExtractedEntries = Vec<(String, Vec<u8>)>;
 

@@ -134,6 +134,73 @@ impl EntityRegistry {
 #[derive(Resource, Default)]
 pub struct ChestViewers(pub HashMap<BlockPos, HashSet<Uuid>>);
 
+/// Tracks which chunks currently have active player watchers for lazy entity
+/// loading and unloading (`entities/r.<rx>.<rz>.mca`).
+#[derive(Resource, Default)]
+pub struct LoadedEntityChunks {
+    watchers: HashMap<[i32; 2], HashSet<Uuid>>,
+    loaded: HashSet<[i32; 2]>,
+}
+
+impl LoadedEntityChunks {
+    /// Record that `uuid` is tracking `chunk`. Returns `true` if the chunk
+    /// just transitioned from inactive (`0`) to active (`1` watcher).
+    pub fn track(&mut self, chunk: [i32; 2], uuid: Uuid) -> bool {
+        let entry = self.watchers.entry(chunk).or_default();
+        let was_empty = entry.is_empty();
+        entry.insert(uuid);
+        was_empty
+    }
+
+    /// Record that `uuid` stopped tracking `chunk`. Returns `true` if the chunk
+    /// just transitioned from active to inactive (`0` watchers).
+    pub fn untrack(&mut self, chunk: [i32; 2], uuid: Uuid) -> bool {
+        if let Some(entry) = self.watchers.get_mut(&chunk) {
+            entry.remove(&uuid);
+            if entry.is_empty() {
+                self.watchers.remove(&chunk);
+                self.loaded.remove(&chunk);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Remove `uuid` from all tracked chunks (e.g. on player disconnect),
+    /// returning every chunk that transitioned to `0` watchers.
+    pub fn remove_player(&mut self, uuid: Uuid) -> Vec<[i32; 2]> {
+        let mut unloaded = Vec::new();
+        self.watchers.retain(|&chunk, set| {
+            set.remove(&uuid);
+            if set.is_empty() {
+                self.loaded.remove(&chunk);
+                unloaded.push(chunk);
+                false
+            } else {
+                true
+            }
+        });
+        unloaded
+    }
+
+    pub fn is_active(&self, chunk: [i32; 2]) -> bool {
+        self.watchers.contains_key(&chunk)
+    }
+
+    /// Mark an active chunk's disk entities as loaded. Returns `false` if the
+    /// chunk is no longer active or was already marked loaded.
+    pub fn mark_loaded(&mut self, chunk: [i32; 2]) -> bool {
+        if !self.is_active(chunk) {
+            return false;
+        }
+        self.loaded.insert(chunk)
+    }
+
+    pub fn active_chunks(&self) -> Vec<[i32; 2]> {
+        self.watchers.keys().copied().collect()
+    }
+}
+
 impl ChestViewers {
     pub fn open(&mut self, pos: BlockPos, uuid: Uuid) -> usize {
         let entry = self.0.entry(pos).or_default();

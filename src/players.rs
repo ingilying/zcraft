@@ -521,6 +521,9 @@ impl Registry {
             SyncOp::MoveWorldEntity {
                 id,
                 position,
+                yaw,
+                pitch,
+                on_ground,
                 velocity,
             } => {
                 let Some(entity) = self.world_entities.get_mut(&id) else {
@@ -530,6 +533,9 @@ impl Registry {
                 let old_chunk = entity.chunk;
                 let new_chunk = chunk_at(position[0], position[2]);
                 entity.position = position;
+                entity.yaw = yaw;
+                entity.pitch = pitch;
+                entity.on_ground = on_ground;
                 entity.velocity = velocity;
                 entity.chunk = new_chunk;
                 entity.move_rev = entity.move_rev.wrapping_add(1);

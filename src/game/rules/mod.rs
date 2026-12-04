@@ -7,6 +7,7 @@ mod data;
 mod inventory;
 mod items;
 mod loot;
+pub mod mobs;
 mod placement;
 mod player;
 mod recipes;
@@ -24,7 +25,8 @@ pub use data::{
 };
 pub use inventory::{ClickOutcome, ClickResult, Inventory, InventoryClick, SLOT_COUNT};
 pub use items::{Hand, Item, ItemStack};
-pub use loot::{block_drops, block_drops_with_rng};
+pub use loot::{block_drops, block_drops_with_rng, entity_drops, entity_drops_with_rng};
+pub use mobs::{MobCategory, MobKind, MobStats};
 pub use placement::{
     PlacementContext, PlacementResult, is_solid_support, paired_block_pos, required_support_offset,
     resolve_placement, resolve_stairs_shape,

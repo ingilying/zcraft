@@ -8,7 +8,8 @@ use crate::{
         packets::{
             play::BundleDelimiter,
             play_entities::{
-                EntityMetadata, EntityPose, EntityTeleport, EntityVelocity, SpawnEntity,
+                EntityHeadRotation, EntityMetadata, EntityPose, EntityTeleport, EntityVelocity,
+                SpawnEntity,
             },
         },
     },
@@ -22,7 +23,17 @@ use uuid::Uuid;
 /// without changing the chunk-scoped visibility or coalescing machinery.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TrackedEntityData {
-    ItemDrop { uuid: Uuid, stack: ItemStack },
+    ItemDrop {
+        uuid: Uuid,
+        stack: ItemStack,
+    },
+    Mob {
+        uuid: Uuid,
+        entity_type: i32,
+        tracking_range_chunks: i32,
+        on_fire: bool,
+        health_bits: u32,
+    },
 }
 
 impl TrackedEntityData {
@@ -31,6 +42,10 @@ impl TrackedEntityData {
         match self {
             // Vanilla `EntityTypes.ITEM`: `clientTrackingRange(6)` (96 blocks).
             Self::ItemDrop { .. } => 6,
+            Self::Mob {
+                tracking_range_chunks,
+                ..
+            } => *tracking_range_chunks,
         }
     }
 }
@@ -39,6 +54,7 @@ impl TrackedEntityData {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TrackedEntityPatch {
     ItemDropStack(ItemStack),
+    LivingMeta { on_fire: bool, health_bits: u32 },
 }
 
 /// Authoritative spatial and sync snapshot of a non-player world entity.
@@ -48,6 +64,9 @@ pub(crate) struct TrackedEntity {
     pub dimension: DimensionId,
     pub chunk: Chunk,
     pub position: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
     pub velocity: [f64; 3],
     pub data: TrackedEntityData,
     /// Monotonic revision bumped on metadata updates (e.g. stack count/equipment/pose).
@@ -70,8 +89,45 @@ impl TrackedEntity {
             dimension,
             chunk: chunk_at(position[0], position[2]),
             position,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
             velocity,
             data: TrackedEntityData::ItemDrop { uuid, stack },
+            meta_rev: 0,
+            move_rev: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mob(
+        id: i32,
+        dimension: DimensionId,
+        uuid: Uuid,
+        entity_type: i32,
+        tracking_range_chunks: i32,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        velocity: [f64; 3],
+        health: f32,
+    ) -> Self {
+        Self {
+            id,
+            dimension,
+            chunk: chunk_at(position[0], position[2]),
+            position,
+            yaw,
+            pitch,
+            on_ground: true,
+            velocity,
+            data: TrackedEntityData::Mob {
+                uuid,
+                entity_type,
+                tracking_range_chunks,
+                on_fire: false,
+                health_bits: health.to_bits(),
+            },
             meta_rev: 0,
             move_rev: 0,
         }
@@ -87,6 +143,26 @@ impl TrackedEntity {
                 self.meta_rev = self.meta_rev.wrapping_add(1);
                 true
             }
+            (
+                TrackedEntityData::Mob {
+                    on_fire,
+                    health_bits,
+                    ..
+                },
+                TrackedEntityPatch::LivingMeta {
+                    on_fire: new_fire,
+                    health_bits: new_health,
+                },
+            ) => {
+                if *on_fire == new_fire && *health_bits == new_health {
+                    return false;
+                }
+                *on_fire = new_fire;
+                *health_bits = new_health;
+                self.meta_rev = self.meta_rev.wrapping_add(1);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -112,6 +188,32 @@ impl TrackedEntity {
                     Some(delimiter),
                 ])
             }
+            TrackedEntityData::Mob {
+                uuid,
+                entity_type,
+                on_fire,
+                health_bits,
+                ..
+            } => {
+                let delimiter = encode(BundleDelimiter.into())?;
+                let pose = EntityPose::new(self.position, self.yaw, self.pitch, self.on_ground);
+                Ok([
+                    Some(delimiter.clone()),
+                    Some(encode(
+                        SpawnEntity::living(self.id, uuid, entity_type, pose, self.velocity).into(),
+                    )?),
+                    Some(encode(
+                        EntityMetadata::Living {
+                            id: self.id,
+                            on_fire,
+                            health_bits,
+                        }
+                        .into(),
+                    )?),
+                    Some(encode(EntityVelocity::new(self.id, self.velocity).into())?),
+                    Some(delimiter),
+                ])
+            }
         }
     }
 
@@ -127,17 +229,37 @@ impl TrackedEntity {
                 TrackedEntityData::ItemDrop { stack, .. } => {
                     out[0] = Some(encode(EntityMetadata::Item { id: self.id, stack }.into())?);
                 }
+                TrackedEntityData::Mob {
+                    on_fire,
+                    health_bits,
+                    ..
+                } => {
+                    out[0] = Some(encode(
+                        EntityMetadata::Living {
+                            id: self.id,
+                            on_fire,
+                            health_bits,
+                        }
+                        .into(),
+                    )?);
+                }
             }
         }
         if move_changed {
+            let pose = EntityPose::new(self.position, self.yaw, self.pitch, self.on_ground);
             out[1] = Some(encode(
-                EntityTeleport {
-                    id: self.id,
-                    pose: EntityPose::new(self.position, 0.0, 0.0, false),
-                }
-                .into(),
+                EntityTeleport { id: self.id, pose }.into(),
             )?);
             out[2] = Some(encode(EntityVelocity::new(self.id, self.velocity).into())?);
+            if matches!(self.data, TrackedEntityData::Mob { .. }) {
+                out[3] = Some(encode(
+                    EntityHeadRotation {
+                        id: self.id,
+                        yaw: pose.yaw,
+                    }
+                    .into(),
+                )?);
+            }
         }
         Ok(out)
     }
@@ -179,6 +301,9 @@ pub(crate) enum SyncOp {
     MoveWorldEntity {
         id: i32,
         position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
         velocity: [f64; 3],
     },
     /// Deliver a one-shot packet (e.g. `CollectItem`) only to viewers currently

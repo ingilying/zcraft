@@ -17,20 +17,19 @@ const REGION_CHUNKS: usize = 1024;
 const HEADER_BYTES: usize = SECTOR_BYTES * 2;
 
 impl AnvilStorage {
-    fn region_dir(&self) -> PathBuf {
-        self.root.join("region")
+    fn subdir_region_path(&self, subdir: &str, rx: i32, rz: i32) -> PathBuf {
+        self.root.join(subdir).join(format!("r.{rx}.{rz}.mca"))
     }
 
-    fn region_path(&self, rx: i32, rz: i32) -> PathBuf {
-        self.region_dir().join(format!("r.{rx}.{rz}.mca"))
-    }
-
-    /// Lazily load a single chunk from its `region/r.<rx>.<rz>.mca` file.
-    /// Returns `Ok(None)` if the region file or chunk slot does not exist.
-    pub fn load_chunk(&self, cx: i32, cz: i32) -> io::Result<Option<Chunk>> {
+    pub(super) fn load_region_payload(
+        &self,
+        subdir: &str,
+        cx: i32,
+        cz: i32,
+    ) -> io::Result<Option<Vec<u8>>> {
         let rx = cx.div_euclid(32);
         let rz = cz.div_euclid(32);
-        let path = self.region_path(rx, rz);
+        let path = self.subdir_region_path(subdir, rx, rz);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -67,8 +66,96 @@ impl AnvilStorage {
                 "invalid Anvil chunk length",
             ));
         }
-        let payload = &bytes[start + 4..start + 4 + length];
-        let chunk = decode_chunk_anvil(payload)?;
+        Ok(Some(bytes[start + 4..start + 4 + length].to_vec()))
+    }
+
+    /// Save or clear a batch of raw chunk payloads inside `<root>/<subdir>/r.<rx>.<rz>.mca`.
+    /// Passing `None` for a chunk clears its slot in the region file.
+    pub(super) fn save_region_payloads(
+        &self,
+        subdir: &str,
+        updates: &[([i32; 2], Option<Vec<u8>>)],
+    ) -> io::Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        type RegionPayloadUpdate<'a> = ([i32; 2], Option<&'a [u8]>);
+        let mut by_region: BTreeMap<[i32; 2], Vec<RegionPayloadUpdate<'_>>> = BTreeMap::new();
+        for (coords, payload) in updates {
+            let region = [coords[0].div_euclid(32), coords[1].div_euclid(32)];
+            by_region
+                .entry(region)
+                .or_default()
+                .push((*coords, payload.as_deref()));
+        }
+        let now_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32);
+        let mut saved = 0usize;
+        for ([rx, rz], region_updates) in by_region {
+            let path = self.subdir_region_path(subdir, rx, rz);
+            let exists = path.exists();
+            if !exists && region_updates.iter().all(|(_, p)| p.is_none()) {
+                continue;
+            }
+            let mut region = if exists {
+                RegionFile::parse(&fs::read(&path)?)?
+            } else {
+                RegionFile::default()
+            };
+            for ([cx, cz], payload) in region_updates {
+                let slot = region_slot(cx, cz);
+                region.chunks[slot] = payload.map(|bytes| (bytes.to_vec(), now_sec));
+                saved += 1;
+            }
+            let encoded = region.encode();
+            write_bytes_atomic(&path, &encoded)?;
+        }
+        Ok(saved)
+    }
+
+    /// Scan all `r.<rx>.<rz>.mca` files in `<root>/<subdir>` and return all non-empty
+    /// `(chunk_coords, raw_payload)` entries.
+    pub(super) fn load_all_region_payloads(
+        &self,
+        subdir: &str,
+    ) -> io::Result<Vec<([i32; 2], Vec<u8>)>> {
+        let dir = self.root.join(subdir);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some((rx, rz)) = parse_region_filename(name) else {
+                continue;
+            };
+            let bytes = fs::read(entry.path())?;
+            let region = RegionFile::parse(&bytes)?;
+            for (slot, chunk) in region.chunks.into_iter().enumerate() {
+                if let Some((payload, _)) = chunk {
+                    let cx = rx * 32 + (slot % 32) as i32;
+                    let cz = rz * 32 + (slot / 32) as i32;
+                    out.push(([cx, cz], payload));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lazily load a single chunk from its `region/r.<rx>.<rz>.mca` file.
+    /// Returns `Ok(None)` if the region file or chunk slot does not exist.
+    pub fn load_chunk(&self, cx: i32, cz: i32) -> io::Result<Option<Chunk>> {
+        let Some(payload) = self.load_region_payload("region", cx, cz)? else {
+            return Ok(None);
+        };
+        let chunk = decode_chunk_anvil(&payload)?;
         Ok(Some(chunk))
     }
 
@@ -77,37 +164,19 @@ impl AnvilStorage {
         if chunks.is_empty() {
             return Ok(0);
         }
-        type RegionUpdate<'a> = ([i32; 2], &'a Chunk);
-        let mut by_region: BTreeMap<[i32; 2], Vec<RegionUpdate<'_>>> = BTreeMap::new();
-        for (coords, chunk) in chunks {
-            let region = [coords[0].div_euclid(32), coords[1].div_euclid(32)];
-            by_region
-                .entry(region)
-                .or_default()
-                .push((*coords, chunk.as_ref()));
+        let mut updates = Vec::with_capacity(chunks.len());
+        for ([cx, cz], chunk) in chunks {
+            let payload = encode_chunk_anvil(*cx, *cz, chunk)?;
+            updates.push(([*cx, *cz], Some(payload)));
         }
-        let now_sec = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as u32);
-        let mut saved = 0usize;
-        for ([rx, rz], updates) in by_region {
-            let path = self.region_path(rx, rz);
-            let mut region = if path.exists() {
-                RegionFile::parse(&fs::read(&path)?)?
-            } else {
-                RegionFile::default()
-            };
-            for ([cx, cz], chunk) in updates {
-                let slot = region_slot(cx, cz);
-                let payload = encode_chunk_anvil(cx, cz, chunk)?;
-                region.chunks[slot] = Some((payload, now_sec));
-                saved += 1;
-            }
-            let encoded = region.encode();
-            write_bytes_atomic(&path, &encoded)?;
-        }
-        Ok(saved)
+        self.save_region_payloads("region", &updates)
     }
+}
+
+fn parse_region_filename(name: &str) -> Option<(i32, i32)> {
+    let rest = name.strip_prefix("r.")?.strip_suffix(".mca")?;
+    let (rx, rz) = rest.split_once('.')?;
+    Some((rx.parse().ok()?, rz.parse().ok()?))
 }
 
 fn region_slot(cx: i32, cz: i32) -> usize {

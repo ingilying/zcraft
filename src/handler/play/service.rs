@@ -31,6 +31,8 @@ use crate::game::runtime::GAME_INPUT_QUEUE_CAPACITY;
 
 enum PlayerSaveCommand {
     Save(Box<crate::game::Player>, Box<Inventory>),
+    LoadChunkEntities([i32; 2]),
+    SaveChunkEntities([i32; 2], Vec<world::SavedMob>),
     Flush(Reply<()>),
 }
 
@@ -157,6 +159,7 @@ impl PlayService {
 
         let (save_tx, save_rx) = mpsc::channel::<PlayerSaveCommand>();
         let save_world = self.world.clone();
+        let save_loop_tx = self.loop_tx.clone();
         let save_thread = thread::Builder::new()
             .name("zcraft-player-save".into())
             .spawn(move || {
@@ -168,6 +171,37 @@ impl PlayService {
                                     uuid = %player.uuid,
                                     %error,
                                     "failed to save playerdata"
+                                );
+                            }
+                        }
+                        PlayerSaveCommand::LoadChunkEntities(chunk) => {
+                            match save_world.load_chunk_entities(chunk) {
+                                Ok(mobs) => {
+                                    let tx = save_loop_tx
+                                        .lock()
+                                        .expect("loop_tx poisoned")
+                                        .clone();
+                                    if let Some(tx) = tx {
+                                        let _ = tx.send(EngineCommand::Input(
+                                            GameInput::ChunkEntitiesLoaded { chunk, mobs },
+                                        ));
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        ?chunk,
+                                        %error,
+                                        "failed to load chunk entities"
+                                    );
+                                }
+                            }
+                        }
+                        PlayerSaveCommand::SaveChunkEntities(chunk, mobs) => {
+                            if let Err(error) = save_world.save_chunk_entities(&[(chunk, mobs)]) {
+                                tracing::warn!(
+                                    ?chunk,
+                                    %error,
+                                    "failed to save chunk entities"
                                 );
                             }
                         }
@@ -191,8 +225,8 @@ impl PlayService {
             self.mspt_micros.clone(),
             tick_notify,
             move |outputs| {
-                sync::apply_outputs(&sync_players, outputs, |p, inv| {
-                    enqueue_player_save(&sync_save_tx, p, inv)
+                sync::apply_outputs(&sync_players, outputs, |op| {
+                    enqueue_persist_op(&sync_save_tx, op)
                 })
             },
         ) {
@@ -259,13 +293,37 @@ impl PlayService {
         Ok(f(engine))
     }
 
-    fn persist_inline(&self, player: Box<crate::game::Player>, inventory: Box<Inventory>) {
-        if let Err(error) = self.world.save_player(&player, &inventory) {
-            tracing::warn!(
-                uuid = %player.uuid,
-                %error,
-                "failed to save playerdata"
-            );
+    fn persist_inline(&self, players: &Players, op: sync::PersistOp) {
+        match op {
+            sync::PersistOp::Player(player, inventory) => {
+                if let Err(error) = self.world.save_player(&player, &inventory) {
+                    tracing::warn!(
+                        uuid = %player.uuid,
+                        %error,
+                        "failed to save playerdata"
+                    );
+                }
+            }
+            sync::PersistOp::SaveChunkEntities(chunk, mobs) => {
+                if let Err(error) = self.world.save_chunk_entities(&[(chunk, mobs)]) {
+                    tracing::warn!(?chunk, %error, "failed to save chunk entities");
+                }
+            }
+            sync::PersistOp::LoadChunkEntities(chunk) => {
+                match self.world.load_chunk_entities(chunk) {
+                    Ok(mobs) => {
+                        if let Ok(outputs) = self.with_inline_engine(|engine| {
+                            engine.push_input(GameInput::ChunkEntitiesLoaded { chunk, mobs });
+                            engine.drain_inputs_only()
+                        }) {
+                            let _ = sync::apply_outputs(players, outputs, |_| {});
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(?chunk, %error, "failed to load chunk entities");
+                    }
+                }
+            }
         }
     }
 
@@ -378,7 +436,7 @@ impl PlayService {
             engine.push_input(input);
             engine.drain_inputs_only()
         })?;
-        sync::apply_outputs(players, outputs, |p, inv| self.persist_inline(p, inv))
+        sync::apply_outputs(players, outputs, |op| self.persist_inline(players, op))
     }
 
     /// Advance the entire `bevy_ecs` game simulation by one 20 TPS tick and
@@ -398,7 +456,7 @@ impl PlayService {
             }
         }
         let outputs = self.with_inline_engine(GameEngine::tick)?;
-        sync::apply_outputs(players, outputs, |p, inv| self.persist_inline(p, inv))
+        sync::apply_outputs(players, outputs, |op| self.persist_inline(players, op))
     }
 
     /// Read-only snapshot of an active player entity from the ECS world.
@@ -485,7 +543,33 @@ impl PlayService {
         &self.world
     }
 
+    /// Snapshot living mobs grouped by chunk for active chunks (works both with
+    /// a running game loop and in headless mode).
+    pub fn active_chunk_mob_snapshots(&self) -> Vec<([i32; 2], Vec<world::SavedMob>)> {
+        if let Some(tx) = self.current_loop_tx() {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            if tx
+                .send(EngineCommand::ActiveChunkMobSnapshots {
+                    reply: Reply::Sync(reply_tx),
+                })
+                .is_ok()
+            {
+                return reply_rx.recv().unwrap_or_default();
+            }
+        }
+        self.engine
+            .lock()
+            .expect("game engine poisoned")
+            .as_mut()
+            .map_or_else(Vec::new, |engine| engine.active_chunk_mob_snapshots())
+    }
+
     pub fn save_world(&self) -> io::Result<world::SaveSummary> {
+        self.flush_player_saves();
+        if self.world.has_storage() {
+            let chunk_mobs = self.active_chunk_mob_snapshots();
+            self.world.save_chunk_entities(&chunk_mobs)?;
+        }
         self.world.save_all()
     }
 
@@ -565,6 +649,28 @@ impl PlayService {
             GameInput::ControlSetBlock {
                 pos,
                 state,
+                reply: Some(reply_tx),
+            },
+            players,
+        )?;
+        reply_rx
+            .recv()
+            .map_err(|_| io::Error::other("game loop terminated"))
+    }
+
+    pub fn summon_mob(
+        &self,
+        players: &Players,
+        kind: crate::game::MobKind,
+        position: [f64; 3],
+        yaw: f32,
+    ) -> io::Result<Option<i32>> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.submit_input_sync(
+            GameInput::ControlSummonMob {
+                kind,
+                position,
+                yaw,
                 reply: Some(reply_tx),
             },
             players,
@@ -778,16 +884,16 @@ fn normalize_op(entry: &str) -> String {
     }
 }
 
-fn enqueue_player_save(
-    save_tx: &mpsc::Sender<PlayerSaveCommand>,
-    player: Box<crate::game::Player>,
-    inventory: Box<Inventory>,
-) {
-    if save_tx
-        .send(PlayerSaveCommand::Save(player, inventory))
-        .is_err()
-    {
-        tracing::error!("player persistence worker channel closed; playerdata not saved");
+fn enqueue_persist_op(save_tx: &mpsc::Sender<PlayerSaveCommand>, op: sync::PersistOp) {
+    let cmd = match op {
+        sync::PersistOp::Player(player, inventory) => PlayerSaveCommand::Save(player, inventory),
+        sync::PersistOp::LoadChunkEntities(chunk) => PlayerSaveCommand::LoadChunkEntities(chunk),
+        sync::PersistOp::SaveChunkEntities(chunk, mobs) => {
+            PlayerSaveCommand::SaveChunkEntities(chunk, mobs)
+        }
+    };
+    if save_tx.send(cmd).is_err() {
+        tracing::error!("persistence worker channel closed; task dropped");
     }
 }
 

@@ -19,6 +19,17 @@ static BLOCK_LOOT_TABLES: LazyLock<HashMap<String, LootTable>> = LazyLock::new(|
     serde_json::from_slice(&json).expect("official block loot tables JSON must parse")
 });
 
+static ENTITY_LOOT_TABLES: LazyLock<HashMap<String, LootTable>> = LazyLock::new(|| {
+    const COMPRESSED: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/entity_loot_tables.json.zlib"));
+    let mut decoder = flate2::read::ZlibDecoder::new(COMPRESSED);
+    let mut json = Vec::new();
+    decoder
+        .read_to_end(&mut json)
+        .expect("compressed entity loot tables must be valid");
+    serde_json::from_slice(&json).expect("official entity loot tables JSON must parse")
+});
+
 #[derive(Debug, Deserialize)]
 struct LootTable {
     #[serde(default)]
@@ -117,6 +128,8 @@ struct LootEntry {
     kind: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
     #[serde(default = "default_weight")]
     weight: u32,
     #[serde(default)]
@@ -157,7 +170,11 @@ struct LootConditionObj {
     #[serde(default)]
     predicate: Option<serde_json::Value>,
     #[serde(default)]
+    entity: Option<String>,
+    #[serde(default)]
     chance: Option<f64>,
+    #[serde(default)]
+    unenchanted_chance: Option<f64>,
     #[serde(default)]
     chances: Vec<f64>,
     #[serde(default)]
@@ -183,17 +200,25 @@ struct LootFunction {
 }
 
 #[derive(Debug, Deserialize)]
-struct LimitSpec {
-    #[serde(default)]
-    min: Option<f64>,
-    #[serde(default)]
-    max: Option<f64>,
+#[serde(untagged)]
+enum LimitSpec {
+    Int(i32),
+    Range {
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+    },
 }
 
 struct EvalContext<'a> {
-    block_name: &'a str,
-    state: &'a BlockStateDefinition,
+    block_name: Option<&'a str>,
+    state: Option<&'a BlockStateDefinition>,
     tool_name: Option<&'a str>,
+    on_fire: bool,
+    killed_by_player: bool,
+    is_baby: bool,
+    depth: u8,
 }
 
 /// Evaluate the official Minecraft 26.3 block loot table for breaking a block
@@ -216,25 +241,61 @@ pub fn block_drops_with_rng(
     };
     let tool_name = tool_item.map(Item::name);
     let ctx = EvalContext {
-        block_name: &block_def.name,
-        state: state_def,
+        block_name: Some(&block_def.name),
+        state: Some(state_def),
         tool_name,
+        on_fire: false,
+        killed_by_player: false,
+        is_baby: false,
+        depth: 0,
     };
+    eval_table(table, &ctx, rng)
+}
 
+/// Evaluate the official Minecraft 26.3 entity loot table (e.g. `"minecraft:pig"` or `"pig"`).
+pub fn entity_drops(entity_id: &str, on_fire: bool, killed_by_player: bool) -> Vec<ItemStack> {
+    let mut rng = rand::thread_rng();
+    entity_drops_with_rng(entity_id, on_fire, killed_by_player, &mut rng)
+}
+
+pub fn entity_drops_with_rng(
+    entity_id: &str,
+    on_fire: bool,
+    killed_by_player: bool,
+    rng: &mut impl Rng,
+) -> Vec<ItemStack> {
+    let short = entity_id.strip_prefix("minecraft:").unwrap_or(entity_id);
+    let key = format!("minecraft:entities/{short}");
+    let Some(table) = ENTITY_LOOT_TABLES.get(&key) else {
+        return Vec::new();
+    };
+    let ctx = EvalContext {
+        block_name: None,
+        state: None,
+        tool_name: None,
+        on_fire,
+        killed_by_player,
+        is_baby: false,
+        depth: 0,
+    };
+    eval_table(table, &ctx, rng)
+}
+
+fn eval_table(table: &LootTable, ctx: &EvalContext<'_>, rng: &mut impl Rng) -> Vec<ItemStack> {
     let mut drops = Vec::new();
     for pool in &table.pools {
-        if !matches_conditions(pool.condition.as_ref(), &pool.conditions, &ctx, rng) {
+        if !matches_conditions(pool.condition.as_ref(), &pool.conditions, ctx, rng) {
             continue;
         }
         let rolls = pool.rolls.sample_int(rng).max(0);
         for _ in 0..rolls {
             let mut pool_drops = Vec::new();
-            eval_pool_entries(&pool.entries, &ctx, rng, &mut pool_drops);
-            for (item_name, mut count) in pool_drops {
+            eval_pool_entries(&pool.entries, ctx, rng, &mut pool_drops);
+            for (mut item_name, mut count) in pool_drops {
                 if let Some(m) = &pool.modifier {
-                    apply_functions(m.as_slice(), &ctx, rng, &mut count);
+                    apply_functions(m.as_slice(), ctx, rng, &mut item_name, &mut count);
                 }
-                apply_functions(&pool.functions, &ctx, rng, &mut count);
+                apply_functions(&pool.functions, ctx, rng, &mut item_name, &mut count);
                 push_item_drops(&item_name, count, &mut drops);
             }
         }
@@ -301,13 +362,33 @@ fn eval_entry_unchecked(
             let Some(name) = &entry.name else {
                 return false;
             };
+            let mut item_name = name.clone();
             let mut count = 1i32;
             if let Some(m) = &entry.modifier {
-                apply_functions(m.as_slice(), ctx, rng, &mut count);
+                apply_functions(m.as_slice(), ctx, rng, &mut item_name, &mut count);
             }
-            apply_functions(&entry.functions, ctx, rng, &mut count);
+            apply_functions(&entry.functions, ctx, rng, &mut item_name, &mut count);
             if count > 0 {
-                out.push((name.clone(), count));
+                out.push((item_name, count));
+            }
+            true
+        }
+        "minecraft:loot_table" => {
+            if ctx.depth >= 4 {
+                return false;
+            }
+            let Some(ref_id) = &entry.value else {
+                return false;
+            };
+            let Some(sub_table) = ENTITY_LOOT_TABLES.get(ref_id) else {
+                return false;
+            };
+            let sub_ctx = EvalContext {
+                depth: ctx.depth + 1,
+                ..*ctx
+            };
+            for stack in eval_table(sub_table, &sub_ctx, rng) {
+                out.push((stack.item.name().to_string(), i32::from(stack.count)));
             }
             true
         }
@@ -365,19 +446,23 @@ fn eval_condition(cond: &LootCondition, ctx: &EvalContext<'_>, rng: &mut impl Rn
 fn eval_condition_obj(cond: &LootConditionObj, ctx: &EvalContext<'_>, rng: &mut impl Rng) -> bool {
     match cond.condition.as_str() {
         "minecraft:survives_explosion" => true,
-        "minecraft:entity_properties" => true,
+        "minecraft:killed_by_player" => ctx.killed_by_player,
+        "minecraft:entity_properties" => eval_entity_properties(cond, ctx),
         "minecraft:location_check" => true,
         "minecraft:block_state_property" | "minecraft:match_block" => {
+            let (Some(block_name), Some(state)) = (ctx.block_name, ctx.state) else {
+                return false;
+            };
             if let Some(block) = &cond.block
-                && block != ctx.block_name
+                && block != block_name
             {
                 return false;
             }
             if let Some(blocks) = &cond.blocks {
                 let matched = match blocks {
-                    serde_json::Value::String(s) => s == ctx.block_name,
+                    serde_json::Value::String(s) => s == block_name,
                     serde_json::Value::Array(arr) => {
-                        arr.iter().any(|v| v.as_str() == Some(ctx.block_name))
+                        arr.iter().any(|v| v.as_str() == Some(block_name))
                     }
                     _ => true,
                 };
@@ -388,9 +473,9 @@ fn eval_condition_obj(cond: &LootConditionObj, ctx: &EvalContext<'_>, rng: &mut 
             let props_ok = cond
                 .properties
                 .iter()
-                .all(|(k, v)| ctx.state.properties.get(k).map(String::as_str) == Some(v.as_str()));
+                .all(|(k, v)| state.properties.get(k).map(String::as_str) == Some(v.as_str()));
             let state_ok = cond.state.iter().all(|(k, v)| {
-                let Some(actual) = ctx.state.properties.get(k) else {
+                let Some(actual) = state.properties.get(k) else {
                     return false;
                 };
                 match v {
@@ -405,6 +490,10 @@ fn eval_condition_obj(cond: &LootConditionObj, ctx: &EvalContext<'_>, rng: &mut 
         "minecraft:match_tool" => eval_match_tool(cond.predicate.as_ref(), ctx.tool_name),
         "minecraft:random_chance" => {
             let chance = cond.chance.unwrap_or(0.0);
+            rng.r#gen::<f64>() < chance
+        }
+        "minecraft:random_chance_with_enchanted_bonus" => {
+            let chance = cond.unenchanted_chance.unwrap_or(0.0);
             rng.r#gen::<f64>() < chance
         }
         "minecraft:table_bonus" => {
@@ -448,10 +537,56 @@ fn eval_match_tool(predicate: Option<&serde_json::Value>, tool_name: Option<&str
     true
 }
 
+fn eval_entity_properties(cond: &LootConditionObj, ctx: &EvalContext<'_>) -> bool {
+    if ctx.block_name.is_some() {
+        return true;
+    }
+    if cond.entity.as_deref().is_some_and(|e| e != "this") {
+        // Attacker predicates (e.g. Fire Aspect enchantment) don't match without enchantments yet.
+        return false;
+    }
+    let Some(pred) = cond.predicate.as_ref().and_then(|v| v.as_object()) else {
+        return true;
+    };
+    if pred.contains_key("minecraft:vehicle") {
+        return false;
+    }
+    if let Some(flags) = pred.get("minecraft:flags").and_then(|v| v.as_object()) {
+        if let Some(want_fire) = flags.get("is_on_fire").and_then(|v| v.as_bool())
+            && want_fire != ctx.on_fire
+        {
+            return false;
+        }
+        if let Some(want_baby) = flags.get("is_baby").and_then(|v| v.as_bool())
+            && want_baby != ctx.is_baby
+        {
+            return false;
+        }
+    }
+    if let Some(sheep) = pred
+        .get("minecraft:type_specific/sheep")
+        .and_then(|v| v.as_object())
+        && let Some(sheared) = sheep.get("sheared").and_then(|v| v.as_bool())
+        && sheared
+    {
+        return false;
+    }
+    if let Some(components) = pred.get("minecraft:components").and_then(|v| v.as_object())
+        && let Some(color) = components
+            .get("minecraft:sheep/color")
+            .and_then(|v| v.as_str())
+        && color != "white"
+    {
+        return false;
+    }
+    true
+}
+
 fn apply_functions(
     funcs: &[LootFunction],
     ctx: &EvalContext<'_>,
     rng: &mut impl Rng,
+    item_name: &mut String,
     count: &mut i32,
 ) {
     for func in funcs {
@@ -459,6 +594,13 @@ fn apply_functions(
             continue;
         }
         match func.function.as_str() {
+            "minecraft:furnace_smelt" => {
+                if let Some(raw) = Item::by_name(item_name)
+                    && let Some((cooked, _)) = super::match_smelting(ItemStack::new(raw, 1))
+                {
+                    *item_name = cooked.item.name().to_string();
+                }
+            }
             "minecraft:set_count" => {
                 if let Some(provider) = &func.count {
                     let value = provider.sample_int(rng);
@@ -471,11 +613,18 @@ fn apply_functions(
             }
             "minecraft:limit_count" => {
                 if let Some(limit) = &func.limit {
-                    if let Some(min) = limit.min {
-                        *count = (*count).max(min.round() as i32);
-                    }
-                    if let Some(max) = limit.max {
-                        *count = (*count).min(max.round() as i32);
+                    match limit {
+                        LimitSpec::Int(max) => {
+                            *count = (*count).min(*max);
+                        }
+                        LimitSpec::Range { min, max } => {
+                            if let Some(min) = min {
+                                *count = (*count).max(min.round() as i32);
+                            }
+                            if let Some(max) = max {
+                                *count = (*count).min(max.round() as i32);
+                            }
+                        }
                     }
                 }
             }
@@ -571,5 +720,52 @@ mod tests {
             .unwrap();
         assert_eq!(block_drops_with_rng(lower_door, None, &mut rng).len(), 1);
         assert!(block_drops_with_rng(upper_door, None, &mut rng).is_empty());
+    }
+
+    #[test]
+    fn official_entity_loot_tables_smelt_on_fire_and_resolve_nested_sheep() {
+        let mut rng = StdRng::seed_from_u64(42);
+        assert!(ENTITY_LOOT_TABLES.len() >= 100);
+
+        // Pig: raw porkchop normally, cooked_porkchop when on fire (via furnace_smelt).
+        let raw_pig = entity_drops_with_rng("minecraft:pig", false, true, &mut rng);
+        assert_eq!(raw_pig.len(), 1);
+        assert_eq!(raw_pig[0].definition().name, "minecraft:porkchop");
+        assert!((1..=3).contains(&raw_pig[0].count));
+
+        let cooked_pig = entity_drops_with_rng("minecraft:pig", true, true, &mut rng);
+        assert_eq!(cooked_pig.len(), 1);
+        assert_eq!(cooked_pig[0].definition().name, "minecraft:cooked_porkchop");
+        assert!((1..=3).contains(&cooked_pig[0].count));
+
+        // Sheep: resolves nested `minecraft:entities/sheep/white` -> white_wool + mutton/cooked_mutton.
+        let sheep = entity_drops_with_rng("minecraft:sheep", true, true, &mut rng);
+        assert!(
+            sheep
+                .iter()
+                .any(|s| s.definition().name == "minecraft:white_wool")
+        );
+        assert!(
+            sheep
+                .iter()
+                .any(|s| s.definition().name == "minecraft:cooked_mutton")
+        );
+
+        // Zombie: drops rotten_flesh and occasionally rare player-kill drops (iron/carrot/potato).
+        let mut saw_flesh = false;
+        let mut saw_rare = false;
+        for _ in 0..400 {
+            for stack in entity_drops_with_rng("minecraft:zombie", false, true, &mut rng) {
+                match stack.definition().name.as_str() {
+                    "minecraft:rotten_flesh" => saw_flesh = true,
+                    "minecraft:iron_ingot" | "minecraft:carrot" | "minecraft:potato" => {
+                        saw_rare = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_flesh);
+        assert!(saw_rare);
     }
 }

@@ -217,7 +217,7 @@ fn wire_tree_uses_validated_arguments_and_permission_filter() {
                 let parser = r.varint().unwrap();
                 types.push(parser);
                 match parser {
-                    0 | 8 | 10 | 12 | 14 => {}
+                    0 | 8 | 10 | 12 | 14 | 36 => {}
                     3 => {
                         let range_flags = r.take(1).unwrap()[0];
                         if range_flags & 1 != 0 {

@@ -12,7 +12,10 @@ use crate::{
         },
         events::SpawnDropMsg,
         io::{ContainerKind, GameOutput},
-        resources::{ChestViewers, DirtyInventories, EntityRegistry, OutputQueue, VoxelWorld},
+        resources::{
+            ChestViewers, DirtyInventories, EntityRegistry, LoadedEntityChunks, OutputQueue,
+            VoxelWorld,
+        },
     },
     protocol::packets::{
         play::{GameEvent, PlayerAbilities, SoundSource, TimeUpdate, UpdateHealth},
@@ -180,25 +183,50 @@ pub(crate) fn apply_player_join(world: &mut World, player: Box<Player>, inventor
     registry.by_net_id.insert(entity_id, entity);
 }
 
-/// Apply one transport-edge chunk tracking or teleport confirmation update.
-pub(crate) fn apply_chunk_tracked(ctx: &mut ViewCtx, uuid: Uuid, chunk: [i32; 2]) {
-    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+/// Apply one transport-edge chunk tracking update and trigger lazy entity loading
+/// when a chunk transitions from 0 -> 1 watchers.
+pub(crate) fn apply_chunk_tracked(world: &mut World, uuid: Uuid, chunk: [i32; 2]) {
+    let Some(&entity) = world.resource::<EntityRegistry>().players.get(&uuid) else {
         return;
     };
-    if let Ok((_, _, _, mut view)) = ctx.players.get_mut(entity) {
+    if let Some(mut view) = world.get_mut::<PlayerViewState>(entity) {
         view.tracked_chunks.insert(chunk);
+    }
+    let became_active = world
+        .resource_mut::<LoadedEntityChunks>()
+        .track(chunk, uuid);
+    if became_active && world.resource::<VoxelWorld>().0.has_storage() {
+        world
+            .resource_mut::<OutputQueue>()
+            .push(GameOutput::LoadChunkEntities { chunk });
     }
 }
 
-pub(crate) fn apply_chunks_untracked(ctx: &mut ViewCtx, uuid: Uuid, chunks: HashSet<[i32; 2]>) {
-    let Some(&entity) = ctx.registry.players.get(&uuid) else {
+/// Apply transport-edge chunk untracking updates and unload + persist entities for
+/// any chunk that transitions from 1 -> 0 watchers.
+pub(crate) fn apply_chunks_untracked(
+    world: &mut World,
+    uuid: Uuid,
+    chunks: HashSet<[i32; 2]>,
+) {
+    let Some(&entity) = world.resource::<EntityRegistry>().players.get(&uuid) else {
         return;
     };
-    if let Ok((_, _, _, mut view)) = ctx.players.get_mut(entity) {
-        for chunk in chunks {
+    if let Some(mut view) = world.get_mut::<PlayerViewState>(entity) {
+        for &chunk in &chunks {
             view.tracked_chunks.remove(&chunk);
         }
     }
+    let mut unloaded = Vec::new();
+    {
+        let mut loaded = world.resource_mut::<LoadedEntityChunks>();
+        for chunk in chunks {
+            if loaded.untrack(chunk, uuid) {
+                unloaded.push(chunk);
+            }
+        }
+    }
+    super::mobs::unload_entity_chunks(world, &unloaded);
 }
 
 pub(crate) fn apply_teleport_confirmed(ctx: &mut ViewCtx, uuid: Uuid) {
@@ -519,4 +547,7 @@ pub(crate) fn apply_player_leave(
             inventory: Box::new(inventory),
         });
     }
+
+    let unloaded_chunks = world.resource_mut::<LoadedEntityChunks>().remove_player(uuid);
+    super::mobs::unload_entity_chunks(world, &unloaded_chunks);
 }

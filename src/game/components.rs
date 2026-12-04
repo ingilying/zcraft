@@ -8,8 +8,8 @@ use super::io::OpenContainer;
 use crate::{
     config::GameMode,
     game::{
-        CREATIVE_BLOCK_REACH, FoodProperties, Hand, Inventory, Item, ItemStack, PLAYER_EYE_HEIGHT,
-        PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
+        CREATIVE_BLOCK_REACH, FoodProperties, Hand, Inventory, Item, ItemStack, MobKind,
+        PLAYER_EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, SURVIVAL_BLOCK_REACH,
     },
     protocol::packets::play_entities::EntityPose,
     world::{self, Aabb, BlockPos},
@@ -29,6 +29,49 @@ pub struct PlayerMarker;
 /// Marker component for dropped item entities in the world.
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct ItemDropMarker;
+
+/// Marker component for non-player living mob entities in the world.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct MobMarker;
+
+/// Archetype of a living mob entity.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MobType(pub MobKind);
+
+/// Authoritative per-mob AI, combat cooldown, fall distance, and death timer state.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct MobAiState {
+    /// Active wander destination `[x, z]`, if any.
+    pub wander_target: Option<[f64; 2]>,
+    /// Ticks remaining before picking a new wander target or pausing.
+    pub wander_cooldown: u16,
+    /// Remaining panic ticks (passive mobs flee after being hurt).
+    pub panic_ticks: u16,
+    /// Normalized horizontal flee direction `[dx, dz]` while panicking.
+    pub panic_dir: [f64; 2],
+    /// Currently targeted player UUID (hostile mobs).
+    pub target_player: Option<Uuid>,
+    /// Remaining melee attack cooldown ticks (vanilla 20 ticks = 1.0s).
+    pub attack_cooldown: u16,
+    /// Remaining ticks after death before despawn (vanilla 20 ticks = 1.0s).
+    pub death_ticks: u16,
+    /// Accumulated fall distance for living-entity fall damage.
+    pub fall_distance: f64,
+    /// Ticks until next ambient sound check.
+    pub ambient_cooldown: u16,
+}
+
+/// Network synchronization throttling & diff state for a living mob entity.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct MobSyncState {
+    pub last_synced_pos: [f64; 3],
+    pub last_synced_yaw: f32,
+    pub last_synced_pitch: f32,
+    pub last_on_ground: bool,
+    pub last_on_fire: bool,
+    pub last_health: f32,
+    pub ticks_since_sync: u8,
+}
 
 // ============================================================================
 // Shared Cross-Entity Identity & Spatial Components

@@ -69,6 +69,9 @@ pub enum EngineCommand {
         uuid: Uuid,
         reply: Reply<Option<Inventory>>,
     },
+    ActiveChunkMobSnapshots {
+        reply: Reply<Vec<([i32; 2], Vec<world::SavedMob>)>>,
+    },
     /// Graceful shutdown signal: drain remaining queued commands and return `GameEngine`.
     Shutdown,
 }
@@ -368,6 +371,17 @@ fn run_game_loop_thread(
                         }
                         reply.send(engine.player_inventory(uuid));
                     }
+                    EngineCommand::ActiveChunkMobSnapshots { reply } => {
+                        if !pending_inputs.is_empty() || !pending_barriers.is_empty() {
+                            drain_shutdown_batch(
+                                &mut engine,
+                                &output_tx,
+                                &mut pending_inputs,
+                                &mut pending_barriers,
+                            );
+                        }
+                        reply.send(engine.active_chunk_mob_snapshots());
+                    }
                     EngineCommand::Shutdown => {}
                 }
             }
@@ -458,6 +472,9 @@ fn run_game_loop_thread(
                         }
                         EngineCommand::PlayerInventory { uuid, reply } => {
                             reply.send(engine.player_inventory(uuid));
+                        }
+                        EngineCommand::ActiveChunkMobSnapshots { reply } => {
+                            reply.send(engine.active_chunk_mob_snapshots());
                         }
                         EngineCommand::Shutdown => {
                             shutting_down = true;

@@ -61,14 +61,22 @@ fn push_mutation_ops(
     Ok(())
 }
 
+/// Asynchronous disk persistence or lazy-load task emitted by the ECS engine
+/// and handled off the 20 TPS game-loop thread.
+pub(crate) enum PersistOp {
+    Player(Box<crate::game::Player>, Box<crate::game::Inventory>),
+    LoadChunkEntities([i32; 2]),
+    SaveChunkEntities([i32; 2], Vec<crate::world::SavedMob>),
+}
+
 /// Pre-encode a batch of ECS `GameOutput` operations off-lock and apply them to
-/// `Players` under a single mutex acquisition. Any `PersistPlayer` events are
+/// `Players` under a single mutex acquisition. Any persistence/load events are
 /// delegated to `on_persist` so the dedicated game-loop thread never blocks on
-/// playerdata disk I/O.
+/// disk I/O.
 pub(crate) fn apply_outputs(
     players: &Players,
     outputs: Vec<GameOutput>,
-    mut on_persist: impl FnMut(Box<crate::game::Player>, Box<crate::game::Inventory>),
+    mut on_persist: impl FnMut(PersistOp),
 ) -> io::Result<()> {
     let dimension = DimensionId::Overworld;
     let mut ops = Vec::with_capacity(outputs.len());
@@ -222,14 +230,57 @@ pub(crate) fn apply_outputs(
                         patch: TrackedEntityPatch::ItemDropStack(stack),
                     });
                 }
+                WorldEntitySync::SpawnMob {
+                    id,
+                    uuid,
+                    entity_type,
+                    tracking_range_chunks,
+                    position,
+                    yaw,
+                    pitch,
+                    velocity,
+                    health,
+                } => {
+                    ops.push(SyncOp::SpawnWorldEntity(Box::new(TrackedEntity::mob(
+                        id,
+                        dimension,
+                        uuid,
+                        entity_type,
+                        tracking_range_chunks,
+                        position,
+                        yaw,
+                        pitch,
+                        velocity,
+                        health,
+                    ))));
+                }
+                WorldEntitySync::PatchMobMeta {
+                    id,
+                    on_fire,
+                    health,
+                } => {
+                    ops.push(SyncOp::PatchWorldEntity {
+                        id,
+                        patch: TrackedEntityPatch::LivingMeta {
+                            on_fire,
+                            health_bits: health.to_bits(),
+                        },
+                    });
+                }
                 WorldEntitySync::Move {
                     id,
                     position,
+                    yaw,
+                    pitch,
+                    on_ground,
                     velocity,
                 } => {
                     ops.push(SyncOp::MoveWorldEntity {
                         id,
                         position,
+                        yaw,
+                        pitch,
+                        on_ground,
                         velocity,
                     });
                 }
@@ -246,7 +297,13 @@ pub(crate) fn apply_outputs(
                 }
             },
             GameOutput::PersistPlayer { player, inventory } => {
-                on_persist(player, inventory);
+                on_persist(PersistOp::Player(player, inventory));
+            }
+            GameOutput::LoadChunkEntities { chunk } => {
+                on_persist(PersistOp::LoadChunkEntities(chunk));
+            }
+            GameOutput::PersistChunkEntities { chunk, mobs } => {
+                on_persist(PersistOp::SaveChunkEntities(chunk, mobs));
             }
         }
     }

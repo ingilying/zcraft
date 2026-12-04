@@ -116,6 +116,17 @@ pub trait WorldCommandHost {
     fn set_weather(&mut self, raining: bool, thundering: bool, duration: u32) -> io::Result<()>;
     fn set_block(&mut self, pos: [i32; 3], state: i32) -> io::Result<bool>;
     fn fill_blocks(&mut self, from: [i32; 3], to: [i32; 3], state: i32) -> io::Result<usize>;
+    fn summon_mob(
+        &mut self,
+        _kind: crate::game::MobKind,
+        _position: [f64; 3],
+        _yaw: f32,
+    ) -> io::Result<Option<i32>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Mob summoning is unavailable.",
+        ))
+    }
 }
 
 pub trait AdminCommandHost {

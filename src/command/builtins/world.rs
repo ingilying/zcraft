@@ -305,3 +305,96 @@ pub(super) fn register_fill(b: &mut CommandRegistryBuilder) {
     )
     .unwrap();
 }
+
+pub(super) fn register_summon(b: &mut CommandRegistryBuilder) {
+    let root = b
+        .add_node(
+            NodeId::ROOT,
+            CommandNode::literal("summon").requires(require_op2),
+        )
+        .unwrap();
+    let entity = b
+        .add_node(
+            root,
+            MinecraftArgument::ResourceLocation
+                .node("entity")
+                .suggests(|ctx| {
+                    let prefix = ctx.remaining().to_ascii_lowercase();
+                    crate::game::MobKind::ALL
+                        .iter()
+                        .filter(|k| {
+                            k.id().starts_with(&prefix) || k.short_name().starts_with(&prefix)
+                        })
+                        .map(|k| ctx.suggest(k.id()))
+                        .collect()
+                })
+                .executes(|call, host| execute_summon(call, host, false)),
+        )
+        .unwrap();
+    b.add_node(
+        entity,
+        MinecraftArgument::Vec3 {
+            center_correct: true,
+        }
+        .node("pos")
+        .executes(|call, host| execute_summon(call, host, true)),
+    )
+    .unwrap();
+}
+
+fn execute_summon(
+    call: &Invocation<'_>,
+    host: &mut dyn CommandHost,
+    has_pos: bool,
+) -> io::Result<CommandResult> {
+    let stack = match resolve_stack(call) {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let entity_loc = call
+        .arguments
+        .custom::<ResourceLocation>("entity")
+        .expect("declared argument");
+    let Some(kind) = crate::game::MobKind::parse(&entity_loc.to_string()) else {
+        let supported: Vec<&str> = crate::game::MobKind::ALL
+            .iter()
+            .map(|k| k.id())
+            .collect();
+        return Ok(CommandResult::failure(format!(
+            "Unsupported entity '{entity_loc}'. Supported mobs: {}.",
+            supported.join(", ")
+        )));
+    };
+    let position = if has_pos {
+        match call
+            .arguments
+            .custom::<Vec3>("pos")
+            .expect("declared argument")
+            .resolve(stack)
+        {
+            Ok(p) => p,
+            Err(e) => return Ok(CommandResult::failure(e.to_string())),
+        }
+    } else if let Some(p) = stack.position() {
+        p
+    } else {
+        return Ok(CommandResult::failure(
+            "Position is required when summoning from console.",
+        ));
+    };
+    if !crate::game::components::position_in_bounds(position) {
+        return Ok(CommandResult::failure("Target position is out of world bounds."));
+    }
+    match world_host(host)?.summon_mob(kind, position, stack.rotation()[0])? {
+        Some(_) => Ok(CommandResult::message(format!(
+            "Summoned new {} at {:.2}, {:.2}, {:.2}.",
+            kind.display_name(),
+            position[0],
+            position[1],
+            position[2]
+        ))),
+        None => Ok(CommandResult::failure(
+            "Unable to summon entity (mob limit reached).",
+        )),
+    }
+}

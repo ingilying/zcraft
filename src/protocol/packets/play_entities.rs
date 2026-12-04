@@ -238,6 +238,13 @@ pub enum SpawnEntity {
         position_bits: [u64; 3],
         velocity_bits: [u64; 3],
     },
+    Living {
+        id: i32,
+        uuid: Uuid,
+        entity_type: i32,
+        pose: EntityPose,
+        velocity_bits: [u64; 3],
+    },
 }
 
 impl SpawnEntity {
@@ -246,6 +253,22 @@ impl SpawnEntity {
             id,
             uuid,
             position_bits: position.map(f64::to_bits),
+            velocity_bits: velocity.map(f64::to_bits),
+        }
+    }
+
+    pub fn living(
+        id: i32,
+        uuid: Uuid,
+        entity_type: i32,
+        pose: EntityPose,
+        velocity: [f64; 3],
+    ) -> Self {
+        Self::Living {
+            id,
+            uuid,
+            entity_type,
+            pose,
             velocity_bits: velocity.map(f64::to_bits),
         }
     }
@@ -269,6 +292,22 @@ impl Encode for SpawnEntity {
                 }
                 put_lp_vec3(velocity_bits.map(f64::from_bits), out);
                 out.extend_from_slice(&[0, 0, 0]); // pitch, yaw, head_yaw
+                put_varint(0, out); // data
+                Ok(())
+            }
+            Self::Living {
+                id,
+                uuid,
+                entity_type,
+                pose,
+                velocity_bits,
+            } => {
+                put_varint(*id, out);
+                out.extend_from_slice(uuid.as_bytes());
+                put_varint(*entity_type, out);
+                pose.encode_position(out);
+                put_lp_vec3(velocity_bits.map(f64::from_bits), out);
+                out.extend_from_slice(&[pose.pitch, pose.yaw, pose.yaw]);
                 put_varint(0, out); // data
                 Ok(())
             }
@@ -384,6 +423,21 @@ pub enum EntityMetadata {
         id: i32,
         stack: ItemStack,
     },
+    Living {
+        id: i32,
+        on_fire: bool,
+        health_bits: u32,
+    },
+}
+
+impl EntityMetadata {
+    pub fn living(id: i32, on_fire: bool, health: f32) -> Self {
+        Self::Living {
+            id,
+            on_fire,
+            health_bits: health.to_bits(),
+        }
+    }
 }
 
 impl Encode for EntityMetadata {
@@ -422,6 +476,22 @@ impl Encode for EntityMetadata {
                 out.push(8);
                 put_varint(7, out);
                 put_item_stack(Some(stack), out);
+                out.push(0xff);
+            }
+            Self::Living {
+                id,
+                on_fire,
+                health_bits,
+            } => {
+                put_varint(id, out);
+                // Index 0: Entity shared flags (type 0 = Byte): bit 0 = on fire.
+                out.push(0);
+                put_varint(0, out);
+                out.push(u8::from(on_fire));
+                // Index 9: LivingEntity.DATA_HEALTH_ID (type 3 = Float).
+                out.push(9);
+                put_varint(3, out);
+                out.extend_from_slice(&health_bits.to_be_bytes());
                 out.push(0xff);
             }
         }

@@ -71,9 +71,28 @@ pub enum WorldEntitySync {
         id: i32,
         stack: ItemStack,
     },
+    SpawnMob {
+        id: i32,
+        uuid: Uuid,
+        entity_type: i32,
+        tracking_range_chunks: i32,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        velocity: [f64; 3],
+        health: f32,
+    },
+    PatchMobMeta {
+        id: i32,
+        on_fire: bool,
+        health: f32,
+    },
     Move {
         id: i32,
         position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
         velocity: [f64; 3],
     },
     Event {
@@ -143,5 +162,14 @@ pub enum GameOutput {
     PersistPlayer {
         player: Box<Player>,
         inventory: Box<Inventory>,
+    },
+    /// Request non-blocking background load of persisted entities for a newly-active chunk.
+    LoadChunkEntities {
+        chunk: [i32; 2],
+    },
+    /// Persist (or clear if empty) living mobs unloaded from an inactive chunk.
+    PersistChunkEntities {
+        chunk: [i32; 2],
+        mobs: Vec<crate::world::SavedMob>,
     },
 }

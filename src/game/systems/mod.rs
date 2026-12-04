@@ -3,6 +3,7 @@ pub(crate) mod combat;
 pub(crate) mod drops;
 pub(crate) mod interaction;
 pub(crate) mod lifecycle;
+pub(crate) mod mobs;
 pub(crate) mod movement;
 pub(crate) mod world_tick;
 
@@ -78,12 +79,10 @@ pub(crate) fn process_inputs_system(
                 lifecycle::apply_player_leave(world, uuid, persist, snapshot);
             }
             GameInput::PlayerChunkTracked { uuid, chunk } => {
-                let mut ctx = states.view.get_mut(world).expect("view system state");
-                lifecycle::apply_chunk_tracked(&mut ctx, uuid, chunk);
+                lifecycle::apply_chunk_tracked(world, uuid, chunk);
             }
             GameInput::PlayerChunksUntracked { uuid, chunks } => {
-                let mut ctx = states.view.get_mut(world).expect("view system state");
-                lifecycle::apply_chunks_untracked(&mut ctx, uuid, chunks);
+                lifecycle::apply_chunks_untracked(world, uuid, chunks);
             }
             GameInput::PlayerTeleportConfirmed { uuid } => {
                 let mut ctx = states.view.get_mut(world).expect("view system state");
@@ -121,6 +120,20 @@ pub(crate) fn process_inputs_system(
                     .get_mut(world)
                     .expect("player control system state");
                 lifecycle::apply_control_add_xp(&mut ctx, uuid, points);
+            }
+            GameInput::ControlSummonMob {
+                kind,
+                position,
+                yaw,
+                reply,
+            } => {
+                let net_id = mobs::spawn_mob(world, kind, position, yaw).map(|(_, id)| id);
+                if let Some(tx) = reply {
+                    let _ = tx.send(net_id);
+                }
+            }
+            GameInput::ChunkEntitiesLoaded { chunk, mobs } => {
+                mobs::apply_chunk_entities_loaded(world, chunk, mobs);
             }
             GameInput::ControlSetBlock { pos, state, reply } => {
                 let mut ctx = states

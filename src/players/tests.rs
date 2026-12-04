@@ -578,6 +578,9 @@ fn world_entity_aoi_filters_by_chunk_enters_moves_updates_and_despawns() {
     players.apply_sync_batch(vec![SyncOp::MoveWorldEntity {
         id: 100,
         position: [168.5, 65.0, 168.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        on_ground: false,
         velocity: [0.1, 0.0, 0.0],
     }]);
     assert!(matches!(alice.inbox().pop(), Some(Delivery::Despawn(100))));
@@ -818,4 +821,44 @@ fn world_entity_aoi_enforces_tracking_range_and_reconciles_on_movement_and_view_
         alice.inbox().pop(),
         Some(Delivery::SpawnWorldEntity(e)) if e.id == 401
     ));
+}
+
+#[test]
+fn tracked_mob_aoi_bundle_and_update_packets() {
+    let mob = TrackedEntity::mob(
+        500,
+        DimensionId::Overworld,
+        Uuid::from_u128(500),
+        154, // minecraft:zombie
+        8,
+        [8.5, 64.0, 8.5],
+        90.0,
+        0.0,
+        [0.0, 0.0, 0.0],
+        20.0,
+    );
+    let spawn_frames: Vec<Arc<[u8]>> = Delivery::SpawnWorldEntity(Box::new(mob.clone()))
+        .bodies()
+        .unwrap()
+        .collect();
+    // BundleDelimiter + SpawnEntity + EntityMetadata + EntityVelocity + BundleDelimiter
+    assert_eq!(spawn_frames.len(), 5);
+    assert_eq!(spawn_frames[0].as_ref(), &[0x00]); // BundleDelimiter
+    assert_eq!(spawn_frames[1][0], 0x01); // SpawnEntity
+    assert_eq!(spawn_frames[2][0], 0x65); // EntityMetadata
+    assert_eq!(spawn_frames[3][0], 0x67); // EntityVelocity
+    assert_eq!(spawn_frames[4].as_ref(), &[0x00]); // BundleDelimiter
+
+    let update_frames: Vec<Arc<[u8]>> = mob
+        .encode_update(true, true)
+        .unwrap()
+        .into_iter()
+        .flatten()
+        .collect();
+    // EntityMetadata + EntityTeleport + EntityVelocity + EntityHeadRotation
+    assert_eq!(update_frames.len(), 4);
+    assert_eq!(update_frames[0][0], 0x65);
+    assert_eq!(update_frames[1][0], 0x80);
+    assert_eq!(update_frames[2][0], 0x67);
+    assert_eq!(update_frames[3][0], 0x55);
 }

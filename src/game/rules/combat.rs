@@ -74,6 +74,11 @@ pub enum DamageCause {
         source_pos: [f64; 3],
         attacker_yaw: f32,
     },
+    MobAttack {
+        attacker_entity_id: i32,
+        attacker_name: String,
+        source_pos: [f64; 3],
+    },
     Fall,
     OutOfWorld,
     Starve,
@@ -90,6 +95,7 @@ impl DamageCause {
     pub fn damage_type_key(&self) -> &'static str {
         match self {
             Self::Melee { .. } => "minecraft:player_attack",
+            Self::MobAttack { .. } => "minecraft:mob_attack",
             Self::Fall => "minecraft:fall",
             Self::OutOfWorld => "minecraft:out_of_world",
             Self::Starve => "minecraft:starve",
@@ -112,7 +118,7 @@ impl DamageCause {
 
     /// True if this damage type matches vanilla `DamageTypeTags.NO_KNOCKBACK`.
     pub fn no_knockback(&self) -> bool {
-        !matches!(self, Self::Melee { .. })
+        !matches!(self, Self::Melee { .. } | Self::MobAttack { .. })
     }
 
     /// Vanilla hurt sound identifier for a player taking this damage.
@@ -134,7 +140,7 @@ impl DamageCause {
     /// Vanilla death chat message formatted for `victim_name`.
     pub fn death_message(&self, victim_name: &str) -> String {
         match self {
-            Self::Melee { attacker_name, .. } => {
+            Self::Melee { attacker_name, .. } | Self::MobAttack { attacker_name, .. } => {
                 format!("{victim_name} was slain by {attacker_name}")
             }
             Self::Fall => format!("{victim_name} fell from a high place"),

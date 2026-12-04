@@ -450,7 +450,7 @@ pub(crate) fn entity_physics_system(
     world: Res<VoxelWorld>,
     mut bodies: Query<
         (&mut Position, &mut Velocity, &BoundingBox, &mut PhysicsBody),
-        Without<PlayerMarker>,
+        ItemDropNotPlayer,
     >,
 ) {
     for (mut pos, mut vel, bbox, mut body) in &mut bodies {
@@ -725,6 +725,9 @@ pub(crate) fn drop_network_sync_system(
             out.push(GameOutput::WorldEntity(WorldEntitySync::Move {
                 id: net_id.0,
                 position: pos.0,
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: false,
                 velocity: vel.0,
             }));
         }

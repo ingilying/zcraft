@@ -1125,3 +1125,443 @@ fn combat_los_weapon_break_combat_kill_lava_fall_and_rain_extinguish() {
             if matches!(packet.as_ref(), Clientbound::SoundEffect(SoundEffect { sound_id: "minecraft:entity.generic.extinguish_fire", .. }))
     )));
 }
+
+#[test]
+fn mob_summon_and_player_melee_kill_drops_and_despawns() {
+    let world = Arc::new(VoxelWorld::new());
+    world.ensure_chunk_loaded([0, 0]);
+    let ids = Arc::new(EntityIdAllocator::default());
+    let mut engine = GameEngine::new(world, Arc::clone(&ids));
+
+    let p_uuid = Uuid::from_u128(0xABCD_0001);
+    let p_id = ids.allocate().unwrap();
+    let mut inv = Inventory::default();
+    let sword = Item::by_name("diamond_sword").expect("diamond_sword exists");
+    inv.set_slot(36, ItemStack::new(sword, 1));
+    let mut player = Player::at_spawn(p_id, p_uuid, "Hunter".into(), GameMode::Survival);
+    player.position = [8.5, 64.0, 8.5];
+    player.yaw = 0.0;
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(inv),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: p_uuid });
+    engine.tick();
+
+    // Summon a Pig 2 blocks in front of the player.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    engine.push_input(GameInput::ControlSummonMob {
+        kind: crate::game::MobKind::Pig,
+        position: [8.5, 64.0, 10.5],
+        yaw: 180.0,
+        reply: Some(tx),
+    });
+    let spawn_out = engine.tick();
+    let pig_id = rx.recv().unwrap().expect("pig spawned");
+    assert!(spawn_out.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::SpawnMob {
+            id,
+            entity_type: 101,
+            health,
+            ..
+        }) if *id == pig_id && (*health - 10.0).abs() < 1e-4
+    )));
+
+    // Wait for full weapon charge (13 ticks for sword), then strike the pig once (7 dmg -> 3 HP left).
+    for _ in 0..13 {
+        engine.tick();
+    }
+    engine.push_input(GameInput::PlayerAttack {
+        uuid: p_uuid,
+        target_entity_id: pig_id,
+    });
+    let hit1 = engine.tick();
+    assert!(hit1.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::Event { entity_id, packet })
+            if *entity_id == pig_id && matches!(packet.as_ref(), Clientbound::DamageEvent(_))
+    )));
+    assert!(hit1.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::Event { entity_id, packet })
+            if *entity_id == pig_id && matches!(packet.as_ref(), Clientbound::HurtAnimation(_))
+    )));
+    assert!(hit1.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::PatchMobMeta { id, health, .. })
+            if *id == pig_id && *health > 0.0 && *health < 10.0
+    )));
+
+    // Wait out hurt invulnerability + weapon charge, then deal the killing blow.
+    for _ in 0..15 {
+        engine.tick();
+    }
+    // Re-position player right next to the pig in case it panicked away.
+    engine.push_input(GameInput::PlayerMove {
+        uuid: p_uuid,
+        position: Some([8.5, 64.0, 10.5]),
+        rotation: None,
+        on_ground: true,
+    });
+    engine.tick();
+    // Kill via direct second strike (within reach) or loop until dead.
+    let mut saw_drop = false;
+    let mut saw_zero_hp = false;
+    for _ in 0..4 {
+        engine.push_input(GameInput::PlayerAttack {
+            uuid: p_uuid,
+            target_entity_id: pig_id,
+        });
+        let out = engine.tick();
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::SpawnItemDrop { stack, .. })
+                if stack.item.definition().name == "minecraft:porkchop"
+        )) {
+            saw_drop = true;
+        }
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::PatchMobMeta { id, health, .. })
+                if *id == pig_id && *health == 0.0
+        )) {
+            saw_zero_hp = true;
+            break;
+        }
+        for _ in 0..12 {
+            engine.tick();
+        }
+    }
+    assert!(saw_drop, "killing a pig must drop porkchop");
+    assert!(saw_zero_hp, "killing a pig must sync 0.0 health metadata");
+
+    // Advance 25 ticks so the 20-tick death animation finishes and removes the mob.
+    let mut removed = false;
+    for _ in 0..25 {
+        let out = engine.tick();
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::Remove(ids)) if ids.contains(&pig_id)
+        )) {
+            removed = true;
+            break;
+        }
+    }
+    assert!(removed, "dead mob must be removed after 20-tick death animation");
+}
+
+#[test]
+fn zombie_chases_attacks_survival_player_and_burns_in_daylight() {
+    let world = Arc::new(VoxelWorld::new());
+    world.ensure_chunk_loaded([0, 0]);
+    world.set_day_time(18_000); // Midnight so zombie doesn't burn yet.
+    let ids = Arc::new(EntityIdAllocator::default());
+    let mut engine = GameEngine::new(Arc::clone(&world), Arc::clone(&ids));
+
+    let p_uuid = Uuid::from_u128(0xABCD_0002);
+    let p_id = ids.allocate().unwrap();
+    let mut player = Player::at_spawn(p_id, p_uuid, "Victim".into(), GameMode::Survival);
+    player.position = [8.5, 64.0, 8.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: p_uuid });
+    engine.tick();
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    engine.push_input(GameInput::ControlSummonMob {
+        kind: crate::game::MobKind::Zombie,
+        position: [8.5, 64.0, 12.0],
+        yaw: 0.0,
+        reply: Some(tx),
+    });
+    engine.tick();
+    let zombie_id = rx.recv().unwrap().expect("zombie spawned");
+
+    // Tick up to 60 ticks: zombie should chase the player and land a melee attack.
+    let mut player_damaged = false;
+    let mut zombie_swung = false;
+    for _ in 0..60 {
+        let out = engine.tick();
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::Event { entity_id, packet })
+                if *entity_id == zombie_id && matches!(packet.as_ref(), Clientbound::SwingAnimation(_))
+        )) {
+            zombie_swung = true;
+        }
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::BroadcastToViewers { uuid, packet, .. }
+                if *uuid == p_uuid && matches!(packet.as_ref(), Clientbound::DamageEvent(_))
+        )) {
+            player_damaged = true;
+            break;
+        }
+    }
+    assert!(zombie_swung, "zombie must emit SwingAnimation on melee attack");
+    assert!(player_damaged, "zombie must chase and damage nearby survival player");
+
+    // Switch to daytime (1000) under open sky: zombie must ignite and sync on_fire metadata.
+    world.set_day_time(1_000);
+    let mut ignited = false;
+    for _ in 0..25 {
+        let out = engine.tick();
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::PatchMobMeta { id, on_fire: true, .. })
+                if *id == zombie_id
+        )) {
+            ignited = true;
+            break;
+        }
+    }
+    assert!(ignited, "zombie under open daytime sky must catch fire");
+}
+
+#[test]
+fn natural_mob_spawning_respects_day_night_safe_radius_and_instant_despawn() {
+    let world = Arc::new(VoxelWorld::new());
+    for cx in -6..=6 {
+        for cz in -6..=6 {
+            world.ensure_chunk_loaded([cx, cz]);
+        }
+    }
+    world.set_day_time(18_000); // Midnight -> hostile spawning enabled.
+    let ids = Arc::new(EntityIdAllocator::default());
+    let mut engine = GameEngine::new(Arc::clone(&world), Arc::clone(&ids));
+
+    let p_uuid = Uuid::from_u128(0xABCD_0003);
+    let p_id = ids.allocate().unwrap();
+    let mut player = Player::at_spawn(p_id, p_uuid, "Explorer".into(), GameMode::Survival);
+    player.position = [8.5, 64.0, 8.5];
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    engine.push_input(GameInput::PlayerTeleportConfirmed { uuid: p_uuid });
+    engine.tick();
+
+    // 1. Nighttime hostile spawning: run until tick 40 (two hostile attempts at tick 20 and 40).
+    let mut spawned_zombie_positions = Vec::new();
+    for _ in 0..40 {
+        let out = engine.tick();
+        for o in out {
+            if let GameOutput::WorldEntity(WorldEntitySync::SpawnMob {
+                entity_type: 154,
+                position,
+                ..
+            }) = o
+            {
+                spawned_zombie_positions.push(position);
+            }
+        }
+    }
+    assert!(
+        !spawned_zombie_positions.is_empty(),
+        "zombies must naturally spawn at night on loaded terrain"
+    );
+    for pos in &spawned_zombie_positions {
+        let dx = pos[0] - 8.5;
+        let dz = pos[2] - 8.5;
+        assert!(
+            dx * dx + dz * dz >= 21.0 * 21.0,
+            "natural hostile spawn must respect player safe radius, got {pos:?}"
+        );
+    }
+
+    // 2. Instant despawn (>128 blocks) applies to hostile mobs only, not passive mobs.
+    let (z_tx, z_rx) = std::sync::mpsc::sync_channel(1);
+    let (p_tx, p_rx) = std::sync::mpsc::sync_channel(1);
+    engine.push_input(GameInput::ControlSummonMob {
+        kind: crate::game::MobKind::Zombie,
+        position: [158.5, 64.0, 8.5],
+        yaw: 0.0,
+        reply: Some(z_tx),
+    });
+    engine.push_input(GameInput::ControlSummonMob {
+        kind: crate::game::MobKind::Pig,
+        position: [158.5, 64.0, 12.5],
+        yaw: 0.0,
+        reply: Some(p_tx),
+    });
+    let out = engine.tick();
+    let far_zombie = z_rx.recv().unwrap().expect("far zombie spawned");
+    let far_pig = p_rx.recv().unwrap().expect("far pig spawned");
+    let despawned_zombie = out.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::Remove(ids)) if ids.contains(&far_zombie)
+    ));
+    let despawned_pig = out.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::Remove(ids)) if ids.contains(&far_pig)
+    ));
+    assert!(despawned_zombie, "hostile mob >128 blocks must instantly despawn");
+    assert!(!despawned_pig, "passive mob >128 blocks must not despawn");
+
+    // 3. Daytime passive spawning on grass: switch to day and advance to tick 400.
+    world.set_day_time(1_000);
+    let mut spawned_passive = false;
+    while engine.tick_count() < 400 {
+        let out = engine.tick();
+        if out.iter().any(|o| matches!(
+            o,
+            GameOutput::WorldEntity(WorldEntitySync::SpawnMob {
+                entity_type: 101 | 30 | 114,
+                ..
+            })
+        )) {
+            spawned_passive = true;
+            break;
+        }
+    }
+    assert!(
+        spawned_passive,
+        "passive mobs must naturally spawn on grass during daytime"
+    );
+}
+
+#[test]
+fn mob_persistence_follows_chunk_load_and_unload_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let p_uuid = Uuid::from_u128(0xABCD_0099);
+
+    // Session 1: summon a Pig in chunk [0, 0] and a Zombie in chunk [-1, 0], then unload both chunks.
+    let (pig_uuid, zombie_uuid) = {
+        let world = Arc::new(VoxelWorld::open(dir.path(), None).unwrap());
+        let ids = Arc::new(EntityIdAllocator::default());
+        let mut engine = GameEngine::new(Arc::clone(&world), Arc::clone(&ids));
+
+        let p_id = ids.allocate().unwrap();
+        let player = Player::at_spawn(p_id, p_uuid, "Saver".into(), GameMode::Creative);
+        engine.push_input(GameInput::PlayerJoin {
+            player: Box::new(player),
+            inventory: Box::new(Inventory::default()),
+        });
+        engine.push_input(GameInput::PlayerChunkTracked {
+            uuid: p_uuid,
+            chunk: [0, 0],
+        });
+        engine.push_input(GameInput::PlayerChunkTracked {
+            uuid: p_uuid,
+            chunk: [-1, 0],
+        });
+        engine.push_input(GameInput::ControlSummonMob {
+            kind: crate::game::MobKind::Pig,
+            position: [8.5, 64.0, 10.5],
+            yaw: 45.0,
+            reply: None,
+        });
+        engine.push_input(GameInput::ControlSummonMob {
+            kind: crate::game::MobKind::Zombie,
+            position: [-12.5, 64.0, 6.5],
+            yaw: 180.0,
+            reply: None,
+        });
+        engine.tick();
+
+        let snaps = engine.mob_snapshots();
+        assert_eq!(snaps.len(), 2);
+        let pig_uuid = snaps
+            .iter()
+            .find(|m| m.kind == crate::game::MobKind::Pig)
+            .unwrap()
+            .uuid;
+        let zombie_uuid = snaps
+            .iter()
+            .find(|m| m.kind == crate::game::MobKind::Zombie)
+            .unwrap()
+            .uuid;
+
+        // Player leaves: both chunks transition 1 -> 0, unloading both mobs and emitting PersistChunkEntities.
+        engine.push_input(GameInput::PlayerLeave {
+            uuid: p_uuid,
+            persist: false,
+            snapshot: None,
+        });
+        let leave_out = engine.tick();
+        assert!(engine.mob_snapshots().is_empty(), "mobs must unload when last watcher leaves");
+
+        let mut persisted = Vec::new();
+        for o in leave_out {
+            if let GameOutput::PersistChunkEntities { chunk, mobs } = o {
+                persisted.push((chunk, mobs));
+            }
+        }
+        assert_eq!(persisted.len(), 2);
+        world.save_chunk_entities(&persisted).unwrap();
+        (pig_uuid, zombie_uuid)
+    };
+
+    // Session 2: reopen world. No mobs should be loaded eagerly on startup!
+    let world = Arc::new(VoxelWorld::open(dir.path(), None).unwrap());
+    let ids = Arc::new(EntityIdAllocator::default());
+    let mut engine = GameEngine::new(Arc::clone(&world), Arc::clone(&ids));
+    assert!(
+        engine.mob_snapshots().is_empty(),
+        "mobs must NOT be eagerly loaded before their chunk is tracked"
+    );
+
+    let p_id = ids.allocate().unwrap();
+    let player = Player::at_spawn(p_id, p_uuid, "Loader".into(), GameMode::Creative);
+    engine.push_input(GameInput::PlayerJoin {
+        player: Box::new(player),
+        inventory: Box::new(Inventory::default()),
+    });
+    // Track ONLY chunk [0, 0] -> should request LoadChunkEntities([0, 0]) and restore ONLY the Pig.
+    engine.push_input(GameInput::PlayerChunkTracked {
+        uuid: p_uuid,
+        chunk: [0, 0],
+    });
+    let out = engine.tick();
+    assert!(out.iter().any(|o| matches!(
+        o,
+        GameOutput::LoadChunkEntities { chunk: [0, 0] }
+    )));
+
+    let chunk0_mobs = world.load_chunk_entities([0, 0]).unwrap();
+    engine.push_input(GameInput::ChunkEntitiesLoaded {
+        chunk: [0, 0],
+        mobs: chunk0_mobs,
+    });
+    let restored_out = engine.tick();
+    let live = engine.mob_snapshots();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].uuid, pig_uuid);
+    assert_eq!(live[0].kind, crate::game::MobKind::Pig);
+    assert!(restored_out.iter().any(|o| matches!(
+        o,
+        GameOutput::WorldEntity(WorldEntitySync::SpawnMob { entity_type: 101, .. })
+    )));
+
+    // Stale load for untracked chunk [-1, 0] must be ignored!
+    let chunk_neg_mobs = world.load_chunk_entities([-1, 0]).unwrap();
+    assert_eq!(chunk_neg_mobs.len(), 1);
+    assert_eq!(chunk_neg_mobs[0].uuid, zombie_uuid);
+    engine.push_input(GameInput::ChunkEntitiesLoaded {
+        chunk: [-1, 0],
+        mobs: chunk_neg_mobs.clone(),
+    });
+    engine.tick();
+    assert_eq!(
+        engine.mob_snapshots().len(),
+        1,
+        "stale ChunkEntitiesLoaded for an inactive chunk must be discarded"
+    );
+
+    // Untrack [0, 0] -> Pig unloads cleanly from ECS and emits PersistChunkEntities.
+    let mut untrack = std::collections::HashSet::new();
+    untrack.insert([0, 0]);
+    engine.push_input(GameInput::PlayerChunksUntracked {
+        uuid: p_uuid,
+        chunks: untrack,
+    });
+    let unload_out = engine.tick();
+    assert!(engine.mob_snapshots().is_empty());
+    assert!(unload_out.iter().any(|o| matches!(
+        o,
+        GameOutput::PersistChunkEntities { chunk: [0, 0], mobs } if mobs.len() == 1 && mobs[0].uuid == pig_uuid
+    )));
+}

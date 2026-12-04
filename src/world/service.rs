@@ -2,7 +2,7 @@
 //! cached per-chunk lighting, 20 TPS clock/weather cycle, and Anvil persistence.
 use super::{
     AnvilStorage, BlockPos, Chunk, ChunkGenerator, ChunkStore, FlatGenerator, FlatGeneratorConfig,
-    SavedPlayer, TickEvents, TimeSnapshot, WeatherEvent, WeatherSnapshot, WorldClock,
+    SavedMob, SavedPlayer, TickEvents, TimeSnapshot, WeatherEvent, WeatherSnapshot, WorldClock,
     affected_light_chunks, physics,
 };
 use crate::game::{Inventory, Player};
@@ -668,6 +668,24 @@ impl World {
             Some(storage) => storage.save_player(player, inventory),
             None => Ok(()),
         }
+    }
+
+    /// Lazily load persisted living mobs for a single chunk from `entities/r.<rx>.<rz>.mca`.
+    pub fn load_chunk_entities(&self, chunk: [i32; 2]) -> io::Result<Vec<SavedMob>> {
+        let Some(storage) = &self.storage else {
+            return Ok(Vec::new());
+        };
+        let _save_guard = self.save_lock.lock().expect("world save lock poisoned");
+        storage.load_chunk_entities(chunk[0], chunk[1])
+    }
+
+    /// Persist (or clear when empty) living mobs for a batch of chunks in `entities/r.<rx>.<rz>.mca`.
+    pub fn save_chunk_entities(&self, chunks: &[([i32; 2], Vec<SavedMob>)]) -> io::Result<usize> {
+        let Some(storage) = &self.storage else {
+            return Ok(0);
+        };
+        let _save_guard = self.save_lock.lock().expect("world save lock poisoned");
+        storage.save_chunk_entities(chunks)
     }
 
     /// Prepare a chunk payload and light snapshot using a short-lock query ->

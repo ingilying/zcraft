@@ -6,19 +6,21 @@
 //! mirroring vanilla 26.3 `LivingEntity.hurtServer(ServerLevel, DamageSource, float)`.
 use crate::{
     game::{
-        DamageCause, HURT_INVULNERABILITY_TICKS, Hand, ServerLevel,
+        DamageCause, HURT_INVULNERABILITY_TICKS, Hand, MobCategory, ServerLevel,
         components::{
             BoundingBox, CombatState, EntityUuid, EnvironmentState, Experience, Health, Hunger,
-            MAX_AIR_SUPPLY, MovementState, NetworkEntityId, PlayerActivity, PlayerInventory,
-            PlayerProfile, PlayerViewState, Position, Rotation, add_exhaustion,
-            player_eye_position,
+            MAX_AIR_SUPPLY, MobAiState, MobType, MovementState, NetworkEntityId, PhysicsBody,
+            PlayerActivity, PlayerInventory, PlayerProfile, PlayerViewState, Position, Rotation,
+            Velocity, add_exhaustion, player_eye_position,
         },
         events::{DamageMsg, SpawnDropMsg},
+        io::{GameOutput, WorldEntitySync},
         resources::{DirtyInventories, EntityRegistry, OutputQueue},
         rules::{
             armor_durability_damage, attack_strength_scale, damage_after_armor, knockback_velocity,
             scale_attack_damage, weapon_stats,
         },
+        systems::mobs::MOB_DEATH_TICKS,
     },
     protocol::packets::{
         play::{HurtAnimation, PlayerCombatKill, SoundSource},
@@ -77,9 +79,13 @@ pub(crate) fn hurt_entity(
         return DamageOutcome::IGNORED;
     };
     let victim_yaw = level.get::<Rotation>(target).map_or(0.0, |r| r.yaw);
+    let mob_kind = level.get::<MobType>(target).map(|m| m.0);
+    let is_player = player_name.is_some();
     let on_ground = level
         .get::<MovementState>(target)
-        .is_some_and(|m| m.on_ground);
+        .map(|m| m.on_ground)
+        .or_else(|| level.get::<PhysicsBody>(target).map(|b| b.on_ground))
+        .unwrap_or(false);
     let tick = level.tick();
 
     // 1. Vanilla 10-tick hurt invulnerability window with higher-damage differential override
@@ -109,9 +115,14 @@ pub(crate) fn hurt_entity(
     };
 
     // 2. Armor mitigation & durability consumption (`CombatRules.getDamageAfterAbsorb` + `doHurtEquipment`).
-    let (total_armor, total_toughness, kb_resistance) = level
-        .get::<PlayerInventory>(target)
-        .map_or((0.0, 0.0, 0.0), |inv| inv.armor_totals());
+    let (total_armor, total_toughness, kb_resistance) =
+        if let Some(inv) = level.get::<PlayerInventory>(target) {
+            inv.armor_totals()
+        } else if let Some(kind) = mob_kind {
+            (kind.stats().armor, 0.0, 0.0)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
     let final_damage = if cause.bypasses_armor() {
         raw_damage
     } else {
@@ -149,12 +160,17 @@ pub(crate) fn hurt_entity(
     }
 
     // 4. Broadcast hurt/damage packets and melee knockback velocity on full hits.
-    if full_hit && let Some(target_uuid) = uuid {
+    if full_hit {
         let dtype_id = damage_type_id(cause.damage_type_key())
             .or_else(|| damage_type_id("minecraft:generic"))
             .unwrap_or(0);
         let (attacker_entity_id, source_pos, hurt_yaw) = match cause {
             DamageCause::Melee {
+                attacker_entity_id,
+                source_pos,
+                ..
+            }
+            | DamageCause::MobAttack {
                 attacker_entity_id,
                 source_pos,
                 ..
@@ -167,63 +183,118 @@ pub(crate) fn hurt_entity(
             }
             _ => (None, None, 0.0),
         };
+        let damage_pkt = DamageEvent::new(
+            entity_id,
+            dtype_id,
+            attacker_entity_id,
+            attacker_entity_id,
+            source_pos,
+        );
+        let hurt_pkt = HurtAnimation::new(entity_id, hurt_yaw);
         {
             let mut out = level.resource_mut::<OutputQueue>();
-            out.broadcast_viewers(
-                target_uuid,
-                true,
-                DamageEvent::new(
+            if is_player {
+                if let Some(target_uuid) = uuid {
+                    out.broadcast_viewers(target_uuid, true, damage_pkt);
+                    out.broadcast_viewers(target_uuid, true, hurt_pkt);
+                }
+            } else {
+                out.push(GameOutput::WorldEntity(WorldEntitySync::Event {
                     entity_id,
-                    dtype_id,
-                    attacker_entity_id,
-                    attacker_entity_id,
-                    source_pos,
-                ),
-            );
-            out.broadcast_viewers(target_uuid, true, HurtAnimation::new(entity_id, hurt_yaw));
+                    packet: Box::new(damage_pkt.into()),
+                }));
+                out.push(GameOutput::WorldEntity(WorldEntitySync::Event {
+                    entity_id,
+                    packet: Box::new(hurt_pkt.into()),
+                }));
+            }
         }
 
         // Vanilla base knockback (0.4) + sprint extra knockback (0.5), skipped if 100% kb resistant.
-        if !cause.no_knockback()
-            && kb_resistance < 1.0
-            && let DamageCause::Melee {
-                source_pos,
-                sprint_knockback,
-                attacker_yaw,
-                ..
-            } = cause
-        {
-            let xd = source_pos[0] - pos.0[0];
-            let zd = source_pos[2] - pos.0[2];
-            let mut kb = knockback_velocity(
-                [0.0; 3],
-                on_ground,
-                0.4,
-                xd,
-                zd,
-                f64::from(kb_resistance),
-            );
-            if *sprint_knockback {
-                let rad = f64::from(*attacker_yaw).to_radians();
-                kb = knockback_velocity(
-                    kb,
+        if !cause.no_knockback() && kb_resistance < 1.0 {
+            let kb_input = match cause {
+                DamageCause::Melee {
+                    source_pos,
+                    sprint_knockback,
+                    attacker_yaw,
+                    ..
+                } => Some((*source_pos, *sprint_knockback, *attacker_yaw)),
+                DamageCause::MobAttack { source_pos, .. } => Some((*source_pos, false, 0.0)),
+                _ => None,
+            };
+            if let Some((source_pos, sprint_knockback, attacker_yaw)) = kb_input {
+                let xd = source_pos[0] - pos.0[0];
+                let zd = source_pos[2] - pos.0[2];
+                let current_vel = level.get::<Velocity>(target).map_or([0.0; 3], |v| v.0);
+                let mut kb = knockback_velocity(
+                    current_vel,
                     on_ground,
-                    0.5,
-                    rad.sin(),
-                    -rad.cos(),
+                    0.4,
+                    xd,
+                    zd,
                     f64::from(kb_resistance),
                 );
+                if sprint_knockback {
+                    let rad = f64::from(attacker_yaw).to_radians();
+                    kb = knockback_velocity(
+                        kb,
+                        on_ground,
+                        0.5,
+                        rad.sin(),
+                        -rad.cos(),
+                        f64::from(kb_resistance),
+                    );
+                }
+                if is_player {
+                    if let Some(target_uuid) = uuid {
+                        level.resource_mut::<OutputQueue>().broadcast_viewers(
+                            target_uuid,
+                            true,
+                            EntityVelocity::new(entity_id, kb),
+                        );
+                    }
+                } else {
+                    if let Some(mut vel) = level.get_mut::<Velocity>(target) {
+                        vel.0 = kb;
+                    }
+                    level
+                        .resource_mut::<OutputQueue>()
+                        .push(GameOutput::WorldEntity(WorldEntitySync::Event {
+                            entity_id,
+                            packet: Box::new(EntityVelocity::new(entity_id, kb).into()),
+                        }));
+                }
             }
-            level.resource_mut::<OutputQueue>().broadcast_viewers(
-                target_uuid,
-                true,
-                EntityVelocity::new(entity_id, kb),
-            );
+        }
+
+        // Passive mobs panic and flee away from their attacker when hurt.
+        if !died
+            && let Some(kind) = mob_kind
+            && kind.category() == MobCategory::Passive
+            && let Some(mut ai) = level.get_mut::<MobAiState>(target)
+        {
+            let (dx, dz) = match cause {
+                DamageCause::Melee { source_pos, .. } | DamageCause::MobAttack { source_pos, .. } => {
+                    (pos.0[0] - source_pos[0], pos.0[2] - source_pos[2])
+                }
+                _ => (1.0, 0.0),
+            };
+            let len = (dx * dx + dz * dz).sqrt();
+            ai.panic_dir = if len > 1e-4 {
+                [dx / len, dz / len]
+            } else {
+                [1.0, 0.0]
+            };
+            ai.panic_ticks = 80;
+            ai.wander_target = None;
         }
     }
 
     // 5. Death cleanup & audio-visual feedback.
     if died {
+        let was_on_fire = level
+            .get::<EnvironmentState>(target)
+            .is_some_and(|e| e.fire_ticks > 0);
         if let Some(mut activity) = level.get_mut::<PlayerActivity>(target) {
             *activity = PlayerActivity::default();
         }
@@ -245,34 +316,62 @@ pub(crate) fn hurt_entity(
             level.mark_inventory_dirty(target);
         }
 
-        level.play_sound(
-            "minecraft:entity.player.death",
-            SoundSource::Players,
-            pos.0,
-            1.0,
-            1.0,
-        );
-        if let Some(name) = player_name {
-            let death_msg = cause.death_message(&name);
-            if let Some(target_uuid) = uuid {
-                level.send_to(
-                    target_uuid,
-                    PlayerCombatKill {
-                        player_id: entity_id,
-                        message: death_msg.clone(),
-                    },
-                );
+        if let Some(kind) = mob_kind {
+            if let Some(mut ai) = level.get_mut::<MobAiState>(target) {
+                ai.death_ticks = MOB_DEATH_TICKS;
+                ai.target_player = None;
+                ai.wander_target = None;
+                ai.panic_ticks = 0;
             }
-            level.broadcast_chat(death_msg);
+            let killed_by_player = matches!(cause, DamageCause::Melee { .. });
+            let drop_pos = [pos.0[0], pos.0[1] + 0.5, pos.0[2]];
+            let mut rng = rand::thread_rng();
+            for stack in kind.death_drops(was_on_fire, killed_by_player, &mut rng) {
+                level.spawn_drop(SpawnDropMsg::scatter(drop_pos, stack, 10));
+            }
+            let source = match kind.category() {
+                MobCategory::Passive => SoundSource::Neutral,
+                MobCategory::Hostile => SoundSource::Hostile,
+            };
+            level.play_sound(kind.stats().death_sound, source, pos.0, 1.0, 1.0);
+        } else {
+            level.play_sound(
+                "minecraft:entity.player.death",
+                SoundSource::Players,
+                pos.0,
+                1.0,
+                1.0,
+            );
+            if let Some(name) = player_name {
+                let death_msg = cause.death_message(&name);
+                if let Some(target_uuid) = uuid {
+                    level.send_to(
+                        target_uuid,
+                        PlayerCombatKill {
+                            player_id: entity_id,
+                            message: death_msg.clone(),
+                        },
+                    );
+                }
+                level.broadcast_chat(death_msg);
+            }
         }
     } else if full_hit {
-        level.play_sound(
-            cause.hurt_sound(final_damage),
-            SoundSource::Players,
-            pos.0,
-            1.0,
-            1.0,
-        );
+        if let Some(kind) = mob_kind {
+            let source = match kind.category() {
+                MobCategory::Passive => SoundSource::Neutral,
+                MobCategory::Hostile => SoundSource::Hostile,
+            };
+            level.play_sound(kind.stats().hurt_sound, source, pos.0, 1.0, 1.0);
+        } else {
+            level.play_sound(
+                cause.hurt_sound(final_damage),
+                SoundSource::Players,
+                pos.0,
+                1.0,
+                1.0,
+            );
+        }
     }
 
     DamageOutcome {
@@ -475,18 +574,26 @@ pub(crate) fn apply_attack(world: &mut World, attacker_uuid: Uuid, target_entity
                 1.0,
                 1.0,
             );
-            if let (Some(target_uuid), Some(target_net_id)) = (
-                level.get::<EntityUuid>(target_entity).map(|u| u.0),
-                level.get::<NetworkEntityId>(target_entity).map(|id| id.0),
-            ) {
-                level.resource_mut::<OutputQueue>().broadcast_viewers(
-                    target_uuid,
-                    true,
-                    EntityAnimation {
-                        id: target_net_id,
-                        animation: 1, // critical hit particle burst
-                    },
-                );
+            if let Some(target_net_id) = level.get::<NetworkEntityId>(target_entity).map(|id| id.0)
+            {
+                let crit_pkt = EntityAnimation {
+                    id: target_net_id,
+                    animation: 1, // critical hit particle burst
+                };
+                if level.get::<PlayerProfile>(target_entity).is_some() {
+                    if let Some(target_uuid) = level.get::<EntityUuid>(target_entity).map(|u| u.0) {
+                        level
+                            .resource_mut::<OutputQueue>()
+                            .broadcast_viewers(target_uuid, true, crit_pkt);
+                    }
+                } else {
+                    level
+                        .resource_mut::<OutputQueue>()
+                        .push(GameOutput::WorldEntity(WorldEntitySync::Event {
+                            entity_id: target_net_id,
+                            packet: Box::new(crit_pkt.into()),
+                        }));
+                }
             }
         } else {
             level.play_sound(
