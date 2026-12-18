@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::core::{BitSet, Identifier, Vec3};
+use crate::core::{Identifier, Vec3};
 use crate::nbt::NbtTag;
 
 use super::codec::{PacketReader, PacketWriter};
@@ -474,54 +474,5 @@ pub fn decode_keep_alive(body: &[u8]) -> Result<i64> {
 pub fn encode_chunk_batch_finished(batch_size: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(5);
     w.write_varint(batch_size);
-    w.into_bytes().to_vec()
-}
-
-/// Builds a minimal empty/superflat `ClientboundLevelChunkWithLightPacket` payload
-/// with `section_count` chunk sections (24 for Overworld: Y=-64..320) using single-valued palettes.
-pub fn encode_flat_chunk_with_light(
-    chunk_x: i32,
-    chunk_z: i32,
-    section_count: usize,
-    floor_block_state_id: i32,
-) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(2048);
-    w.write_i32(chunk_x);
-    w.write_i32(chunk_z);
-
-    // ClientboundLevelChunkPacketData (MC 26.3):
-    // 1. heightmaps: Map<Heightmap.Types, long[]> (empty map = 0 entries)
-    w.write_varint(0);
-
-    // 2. chunk sections byte array
-    let mut sections = PacketWriter::with_capacity(section_count * 16);
-    for section_idx in 0..section_count {
-        let is_floor = section_idx == 0;
-        let non_empty_blocks: i16 = if is_floor { 4096 } else { 0 };
-        let block_state = if is_floor { floor_block_state_id } else { 0 };
-
-        sections.write_i16(non_empty_blocks);
-        // Block states PalettedContainer (bits_per_entry = 0 -> SingleValuePalette)
-        sections.write_u8(0);
-        sections.write_varint(block_state);
-        // Biomes PalettedContainer (bits_per_entry = 0 -> SingleValuePalette, biome 0 = plains/default)
-        sections.write_u8(0);
-        sections.write_varint(0);
-    }
-    w.write_byte_array(sections.as_slice());
-
-    // 3. block entities list (empty)
-    w.write_varint(0);
-
-    // ClientboundLightUpdatePacketData:
-    // Empty BitSets for skyYMask, blockYMask, emptySkyYMask, emptyBlockYMask + empty update lists
-    let empty_bits = BitSet::new();
-    w.write_bitset(&empty_bits);
-    w.write_bitset(&empty_bits);
-    w.write_bitset(&empty_bits);
-    w.write_bitset(&empty_bits);
-    w.write_varint(0); // skyUpdates
-    w.write_varint(0); // blockUpdates
-
     w.into_bytes().to_vec()
 }

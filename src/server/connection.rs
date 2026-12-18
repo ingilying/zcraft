@@ -11,20 +11,21 @@ use tokio::time::interval;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::core::{Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
+use crate::core::{ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
     ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, StatusDescription,
     StatusPlayers, StatusVersion, decode_keep_alive, decode_ping_request, encode_brand_payload,
-    encode_chunk_batch_finished, encode_flat_chunk_with_light, encode_game_event,
-    encode_keep_alive, encode_login_compression, encode_login_disconnect, encode_pong_response,
-    encode_select_known_packs, encode_set_chunk_cache_center, encode_status_response, ids,
+    encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
+    encode_login_disconnect, encode_pong_response, encode_select_known_packs,
+    encode_set_chunk_cache_center, encode_status_response, ids,
 };
 use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
     minecraft_server_hash, offline_player_uuid,
 };
+use crate::world::Chunk;
 
 use super::auth::MojangAuthClient;
 use super::config::ServerConfig;
@@ -447,7 +448,8 @@ async fn send_initial_play_state(
     let mut sent_chunks = 0;
     for cx in -radius..=radius {
         for cz in -radius..=radius {
-            let chunk_body = encode_flat_chunk_with_light(cx, cz, 24, 1);
+            let chunk = Chunk::new_superflat(ChunkPos::new(cx, cz), 1);
+            let chunk_body = chunk.encode_chunk_with_light_packet();
             framer
                 .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
                 .await?;

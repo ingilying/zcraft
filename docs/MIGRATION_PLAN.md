@@ -79,17 +79,12 @@
 
 ### Phase 2：世界存储、区块系统与基础交互（3–5 周）
 - **目标**：支持真实 Anvil 存档读写、玩家移动同步、多人互见、挖掘与放置方块、聊天与基础命令。
-- **关键任务**：
-  1. `src/world`：
-     - `PalettedContainer`（Single / Indirect / Direct 调色板与位打包，严格对齐 MC 26.3 协议）
-     - Anvil `.mca` RegionFile 异步读写（LZ4 / Zlib / Gzip 压缩兼容），加载 Paper 生成的现有世界存档
-     - 区块加载/卸载 ticket 与视野（view-distance / simulation-distance）差分发送
-     - 基础光照存储与传播（参考 Paper/Moonrise Starlight 引擎设计）
-  2. `src/server` & `src/entity`：
-     - 玩家移动校验、区块跨越时的增量区块推送
-     - 多人实体同步（`AddEntity`、`PlayerInfoUpdate`、`MoveEntityPosRot`、`RemoveEntities`）
-     - 方块破坏/放置校验、方块更新广播、基础物品栏与快捷栏
-     - 聊天广播与基础命令解析器（`/stop`、`/tp`、`/gamemode`、`/give`、`/time`、`/tps`）
+- **细分里程碑**：
+  - **2.1 区块数据模型与 `PalettedContainer`**：`PackedLongArray`、`PalettedContainer`（Single/Indirect/Direct + 自动扩容）、`ChunkSection`、`Chunk`、高度图计算与 MC 26.3 `LevelChunkWithLight` 序列化。
+  - **2.2 Anvil `.mca` 区域文件持久化**：4KB sector 读写（Gzip/Zlib/Uncompressed/LZ4）、`Chunk` ↔ Anvil NBT（`DataVersion=5023`）双向转换与 Paper 存档兼容校验。
+  - **2.3 区块缓存与视野差分推送**：`World`/`ChunkManager` 按需加载与脏盘保存、玩家跨区块移动时增量推送 `LevelChunkWithLight` 与卸载 `ForgetLevelChunk`。
+  - **2.4 多人同步与方块交互**：`PlayerInfoUpdate`/`AddEntity`/移动广播、`PlayerAction`（挖方块）与 `UseItemOn`（放方块）+ `BlockChangedAck`/`BlockUpdate`、快捷栏与创造模式物品槽。
+  - **2.5 基础光照层、聊天与常用命令**：2048B 4-bit `DataLayer` 天空光/方块光下发、`SystemChat` 聊天广播、`/tps`/`/tp`/`/gamemode`/`/time`/`/save-all`/`/stop` 命令。
 - **验收标准**：能直接加载 Paper 26.3 创建的存档；2+ 名玩家联机互见、移动流畅、挖/放方块可持久化落盘并被 Paper 重新打开无损坏。
 
 ### Phase 3：核心玩法机制（实体、物品、红石与流体）（6–10 周）
