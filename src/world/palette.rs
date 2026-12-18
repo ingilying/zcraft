@@ -244,6 +244,87 @@ impl PalettedContainer {
         }
     }
 
+    /// Converts this container to Anvil disk representation `(palette_ids, optional_packed_longs)`.
+    /// Single-value containers omit the `data` array (`None`), matching vanilla Anvil NBT.
+    pub fn to_disk_palette(&self) -> (Vec<u32>, Option<Vec<i64>>) {
+        match &self.inner {
+            PaletteStorage::Single(v) => (vec![*v], None),
+            PaletteStorage::Indirect { palette, storage } => (
+                palette.clone(),
+                Some(storage.raw().iter().map(|&w| w as i64).collect()),
+            ),
+            PaletteStorage::Direct { storage } => {
+                // Build a deduplicated local palette for Anvil NBT storage
+                let mut palette = Vec::new();
+                let mut indices = Vec::with_capacity(self.config.entry_count);
+                for i in 0..self.config.entry_count {
+                    let val = storage.get(i);
+                    let pos = match palette.iter().position(|&x| x == val) {
+                        Some(p) => p as u32,
+                        None => {
+                            let p = palette.len() as u32;
+                            palette.push(val);
+                            p
+                        }
+                    };
+                    indices.push(pos);
+                }
+                if palette.len() == 1 {
+                    return (palette, None);
+                }
+                let bits = bits_for_palette_len(palette.len(), self.config.min_indirect_bits);
+                let mut packed = PackedLongArray::new(bits, self.config.entry_count);
+                for (i, idx) in indices.into_iter().enumerate() {
+                    packed.set(i, idx);
+                }
+                (
+                    palette,
+                    Some(packed.raw().iter().map(|&w| w as i64).collect()),
+                )
+            }
+        }
+    }
+
+    /// Reconstructs a `PalettedContainer` from Anvil disk NBT `(palette_ids, optional_packed_longs)`.
+    pub fn from_disk_palette(
+        config: PaletteConfig,
+        palette: Vec<u32>,
+        data: Option<&[i64]>,
+    ) -> Result<Self> {
+        if palette.is_empty() {
+            return Ok(Self::new_single(config, 0));
+        }
+        if palette.len() == 1 || data.is_none() {
+            return Ok(Self::new_single(config, palette[0]));
+        }
+
+        let raw_i64 = data.unwrap();
+        let bits = bits_for_palette_len(palette.len(), config.min_indirect_bits);
+        let raw_u64: Vec<u64> = raw_i64.iter().map(|&w| w as u64).collect();
+        let disk_storage = PackedLongArray::from_raw(bits, config.entry_count, raw_u64)?;
+
+        if bits <= config.max_indirect_bits {
+            Ok(Self {
+                config,
+                inner: PaletteStorage::Indirect {
+                    palette,
+                    storage: disk_storage,
+                },
+            })
+        } else {
+            let mut direct = PackedLongArray::new(config.direct_bits, config.entry_count);
+            for i in 0..config.entry_count {
+                let local_idx = disk_storage.get(i) as usize;
+                let global_id = palette.get(local_idx).copied().unwrap_or(0);
+                direct.set(i, global_id);
+            }
+            Ok(Self {
+                config,
+                inner: PaletteStorage::Direct { storage: direct },
+            })
+        }
+    }
+
     /// Serializes this container in MC 26.3 network format (`PalettedContainer.Data.write`):
     /// `u8 bits`, palette payload, and fixed-size big-endian `i64` array (no length VarInt).
     pub fn write_network(&self, w: &mut PacketWriter) {
@@ -312,6 +393,16 @@ impl PalettedContainer {
             })
         }
     }
+}
+
+#[inline]
+fn bits_for_palette_len(len: usize, min_bits: u8) -> u8 {
+    let needed = if len <= 1 {
+        0
+    } else {
+        (usize::BITS - (len - 1).leading_zeros()) as u8
+    };
+    needed.max(min_bits)
 }
 
 #[cfg(test)]

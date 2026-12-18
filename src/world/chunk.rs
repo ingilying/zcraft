@@ -50,6 +50,21 @@ impl ChunkSection {
         }
     }
 
+    pub fn from_parts(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
+        let mut non_empty_block_count = 0u16;
+        for i in 0..4096 {
+            if blocks.get(i) != 0 {
+                non_empty_block_count += 1;
+            }
+        }
+        Self {
+            non_empty_block_count,
+            fluid_count: 0,
+            blocks,
+            biomes,
+        }
+    }
+
     #[inline]
     const fn block_index(x: usize, y: usize, z: usize) -> usize {
         (y << 8) | (z << 4) | x
@@ -162,6 +177,15 @@ impl Chunk {
         Self {
             pos,
             min_y: OVERWORLD_MIN_Y,
+            sections,
+            dirty: false,
+        }
+    }
+
+    pub fn from_parts(pos: ChunkPos, min_y: i32, sections: Vec<ChunkSection>) -> Self {
+        Self {
+            pos,
+            min_y,
             sections,
             dirty: false,
         }

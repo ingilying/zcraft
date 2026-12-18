@@ -1,0 +1,444 @@
+//! Anvil chunk NBT serialization (`DataVersion = 5023`) and `RegionStorage` directory manager.
+//!
+//! Mirrors `net.minecraft.world.level.chunk.storage.{SerializableChunkData, RegionFileStorage}`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::core::{ChunkPos, WORLD_VERSION};
+use crate::nbt::{NbtCompound, NbtTag};
+
+use super::chunk::{Chunk, ChunkSection, OVERWORLD_SECTIONS};
+use super::error::{Result, WorldError};
+use super::palette::{PaletteConfig, PalettedContainer};
+use super::region::RegionFile;
+
+/// Maps between runtime numeric block state / biome IDs and Anvil NBT string identifiers.
+pub trait AnvilIdMapper: Send + Sync {
+    fn block_state_to_nbt(&self, state_id: u32) -> NbtCompound;
+    fn block_state_from_nbt(&self, entry: &NbtCompound) -> u32;
+    fn biome_to_name(&self, biome_id: u32) -> String;
+    fn biome_from_name(&self, name: &str) -> u32;
+}
+
+/// Built-in minimal mapper for common vanilla blocks/biomes with lossless numeric fallback
+/// (`zcraft:state_<id>` / `zcraft:biome_<id>`) until full blockstate registry extraction.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BasicAnvilMapper;
+
+impl AnvilIdMapper for BasicAnvilMapper {
+    fn block_state_to_nbt(&self, state_id: u32) -> NbtCompound {
+        let name = match state_id {
+            0 => "minecraft:air".to_owned(),
+            1 => "minecraft:stone".to_owned(),
+            9 => "minecraft:grass_block".to_owned(),
+            10 => "minecraft:dirt".to_owned(),
+            14 => "minecraft:cobblestone".to_owned(),
+            79 => "minecraft:bedrock".to_owned(),
+            other => format!("zcraft:state_{other}"),
+        };
+        let mut entry = NbtCompound::new();
+        entry.insert("Name", NbtTag::String(name));
+        entry
+    }
+
+    fn block_state_from_nbt(&self, entry: &NbtCompound) -> u32 {
+        let Some(name) = entry.get_string("Name") else {
+            return 0;
+        };
+        match name {
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" => 0,
+            "minecraft:stone" => 1,
+            "minecraft:grass_block" => 9,
+            "minecraft:dirt" => 10,
+            "minecraft:cobblestone" => 14,
+            "minecraft:bedrock" => 79,
+            other => other
+                .strip_prefix("zcraft:state_")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1),
+        }
+    }
+
+    fn biome_to_name(&self, biome_id: u32) -> String {
+        match biome_id {
+            0 => "minecraft:plains".to_owned(),
+            1 => "minecraft:the_void".to_owned(),
+            other => format!("zcraft:biome_{other}"),
+        }
+    }
+
+    fn biome_from_name(&self, name: &str) -> u32 {
+        match name {
+            "minecraft:plains" => 0,
+            "minecraft:the_void" => 1,
+            other => other
+                .strip_prefix("zcraft:biome_")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0),
+        }
+    }
+}
+
+/// Serializes a `Chunk` into a standard MC 26.3 (`DataVersion = 5023`) Anvil root `NbtCompound`.
+pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
+    let min_section_y = chunk.min_y() >> 4;
+    let mut root = NbtCompound::new();
+    root.insert("DataVersion", NbtTag::Int(WORLD_VERSION));
+    root.insert("xPos", NbtTag::Int(chunk.pos().x));
+    root.insert("yPos", NbtTag::Int(min_section_y));
+    root.insert("zPos", NbtTag::Int(chunk.pos().z));
+    root.insert("LastUpdate", NbtTag::Long(0));
+    root.insert("InhabitedTime", NbtTag::Long(0));
+    root.insert("Status", NbtTag::String("minecraft:full".to_owned()));
+
+    let mut sections_list = Vec::with_capacity(chunk.sections().len());
+    for (idx, section) in chunk.sections().iter().enumerate() {
+        let sec_y = (min_section_y + idx as i32) as i8;
+        let mut sec_tag = NbtCompound::new();
+        sec_tag.insert("Y", NbtTag::Byte(sec_y));
+
+        // block_states
+        let (block_palette, block_data) = section.blocks().to_disk_palette();
+        let mut block_states = NbtCompound::new();
+        block_states.insert(
+            "palette",
+            NbtTag::List(
+                block_palette
+                    .into_iter()
+                    .map(|id| NbtTag::Compound(mapper.block_state_to_nbt(id)))
+                    .collect(),
+            ),
+        );
+        if let Some(longs) = block_data {
+            block_states.insert("data", NbtTag::LongArray(longs));
+        }
+        sec_tag.insert("block_states", NbtTag::Compound(block_states));
+
+        // biomes
+        let (biome_palette, biome_data) = section.biomes().to_disk_palette();
+        let mut biomes = NbtCompound::new();
+        biomes.insert(
+            "palette",
+            NbtTag::List(
+                biome_palette
+                    .into_iter()
+                    .map(|id| NbtTag::String(mapper.biome_to_name(id)))
+                    .collect(),
+            ),
+        );
+        if let Some(longs) = biome_data {
+            biomes.insert("data", NbtTag::LongArray(longs));
+        }
+        sec_tag.insert("biomes", NbtTag::Compound(biomes));
+
+        sections_list.push(NbtTag::Compound(sec_tag));
+    }
+    root.insert("sections", NbtTag::List(sections_list));
+
+    // Heightmaps
+    let hm_longs: Vec<i64> = chunk
+        .compute_heightmap()
+        .raw()
+        .iter()
+        .map(|&w| w as i64)
+        .collect();
+    let mut heightmaps = NbtCompound::new();
+    heightmaps.insert("WORLD_SURFACE", NbtTag::LongArray(hm_longs.clone()));
+    heightmaps.insert("MOTION_BLOCKING", NbtTag::LongArray(hm_longs));
+    root.insert("Heightmaps", NbtTag::Compound(heightmaps));
+
+    root.insert("block_entities", NbtTag::List(Vec::new()));
+    root
+}
+
+/// Deserializes an Anvil root `NbtCompound` into a `Chunk`.
+pub fn chunk_from_nbt(
+    root: &NbtCompound,
+    mapper: &dyn AnvilIdMapper,
+    section_count: usize,
+) -> Result<Chunk> {
+    let x = root
+        .get_int("xPos")
+        .ok_or_else(|| WorldError::InvalidAnvilNbt("missing xPos".to_owned()))?;
+    let z = root
+        .get_int("zPos")
+        .ok_or_else(|| WorldError::InvalidAnvilNbt("missing zPos".to_owned()))?;
+    let min_section_y = root.get_int("yPos").unwrap_or(-4);
+    let min_y = min_section_y << 4;
+
+    let mut sections: Vec<ChunkSection> = (0..section_count)
+        .map(|_| ChunkSection::new_empty())
+        .collect();
+
+    if let Some(sec_list) = root.get_list("sections") {
+        for tag in sec_list {
+            let NbtTag::Compound(sec_tag) = tag else {
+                continue;
+            };
+            let Some(sec_y) = sec_tag.get_byte("Y") else {
+                continue;
+            };
+            let idx_i32 = i32::from(sec_y) - min_section_y;
+            if idx_i32 < 0 || (idx_i32 as usize) >= section_count {
+                continue;
+            }
+            let idx = idx_i32 as usize;
+
+            let blocks = match sec_tag.get_compound("block_states") {
+                Some(bs) => parse_block_states(bs, mapper)?,
+                None => PalettedContainer::new_single(PaletteConfig::BLOCKS, 0),
+            };
+            let biomes = match sec_tag.get_compound("biomes") {
+                Some(bm) => parse_biomes(bm, mapper)?,
+                None => PalettedContainer::new_single(PaletteConfig::BIOMES, 0),
+            };
+
+            sections[idx] = ChunkSection::from_parts(blocks, biomes);
+        }
+    }
+
+    Ok(Chunk::from_parts(ChunkPos::new(x, z), min_y, sections))
+}
+
+fn parse_block_states(bs: &NbtCompound, mapper: &dyn AnvilIdMapper) -> Result<PalettedContainer> {
+    let palette_ids: Vec<u32> = match bs.get_list("palette") {
+        Some(list) => list
+            .iter()
+            .filter_map(|t| match t {
+                NbtTag::Compound(c) => Some(mapper.block_state_from_nbt(c)),
+                _ => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+
+    let data = match bs.get("data") {
+        Some(NbtTag::LongArray(longs)) => Some(longs.as_slice()),
+        _ => None,
+    };
+
+    Ok(PalettedContainer::from_disk_palette(
+        PaletteConfig::BLOCKS,
+        palette_ids,
+        data,
+    )?)
+}
+
+fn parse_biomes(bm: &NbtCompound, mapper: &dyn AnvilIdMapper) -> Result<PalettedContainer> {
+    let palette_ids: Vec<u32> = match bm.get_list("palette") {
+        Some(list) => list
+            .iter()
+            .filter_map(|t| match t {
+                NbtTag::String(name) => Some(mapper.biome_from_name(name)),
+                _ => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+
+    let data = match bm.get("data") {
+        Some(NbtTag::LongArray(longs)) => Some(longs.as_slice()),
+        _ => None,
+    };
+
+    Ok(PalettedContainer::from_disk_palette(
+        PaletteConfig::BIOMES,
+        palette_ids,
+        data,
+    )?)
+}
+
+/// Manages a directory of Anvil `.mca` region files (`region/r.<rx>.<rz>.mca`).
+pub struct RegionStorage {
+    dir: PathBuf,
+    regions: HashMap<(i32, i32), RegionFile>,
+    section_count: usize,
+    mapper: Box<dyn AnvilIdMapper>,
+}
+
+impl RegionStorage {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        fs::create_dir_all(&dir)?;
+        Ok(Self {
+            dir,
+            regions: HashMap::new(),
+            section_count: OVERWORLD_SECTIONS,
+            mapper: Box::new(BasicAnvilMapper),
+        })
+    }
+
+    pub fn with_mapper(mut self, mapper: Box<dyn AnvilIdMapper>) -> Self {
+        self.mapper = mapper;
+        self
+    }
+
+    /// Loads a chunk from its `.mca` region file, returning `Ok(None)` if not yet saved.
+    pub fn load_chunk(&mut self, pos: ChunkPos) -> Result<Option<Chunk>> {
+        let region_coords = pos.region_coords();
+        let (local_x, local_z) = pos.region_local();
+        let path = self.region_path(region_coords.0, region_coords.1);
+
+        if !self.regions.contains_key(&region_coords) && !path.exists() {
+            return Ok(None);
+        }
+
+        let region = self.get_or_open_region(region_coords.0, region_coords.1)?;
+        let Some(root) = region.read_chunk_nbt(local_x, local_z)? else {
+            return Ok(None);
+        };
+        let chunk = chunk_from_nbt(&root, self.mapper.as_ref(), self.section_count)?;
+        Ok(Some(chunk))
+    }
+
+    /// Serializes and saves a chunk to its `.mca` region file.
+    pub fn save_chunk(&mut self, chunk: &Chunk) -> Result<()> {
+        let pos = chunk.pos();
+        let (rx, rz) = pos.region_coords();
+        let (local_x, local_z) = pos.region_local();
+        let root = chunk_to_nbt(chunk, self.mapper.as_ref());
+        let region = self.get_or_open_region(rx, rz)?;
+        region.write_chunk_nbt(local_x, local_z, &root)
+    }
+
+    fn region_path(&self, rx: i32, rz: i32) -> PathBuf {
+        self.dir.join(format!("r.{rx}.{rz}.mca"))
+    }
+
+    fn get_or_open_region(&mut self, rx: i32, rz: i32) -> Result<&mut RegionFile> {
+        let key = (rx, rz);
+        if !self.regions.contains_key(&key) {
+            let path = self.region_path(rx, rz);
+            let rf = RegionFile::open(&path)?;
+            self.regions.insert(key, rf);
+        }
+        Ok(self.regions.get_mut(&key).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::region::RegionCompression;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let unique = format!(
+            "zcraft_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn region_file_write_read_overwrite_delete_and_reopen() {
+        let dir = temp_test_dir("region");
+        let path = dir.join("r.0.0.mca");
+
+        let mut c1 = NbtCompound::new();
+        c1.insert("DataVersion", NbtTag::Int(WORLD_VERSION));
+        c1.insert("xPos", NbtTag::Int(0));
+        c1.insert("zPos", NbtTag::Int(0));
+
+        let mut c2 = NbtCompound::new();
+        c2.insert("DataVersion", NbtTag::Int(WORLD_VERSION));
+        c2.insert("xPos", NbtTag::Int(5));
+        c2.insert("zPos", NbtTag::Int(7));
+        // Larger payload to span multiple sectors when uncompressed
+        c2.insert("blob", NbtTag::ByteArray(vec![0x2A; 6000]));
+
+        {
+            let mut rf = RegionFile::open(&path).unwrap();
+            assert!(!rf.has_chunk(0, 0));
+            rf.write_chunk_nbt_with_compression(0, 0, &c1, RegionCompression::Zlib)
+                .unwrap();
+            rf.write_chunk_nbt_with_compression(5, 7, &c2, RegionCompression::None)
+                .unwrap();
+            rf.write_chunk_nbt_with_compression(1, 2, &c1, RegionCompression::Gzip)
+                .unwrap();
+            rf.write_chunk_nbt_with_compression(2, 3, &c2, RegionCompression::Lz4)
+                .unwrap();
+
+            assert_eq!(rf.read_chunk_nbt(0, 0).unwrap(), Some(c1.clone()));
+            assert_eq!(rf.read_chunk_nbt(5, 7).unwrap(), Some(c2.clone()));
+            assert_eq!(rf.read_chunk_nbt(1, 2).unwrap(), Some(c1.clone()));
+            assert_eq!(rf.read_chunk_nbt(2, 3).unwrap(), Some(c2.clone()));
+
+            // Delete (1, 2) and overwrite (0, 0)
+            rf.delete_chunk(1, 2).unwrap();
+            assert!(!rf.has_chunk(1, 2));
+            assert_eq!(rf.read_chunk_nbt(1, 2).unwrap(), None);
+
+            c1.insert("updated", NbtTag::Byte(1));
+            rf.write_chunk_nbt(0, 0, &c1).unwrap();
+        }
+
+        // Reopen from disk and verify persistence
+        {
+            let mut rf = RegionFile::open(&path).unwrap();
+            assert_eq!(rf.read_chunk_nbt(0, 0).unwrap(), Some(c1));
+            assert_eq!(rf.read_chunk_nbt(5, 7).unwrap(), Some(c2.clone()));
+            assert_eq!(rf.read_chunk_nbt(2, 3).unwrap(), Some(c2));
+            assert_eq!(rf.read_chunk_nbt(1, 2).unwrap(), None);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anvil_chunk_roundtrip_including_direct_palette_and_multi_region() {
+        let dir = temp_test_dir("anvil");
+
+        let mut chunk_a = Chunk::new_superflat(ChunkPos::new(0, 0), 1);
+        chunk_a.set_block(1, -48, 2, 9); // grass_block
+        chunk_a.set_block(3, 12, 4, 14); // cobblestone
+        chunk_a.set_block(5, 100, 6, 79); // bedrock
+        // Force a section into Direct palette (>256 distinct block states)
+        for i in 0..270u32 {
+            let x = (i % 16) as usize;
+            let z = ((i / 16) % 16) as usize;
+            let y = 16 + ((i / 256) as i32);
+            chunk_a.set_block(x, y, z, 200 + i);
+        }
+
+        let mut chunk_b = Chunk::new_superflat(ChunkPos::new(-33, 35), 10); // different region (-2, 1)
+        chunk_b.set_block(15, 0, 15, 1);
+
+        {
+            let mut storage = RegionStorage::open(&dir).unwrap();
+            storage.save_chunk(&chunk_a).unwrap();
+            storage.save_chunk(&chunk_b).unwrap();
+        }
+
+        assert!(dir.join("r.0.0.mca").exists());
+        assert!(dir.join("r.-2.1.mca").exists());
+
+        {
+            let mut storage = RegionStorage::open(&dir).unwrap();
+            assert_eq!(storage.load_chunk(ChunkPos::new(99, 99)).unwrap(), None);
+
+            let loaded_a = storage.load_chunk(ChunkPos::new(0, 0)).unwrap().unwrap();
+            assert_eq!(loaded_a.get_block(0, -64, 0), 1);
+            assert_eq!(loaded_a.get_block(1, -48, 2), 9);
+            assert_eq!(loaded_a.get_block(3, 12, 4), 14);
+            assert_eq!(loaded_a.get_block(5, 100, 6), 79);
+            for i in 0..270u32 {
+                let x = (i % 16) as usize;
+                let z = ((i / 16) % 16) as usize;
+                let y = 16 + ((i / 256) as i32);
+                assert_eq!(loaded_a.get_block(x, y, z), 200 + i);
+            }
+
+            let loaded_b = storage.load_chunk(ChunkPos::new(-33, 35)).unwrap().unwrap();
+            assert_eq!(loaded_b.get_block(0, -64, 0), 10);
+            assert_eq!(loaded_b.get_block(15, 0, 15), 1);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
