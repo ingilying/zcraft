@@ -2,6 +2,8 @@
 
 use std::net::SocketAddr;
 
+use super::auth::DEFAULT_SESSION_SERVER_URL;
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
@@ -11,6 +13,7 @@ pub struct ServerConfig {
     pub simulation_distance: i32,
     pub compression_threshold: Option<usize>,
     pub online_mode: bool,
+    pub session_server_url: String,
 }
 
 impl Default for ServerConfig {
@@ -22,7 +25,8 @@ impl Default for ServerConfig {
             view_distance: 4,
             simulation_distance: 4,
             compression_threshold: Some(256),
-            online_mode: false,
+            online_mode: true,
+            session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
         }
     }
 }

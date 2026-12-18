@@ -1,13 +1,62 @@
-//! Cryptographic helpers for Minecraft online-mode encryption (AES-128-CFB8 & server hash)
-//! and offline-mode player UUID generation.
+//! Cryptographic helpers for Minecraft online-mode encryption (RSA-1024, AES-128-CFB8,
+//! signed SHA-1 server hash) and offline-mode player UUID generation.
 
 use aes::Aes128;
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use rand::RngCore;
+use rsa::pkcs8::EncodePublicKey;
+use rsa::{Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
+use super::error::{ProtocolError, Result};
+
 type Aes128Cfb8Enc = cfb8::Encryptor<Aes128>;
 type Aes128Cfb8Dec = cfb8::Decryptor<Aes128>;
+
+/// Server RSA-1024 keypair generated at startup (`net.minecraft.util.Crypt.generateKeyPair`).
+pub struct ServerKeypair {
+    private_key: RsaPrivateKey,
+    public_key_der: Vec<u8>,
+}
+
+impl ServerKeypair {
+    /// Generates a new 1024-bit RSA keypair and encodes its X.509 SubjectPublicKeyInfo DER bytes.
+    pub fn generate() -> Result<Self> {
+        let mut rng = rand::thread_rng();
+        let private_key =
+            RsaPrivateKey::new(&mut rng, 1024).map_err(|e| ProtocolError::Crypto(e.to_string()))?;
+        let public_key = RsaPublicKey::from(&private_key);
+        let public_key_der = public_key
+            .to_public_key_der()
+            .map_err(|e| ProtocolError::Crypto(e.to_string()))?
+            .as_bytes()
+            .to_vec();
+        Ok(Self {
+            private_key,
+            public_key_der,
+        })
+    }
+
+    /// X.509 DER-encoded public key bytes sent in `ClientboundHelloPacket`.
+    pub fn public_key_der(&self) -> &[u8] {
+        &self.public_key_der
+    }
+
+    /// Decrypts RSA PKCS#1 v1.5 ciphertext received in `ServerboundKeyPacket`.
+    pub fn decrypt_pkcs1v15(&self, ciphertext: &[u8]) -> Result<Vec<u8>> {
+        self.private_key
+            .decrypt(Pkcs1v15Encrypt, ciphertext)
+            .map_err(|e| ProtocolError::Crypto(e.to_string()))
+    }
+}
+
+/// Generates a random 4-byte challenge token (`ServerLoginPacketListenerImpl.challenge`).
+pub fn generate_verify_token() -> [u8; 4] {
+    let mut token = [0u8; 4];
+    rand::thread_rng().fill_bytes(&mut token);
+    token
+}
 
 /// Stateful AES-128-CFB8 stream cipher pair (key == initial IV per Minecraft protocol).
 pub struct Aes128Cfb8Cipher {
@@ -93,7 +142,20 @@ pub fn offline_player_uuid(name: &str) -> Uuid {
 
 #[cfg(test)]
 mod tests {
+    use rsa::pkcs8::DecodePublicKey;
+
     use super::*;
+
+    #[test]
+    fn rsa_keypair_encrypt_decrypt_roundtrip() {
+        let kp = ServerKeypair::generate().unwrap();
+        let pub_key = RsaPublicKey::from_public_key_der(kp.public_key_der()).unwrap();
+        let secret = [0x11u8; 16];
+        let mut rng = rand::thread_rng();
+        let enc = pub_key.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).unwrap();
+        let dec = kp.decrypt_pkcs1v15(&enc).unwrap();
+        assert_eq!(dec, secret);
+    }
 
     #[test]
     fn aes_cfb8_stream_state_roundtrip() {
@@ -101,7 +163,6 @@ mod tests {
         let mut server = Aes128Cfb8Cipher::new(&secret);
         let mut client = Aes128Cfb8Cipher::new(&secret);
 
-        // Encrypt & decrypt across multiple separate chunks to verify stateful CFB8 feedback.
         let mut p1 = b"first packet".to_vec();
         let mut p2 = b"second packet in same stream".to_vec();
         let o1 = p1.clone();

@@ -37,6 +37,14 @@ pub enum ProtocolError {
     UnexpectedPacketId { state: &'static str, id: i32 },
     #[error("zlib decompression size mismatch (expected {expected}, got {actual})")]
     DecompressSizeMismatch { expected: usize, actual: usize },
+    #[error("RSA cryptographic error: {0}")]
+    Crypto(String),
+    #[error("encryption verify token mismatch")]
+    InvalidVerifyToken,
+    #[error("invalid AES shared secret length: expected 16 bytes, got {0}")]
+    InvalidSharedSecretLength(usize),
+    #[error("Mojang session authentication failed: {0}")]
+    AuthFailed(String),
     #[error("connection closed cleanly")]
     ConnectionClosed,
 }

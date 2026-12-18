@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::core::{Identifier, Registry};
 
 pub use codec::{PacketReader, PacketWriter, varint_len};
-pub use crypto::{Aes128Cfb8Cipher, minecraft_server_hash, offline_player_uuid};
+pub use crypto::{
+    Aes128Cfb8Cipher, ServerKeypair, generate_verify_token, minecraft_server_hash,
+    offline_player_uuid,
+};
 pub use error::{ProtocolError, Result};
 pub use frame::PacketFramer;
 

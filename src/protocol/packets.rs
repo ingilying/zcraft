@@ -25,8 +25,10 @@ pub mod ids {
 
     // Login
     pub const LOGIN_SB_HELLO: i32 = 0;
+    pub const LOGIN_SB_KEY: i32 = 1;
     pub const LOGIN_SB_ACKNOWLEDGED: i32 = 3;
     pub const LOGIN_CB_DISCONNECT: i32 = 0;
+    pub const LOGIN_CB_HELLO: i32 = 1;
     pub const LOGIN_CB_FINISHED: i32 = 2;
     pub const LOGIN_CB_COMPRESSION: i32 = 3;
 
@@ -192,21 +194,102 @@ impl ServerboundHelloPacket {
     }
 }
 
+/// `ClientboundHelloPacket` (Encryption Request, `id = 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientboundHelloPacket {
+    pub server_id: String,
+    pub public_key: Vec<u8>,
+    pub challenge: Vec<u8>,
+    pub should_authenticate: bool,
+}
+
+impl ClientboundHelloPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(self.public_key.len() + 32);
+        w.write_string(&self.server_id);
+        w.write_byte_array(&self.public_key);
+        w.write_byte_array(&self.challenge);
+        w.write_bool(self.should_authenticate);
+        w.into_bytes().to_vec()
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let server_id = r.read_string(20)?;
+        let public_key = r.read_byte_array(1024)?;
+        let challenge = r.read_byte_array(128)?;
+        let should_authenticate = r.read_bool()?;
+        Ok(Self {
+            server_id,
+            public_key,
+            challenge,
+            should_authenticate,
+        })
+    }
+}
+
+/// `ServerboundKeyPacket` (Encryption Response, `id = 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerboundKeyPacket {
+    pub encrypted_secret: Vec<u8>,
+    pub encrypted_challenge: Vec<u8>,
+}
+
+impl ServerboundKeyPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(264);
+        w.write_byte_array(&self.encrypted_secret);
+        w.write_byte_array(&self.encrypted_challenge);
+        w.into_bytes().to_vec()
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let encrypted_secret = r.read_byte_array(512)?;
+        let encrypted_challenge = r.read_byte_array(512)?;
+        Ok(Self {
+            encrypted_secret,
+            encrypted_challenge,
+        })
+    }
+}
+
+/// Signed player profile property (e.g., `"textures"` skin/cape payload).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileProperty {
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
 /// `ClientboundLoginFinishedPacket` (MC 26.3: `GameProfile` + `UUID sessionId`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientboundLoginFinishedPacket {
     pub uuid: Uuid,
     pub name: String,
+    pub properties: Vec<ProfileProperty>,
     pub session_id: Uuid,
 }
 
 impl ClientboundLoginFinishedPacket {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = PacketWriter::new();
-        // ByteBufCodecs.GAME_PROFILE: UUID, String(16), VarInt property count (0)
+        // ByteBufCodecs.GAME_PROFILE: UUID, String(16), PropertyMap
         w.write_uuid(self.uuid);
         w.write_string(&self.name);
-        w.write_varint(0);
+        w.write_varint(self.properties.len() as i32);
+        for prop in &self.properties {
+            w.write_string(&prop.name);
+            w.write_string(&prop.value);
+            match &prop.signature {
+                Some(sig) => {
+                    w.write_bool(true);
+                    w.write_string(sig);
+                }
+                None => w.write_bool(false),
+            }
+        }
         // MC 26.3 sessionId
         w.write_uuid(self.session_id);
         w.into_bytes().to_vec()

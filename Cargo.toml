@@ -16,6 +16,9 @@ bitvec = "1"
 bytes = "1"
 cfb8 = "0.8"
 flate2 = "1"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rsa = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
