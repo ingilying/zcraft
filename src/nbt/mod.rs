@@ -63,7 +63,11 @@ mod tests {
         write_network_root(&mut buf, Some(&tag)).unwrap();
 
         let mut cursor = buf.as_slice();
-        let decoded = read_network_root(&mut cursor, &mut NbtAccounter::with_quota(DEFAULT_NETWORK_QUOTA)).unwrap();
+        let decoded = read_network_root(
+            &mut cursor,
+            &mut NbtAccounter::with_quota(DEFAULT_NETWORK_QUOTA),
+        )
+        .unwrap();
         assert_eq!(decoded, Some(tag));
 
         // Also test TAG_End root -> None
@@ -104,7 +108,8 @@ mod tests {
         write_named_root(&mut buf, "", &NbtTag::Compound(deep)).unwrap();
 
         let mut cursor = buf.as_slice();
-        let err = read_named_root(&mut cursor, &mut NbtAccounter::with_limits(1024 * 1024, 5)).unwrap_err();
+        let err = read_named_root(&mut cursor, &mut NbtAccounter::with_limits(1024 * 1024, 5))
+            .unwrap_err();
         assert!(matches!(err, NbtError::MaxDepthExceeded(5)));
 
         let mut cursor = buf.as_slice();

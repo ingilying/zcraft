@@ -110,6 +110,9 @@ mod tests {
 
         reg.freeze();
         let dirt = Identifier::parse("minecraft:dirt").unwrap();
-        assert!(matches!(reg.register(dirt, "dirt"), Err(RegistryError::Frozen(_))));
+        assert!(matches!(
+            reg.register(dirt, "dirt"),
+            Err(RegistryError::Frozen(_))
+        ));
     }
 }

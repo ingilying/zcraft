@@ -24,7 +24,10 @@ pub struct Identifier {
 }
 
 impl Identifier {
-    pub fn new(namespace: impl Into<String>, path: impl Into<String>) -> Result<Self, IdentifierError> {
+    pub fn new(
+        namespace: impl Into<String>,
+        path: impl Into<String>,
+    ) -> Result<Self, IdentifierError> {
         let namespace = namespace.into();
         let path = path.into();
         if !is_valid_namespace(&namespace) {

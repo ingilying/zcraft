@@ -124,7 +124,11 @@ impl BlockPos {
 
     /// Local coordinates `(0..16, 0..16, 0..16)` inside the containing 16x16x16 chunk section.
     pub const fn section_local(self) -> (u8, u8, u8) {
-        ((self.x & 15) as u8, (self.y & 15) as u8, (self.z & 15) as u8)
+        (
+            (self.x & 15) as u8,
+            (self.y & 15) as u8,
+            (self.z & 15) as u8,
+        )
     }
 }
 

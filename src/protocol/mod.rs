@@ -1,10 +1,22 @@
-//! Minecraft network protocol definitions and packet ID registries (`net.minecraft.network`).
+//! Minecraft network protocol codecs, framing, encryption, and packet definitions
+//! (`net.minecraft.network`, MC 26.3 / Protocol 777).
+
+pub mod codec;
+pub mod crypto;
+pub mod error;
+pub mod frame;
+pub mod packets;
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::{Identifier, Registry};
+
+pub use codec::{PacketReader, PacketWriter, varint_len};
+pub use crypto::{Aes128Cfb8Cipher, minecraft_server_hash, offline_player_uuid};
+pub use error::{ProtocolError, Result};
+pub use frame::PacketFramer;
 
 /// Connection protocol phases (`net.minecraft.network.ConnectionProtocol`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,7 +59,7 @@ pub struct PacketManifest {
 
 impl PacketManifest {
     /// Parses the generated `data/generated/packets.json` manifest.
-    pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+    pub fn from_json_str(json: &str) -> std::result::Result<Self, serde_json::Error> {
         serde_json::from_str(json)
     }
 
@@ -80,7 +92,7 @@ impl PacketManifest {
 }
 
 /// Embedded Protocol 777 packet manifest extracted from Paper 26.3.
-pub const PACKETS_JSON: &str = include_str!("../data/generated/packets.json");
+pub const PACKETS_JSON: &str = include_str!("../../data/generated/packets.json");
 
 #[cfg(test)]
 mod tests {
@@ -109,6 +121,17 @@ mod tests {
             play_cb.id_of(&Identifier::parse("minecraft:bundle_delimiter").unwrap()),
             Some(0)
         );
-        assert!(play_cb.len() > 100);
+        assert_eq!(
+            play_cb.id_of(&Identifier::parse("minecraft:login").unwrap()),
+            Some(packets::ids::PLAY_CB_LOGIN as u32)
+        );
+        assert_eq!(
+            play_cb.id_of(&Identifier::parse("minecraft:player_position").unwrap()),
+            Some(packets::ids::PLAY_CB_PLAYER_POSITION as u32)
+        );
+        assert_eq!(
+            play_cb.id_of(&Identifier::parse("minecraft:level_chunk_with_light").unwrap()),
+            Some(packets::ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT as u32)
+        );
     }
 }

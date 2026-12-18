@@ -81,9 +81,8 @@ pub fn decode_mutf8(bytes: &[u8]) -> Result<String> {
             if (b1 & 0xC0 != 0x80) || (b2 & 0xC0 != 0x80) {
                 return Err(NbtError::InvalidMutf8);
             }
-            let unit = (((b0 & 0x0F) as u16) << 12)
-                | (((b1 & 0x3F) as u16) << 6)
-                | ((b2 & 0x3F) as u16);
+            let unit =
+                (((b0 & 0x0F) as u16) << 12) | (((b1 & 0x3F) as u16) << 6) | ((b2 & 0x3F) as u16);
             utf16.push(unit);
             i += 3;
         } else {
