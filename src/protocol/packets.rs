@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::core::{ChunkPos, Identifier, Vec3};
+use crate::core::{BlockPos, ChunkPos, Direction, Identifier, Vec3};
 use crate::nbt::NbtTag;
 
 use super::codec::{PacketReader, PacketWriter};
@@ -46,23 +46,35 @@ pub mod ids {
     pub const CONFIG_CB_REGISTRY_DATA: i32 = 7;
     pub const CONFIG_CB_SELECT_KNOWN_PACKS: i32 = 14;
 
-    // Play (minimal Phase 1 set — verified from data/generated/packets.json)
+    // Play (verified from data/generated/packets.json)
     pub const PLAY_SB_ACCEPT_TELEPORTATION: i32 = 0;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
     pub const PLAY_SB_KEEP_ALIVE: i32 = 28;
     pub const PLAY_SB_MOVE_PLAYER_POS: i32 = 30;
     pub const PLAY_SB_MOVE_PLAYER_POS_ROT: i32 = 31;
     pub const PLAY_SB_MOVE_PLAYER_ROT: i32 = 32;
+    pub const PLAY_SB_PLAYER_ACTION: i32 = 41;
+    pub const PLAY_SB_SET_CARRIED_ITEM: i32 = 54;
+    pub const PLAY_SB_SET_CREATIVE_MODE_SLOT: i32 = 57;
+    pub const PLAY_SB_USE_ITEM_ON: i32 = 66;
 
+    pub const PLAY_CB_ADD_ENTITY: i32 = 1;
+    pub const PLAY_CB_BLOCK_CHANGED_ACK: i32 = 4;
+    pub const PLAY_CB_BLOCK_UPDATE: i32 = 8;
     pub const PLAY_CB_CHUNK_BATCH_FINISHED: i32 = 11;
     pub const PLAY_CB_CHUNK_BATCH_START: i32 = 12;
     pub const PLAY_CB_DISCONNECT: i32 = 32;
+    pub const PLAY_CB_ENTITY_POSITION_SYNC: i32 = 35;
     pub const PLAY_CB_FORGET_LEVEL_CHUNK: i32 = 38;
     pub const PLAY_CB_GAME_EVENT: i32 = 39;
     pub const PLAY_CB_KEEP_ALIVE: i32 = 45;
     pub const PLAY_CB_LEVEL_CHUNK_WITH_LIGHT: i32 = 46;
     pub const PLAY_CB_LOGIN: i32 = 50;
+    pub const PLAY_CB_PLAYER_INFO_REMOVE: i32 = 70;
+    pub const PLAY_CB_PLAYER_INFO_UPDATE: i32 = 71;
     pub const PLAY_CB_PLAYER_POSITION: i32 = 73;
+    pub const PLAY_CB_REMOVE_ENTITIES: i32 = 78;
+    pub const PLAY_CB_ROTATE_HEAD: i32 = 85;
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
 }
 
@@ -540,4 +552,225 @@ impl ServerboundMovePlayerPosRot {
         w.write_u8(self.flags);
         w.into_bytes().to_vec()
     }
+}
+
+/// Converts degrees (`f32`) to Minecraft's 1-byte angle (`0..256`).
+#[inline]
+pub fn degrees_to_byte(deg: f32) -> u8 {
+    ((deg * 256.0 / 360.0).floor() as i32 & 0xFF) as u8
+}
+
+/// `ClientboundPlayerInfoUpdatePacket` adding a player to the tab list (`ADD_PLAYER | UPDATE_LISTED`).
+pub fn encode_player_info_add(
+    uuid: Uuid,
+    name: &str,
+    properties: &[ProfileProperty],
+    listed: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64);
+    // EnumSet bitmask: bit 0 = ADD_PLAYER (0x01), bit 3 = UPDATE_LISTED (0x08)
+    w.write_u8(0x01 | 0x08);
+    w.write_varint(1); // 1 entry
+    w.write_uuid(uuid);
+    // ADD_PLAYER
+    w.write_string(name);
+    w.write_varint(properties.len() as i32);
+    for prop in properties {
+        w.write_string(&prop.name);
+        w.write_string(&prop.value);
+        match &prop.signature {
+            Some(sig) => {
+                w.write_bool(true);
+                w.write_string(sig);
+            }
+            None => w.write_bool(false),
+        }
+    }
+    // UPDATE_LISTED
+    w.write_bool(listed);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundPlayerInfoRemovePacket` (`id = 70`).
+pub fn encode_player_info_remove(uuids: &[Uuid]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(5 + uuids.len() * 16);
+    w.write_varint(uuids.len() as i32);
+    for &uuid in uuids {
+        w.write_uuid(uuid);
+    }
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundAddEntityPacket` (`id = 1`, MC 26.3 with `Vec3.LP_STREAM_CODEC`).
+pub fn encode_add_entity(
+    entity_id: i32,
+    uuid: Uuid,
+    entity_type_id: i32,
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64);
+    w.write_varint(entity_id);
+    w.write_uuid(uuid);
+    w.write_varint(entity_type_id);
+    w.write_vec3(position);
+    w.write_u8(0); // Vec3.LP_STREAM_CODEC zero velocity
+    w.write_u8(degrees_to_byte(pitch));
+    w.write_u8(degrees_to_byte(yaw));
+    w.write_u8(degrees_to_byte(yaw)); // head yaw
+    w.write_varint(0); // entity data
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundEntityPositionSyncPacket` (`id = 35`, MC 26.3 with `PositionPath::Linear`).
+pub fn encode_entity_position_sync(
+    entity_id: i32,
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(40);
+    w.write_varint(entity_id);
+    w.write_varint(0); // PositionPath.Type.LINEAR
+    w.write_vec3(position);
+    w.write_f32(yaw);
+    w.write_f32(pitch);
+    w.write_bool(on_ground);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundRotateHeadPacket` (`id = 85`).
+pub fn encode_rotate_head(entity_id: i32, yaw: f32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(6);
+    w.write_varint(entity_id);
+    w.write_u8(degrees_to_byte(yaw));
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundRemoveEntitiesPacket` (`id = 78`).
+pub fn encode_remove_entities(entity_ids: &[i32]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(5 + entity_ids.len() * 5);
+    w.write_varint(entity_ids.len() as i32);
+    for &id in entity_ids {
+        w.write_varint(id);
+    }
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundBlockChangedAckPacket` (`id = 4`).
+pub fn encode_block_changed_ack(sequence: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(5);
+    w.write_varint(sequence);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundBlockUpdatePacket` (`id = 8`).
+pub fn encode_block_update(pos: BlockPos, block_state_id: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(13);
+    w.write_block_pos(pos);
+    w.write_varint(block_state_id);
+    w.into_bytes().to_vec()
+}
+
+/// `ServerboundPlayerActionPacket` (`id = 41`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerboundPlayerAction {
+    pub action: i32,
+    pub pos: BlockPos,
+    pub direction: Direction,
+    pub sequence: i32,
+}
+
+impl ServerboundPlayerAction {
+    pub const START_DESTROY_BLOCK: i32 = 0;
+    pub const ABORT_DESTROY_BLOCK: i32 = 1;
+    pub const STOP_DESTROY_BLOCK: i32 = 2;
+
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let action = r.read_varint()?;
+        let pos = r.read_block_pos()?;
+        let dir_id = r.read_u8()?;
+        let direction = Direction::from_id(dir_id).unwrap_or(Direction::Up);
+        let sequence = r.read_varint()?;
+        Ok(Self {
+            action,
+            pos,
+            direction,
+            sequence,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(18);
+        w.write_varint(self.action);
+        w.write_block_pos(self.pos);
+        w.write_u8(self.direction as u8);
+        w.write_varint(self.sequence);
+        w.into_bytes().to_vec()
+    }
+}
+
+/// `ServerboundUseItemOnPacket` (`id = 66`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServerboundUseItemOn {
+    pub hand: i32,
+    pub pos: BlockPos,
+    pub direction: Direction,
+    pub click_x: f32,
+    pub click_y: f32,
+    pub click_z: f32,
+    pub inside: bool,
+    pub world_border: bool,
+    pub sequence: i32,
+}
+
+impl ServerboundUseItemOn {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let hand = r.read_varint()?;
+        let pos = r.read_block_pos()?;
+        let dir_id = r.read_varint()? as u8;
+        let direction = Direction::from_id(dir_id).unwrap_or(Direction::Up);
+        let click_x = r.read_f32()?;
+        let click_y = r.read_f32()?;
+        let click_z = r.read_f32()?;
+        let inside = r.read_bool()?;
+        let world_border = r.read_bool()?;
+        let sequence = r.read_varint()?;
+        Ok(Self {
+            hand,
+            pos,
+            direction,
+            click_x,
+            click_y,
+            click_z,
+            inside,
+            world_border,
+            sequence,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(32);
+        w.write_varint(self.hand);
+        w.write_block_pos(self.pos);
+        w.write_varint(self.direction as i32);
+        w.write_f32(self.click_x);
+        w.write_f32(self.click_y);
+        w.write_f32(self.click_z);
+        w.write_bool(self.inside);
+        w.write_bool(self.world_border);
+        w.write_varint(self.sequence);
+        w.into_bytes().to_vec()
+    }
+}
+
+/// `ServerboundSetCarriedItemPacket` (`id = 54`).
+pub fn decode_set_carried_item(body: &[u8]) -> Result<u8> {
+    let mut r = PacketReader::new(body);
+    let slot = r.read_i16()?;
+    Ok((slot.clamp(0, 8)) as u8)
 }

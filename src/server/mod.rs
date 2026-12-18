@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod config;
 pub mod connection;
+pub mod players;
 pub mod tick;
 
 use std::io;
@@ -18,6 +19,7 @@ use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION}
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
 pub use config::ServerConfig;
 pub use connection::SharedServerState;
+pub use players::{OutboundPacket, PlayerRecord, PlayerRegistry};
 pub use tick::TickMetrics;
 
 /// Top-level async ZCraft server instance.
@@ -112,11 +114,12 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::{ChunkPos, Vec3};
+    use crate::core::{BlockPos, ChunkPos, Direction, Vec3};
     use crate::protocol::packets::{
         ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, KnownPack,
         ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket,
-        ServerboundMovePlayerPos, encode_select_known_packs, ids,
+        ServerboundMovePlayerPos, ServerboundPlayerAction, ServerboundUseItemOn,
+        encode_select_known_packs, ids,
     };
     use crate::protocol::{PacketFramer, PacketReader, minecraft_server_hash};
 
@@ -260,6 +263,9 @@ mod tests {
             }
             let (id, _) = framer.read_packet(&mut stream).await.unwrap();
             assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
+            // Expect self PlayerInfoUpdate
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
 
             // Move player into chunk (1, 0): expect SetChunkCacheCenter(1, 0),
             // 3 ForgetLevelChunk (x=-1), ChunkBatchStart, 3 LevelChunkWithLight (x=2), ChunkBatchFinished
@@ -492,5 +498,218 @@ mod tests {
         let _ = tx.send(true);
         server_task.await.unwrap();
         mock_task.await.unwrap();
+    }
+
+    async fn join_offline_player(
+        addr: SocketAddr,
+        name: &str,
+        expected_chunks: usize,
+    ) -> (TcpStream, PacketFramer) {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut framer = PacketFramer::new();
+
+        let hs = ClientIntentionPacket {
+            protocol_version: PROTOCOL_VERSION,
+            host_name: "localhost".to_owned(),
+            port: addr.port(),
+            intent: ClientIntent::Login,
+        };
+        framer
+            .write_packet(&mut stream, ids::HS_SB_INTENTION, &hs.encode())
+            .await
+            .unwrap();
+
+        let hello = ServerboundHelloPacket {
+            name: name.to_owned(),
+            profile_id: Uuid::new_v4(),
+        };
+        framer
+            .write_packet(&mut stream, ids::LOGIN_SB_HELLO, &hello.encode())
+            .await
+            .unwrap();
+
+        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::LOGIN_CB_COMPRESSION);
+        let threshold = PacketReader::new(&body).read_varint().unwrap() as usize;
+        framer.set_compression(Some(threshold));
+
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::LOGIN_CB_FINISHED);
+        framer
+            .write_packet(&mut stream, ids::LOGIN_SB_ACKNOWLEDGED, &[])
+            .await
+            .unwrap();
+
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::CONFIG_CB_CUSTOM_PAYLOAD);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::CONFIG_CB_SELECT_KNOWN_PACKS);
+
+        let ack_packs = [KnownPack {
+            namespace: "minecraft".to_owned(),
+            id: "core".to_owned(),
+            version: MC_VERSION.to_owned(),
+        }];
+        framer
+            .write_packet(
+                &mut stream,
+                ids::CONFIG_SB_SELECT_KNOWN_PACKS,
+                &encode_select_known_packs(&ack_packs),
+            )
+            .await
+            .unwrap();
+
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::CONFIG_CB_FINISH);
+        framer
+            .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
+            .await
+            .unwrap();
+
+        // Drain initial Play state up through ChunkBatchFinished
+        for expected_id in [
+            ids::PLAY_CB_LOGIN,
+            ids::PLAY_CB_PLAYER_POSITION,
+            ids::PLAY_CB_GAME_EVENT,
+            ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+            ids::PLAY_CB_CHUNK_BATCH_START,
+        ] {
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, expected_id);
+        }
+        for _ in 0..expected_chunks {
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT);
+        }
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
+
+        (stream, framer)
+    }
+
+    #[tokio::test]
+    async fn end_to_end_two_players_sync_and_block_interaction() {
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 0,
+            online_mode: false,
+            ..Default::default()
+        };
+        let server = ZCraftServer::bind(cfg).await.unwrap();
+        let addr = server.local_addr();
+        let (tx, rx) = watch::channel(false);
+        let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+        // 1. Alice joins
+        let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // self
+
+        // 2. Bob joins -> Bob sees self + Alice, Alice sees Bob
+        let (mut bob_s, mut bob_f) = join_offline_player(addr, "Bob", 1).await;
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob self
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Alice info
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity
+
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob info
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Bob entity
+
+        // 3. Alice moves within chunk (0, 0) -> Bob receives EntityPositionSync + RotateHead
+        let mv = ServerboundMovePlayerPos {
+            position: Vec3::new(3.5, -48.0, 2.5),
+            flags: 1,
+        };
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_MOVE_PLAYER_POS, &mv.encode())
+            .await
+            .unwrap();
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_ENTITY_POSITION_SYNC);
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_ROTATE_HEAD);
+
+        // 4. Alice selects hotbar slot 1 (grass_block = 9) and places on top of (0, -49, 0) -> (0, -48, 0)
+        alice_f
+            .write_packet(
+                &mut alice_s,
+                ids::PLAY_SB_SET_CARRIED_ITEM,
+                &1i16.to_be_bytes(),
+            )
+            .await
+            .unwrap();
+        let place = ServerboundUseItemOn {
+            hand: 0,
+            pos: BlockPos::new(0, -49, 0),
+            direction: Direction::Up,
+            click_x: 0.5,
+            click_y: 1.0,
+            click_z: 0.5,
+            inside: false,
+            world_border: false,
+            sequence: 7,
+        };
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_USE_ITEM_ON, &place.encode())
+            .await
+            .unwrap();
+
+        // Alice receives BlockChangedAck(7) + BlockUpdate((0, -48, 0), 9)
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
+        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+        assert_eq!(r.read_varint().unwrap(), 9);
+
+        // Bob also receives BlockUpdate((0, -48, 0), 9)
+        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+        assert_eq!(r.read_varint().unwrap(), 9);
+
+        // 5. Bob breaks (0, -48, 0) -> both receive BlockUpdate(..., 0)
+        let dig = ServerboundPlayerAction {
+            action: ServerboundPlayerAction::START_DESTROY_BLOCK,
+            pos: BlockPos::new(0, -48, 0),
+            direction: Direction::Up,
+            sequence: 8,
+        };
+        bob_f
+            .write_packet(&mut bob_s, ids::PLAY_SB_PLAYER_ACTION, &dig.encode())
+            .await
+            .unwrap();
+
+        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
+        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 8);
+        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+        assert_eq!(r.read_varint().unwrap(), 0);
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+        assert_eq!(r.read_varint().unwrap(), 0);
+
+        // 6. Alice disconnects -> Bob receives RemoveEntities + PlayerInfoRemove
+        drop(alice_s);
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_REMOVE_ENTITIES);
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_REMOVE);
+
+        let _ = tx.send(true);
+        server_task.await.unwrap();
     }
 }
