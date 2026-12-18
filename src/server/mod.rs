@@ -92,6 +92,12 @@ impl ZCraftServer {
         }
 
         let _ = tick_handle.await;
+        match self.shared.chunks.save_dirty_chunks().await {
+            Ok(saved) if saved > 0 => info!(saved, "saved dirty chunks on shutdown"),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "failed to save dirty chunks on shutdown"),
+        }
+        self.shared.chunks.shutdown();
         info!("ZCraft server stopped");
         Ok(())
     }
@@ -106,10 +112,11 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::core::{ChunkPos, Vec3};
     use crate::protocol::packets::{
         ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, KnownPack,
         ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket,
-        encode_select_known_packs, ids,
+        ServerboundMovePlayerPos, encode_select_known_packs, ids,
     };
     use crate::protocol::{PacketFramer, PacketReader, minecraft_server_hash};
 
@@ -250,6 +257,45 @@ mod tests {
             for _ in 0..9 {
                 let (id, _) = framer.read_packet(&mut stream).await.unwrap();
                 assert_eq!(id, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT);
+            }
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
+
+            // Move player into chunk (1, 0): expect SetChunkCacheCenter(1, 0),
+            // 3 ForgetLevelChunk (x=-1), ChunkBatchStart, 3 LevelChunkWithLight (x=2), ChunkBatchFinished
+            let move_pkt = ServerboundMovePlayerPos {
+                position: Vec3::new(20.0, -48.0, 0.5),
+                flags: 1,
+            };
+            framer
+                .write_packet(
+                    &mut stream,
+                    ids::PLAY_SB_MOVE_PLAYER_POS,
+                    &move_pkt.encode(),
+                )
+                .await
+                .unwrap();
+
+            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_SET_CHUNK_CACHE_CENTER);
+            let mut r = PacketReader::new(&body);
+            assert_eq!(r.read_varint().unwrap(), 1);
+            assert_eq!(r.read_varint().unwrap(), 0);
+
+            for _ in 0..3 {
+                let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+                assert_eq!(id, ids::PLAY_CB_FORGET_LEVEL_CHUNK);
+                let pos = ChunkPos::from_long(PacketReader::new(&body).read_i64().unwrap());
+                assert_eq!(pos.x, -1);
+            }
+
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_START);
+            for _ in 0..3 {
+                let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+                assert_eq!(id, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT);
+                let mut r = PacketReader::new(&body);
+                assert_eq!(r.read_i32().unwrap(), 2);
             }
             let (id, _) = framer.read_packet(&mut stream).await.unwrap();
             assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);

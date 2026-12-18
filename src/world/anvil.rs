@@ -392,9 +392,11 @@ mod tests {
 
     #[test]
     fn anvil_chunk_roundtrip_including_direct_palette_and_multi_region() {
+        use crate::world::generator::{ChunkGenerator, SuperflatGenerator};
+
         let dir = temp_test_dir("anvil");
 
-        let mut chunk_a = Chunk::new_superflat(ChunkPos::new(0, 0), 1);
+        let mut chunk_a = SuperflatGenerator::default().generate_chunk(ChunkPos::new(0, 0));
         chunk_a.set_block(1, -48, 2, 9); // grass_block
         chunk_a.set_block(3, 12, 4, 14); // cobblestone
         chunk_a.set_block(5, 100, 6, 79); // bedrock
@@ -406,7 +408,10 @@ mod tests {
             chunk_a.set_block(x, y, z, 200 + i);
         }
 
-        let mut chunk_b = Chunk::new_superflat(ChunkPos::new(-33, 35), 10); // different region (-2, 1)
+        let mut chunk_b = SuperflatGenerator {
+            floor_block_state_id: 10,
+        }
+        .generate_chunk(ChunkPos::new(-33, 35)); // different region (-2, 1)
         chunk_b.set_block(15, 0, 15, 1);
 
         {

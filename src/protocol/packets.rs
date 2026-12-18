@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::core::{Identifier, Vec3};
+use crate::core::{ChunkPos, Identifier, Vec3};
 use crate::nbt::NbtTag;
 
 use super::codec::{PacketReader, PacketWriter};
@@ -57,6 +57,7 @@ pub mod ids {
     pub const PLAY_CB_CHUNK_BATCH_FINISHED: i32 = 11;
     pub const PLAY_CB_CHUNK_BATCH_START: i32 = 12;
     pub const PLAY_CB_DISCONNECT: i32 = 32;
+    pub const PLAY_CB_FORGET_LEVEL_CHUNK: i32 = 38;
     pub const PLAY_CB_GAME_EVENT: i32 = 39;
     pub const PLAY_CB_KEEP_ALIVE: i32 = 45;
     pub const PLAY_CB_LEVEL_CHUNK_WITH_LIGHT: i32 = 46;
@@ -475,4 +476,68 @@ pub fn encode_chunk_batch_finished(batch_size: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(5);
     w.write_varint(batch_size);
     w.into_bytes().to_vec()
+}
+
+/// `ClientboundForgetLevelChunkPacket` (`FriendlyByteBuf.writeChunkPos` = `pos.as_long()`).
+pub fn encode_forget_level_chunk(pos: ChunkPos) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(8);
+    w.write_i64(pos.as_long());
+    w.into_bytes().to_vec()
+}
+
+/// `ServerboundMovePlayerPacket.Pos` (`id = 30`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServerboundMovePlayerPos {
+    pub position: Vec3,
+    pub flags: u8,
+}
+
+impl ServerboundMovePlayerPos {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let position = r.read_vec3()?;
+        let flags = r.read_u8()?;
+        Ok(Self { position, flags })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(25);
+        w.write_vec3(self.position);
+        w.write_u8(self.flags);
+        w.into_bytes().to_vec()
+    }
+}
+
+/// `ServerboundMovePlayerPacket.PosRot` (`id = 31`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServerboundMovePlayerPosRot {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
+}
+
+impl ServerboundMovePlayerPosRot {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let position = r.read_vec3()?;
+        let yaw = r.read_f32()?;
+        let pitch = r.read_f32()?;
+        let flags = r.read_u8()?;
+        Ok(Self {
+            position,
+            yaw,
+            pitch,
+            flags,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(33);
+        w.write_vec3(self.position);
+        w.write_f32(self.yaw);
+        w.write_f32(self.pitch);
+        w.write_u8(self.flags);
+        w.into_bytes().to_vec()
+    }
 }

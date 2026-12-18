@@ -15,9 +15,10 @@ use crate::core::{ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
-    ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, StatusDescription,
-    StatusPlayers, StatusVersion, decode_keep_alive, decode_ping_request, encode_brand_payload,
-    encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
+    ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, ServerboundMovePlayerPos,
+    ServerboundMovePlayerPosRot, StatusDescription, StatusPlayers, StatusVersion,
+    decode_keep_alive, decode_ping_request, encode_brand_payload, encode_chunk_batch_finished,
+    encode_forget_level_chunk, encode_game_event, encode_keep_alive, encode_login_compression,
     encode_login_disconnect, encode_pong_response, encode_select_known_packs,
     encode_set_chunk_cache_center, encode_status_response, ids,
 };
@@ -25,7 +26,7 @@ use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
     minecraft_server_hash, offline_player_uuid,
 };
-use crate::world::Chunk;
+use crate::world::{ChunkManager, SuperflatGenerator, chunk_view_diff};
 
 use super::auth::MojangAuthClient;
 use super::config::ServerConfig;
@@ -35,6 +36,7 @@ pub struct SharedServerState {
     pub config: ServerConfig,
     pub keypair: ServerKeypair,
     pub auth_client: MojangAuthClient,
+    pub chunks: Arc<ChunkManager>,
     pub online_players: AtomicU32,
     pub next_entity_id: AtomicI32,
 }
@@ -43,10 +45,17 @@ impl SharedServerState {
     pub fn new(config: ServerConfig) -> Result<Self> {
         let keypair = ServerKeypair::generate()?;
         let auth_client = MojangAuthClient::new(&config.session_server_url);
+        let generator = Arc::new(SuperflatGenerator::default());
+        let chunks = match &config.region_dir {
+            Some(dir) => ChunkManager::with_region_dir(dir.clone(), generator)
+                .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?,
+            None => ChunkManager::in_memory(generator),
+        };
         Ok(Self {
             config,
             keypair,
             auth_client,
+            chunks: Arc::new(chunks),
             online_players: AtomicU32::new(0),
             next_entity_id: AtomicI32::new(1),
         })
@@ -373,8 +382,9 @@ async fn handle_play(
     info!(%peer, player = %player.name, uuid = %player.uuid, entity_id, "player joined play state");
 
     let play_res = async {
-        send_initial_play_state(stream, framer, shared, entity_id).await?;
-        run_play_loop(stream, framer, peer, shutdown).await
+        let spawn_chunk = ChunkPos::ZERO;
+        send_initial_play_state(stream, framer, shared, entity_id, spawn_chunk).await?;
+        run_play_loop(stream, framer, peer, shared, spawn_chunk, shutdown).await
     }
     .await;
 
@@ -388,6 +398,7 @@ async fn send_initial_play_state(
     framer: &mut PacketFramer,
     shared: &SharedServerState,
     entity_id: i32,
+    spawn_chunk: ChunkPos,
 ) -> Result<()> {
     let overworld = Identifier::parse("minecraft:overworld")?;
     let play_login = ClientboundPlayLoginPacket {
@@ -433,44 +444,75 @@ async fn send_initial_play_state(
         .write_packet(stream, ids::PLAY_CB_GAME_EVENT, &encode_game_event(13, 0.0))
         .await?;
 
+    let radius = shared.config.view_distance.clamp(0, 16);
+    stream_chunk_view_update(stream, framer, &shared.chunks, None, spawn_chunk, radius).await
+}
+
+async fn stream_chunk_view_update(
+    stream: &mut TcpStream,
+    framer: &mut PacketFramer,
+    chunks: &ChunkManager,
+    old_center: Option<ChunkPos>,
+    new_center: ChunkPos,
+    radius: i32,
+) -> Result<()> {
     framer
         .write_packet(
             stream,
             ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
-            &encode_set_chunk_cache_center(0, 0),
+            &encode_set_chunk_cache_center(new_center.x, new_center.z),
         )
         .await?;
 
-    let radius = shared.config.view_distance.clamp(0, 4);
-    framer
-        .write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[])
-        .await?;
-    let mut sent_chunks = 0;
-    for cx in -radius..=radius {
-        for cz in -radius..=radius {
-            let chunk = Chunk::new_superflat(ChunkPos::new(cx, cz), 1);
-            let chunk_body = chunk.encode_chunk_with_light_packet();
+    let (to_load, to_unload) = chunk_view_diff(old_center, new_center, radius);
+
+    for pos in to_unload {
+        framer
+            .write_packet(
+                stream,
+                ids::PLAY_CB_FORGET_LEVEL_CHUNK,
+                &encode_forget_level_chunk(pos),
+            )
+            .await?;
+    }
+
+    if !to_load.is_empty() {
+        framer
+            .write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[])
+            .await?;
+        let mut sent_chunks = 0;
+        for pos in to_load {
+            let handle = chunks
+                .get_or_load_chunk(pos)
+                .await
+                .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
+            let chunk_body = handle.read().await.encode_chunk_with_light_packet();
             framer
                 .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
                 .await?;
             sent_chunks += 1;
         }
+        framer
+            .write_packet(
+                stream,
+                ids::PLAY_CB_CHUNK_BATCH_FINISHED,
+                &encode_chunk_batch_finished(sent_chunks),
+            )
+            .await?;
     }
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-            &encode_chunk_batch_finished(sent_chunks),
-        )
-        .await
+
+    Ok(())
 }
 
 async fn run_play_loop(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
     peer: SocketAddr,
+    shared: &SharedServerState,
+    mut current_chunk: ChunkPos,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
+    let radius = shared.config.view_distance.clamp(0, 16);
     let mut keepalive_timer = interval(Duration::from_secs(15));
     keepalive_timer.tick().await; // consume immediate first tick
 
@@ -482,10 +524,40 @@ async fn run_play_loop(
                     ids::PLAY_SB_KEEP_ALIVE => {
                         let _id = decode_keep_alive(&body)?;
                     }
+                    ids::PLAY_SB_MOVE_PLAYER_POS => {
+                        let mv = ServerboundMovePlayerPos::decode(&body)?;
+                        let next_chunk = mv.position.block_pos().chunk_pos();
+                        if next_chunk != current_chunk {
+                            stream_chunk_view_update(
+                                stream,
+                                framer,
+                                &shared.chunks,
+                                Some(current_chunk),
+                                next_chunk,
+                                radius,
+                            )
+                            .await?;
+                            current_chunk = next_chunk;
+                        }
+                    }
+                    ids::PLAY_SB_MOVE_PLAYER_POS_ROT => {
+                        let mv = ServerboundMovePlayerPosRot::decode(&body)?;
+                        let next_chunk = mv.position.block_pos().chunk_pos();
+                        if next_chunk != current_chunk {
+                            stream_chunk_view_update(
+                                stream,
+                                framer,
+                                &shared.chunks,
+                                Some(current_chunk),
+                                next_chunk,
+                                radius,
+                            )
+                            .await?;
+                            current_chunk = next_chunk;
+                        }
+                    }
                     ids::PLAY_SB_ACCEPT_TELEPORTATION
                     | ids::PLAY_SB_CHUNK_BATCH_RECEIVED
-                    | ids::PLAY_SB_MOVE_PLAYER_POS
-                    | ids::PLAY_SB_MOVE_PLAYER_POS_ROT
                     | ids::PLAY_SB_MOVE_PLAYER_ROT => {}
                     other => {
                         debug!(%peer, packet_id = other, "play packet received");

@@ -1,6 +1,7 @@
 //! Server configuration.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use super::auth::DEFAULT_SESSION_SERVER_URL;
 
@@ -14,6 +15,8 @@ pub struct ServerConfig {
     pub compression_threshold: Option<usize>,
     pub online_mode: bool,
     pub session_server_url: String,
+    /// Optional path to Anvil `region/` directory. When `None`, chunks stay in memory only.
+    pub region_dir: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -27,6 +30,7 @@ impl Default for ServerConfig {
             compression_threshold: Some(256),
             online_mode: true,
             session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
+            region_dir: None,
         }
     }
 }

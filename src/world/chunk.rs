@@ -166,22 +166,6 @@ impl Chunk {
         }
     }
 
-    /// Creates an Overworld superflat chunk with the bottom section (`Y = -64..-48`) filled
-    /// with `floor_block_state_id` and all upper sections empty air.
-    pub fn new_superflat(pos: ChunkPos, floor_block_state_id: u32) -> Self {
-        let mut sections = Vec::with_capacity(OVERWORLD_SECTIONS);
-        sections.push(ChunkSection::new_filled(floor_block_state_id, 0));
-        for _ in 1..OVERWORLD_SECTIONS {
-            sections.push(ChunkSection::new_empty());
-        }
-        Self {
-            pos,
-            min_y: OVERWORLD_MIN_Y,
-            sections,
-            dirty: false,
-        }
-    }
-
     pub fn from_parts(pos: ChunkPos, min_y: i32, sections: Vec<ChunkSection>) -> Self {
         Self {
             pos,
@@ -347,7 +331,9 @@ mod tests {
 
     #[test]
     fn chunk_superflat_heightmap_and_packet_encoding() {
-        let mut chunk = Chunk::new_superflat(ChunkPos::new(2, -3), 1);
+        use crate::world::generator::{ChunkGenerator, SuperflatGenerator};
+
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::new(2, -3));
         assert_eq!(chunk.get_block(0, -64, 0), 1);
         assert_eq!(chunk.get_block(0, -49, 0), 1);
         assert_eq!(chunk.get_block(0, -48, 0), 0);
