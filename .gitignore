@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# Reference upstream Paper repository
+/Paper/
+
+# Runtime server data
+/world/
+/world_nether/
+/world_the_end/
+/logs/
+/plugins/
+server.properties
+eula.txt
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/

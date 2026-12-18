@@ -1,0 +1,1335 @@
+{
+  "mc_version": "26.3",
+  "protocol_version": 777,
+  "states": {
+    "handshake": {
+      "serverbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:intention",
+          "java_const": "HandshakePacketTypes.CLIENT_INTENTION"
+        }
+      ],
+      "clientbound": []
+    },
+    "status": {
+      "serverbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:status_request",
+          "java_const": "StatusPacketTypes.SERVERBOUND_STATUS_REQUEST"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:ping_request",
+          "java_const": "PingPacketTypes.SERVERBOUND_PING_REQUEST"
+        }
+      ],
+      "clientbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:status_response",
+          "java_const": "StatusPacketTypes.CLIENTBOUND_STATUS_RESPONSE"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:pong_response",
+          "java_const": "PingPacketTypes.CLIENTBOUND_PONG_RESPONSE"
+        }
+      ]
+    },
+    "login": {
+      "serverbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:hello",
+          "java_const": "LoginPacketTypes.SERVERBOUND_HELLO"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:key",
+          "java_const": "LoginPacketTypes.SERVERBOUND_KEY"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:custom_query_answer",
+          "java_const": "LoginPacketTypes.SERVERBOUND_CUSTOM_QUERY_ANSWER"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:login_acknowledged",
+          "java_const": "LoginPacketTypes.SERVERBOUND_LOGIN_ACKNOWLEDGED"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:cookie_response",
+          "java_const": "CookiePacketTypes.SERVERBOUND_COOKIE_RESPONSE"
+        }
+      ],
+      "clientbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:login_disconnect",
+          "java_const": "LoginPacketTypes.CLIENTBOUND_LOGIN_DISCONNECT"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:hello",
+          "java_const": "LoginPacketTypes.CLIENTBOUND_HELLO"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:login_finished",
+          "java_const": "LoginPacketTypes.CLIENTBOUND_LOGIN_FINISHED"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:login_compression",
+          "java_const": "LoginPacketTypes.CLIENTBOUND_LOGIN_COMPRESSION"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:custom_query",
+          "java_const": "LoginPacketTypes.CLIENTBOUND_CUSTOM_QUERY"
+        },
+        {
+          "id": 5,
+          "identifier": "minecraft:cookie_request",
+          "java_const": "CookiePacketTypes.CLIENTBOUND_COOKIE_REQUEST"
+        }
+      ]
+    },
+    "configuration": {
+      "serverbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:client_information",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CLIENT_INFORMATION"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:cookie_response",
+          "java_const": "CookiePacketTypes.SERVERBOUND_COOKIE_RESPONSE"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:custom_payload",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CUSTOM_PAYLOAD"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:finish_configuration",
+          "java_const": "ConfigurationPacketTypes.SERVERBOUND_FINISH_CONFIGURATION"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:keep_alive",
+          "java_const": "CommonPacketTypes.SERVERBOUND_KEEP_ALIVE"
+        },
+        {
+          "id": 5,
+          "identifier": "minecraft:pong",
+          "java_const": "CommonPacketTypes.SERVERBOUND_PONG"
+        },
+        {
+          "id": 6,
+          "identifier": "minecraft:resource_pack",
+          "java_const": "CommonPacketTypes.SERVERBOUND_RESOURCE_PACK"
+        },
+        {
+          "id": 7,
+          "identifier": "minecraft:select_known_packs",
+          "java_const": "ConfigurationPacketTypes.SERVERBOUND_SELECT_KNOWN_PACKS"
+        },
+        {
+          "id": 8,
+          "identifier": "minecraft:custom_click_action",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CUSTOM_CLICK_ACTION"
+        },
+        {
+          "id": 9,
+          "identifier": "minecraft:accept_code_of_conduct",
+          "java_const": "ConfigurationPacketTypes.SERVERBOUND_ACCEPT_CODE_OF_CONDUCT"
+        }
+      ],
+      "clientbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:cookie_request",
+          "java_const": "CookiePacketTypes.CLIENTBOUND_COOKIE_REQUEST"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:custom_payload",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CUSTOM_PAYLOAD"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:disconnect",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_DISCONNECT"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:finish_configuration",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_FINISH_CONFIGURATION"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:keep_alive",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_KEEP_ALIVE"
+        },
+        {
+          "id": 5,
+          "identifier": "minecraft:ping",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_PING"
+        },
+        {
+          "id": 6,
+          "identifier": "minecraft:reset_chat",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_RESET_CHAT"
+        },
+        {
+          "id": 7,
+          "identifier": "minecraft:registry_data",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_REGISTRY_DATA"
+        },
+        {
+          "id": 8,
+          "identifier": "minecraft:resource_pack_pop",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_POP"
+        },
+        {
+          "id": 9,
+          "identifier": "minecraft:resource_pack_push",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_PUSH"
+        },
+        {
+          "id": 10,
+          "identifier": "minecraft:post_effects",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_POST_EFFECTS"
+        },
+        {
+          "id": 11,
+          "identifier": "minecraft:store_cookie",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_STORE_COOKIE"
+        },
+        {
+          "id": 12,
+          "identifier": "minecraft:transfer",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_TRANSFER"
+        },
+        {
+          "id": 13,
+          "identifier": "minecraft:update_enabled_features",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_UPDATE_ENABLED_FEATURES"
+        },
+        {
+          "id": 14,
+          "identifier": "minecraft:update_tags",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_UPDATE_TAGS"
+        },
+        {
+          "id": 15,
+          "identifier": "minecraft:select_known_packs",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_SELECT_KNOWN_PACKS"
+        },
+        {
+          "id": 16,
+          "identifier": "minecraft:custom_report_details",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CUSTOM_REPORT_DETAILS"
+        },
+        {
+          "id": 17,
+          "identifier": "minecraft:server_links",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_SERVER_LINKS"
+        },
+        {
+          "id": 18,
+          "identifier": "minecraft:clear_dialog",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CLEAR_DIALOG"
+        },
+        {
+          "id": 19,
+          "identifier": "minecraft:show_dialog",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_SHOW_DIALOG"
+        },
+        {
+          "id": 20,
+          "identifier": "minecraft:code_of_conduct",
+          "java_const": "ConfigurationPacketTypes.CLIENTBOUND_CODE_OF_CONDUCT"
+        }
+      ]
+    },
+    "play": {
+      "serverbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:accept_teleportation",
+          "java_const": "GamePacketTypes.SERVERBOUND_ACCEPT_TELEPORTATION"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:attack",
+          "java_const": "GamePacketTypes.SERVERBOUND_ATTACK"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:block_entity_tag_query",
+          "java_const": "GamePacketTypes.SERVERBOUND_BLOCK_ENTITY_TAG_QUERY"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:bundle_item_selected",
+          "java_const": "GamePacketTypes.SERVERBOUND_BUNDLE_ITEM_SELECTED"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:change_difficulty",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHANGE_DIFFICULTY"
+        },
+        {
+          "id": 5,
+          "identifier": "minecraft:change_game_mode",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHANGE_GAME_MODE"
+        },
+        {
+          "id": 6,
+          "identifier": "minecraft:chat_ack",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHAT_ACK"
+        },
+        {
+          "id": 7,
+          "identifier": "minecraft:chat_command",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHAT_COMMAND"
+        },
+        {
+          "id": 8,
+          "identifier": "minecraft:chat_command_signed",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHAT_COMMAND_SIGNED"
+        },
+        {
+          "id": 9,
+          "identifier": "minecraft:chat",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHAT"
+        },
+        {
+          "id": 10,
+          "identifier": "minecraft:chat_session_update",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHAT_SESSION_UPDATE"
+        },
+        {
+          "id": 11,
+          "identifier": "minecraft:chunk_batch_received",
+          "java_const": "GamePacketTypes.SERVERBOUND_CHUNK_BATCH_RECEIVED"
+        },
+        {
+          "id": 12,
+          "identifier": "minecraft:client_command",
+          "java_const": "GamePacketTypes.SERVERBOUND_CLIENT_COMMAND"
+        },
+        {
+          "id": 13,
+          "identifier": "minecraft:client_tick_end",
+          "java_const": "GamePacketTypes.SERVERBOUND_CLIENT_TICK_END"
+        },
+        {
+          "id": 14,
+          "identifier": "minecraft:client_information",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CLIENT_INFORMATION"
+        },
+        {
+          "id": 15,
+          "identifier": "minecraft:command_suggestion",
+          "java_const": "GamePacketTypes.SERVERBOUND_COMMAND_SUGGESTION"
+        },
+        {
+          "id": 16,
+          "identifier": "minecraft:configuration_acknowledged",
+          "java_const": "GamePacketTypes.SERVERBOUND_CONFIGURATION_ACKNOWLEDGED"
+        },
+        {
+          "id": 17,
+          "identifier": "minecraft:container_button_click",
+          "java_const": "GamePacketTypes.SERVERBOUND_CONTAINER_BUTTON_CLICK"
+        },
+        {
+          "id": 18,
+          "identifier": "minecraft:container_click",
+          "java_const": "GamePacketTypes.SERVERBOUND_CONTAINER_CLICK"
+        },
+        {
+          "id": 19,
+          "identifier": "minecraft:container_close",
+          "java_const": "GamePacketTypes.SERVERBOUND_CONTAINER_CLOSE"
+        },
+        {
+          "id": 20,
+          "identifier": "minecraft:container_slot_state_changed",
+          "java_const": "GamePacketTypes.SERVERBOUND_CONTAINER_SLOT_STATE_CHANGED"
+        },
+        {
+          "id": 21,
+          "identifier": "minecraft:cookie_response",
+          "java_const": "CookiePacketTypes.SERVERBOUND_COOKIE_RESPONSE"
+        },
+        {
+          "id": 22,
+          "identifier": "minecraft:custom_payload",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CUSTOM_PAYLOAD"
+        },
+        {
+          "id": 23,
+          "identifier": "minecraft:debug_subscription_request",
+          "java_const": "GamePacketTypes.SERVERBOUND_DEBUG_SUBSCRIPTION_REQUEST"
+        },
+        {
+          "id": 24,
+          "identifier": "minecraft:edit_book",
+          "java_const": "GamePacketTypes.SERVERBOUND_EDIT_BOOK"
+        },
+        {
+          "id": 25,
+          "identifier": "minecraft:entity_tag_query",
+          "java_const": "GamePacketTypes.SERVERBOUND_ENTITY_TAG_QUERY"
+        },
+        {
+          "id": 26,
+          "identifier": "minecraft:interact",
+          "java_const": "GamePacketTypes.SERVERBOUND_INTERACT"
+        },
+        {
+          "id": 27,
+          "identifier": "minecraft:jigsaw_generate",
+          "java_const": "GamePacketTypes.SERVERBOUND_JIGSAW_GENERATE"
+        },
+        {
+          "id": 28,
+          "identifier": "minecraft:keep_alive",
+          "java_const": "CommonPacketTypes.SERVERBOUND_KEEP_ALIVE"
+        },
+        {
+          "id": 29,
+          "identifier": "minecraft:lock_difficulty",
+          "java_const": "GamePacketTypes.SERVERBOUND_LOCK_DIFFICULTY"
+        },
+        {
+          "id": 30,
+          "identifier": "minecraft:move_player_pos",
+          "java_const": "GamePacketTypes.SERVERBOUND_MOVE_PLAYER_POS"
+        },
+        {
+          "id": 31,
+          "identifier": "minecraft:move_player_pos_rot",
+          "java_const": "GamePacketTypes.SERVERBOUND_MOVE_PLAYER_POS_ROT"
+        },
+        {
+          "id": 32,
+          "identifier": "minecraft:move_player_rot",
+          "java_const": "GamePacketTypes.SERVERBOUND_MOVE_PLAYER_ROT"
+        },
+        {
+          "id": 33,
+          "identifier": "minecraft:move_player_status_only",
+          "java_const": "GamePacketTypes.SERVERBOUND_MOVE_PLAYER_STATUS_ONLY"
+        },
+        {
+          "id": 34,
+          "identifier": "minecraft:move_vehicle",
+          "java_const": "GamePacketTypes.SERVERBOUND_MOVE_VEHICLE"
+        },
+        {
+          "id": 35,
+          "identifier": "minecraft:paddle_boat",
+          "java_const": "GamePacketTypes.SERVERBOUND_PADDLE_BOAT"
+        },
+        {
+          "id": 36,
+          "identifier": "minecraft:pick_item_from_block",
+          "java_const": "GamePacketTypes.SERVERBOUND_PICK_ITEM_FROM_BLOCK"
+        },
+        {
+          "id": 37,
+          "identifier": "minecraft:pick_item_from_entity",
+          "java_const": "GamePacketTypes.SERVERBOUND_PICK_ITEM_FROM_ENTITY"
+        },
+        {
+          "id": 38,
+          "identifier": "minecraft:ping_request",
+          "java_const": "PingPacketTypes.SERVERBOUND_PING_REQUEST"
+        },
+        {
+          "id": 39,
+          "identifier": "minecraft:place_recipe",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLACE_RECIPE"
+        },
+        {
+          "id": 40,
+          "identifier": "minecraft:player_abilities",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLAYER_ABILITIES"
+        },
+        {
+          "id": 41,
+          "identifier": "minecraft:player_action",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLAYER_ACTION"
+        },
+        {
+          "id": 42,
+          "identifier": "minecraft:player_command",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLAYER_COMMAND"
+        },
+        {
+          "id": 43,
+          "identifier": "minecraft:player_input",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLAYER_INPUT"
+        },
+        {
+          "id": 44,
+          "identifier": "minecraft:player_loaded",
+          "java_const": "GamePacketTypes.SERVERBOUND_PLAYER_LOADED"
+        },
+        {
+          "id": 45,
+          "identifier": "minecraft:pong",
+          "java_const": "CommonPacketTypes.SERVERBOUND_PONG"
+        },
+        {
+          "id": 46,
+          "identifier": "minecraft:punch",
+          "java_const": "GamePacketTypes.SERVERBOUND_PUNCH"
+        },
+        {
+          "id": 47,
+          "identifier": "minecraft:recipe_book_change_settings",
+          "java_const": "GamePacketTypes.SERVERBOUND_RECIPE_BOOK_CHANGE_SETTINGS"
+        },
+        {
+          "id": 48,
+          "identifier": "minecraft:recipe_book_seen_recipe",
+          "java_const": "GamePacketTypes.SERVERBOUND_RECIPE_BOOK_SEEN_RECIPE"
+        },
+        {
+          "id": 49,
+          "identifier": "minecraft:rename_item",
+          "java_const": "GamePacketTypes.SERVERBOUND_RENAME_ITEM"
+        },
+        {
+          "id": 50,
+          "identifier": "minecraft:resource_pack",
+          "java_const": "CommonPacketTypes.SERVERBOUND_RESOURCE_PACK"
+        },
+        {
+          "id": 51,
+          "identifier": "minecraft:seen_advancements",
+          "java_const": "GamePacketTypes.SERVERBOUND_SEEN_ADVANCEMENTS"
+        },
+        {
+          "id": 52,
+          "identifier": "minecraft:select_trade",
+          "java_const": "GamePacketTypes.SERVERBOUND_SELECT_TRADE"
+        },
+        {
+          "id": 53,
+          "identifier": "minecraft:set_beacon",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_BEACON"
+        },
+        {
+          "id": 54,
+          "identifier": "minecraft:set_carried_item",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_CARRIED_ITEM"
+        },
+        {
+          "id": 55,
+          "identifier": "minecraft:set_command_block",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_COMMAND_BLOCK"
+        },
+        {
+          "id": 56,
+          "identifier": "minecraft:set_command_minecart",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_COMMAND_MINECART"
+        },
+        {
+          "id": 57,
+          "identifier": "minecraft:set_creative_mode_slot",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_CREATIVE_MODE_SLOT"
+        },
+        {
+          "id": 58,
+          "identifier": "minecraft:set_game_rule",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_GAME_RULE"
+        },
+        {
+          "id": 59,
+          "identifier": "minecraft:set_jigsaw_block",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_JIGSAW_BLOCK"
+        },
+        {
+          "id": 60,
+          "identifier": "minecraft:set_structure_block",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_STRUCTURE_BLOCK"
+        },
+        {
+          "id": 61,
+          "identifier": "minecraft:set_test_block",
+          "java_const": "GamePacketTypes.SERVERBOUND_SET_TEST_BLOCK"
+        },
+        {
+          "id": 62,
+          "identifier": "minecraft:sign_update",
+          "java_const": "GamePacketTypes.SERVERBOUND_SIGN_UPDATE"
+        },
+        {
+          "id": 63,
+          "identifier": "minecraft:spectator_action",
+          "java_const": "GamePacketTypes.SERVERBOUND_SPECTATOR_ACTION"
+        },
+        {
+          "id": 64,
+          "identifier": "minecraft:teleport_to_entity",
+          "java_const": "GamePacketTypes.SERVERBOUND_TELEPORT_TO_ENTITY"
+        },
+        {
+          "id": 65,
+          "identifier": "minecraft:test_instance_block_action",
+          "java_const": "GamePacketTypes.SERVERBOUND_TEST_INSTANCE_BLOCK_ACTION"
+        },
+        {
+          "id": 66,
+          "identifier": "minecraft:use_item_on",
+          "java_const": "GamePacketTypes.SERVERBOUND_USE_ITEM_ON"
+        },
+        {
+          "id": 67,
+          "identifier": "minecraft:use_item",
+          "java_const": "GamePacketTypes.SERVERBOUND_USE_ITEM"
+        },
+        {
+          "id": 68,
+          "identifier": "minecraft:custom_click_action",
+          "java_const": "CommonPacketTypes.SERVERBOUND_CUSTOM_CLICK_ACTION"
+        }
+      ],
+      "clientbound": [
+        {
+          "id": 0,
+          "identifier": "minecraft:bundle_delimiter",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BUNDLE_DELIMITER"
+        },
+        {
+          "id": 1,
+          "identifier": "minecraft:add_entity",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ADD_ENTITY"
+        },
+        {
+          "id": 2,
+          "identifier": "minecraft:animate",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ANIMATE"
+        },
+        {
+          "id": 3,
+          "identifier": "minecraft:award_stats",
+          "java_const": "GamePacketTypes.CLIENTBOUND_AWARD_STATS"
+        },
+        {
+          "id": 4,
+          "identifier": "minecraft:block_changed_ack",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BLOCK_CHANGED_ACK"
+        },
+        {
+          "id": 5,
+          "identifier": "minecraft:block_destruction",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BLOCK_DESTRUCTION"
+        },
+        {
+          "id": 6,
+          "identifier": "minecraft:block_entity_data",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BLOCK_ENTITY_DATA"
+        },
+        {
+          "id": 7,
+          "identifier": "minecraft:block_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BLOCK_EVENT"
+        },
+        {
+          "id": 8,
+          "identifier": "minecraft:block_update",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BLOCK_UPDATE"
+        },
+        {
+          "id": 9,
+          "identifier": "minecraft:boss_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_BOSS_EVENT"
+        },
+        {
+          "id": 10,
+          "identifier": "minecraft:change_difficulty",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CHANGE_DIFFICULTY"
+        },
+        {
+          "id": 11,
+          "identifier": "minecraft:chunk_batch_finished",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CHUNK_BATCH_FINISHED"
+        },
+        {
+          "id": 12,
+          "identifier": "minecraft:chunk_batch_start",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CHUNK_BATCH_START"
+        },
+        {
+          "id": 13,
+          "identifier": "minecraft:chunks_biomes",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CHUNKS_BIOMES"
+        },
+        {
+          "id": 14,
+          "identifier": "minecraft:clear_titles",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CLEAR_TITLES"
+        },
+        {
+          "id": 15,
+          "identifier": "minecraft:command_suggestions",
+          "java_const": "GamePacketTypes.CLIENTBOUND_COMMAND_SUGGESTIONS"
+        },
+        {
+          "id": 16,
+          "identifier": "minecraft:commands",
+          "java_const": "GamePacketTypes.CLIENTBOUND_COMMANDS"
+        },
+        {
+          "id": 17,
+          "identifier": "minecraft:container_close",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CONTAINER_CLOSE"
+        },
+        {
+          "id": 18,
+          "identifier": "minecraft:container_set_content",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CONTAINER_SET_CONTENT"
+        },
+        {
+          "id": 19,
+          "identifier": "minecraft:container_set_data",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CONTAINER_SET_DATA"
+        },
+        {
+          "id": 20,
+          "identifier": "minecraft:container_set_slot",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CONTAINER_SET_SLOT"
+        },
+        {
+          "id": 21,
+          "identifier": "minecraft:cookie_request",
+          "java_const": "CookiePacketTypes.CLIENTBOUND_COOKIE_REQUEST"
+        },
+        {
+          "id": 22,
+          "identifier": "minecraft:cooldown",
+          "java_const": "GamePacketTypes.CLIENTBOUND_COOLDOWN"
+        },
+        {
+          "id": 23,
+          "identifier": "minecraft:custom_chat_completions",
+          "java_const": "GamePacketTypes.CLIENTBOUND_CUSTOM_CHAT_COMPLETIONS"
+        },
+        {
+          "id": 24,
+          "identifier": "minecraft:custom_payload",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CUSTOM_PAYLOAD"
+        },
+        {
+          "id": 25,
+          "identifier": "minecraft:damage_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DAMAGE_EVENT"
+        },
+        {
+          "id": 26,
+          "identifier": "minecraft:debug/block_value",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DEBUG_BLOCK_VALUE"
+        },
+        {
+          "id": 27,
+          "identifier": "minecraft:debug/chunk_value",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DEBUG_CHUNK_VALUE"
+        },
+        {
+          "id": 28,
+          "identifier": "minecraft:debug/entity_value",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DEBUG_ENTITY_VALUE"
+        },
+        {
+          "id": 29,
+          "identifier": "minecraft:debug/event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DEBUG_EVENT"
+        },
+        {
+          "id": 30,
+          "identifier": "minecraft:debug_sample",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DEBUG_SAMPLE"
+        },
+        {
+          "id": 31,
+          "identifier": "minecraft:delete_chat",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DELETE_CHAT"
+        },
+        {
+          "id": 32,
+          "identifier": "minecraft:disconnect",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_DISCONNECT"
+        },
+        {
+          "id": 33,
+          "identifier": "minecraft:disguised_chat",
+          "java_const": "GamePacketTypes.CLIENTBOUND_DISGUISED_CHAT"
+        },
+        {
+          "id": 34,
+          "identifier": "minecraft:entity_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ENTITY_EVENT"
+        },
+        {
+          "id": 35,
+          "identifier": "minecraft:entity_position_sync",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ENTITY_POSITION_SYNC"
+        },
+        {
+          "id": 36,
+          "identifier": "minecraft:explode",
+          "java_const": "GamePacketTypes.CLIENTBOUND_EXPLODE"
+        },
+        {
+          "id": 37,
+          "identifier": "minecraft:add_transient_block",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ADD_TRANSIENT_BLOCK"
+        },
+        {
+          "id": 38,
+          "identifier": "minecraft:forget_level_chunk",
+          "java_const": "GamePacketTypes.CLIENTBOUND_FORGET_LEVEL_CHUNK"
+        },
+        {
+          "id": 39,
+          "identifier": "minecraft:game_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_GAME_EVENT"
+        },
+        {
+          "id": 40,
+          "identifier": "minecraft:game_rule_values",
+          "java_const": "GamePacketTypes.CLIENTBOUND_GAME_RULE_VALUES"
+        },
+        {
+          "id": 41,
+          "identifier": "minecraft:game_test_highlight_pos",
+          "java_const": "GamePacketTypes.CLIENTBOUND_GAME_TEST_HIGHLIGHT_POS"
+        },
+        {
+          "id": 42,
+          "identifier": "minecraft:mount_screen_open",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOUNT_SCREEN_OPEN"
+        },
+        {
+          "id": 43,
+          "identifier": "minecraft:hurt_animation",
+          "java_const": "GamePacketTypes.CLIENTBOUND_HURT_ANIMATION"
+        },
+        {
+          "id": 44,
+          "identifier": "minecraft:initialize_border",
+          "java_const": "GamePacketTypes.CLIENTBOUND_INITIALIZE_BORDER"
+        },
+        {
+          "id": 45,
+          "identifier": "minecraft:keep_alive",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_KEEP_ALIVE"
+        },
+        {
+          "id": 46,
+          "identifier": "minecraft:level_chunk_with_light",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LEVEL_CHUNK_WITH_LIGHT"
+        },
+        {
+          "id": 47,
+          "identifier": "minecraft:level_event",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LEVEL_EVENT"
+        },
+        {
+          "id": 48,
+          "identifier": "minecraft:level_particles",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LEVEL_PARTICLES"
+        },
+        {
+          "id": 49,
+          "identifier": "minecraft:light_update",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LIGHT_UPDATE"
+        },
+        {
+          "id": 50,
+          "identifier": "minecraft:login",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LOGIN"
+        },
+        {
+          "id": 51,
+          "identifier": "minecraft:low_disk_space_warning",
+          "java_const": "GamePacketTypes.CLIENTBOUND_LOW_DISK_SPACE_WARNING"
+        },
+        {
+          "id": 52,
+          "identifier": "minecraft:map_item_data",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MAP_ITEM_DATA"
+        },
+        {
+          "id": 53,
+          "identifier": "minecraft:merchant_offers",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MERCHANT_OFFERS"
+        },
+        {
+          "id": 54,
+          "identifier": "minecraft:move_entity_pos",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOVE_ENTITY_POS"
+        },
+        {
+          "id": 55,
+          "identifier": "minecraft:move_entity_pos_rot",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOVE_ENTITY_POS_ROT"
+        },
+        {
+          "id": 56,
+          "identifier": "minecraft:move_minecart_along_track",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOVE_MINECART_ALONG_TRACK"
+        },
+        {
+          "id": 57,
+          "identifier": "minecraft:move_entity_rot",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOVE_ENTITY_ROT"
+        },
+        {
+          "id": 58,
+          "identifier": "minecraft:move_vehicle",
+          "java_const": "GamePacketTypes.CLIENTBOUND_MOVE_VEHICLE"
+        },
+        {
+          "id": 59,
+          "identifier": "minecraft:open_book",
+          "java_const": "GamePacketTypes.CLIENTBOUND_OPEN_BOOK"
+        },
+        {
+          "id": 60,
+          "identifier": "minecraft:open_screen",
+          "java_const": "GamePacketTypes.CLIENTBOUND_OPEN_SCREEN"
+        },
+        {
+          "id": 61,
+          "identifier": "minecraft:open_sign_editor",
+          "java_const": "GamePacketTypes.CLIENTBOUND_OPEN_SIGN_EDITOR"
+        },
+        {
+          "id": 62,
+          "identifier": "minecraft:ping",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_PING"
+        },
+        {
+          "id": 63,
+          "identifier": "minecraft:pong_response",
+          "java_const": "PingPacketTypes.CLIENTBOUND_PONG_RESPONSE"
+        },
+        {
+          "id": 64,
+          "identifier": "minecraft:place_ghost_recipe",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLACE_GHOST_RECIPE"
+        },
+        {
+          "id": 65,
+          "identifier": "minecraft:player_abilities",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_ABILITIES"
+        },
+        {
+          "id": 66,
+          "identifier": "minecraft:player_chat",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_CHAT"
+        },
+        {
+          "id": 67,
+          "identifier": "minecraft:player_combat_end",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_COMBAT_END"
+        },
+        {
+          "id": 68,
+          "identifier": "minecraft:player_combat_enter",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_COMBAT_ENTER"
+        },
+        {
+          "id": 69,
+          "identifier": "minecraft:player_combat_kill",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_COMBAT_KILL"
+        },
+        {
+          "id": 70,
+          "identifier": "minecraft:player_info_remove",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_INFO_REMOVE"
+        },
+        {
+          "id": 71,
+          "identifier": "minecraft:player_info_update",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_INFO_UPDATE"
+        },
+        {
+          "id": 72,
+          "identifier": "minecraft:player_look_at",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_LOOK_AT"
+        },
+        {
+          "id": 73,
+          "identifier": "minecraft:player_position",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_POSITION"
+        },
+        {
+          "id": 74,
+          "identifier": "minecraft:player_rotation",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PLAYER_ROTATION"
+        },
+        {
+          "id": 75,
+          "identifier": "minecraft:recipe_book_add",
+          "java_const": "GamePacketTypes.CLIENTBOUND_RECIPE_BOOK_ADD"
+        },
+        {
+          "id": 76,
+          "identifier": "minecraft:recipe_book_remove",
+          "java_const": "GamePacketTypes.CLIENTBOUND_RECIPE_BOOK_REMOVE"
+        },
+        {
+          "id": 77,
+          "identifier": "minecraft:recipe_book_settings",
+          "java_const": "GamePacketTypes.CLIENTBOUND_RECIPE_BOOK_SETTINGS"
+        },
+        {
+          "id": 78,
+          "identifier": "minecraft:remove_entities",
+          "java_const": "GamePacketTypes.CLIENTBOUND_REMOVE_ENTITIES"
+        },
+        {
+          "id": 79,
+          "identifier": "minecraft:remove_mob_effect",
+          "java_const": "GamePacketTypes.CLIENTBOUND_REMOVE_MOB_EFFECT"
+        },
+        {
+          "id": 80,
+          "identifier": "minecraft:reset_score",
+          "java_const": "GamePacketTypes.CLIENTBOUND_RESET_SCORE"
+        },
+        {
+          "id": 81,
+          "identifier": "minecraft:resource_pack_pop",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_POP"
+        },
+        {
+          "id": 82,
+          "identifier": "minecraft:resource_pack_push",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_RESOURCE_PACK_PUSH"
+        },
+        {
+          "id": 83,
+          "identifier": "minecraft:post_effects",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_POST_EFFECTS"
+        },
+        {
+          "id": 84,
+          "identifier": "minecraft:respawn",
+          "java_const": "GamePacketTypes.CLIENTBOUND_RESPAWN"
+        },
+        {
+          "id": 85,
+          "identifier": "minecraft:rotate_head",
+          "java_const": "GamePacketTypes.CLIENTBOUND_ROTATE_HEAD"
+        },
+        {
+          "id": 86,
+          "identifier": "minecraft:section_blocks_update",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SECTION_BLOCKS_UPDATE"
+        },
+        {
+          "id": 87,
+          "identifier": "minecraft:select_advancements_tab",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SELECT_ADVANCEMENTS_TAB"
+        },
+        {
+          "id": 88,
+          "identifier": "minecraft:server_data",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SERVER_DATA"
+        },
+        {
+          "id": 89,
+          "identifier": "minecraft:set_action_bar_text",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_ACTION_BAR_TEXT"
+        },
+        {
+          "id": 90,
+          "identifier": "minecraft:set_border_center",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_BORDER_CENTER"
+        },
+        {
+          "id": 91,
+          "identifier": "minecraft:set_border_lerp_size",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_BORDER_LERP_SIZE"
+        },
+        {
+          "id": 92,
+          "identifier": "minecraft:set_border_size",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_BORDER_SIZE"
+        },
+        {
+          "id": 93,
+          "identifier": "minecraft:set_border_warning_delay",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_BORDER_WARNING_DELAY"
+        },
+        {
+          "id": 94,
+          "identifier": "minecraft:set_border_warning_distance",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_BORDER_WARNING_DISTANCE"
+        },
+        {
+          "id": 95,
+          "identifier": "minecraft:set_camera",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_CAMERA"
+        },
+        {
+          "id": 96,
+          "identifier": "minecraft:set_chunk_cache_center",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_CHUNK_CACHE_CENTER"
+        },
+        {
+          "id": 97,
+          "identifier": "minecraft:set_chunk_cache_radius",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_CHUNK_CACHE_RADIUS"
+        },
+        {
+          "id": 98,
+          "identifier": "minecraft:set_cursor_item",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_CURSOR_ITEM"
+        },
+        {
+          "id": 99,
+          "identifier": "minecraft:set_default_spawn_position",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_DEFAULT_SPAWN_POSITION"
+        },
+        {
+          "id": 100,
+          "identifier": "minecraft:set_display_objective",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_DISPLAY_OBJECTIVE"
+        },
+        {
+          "id": 101,
+          "identifier": "minecraft:set_entity_data",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_ENTITY_DATA"
+        },
+        {
+          "id": 102,
+          "identifier": "minecraft:set_entity_link",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_ENTITY_LINK"
+        },
+        {
+          "id": 103,
+          "identifier": "minecraft:set_entity_motion",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_ENTITY_MOTION"
+        },
+        {
+          "id": 104,
+          "identifier": "minecraft:set_equipment",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_EQUIPMENT"
+        },
+        {
+          "id": 105,
+          "identifier": "minecraft:set_experience",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_EXPERIENCE"
+        },
+        {
+          "id": 106,
+          "identifier": "minecraft:set_health",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_HEALTH"
+        },
+        {
+          "id": 107,
+          "identifier": "minecraft:set_held_slot",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_HELD_SLOT"
+        },
+        {
+          "id": 108,
+          "identifier": "minecraft:set_objective",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_OBJECTIVE"
+        },
+        {
+          "id": 109,
+          "identifier": "minecraft:set_passengers",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_PASSENGERS"
+        },
+        {
+          "id": 110,
+          "identifier": "minecraft:set_player_inventory",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_PLAYER_INVENTORY"
+        },
+        {
+          "id": 111,
+          "identifier": "minecraft:set_player_team",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_PLAYER_TEAM"
+        },
+        {
+          "id": 112,
+          "identifier": "minecraft:set_score",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_SCORE"
+        },
+        {
+          "id": 113,
+          "identifier": "minecraft:set_simulation_distance",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_SIMULATION_DISTANCE"
+        },
+        {
+          "id": 114,
+          "identifier": "minecraft:set_subtitle_text",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_SUBTITLE_TEXT"
+        },
+        {
+          "id": 115,
+          "identifier": "minecraft:set_time",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_TIME"
+        },
+        {
+          "id": 116,
+          "identifier": "minecraft:set_title_text",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_TITLE_TEXT"
+        },
+        {
+          "id": 117,
+          "identifier": "minecraft:set_titles_animation",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SET_TITLES_ANIMATION"
+        },
+        {
+          "id": 118,
+          "identifier": "minecraft:sound_entity",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SOUND_ENTITY"
+        },
+        {
+          "id": 119,
+          "identifier": "minecraft:sound",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SOUND"
+        },
+        {
+          "id": 120,
+          "identifier": "minecraft:start_configuration",
+          "java_const": "GamePacketTypes.CLIENTBOUND_START_CONFIGURATION"
+        },
+        {
+          "id": 121,
+          "identifier": "minecraft:stop_sound",
+          "java_const": "GamePacketTypes.CLIENTBOUND_STOP_SOUND"
+        },
+        {
+          "id": 122,
+          "identifier": "minecraft:store_cookie",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_STORE_COOKIE"
+        },
+        {
+          "id": 123,
+          "identifier": "minecraft:swing_animation",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SWING_ANIMATION"
+        },
+        {
+          "id": 124,
+          "identifier": "minecraft:system_chat",
+          "java_const": "GamePacketTypes.CLIENTBOUND_SYSTEM_CHAT"
+        },
+        {
+          "id": 125,
+          "identifier": "minecraft:tab_list",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TAB_LIST"
+        },
+        {
+          "id": 126,
+          "identifier": "minecraft:tag_query",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TAG_QUERY"
+        },
+        {
+          "id": 127,
+          "identifier": "minecraft:take_item_entity",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TAKE_ITEM_ENTITY"
+        },
+        {
+          "id": 128,
+          "identifier": "minecraft:teleport_entity",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TELEPORT_ENTITY"
+        },
+        {
+          "id": 129,
+          "identifier": "minecraft:test_instance_block_status",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TEST_INSTANCE_BLOCK_STATUS"
+        },
+        {
+          "id": 130,
+          "identifier": "minecraft:ticking_state",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TICKING_STATE"
+        },
+        {
+          "id": 131,
+          "identifier": "minecraft:ticking_step",
+          "java_const": "GamePacketTypes.CLIENTBOUND_TICKING_STEP"
+        },
+        {
+          "id": 132,
+          "identifier": "minecraft:transfer",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_TRANSFER"
+        },
+        {
+          "id": 133,
+          "identifier": "minecraft:update_advancements",
+          "java_const": "GamePacketTypes.CLIENTBOUND_UPDATE_ADVANCEMENTS"
+        },
+        {
+          "id": 134,
+          "identifier": "minecraft:update_attributes",
+          "java_const": "GamePacketTypes.CLIENTBOUND_UPDATE_ATTRIBUTES"
+        },
+        {
+          "id": 135,
+          "identifier": "minecraft:update_mob_effect",
+          "java_const": "GamePacketTypes.CLIENTBOUND_UPDATE_MOB_EFFECT"
+        },
+        {
+          "id": 136,
+          "identifier": "minecraft:update_recipes",
+          "java_const": "GamePacketTypes.CLIENTBOUND_UPDATE_RECIPES"
+        },
+        {
+          "id": 137,
+          "identifier": "minecraft:update_tags",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_UPDATE_TAGS"
+        },
+        {
+          "id": 138,
+          "identifier": "minecraft:projectile_power",
+          "java_const": "GamePacketTypes.CLIENTBOUND_PROJECTILE_POWER"
+        },
+        {
+          "id": 139,
+          "identifier": "minecraft:custom_report_details",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CUSTOM_REPORT_DETAILS"
+        },
+        {
+          "id": 140,
+          "identifier": "minecraft:server_links",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_SERVER_LINKS"
+        },
+        {
+          "id": 141,
+          "identifier": "minecraft:waypoint",
+          "java_const": "GamePacketTypes.CLIENTBOUND_WAYPOINT"
+        },
+        {
+          "id": 142,
+          "identifier": "minecraft:clear_dialog",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_CLEAR_DIALOG"
+        },
+        {
+          "id": 143,
+          "identifier": "minecraft:show_dialog",
+          "java_const": "CommonPacketTypes.CLIENTBOUND_SHOW_DIALOG"
+        }
+      ]
+    }
+  }
+}
