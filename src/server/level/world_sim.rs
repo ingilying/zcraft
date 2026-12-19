@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 
 use crate::api::{BlockBreakEvent, BlockPlaceEvent};
-use crate::core::{BlockPos, Direction, GameRegistries};
-use crate::entity::EntityId;
+use crate::core::{BlockPos, Direction, GameRegistries, Vec3};
+use crate::entity::{EntityId, GameMode};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
-use crate::world::{BlockEntity, Chunk, TickKind, TickPriority, evaluate_redstone_power};
+use crate::world::noise::coord_hash;
+use crate::world::{
+    BlockEntity, Chunk, TagRegistry, TickKind, TickPriority, evaluate_redstone_power,
+};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -36,6 +39,30 @@ impl ServerLevel {
             );
         } else {
             self.set_world_block(pos, 0).await;
+            let is_survival = self
+                .entities
+                .get(&entity_id)
+                .and_then(|e| e.player.as_ref())
+                .is_some_and(|p| p.game_mode == GameMode::Survival);
+            if is_survival
+                && previous_block != 0
+                && let Some(block_name) =
+                    GameRegistries::global().block_name_from_state(previous_block)
+            {
+                let seed = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
+                let drops = self
+                    .gameplay_data
+                    .loot_tables
+                    .roll_block_drop(&block_name, seed);
+                let drop_pos = Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                );
+                for stack in drops {
+                    self.spawn_item_entity(stack, drop_pos, 10);
+                }
+            }
         }
 
         self.send_to(
@@ -122,7 +149,12 @@ impl ServerLevel {
             let mut chunk = handle.write().await;
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
             if res.is_some() {
-                sync_block_entity_for_block(&mut chunk, pos, block_state_id);
+                sync_block_entity_for_block(
+                    &mut chunk,
+                    pos,
+                    block_state_id,
+                    &self.gameplay_data.tags,
+                );
             }
             res.is_some()
         };
@@ -234,11 +266,21 @@ impl ServerLevel {
     }
 }
 
-fn sync_block_entity_for_block(chunk: &mut Chunk, pos: BlockPos, block_state_id: u32) {
+fn sync_block_entity_for_block(
+    chunk: &mut Chunk,
+    pos: BlockPos,
+    block_state_id: u32,
+    tags: &TagRegistry,
+) {
     let regs = GameRegistries::global();
     let Some(name) = regs.block_name_from_state(block_state_id) else {
         chunk.remove_block_entity(pos);
         return;
+    };
+    let is_sign = if tags.block_tag_count() > 0 {
+        tags.has_block_tag("minecraft:all_signs", &name)
+    } else {
+        name.ends_with("_sign")
     };
     match name.as_str() {
         "minecraft:chest" | "minecraft:trapped_chest" => {
@@ -247,7 +289,7 @@ fn sync_block_entity_for_block(chunk: &mut Chunk, pos: BlockPos, block_state_id:
         "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
             chunk.set_block_entity(pos, BlockEntity::new_furnace());
         }
-        n if n.ends_with("_sign") => {
+        _ if is_sign => {
             chunk.set_block_entity(pos, BlockEntity::new_sign());
         }
         _ => {

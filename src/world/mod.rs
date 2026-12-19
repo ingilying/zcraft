@@ -4,6 +4,7 @@
 pub mod anvil;
 pub mod block_entity;
 pub mod chunk;
+pub mod damage_type;
 pub mod dimension;
 pub mod error;
 pub mod generator;
@@ -14,15 +15,18 @@ pub mod manager;
 pub mod noise;
 pub mod overworld_gen;
 pub mod palette;
+pub mod recipe;
 pub mod redstone;
 pub mod region;
 pub mod structure;
+pub mod tags;
 pub mod ticks;
 pub mod worldgen_data;
 
 pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 pub use block_entity::BlockEntity;
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+pub use damage_type::{DamageTypeDef, DamageTypeRegistry};
 pub use dimension::{DimensionTypeDef, DimensionTypeRegistry};
 pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};
@@ -33,6 +37,7 @@ pub use manager::{ChunkHandle, ChunkManager, chunk_view_diff};
 pub use noise::{ImprovedNoise, OctaveNoise, Xoroshiro128PlusPlus};
 pub use overworld_gen::{NoiseChunkGenerator, OVERWORLD_SEA_LEVEL};
 pub use palette::{PackedLongArray, PaletteConfig, PalettedContainer};
+pub use recipe::{Ingredient, RecipeRegistry, ShapedRecipe, ShapelessRecipe, SmeltingRecipe};
 pub use redstone::{
     LAVA_TICK_DELAY, MAX_REDSTONE_POWER, SimulationBlocks, WATER_TICK_DELAY, compute_fluid_spread,
     evaluate_redstone_power,
@@ -42,5 +47,36 @@ pub use structure::{
     StructureBlock, StructureChest, StructureRegistry, StructureRotation, StructureRule,
     StructureTemplate,
 };
+pub use tags::TagRegistry;
 pub use ticks::{LevelTicks, ScheduledTick, TickKind, TickPriority};
 pub use worldgen_data::{BiomeRule, NoiseParams, OreRule, OverworldDataPack, TreeRule};
+
+/// Runtime-loaded gameplay data bundle (tags, crafting/smelting recipes, loot tables, damage types)
+/// parsed from Mojang's official `data/minecraft/` directory.
+#[derive(Debug, Clone, Default)]
+pub struct GameplayDataPack {
+    pub tags: TagRegistry,
+    pub recipes: RecipeRegistry,
+    pub loot_tables: LootTableRegistry,
+    pub damage_types: DamageTypeRegistry,
+}
+
+impl GameplayDataPack {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn load_from_datapack(data_dir: impl AsRef<std::path::Path>) -> Self {
+        let data_dir = data_dir.as_ref();
+        let tags = TagRegistry::load_from_datapack(data_dir);
+        let recipes = RecipeRegistry::load_from_datapack(data_dir);
+        let loot_tables = LootTableRegistry::load_all_from_datapack(data_dir);
+        let damage_types = DamageTypeRegistry::load_from_datapack(data_dir, &tags);
+        Self {
+            tags,
+            recipes,
+            loot_tables,
+            damage_types,
+        }
+    }
+}

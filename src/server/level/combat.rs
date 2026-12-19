@@ -1,12 +1,13 @@
 //! Combat, unified damage (`hurt`), knockback, death, and respawn handlers for `ServerLevel`.
 
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
-use crate::core::{Identifier, Vec3};
+use crate::core::{GameRegistries, Identifier, Vec3};
 use crate::entity::{EntityId, GameMode, knockback_velocity};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, encode_remove_entities, encode_respawn,
     encode_set_entity_motion, encode_set_health, ids,
 };
+use crate::world::noise::coord_hash;
 
 use super::{OutboundPacket, SPAWN_POS, ServerLevel};
 
@@ -67,21 +68,53 @@ impl ServerLevel {
             return false;
         }
 
-        let (new_health, food, saturation, died, player_name) = {
+        let damage_type_id = match kind {
+            DamageKind::Fall => "minecraft:fall",
+            DamageKind::Melee => {
+                let attacker_is_player = attacker_id
+                    .and_then(|aid| self.entities.get(&aid))
+                    .is_some_and(|e| e.player.is_some());
+                if attacker_is_player {
+                    "minecraft:player_attack"
+                } else {
+                    "minecraft:mob_attack"
+                }
+            }
+            DamageKind::Generic => "minecraft:generic",
+        };
+        let exhaustion = self
+            .gameplay_data
+            .damage_types
+            .get(damage_type_id)
+            .map(|d| d.exhaustion)
+            .unwrap_or(0.0);
+
+        let (new_health, food, saturation, died, player_name, entity_type_id) = {
             let Some(entity) = self.entities.get_mut(&victim_id) else {
                 return false;
             };
+            let entity_type_id = entity.entity_type_id;
             let Some(living) = entity.living.as_mut() else {
                 return false;
             };
             living.health = (living.health - ev.amount).max(0.0);
+            if exhaustion > 0.0 {
+                living.saturation = (living.saturation - exhaustion).max(0.0);
+            }
             living.invulnerable_ticks = 10;
             let died = living.health <= 0.0;
             if died {
                 living.dead = true;
             }
             let name = entity.player.as_ref().map(|p| p.name.clone());
-            (living.health, living.food, living.saturation, died, name)
+            (
+                living.health,
+                living.food,
+                living.saturation,
+                died,
+                name,
+                entity_type_id,
+            )
         };
 
         if player_name.is_some() {
@@ -126,6 +159,25 @@ impl ServerLevel {
                     ids::PLAY_CB_REMOVE_ENTITIES,
                     encode_remove_entities(&[victim_id]),
                 ));
+                // Roll data-driven vanilla entity death drops (`loot_table/entities/<mob>.json`)
+                if let Some(key) = GameRegistries::global()
+                    .entity_types
+                    .get_key_by_id(entity_type_id)
+                {
+                    let seed = coord_hash(
+                        self.current_tick as i64,
+                        victim_id,
+                        victim_pos.x as i32,
+                        victim_pos.z as i32,
+                    );
+                    let drops = self
+                        .gameplay_data
+                        .loot_tables
+                        .roll_entity_drop(&key.to_string(), seed);
+                    for stack in drops {
+                        self.spawn_item_entity(stack, victim_pos, 10);
+                    }
+                }
             }
         }
 

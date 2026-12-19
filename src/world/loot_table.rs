@@ -1,5 +1,5 @@
 //! Data-driven vanilla Minecraft loot table loader and roller
-//! (`data/minecraft/loot_table/**/*.json`).
+//! (`data/minecraft/loot_table/{chests,blocks,entities}/**/*.json`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,11 +17,12 @@ pub struct LootEntry {
     pub max_count: u8,
 }
 
-/// A weighted pool rolled `min_rolls..=max_rolls` times.
+/// A weighted pool rolled `min_rolls..=max_rolls` times with optional drop `chance`.
 #[derive(Debug, Clone)]
 pub struct LootPool {
     pub min_rolls: u32,
     pub max_rolls: u32,
+    pub chance: f64,
     pub entries: Vec<LootEntry>,
     pub total_weight: u32,
 }
@@ -33,13 +34,20 @@ pub struct LootTable {
 }
 
 impl LootTable {
-    /// Parses a vanilla MC 26.3 loot table JSON document.
+    /// Parses a vanilla MC 26.3 loot table JSON document (chests, blocks, or entities).
     pub fn from_json_str(text: &str) -> Option<Self> {
         let root: serde_json::Value = serde_json::from_str(text).ok()?;
         let pools_arr = root.get("pools")?.as_array()?;
         let mut pools = Vec::with_capacity(pools_arr.len());
 
         for pool_val in pools_arr {
+            let Some(chance) = eval_pool_condition(
+                pool_val
+                    .get("condition")
+                    .or_else(|| pool_val.get("conditions")),
+            ) else {
+                continue;
+            };
             let (min_rolls, max_rolls) = parse_int_range(pool_val.get("rolls"), 1, 1);
             let Some(entries_arr) = pool_val.get("entries").and_then(|v| v.as_array()) else {
                 continue;
@@ -48,31 +56,17 @@ impl LootTable {
             let mut total_weight = 0u32;
 
             for entry_val in entries_arr {
-                if entry_val.get("type").and_then(|v| v.as_str()) != Some("minecraft:item") {
-                    continue;
+                if let Some(entry) = parse_entry(entry_val) {
+                    total_weight = total_weight.saturating_add(entry.weight);
+                    entries.push(entry);
                 }
-                let Some(name) = entry_val.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let weight = entry_val
-                    .get("weight")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1)
-                    .max(1) as u32;
-                let (min_count, max_count) = parse_count_modifier(entry_val);
-                entries.push(LootEntry {
-                    item_id: name.to_owned(),
-                    weight,
-                    min_count,
-                    max_count,
-                });
-                total_weight = total_weight.saturating_add(weight);
             }
 
             if total_weight > 0 {
                 pools.push(LootPool {
                     min_rolls,
                     max_rolls,
+                    chance,
                     entries,
                     total_weight,
                 });
@@ -89,6 +83,9 @@ impl LootTable {
 
         for pool in &self.pools {
             if pool.total_weight == 0 {
+                continue;
+            }
+            if pool.chance < 1.0 && rng.next_f64() >= pool.chance {
                 continue;
             }
             let roll_span = pool.max_rolls.saturating_sub(pool.min_rolls) + 1;
@@ -115,6 +112,88 @@ impl LootTable {
 
         out
     }
+}
+
+/// Evaluates static pool/entry conditions for standard (non-silk-touch, normal-entity) drops.
+/// Returns `None` if the condition is unsatisfied, or `Some(probability)` in `(0.0, 1.0]`.
+fn eval_pool_condition(cond: Option<&serde_json::Value>) -> Option<f64> {
+    let Some(c) = cond else {
+        return Some(1.0);
+    };
+    if let Some(s) = c.as_str() {
+        if s.contains("silk_touch") || s.contains("shears") {
+            return None;
+        }
+        return Some(1.0);
+    }
+    if let Some(arr) = c.as_array() {
+        let mut prob = 1.0;
+        for item in arr {
+            prob *= eval_pool_condition(Some(item))?;
+        }
+        return Some(prob);
+    }
+    let ty = c
+        .get("type")
+        .or_else(|| c.get("condition"))
+        .and_then(|v| v.as_str())?;
+    match ty {
+        "minecraft:survives_explosion" | "minecraft:killed_by_player" => Some(1.0),
+        "minecraft:random_chance" => c.get("chance").and_then(|v| v.as_f64()),
+        "minecraft:random_chance_with_enchanted_bonus" => {
+            c.get("unenchanted_chance").and_then(|v| v.as_f64())
+        }
+        "minecraft:all_of" => {
+            let mut prob = 1.0;
+            if let Some(terms) = c.get("terms").and_then(|v| v.as_array()) {
+                for t in terms {
+                    prob *= eval_pool_condition(Some(t))?;
+                }
+            }
+            Some(prob)
+        }
+        // Skip conditional silk-touch / entity-vehicle / special-variant entries by default
+        "minecraft:entity_properties"
+        | "minecraft:match_tool"
+        | "minecraft:block_state_property" => None,
+        _ => Some(1.0),
+    }
+}
+
+fn parse_entry(entry_val: &serde_json::Value) -> Option<LootEntry> {
+    let ty = entry_val.get("type").and_then(|v| v.as_str())?;
+    if ty == "minecraft:alternatives" {
+        let children = entry_val.get("children")?.as_array()?;
+        for child in children {
+            if let Some(parsed) = parse_entry(child) {
+                return Some(parsed);
+            }
+        }
+        return None;
+    }
+    if ty != "minecraft:item" {
+        return None;
+    }
+    // Respect entry-level condition (e.g. silk_touch or entity_properties)
+    eval_pool_condition(
+        entry_val
+            .get("condition")
+            .or_else(|| entry_val.get("conditions")),
+    )?;
+
+    let name = entry_val.get("name")?.as_str()?;
+    let weight = entry_val
+        .get("weight")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+    let (min_count, max_count) = parse_count_modifier(entry_val);
+    Some(LootEntry {
+        item_id: name.to_owned(),
+        weight,
+        min_count,
+        max_count,
+    })
 }
 
 fn parse_int_range(
@@ -147,7 +226,6 @@ fn parse_int_range(
 }
 
 fn parse_count_modifier(entry: &serde_json::Value) -> (u8, u8) {
-    // MC 26.3 uses `"modifier"` (object or array); older packs use `"functions"` (array)
     let mut mods: Vec<&serde_json::Value> = Vec::new();
     if let Some(m) = entry.get("modifier") {
         if let Some(arr) = m.as_array() {
@@ -166,13 +244,13 @@ fn parse_count_modifier(entry: &serde_json::Value) -> (u8, u8) {
             .and_then(|v| v.as_str());
         if ty == Some("minecraft:set_count") {
             let (min, max) = parse_int_range(m.get("count"), 1, 1);
-            return (min.clamp(1, 64) as u8, max.clamp(1, 64) as u8);
+            return (min.min(64) as u8, max.min(64) as u8);
         }
     }
     (1, 1)
 }
 
-/// Registry of parsed vanilla loot tables loaded from `<data_dir>/minecraft/loot_table/chests/`.
+/// Registry of parsed vanilla loot tables loaded from `<data_dir>/minecraft/loot_table/`.
 #[derive(Debug, Clone, Default)]
 pub struct LootTableRegistry {
     tables: HashMap<String, LootTable>,
@@ -187,7 +265,7 @@ impl LootTableRegistry {
         self.tables.insert(id.into(), table);
     }
 
-    /// Loads all chest loot tables under `<data_dir>/minecraft/loot_table/chests/`.
+    /// Loads only chest loot tables (`loot_table/chests/`).
     pub fn load_chests_from_datapack(data_dir: impl AsRef<Path>) -> Self {
         let root = data_dir.as_ref().join("minecraft/loot_table");
         let chests_dir = root.join("chests");
@@ -199,8 +277,44 @@ impl LootTableRegistry {
         Self { tables }
     }
 
+    /// Loads all chest, block, and entity loot tables from `<data_dir>/minecraft/loot_table/`.
+    pub fn load_all_from_datapack(data_dir: impl AsRef<Path>) -> Self {
+        let root = data_dir.as_ref().join("minecraft/loot_table");
+        if !root.is_dir() {
+            return Self::empty();
+        }
+        let mut tables = HashMap::new();
+        for sub in ["chests", "blocks", "entities"] {
+            let dir = root.join(sub);
+            if dir.is_dir() {
+                collect_loot_tables(&root, &dir, &mut tables);
+            }
+        }
+        Self { tables }
+    }
+
     pub fn get(&self, id: &str) -> Option<&LootTable> {
         self.tables.get(id)
+    }
+
+    /// Rolls vanilla block-break drops for a block identifier (e.g. `"minecraft:stone"` -> cobblestone).
+    pub fn roll_block_drop(&self, block_id: &str, seed: u64) -> Vec<ItemStack> {
+        let short = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
+        let key = format!("minecraft:blocks/{short}");
+        self.tables
+            .get(&key)
+            .map(|t| t.roll(seed))
+            .unwrap_or_default()
+    }
+
+    /// Rolls vanilla entity-death drops for an entity identifier (e.g. `"minecraft:zombie"` -> rotten flesh).
+    pub fn roll_entity_drop(&self, entity_id: &str, seed: u64) -> Vec<ItemStack> {
+        let short = entity_id.strip_prefix("minecraft:").unwrap_or(entity_id);
+        let key = format!("minecraft:entities/{short}");
+        self.tables
+            .get(&key)
+            .map(|t| t.roll(seed))
+            .unwrap_or_default()
     }
 
     pub fn len(&self) -> usize {
@@ -276,21 +390,45 @@ mod tests {
     }
 
     #[test]
-    fn loads_real_vanilla_chest_loot_tables_if_present() {
+    fn loads_real_vanilla_chest_block_and_entity_loot_tables_if_present() {
         let data_dir =
             Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
         if !data_dir.exists() {
             return;
         }
-        let reg = LootTableRegistry::load_chests_from_datapack(data_dir);
+        let reg = LootTableRegistry::load_all_from_datapack(data_dir);
         assert!(
-            reg.len() >= 30,
-            "expected >=30 chest loot tables, got {}",
+            reg.len() >= 500,
+            "expected >=500 loot tables, got {}",
             reg.len()
         );
-        let village = reg
-            .get("minecraft:chests/village/village_plains_house")
-            .expect("village_plains_house loot table");
-        assert!(!village.roll(42).is_empty());
+
+        // Stone breaks into cobblestone (not stone, since silk_touch is skipped)
+        let stone_drops = reg.roll_block_drop("minecraft:stone", 1);
+        assert_eq!(
+            stone_drops,
+            vec![ItemStack::from_name("minecraft:cobblestone", 1).unwrap()]
+        );
+
+        // Diamond ore breaks into diamond
+        let diamond_drops = reg.roll_block_drop("minecraft:diamond_ore", 1);
+        assert_eq!(
+            diamond_drops,
+            vec![ItemStack::from_name("minecraft:diamond", 1).unwrap()]
+        );
+
+        // Zombie drops rotten flesh across seeds (never falsely dropping lava_chicken disc)
+        let mut got_flesh = false;
+        let flesh_id = crate::core::GameRegistries::global()
+            .item_id("minecraft:rotten_flesh")
+            .unwrap();
+        for seed in 0..20 {
+            for stack in reg.roll_entity_drop("minecraft:zombie", seed) {
+                if stack.item_id == flesh_id {
+                    got_flesh = true;
+                }
+            }
+        }
+        assert!(got_flesh, "expected zombie to drop rotten_flesh");
     }
 }

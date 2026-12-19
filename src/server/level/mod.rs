@@ -31,7 +31,9 @@ use crate::protocol::packets::{
     encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
-use crate::world::{ChunkManager, LevelData, LevelTicks, SimulationBlocks, chunk_view_diff};
+use crate::world::{
+    ChunkManager, GameplayDataPack, LevelData, LevelTicks, SimulationBlocks, chunk_view_diff,
+};
 
 use super::command::{CommandTree, execute_command, permission};
 use super::tick::TickMetrics;
@@ -147,6 +149,7 @@ pub struct ServerLevel {
     pub entities: HashMap<EntityId, Entity>,
     pub(super) connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
     pub chunks: Arc<ChunkManager>,
+    pub gameplay_data: Arc<GameplayDataPack>,
     pub events: EventBus,
     pub commands: CommandTree,
     pub ops: HashSet<String>,
@@ -177,6 +180,7 @@ impl ServerLevel {
             entities: HashMap::new(),
             connections: HashMap::new(),
             chunks,
+            gameplay_data: Arc::new(GameplayDataPack::empty()),
             events: EventBus::new(),
             commands: CommandTree::build_default(),
             ops: HashSet::new(),
@@ -199,6 +203,10 @@ impl ServerLevel {
 
     pub fn events_mut(&mut self) -> &mut EventBus {
         &mut self.events
+    }
+
+    pub fn set_gameplay_data(&mut self, data: Arc<GameplayDataPack>) {
+        self.gameplay_data = data;
     }
 
     pub fn add_op(&mut self, player_name: impl Into<String>) {

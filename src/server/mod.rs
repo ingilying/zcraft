@@ -21,8 +21,8 @@ use crate::core::{
     MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
 };
 use crate::world::{
-    ChunkGenerator, ChunkManager, LevelData, NoiseChunkGenerator, OverworldDataPack,
-    StructureRegistry, SuperflatGenerator, VoidGenerator,
+    ChunkGenerator, ChunkManager, GameplayDataPack, LevelData, NoiseChunkGenerator,
+    OverworldDataPack, StructureRegistry, SuperflatGenerator, VoidGenerator,
 };
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
@@ -121,6 +121,18 @@ impl ZCraftServer {
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
+        if let Some(dir) = &vanilla_data_dir {
+            let gameplay = GameplayDataPack::load_from_datapack(dir);
+            info!(
+                recipes = gameplay.recipes.total_count(),
+                loot_tables = gameplay.loot_tables.len(),
+                damage_types = gameplay.damage_types.len(),
+                block_tags = gameplay.tags.block_tag_count(),
+                item_tags = gameplay.tags.item_tag_count(),
+                "loaded data-driven vanilla gameplay tables"
+            );
+            level.set_gameplay_data(Arc::new(gameplay));
+        }
         level.enforce_op = config.enforce_op;
         for op in &config.ops {
             level.add_op(op.clone());
