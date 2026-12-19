@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::core::{ChunkPos, WORLD_VERSION};
+use crate::core::{ChunkPos, GameRegistries, WORLD_VERSION};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::chunk::{Chunk, ChunkSection, OVERWORLD_SECTIONS};
@@ -22,22 +22,16 @@ pub trait AnvilIdMapper: Send + Sync {
     fn biome_from_name(&self, name: &str) -> u32;
 }
 
-/// Built-in minimal mapper for common vanilla blocks/biomes with lossless numeric fallback
-/// (`zcraft:state_<id>` / `zcraft:biome_<id>`) until full blockstate registry extraction.
+/// Registry-backed Anvil NBT mapper covering all 1,286 MC 26.3 blocks and 67 biomes
+/// extracted from Paper, with lossless fallback for out-of-range synthetic IDs.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct BasicAnvilMapper;
+pub struct RegistryAnvilMapper;
 
-impl AnvilIdMapper for BasicAnvilMapper {
+impl AnvilIdMapper for RegistryAnvilMapper {
     fn block_state_to_nbt(&self, state_id: u32) -> NbtCompound {
-        let name = match state_id {
-            0 => "minecraft:air".to_owned(),
-            1 => "minecraft:stone".to_owned(),
-            9 => "minecraft:grass_block".to_owned(),
-            10 => "minecraft:dirt".to_owned(),
-            14 => "minecraft:cobblestone".to_owned(),
-            79 => "minecraft:bedrock".to_owned(),
-            other => format!("zcraft:state_{other}"),
-        };
+        let name = GameRegistries::global()
+            .block_name(state_id)
+            .unwrap_or_else(|| format!("zcraft:state_{state_id}"));
         let mut entry = NbtCompound::new();
         entry.insert("Name", NbtTag::String(name));
         entry
@@ -47,37 +41,33 @@ impl AnvilIdMapper for BasicAnvilMapper {
         let Some(name) = entry.get_string("Name") else {
             return 0;
         };
-        match name {
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" => 0,
-            "minecraft:stone" => 1,
-            "minecraft:grass_block" => 9,
-            "minecraft:dirt" => 10,
-            "minecraft:cobblestone" => 14,
-            "minecraft:bedrock" => 79,
-            other => other
-                .strip_prefix("zcraft:state_")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(1),
+        if matches!(
+            name,
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+        ) {
+            return 0;
         }
+        if let Some(id) = GameRegistries::global().block_id(name) {
+            return id;
+        }
+        name.strip_prefix("zcraft:state_")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1)
     }
 
     fn biome_to_name(&self, biome_id: u32) -> String {
-        match biome_id {
-            0 => "minecraft:plains".to_owned(),
-            1 => "minecraft:the_void".to_owned(),
-            other => format!("zcraft:biome_{other}"),
-        }
+        GameRegistries::global()
+            .biome_name(biome_id)
+            .unwrap_or_else(|| format!("zcraft:biome_{biome_id}"))
     }
 
     fn biome_from_name(&self, name: &str) -> u32 {
-        match name {
-            "minecraft:plains" => 0,
-            "minecraft:the_void" => 1,
-            other => other
-                .strip_prefix("zcraft:biome_")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0),
+        if let Some(id) = GameRegistries::global().biome_id(name) {
+            return id;
         }
+        name.strip_prefix("zcraft:biome_")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
     }
 }
 
@@ -266,7 +256,7 @@ impl RegionStorage {
             dir,
             regions: HashMap::new(),
             section_count: OVERWORLD_SECTIONS,
-            mapper: Box::new(BasicAnvilMapper),
+            mapper: Box::new(RegistryAnvilMapper),
         })
     }
 

@@ -89,12 +89,13 @@
 
 ### Phase 3：核心玩法机制（实体、物品、红石与流体）（6–10 周）
 - **目标**：达到日常生存/创造服可玩状态。
-- **关键任务**：
-  1. **物理与碰撞**：AABB 扫描碰撞、流体浮力、坠落伤害、击退、投射物。
-  2. **物品与容器**：DataComponents（附魔、耐久、自定义名称等）、箱子/熔炉/工作台容器交互与配方系统。
-  3. **方块行为与计划刻**：`LevelTicks`（红石基础逻辑、水/岩浆流动、作物随机刻 `randomTick`、方块实体如箱子/告示牌/熔炉）。
-  4. **实体与 AI**：掉落物、经验球、常见被动/敌对生物、基础寻路（`world/level/pathfinder`）与战斗/伤害源系统。
-  5. **完整命令与权限**：Brigadier 风格命令树、补全协议、OP/白名单/封禁列表。
+- **细分里程碑**：
+  - **3.1 Paper 26.3 静态注册表提取**：提取 `entity_types`（161）、`blocks`（1,286）、`items`（1,658）、`biomes`（67）到 `data/generated/registries.json`，替换硬编码实体/方块 ID 与 Anvil 映射。
+  - **3.2 `ServerLevel` 20 TPS 主循环与统一实体模型**：网络会话与世界状态彻底解耦，`ServerLevel` 在 20 TPS 主循环无锁推进实体与方块逻辑，Tick 末统一 Diff 广播。
+  - **3.3 物品栈、背包与容器基础**：`ItemStack`（基础 DataComponents）、46 格玩家 `Inventory`、`ContainerSetContent`/`SetSlot`/`SetCreativeModeSlot`/`ContainerClick`、掉落物与箱子存取。
+  - **3.4 实体物理、AABB 碰撞与战斗系统**：重力、阻力、轴分离 AABB 碰撞求解、摔落伤害、近战攻击、击退、血量/饥饿同步与死亡重生。
+  - **3.5 计划刻、流体、红石基础与方块实体**：`LevelTicks` 优先队列、随机刻、水/岩浆流动、红石基础电路、箱子/告示牌/熔炉方块实体持久化。
+  - **3.6 生物 AI、寻路与 Brigadier 命令树/权限**：基础被动/敌对生物 AI 与 A* 寻路、Brigadier 风格命令树与 `ClientboundCommandsPacket` 客户端补全、OP/白名单权限。
 - **验收标准**：可进行完整生存循环（采集、合成、烧炼、战斗、箱子存取、红石基础电路）。
 
 ### Phase 4：世界生成、多维度与 Paper 特色优化（8–12 周）

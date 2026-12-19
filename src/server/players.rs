@@ -5,18 +5,24 @@ use std::collections::HashMap;
 use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
 
-use crate::core::{BlockPos, Vec3};
+use crate::core::{BlockPos, GameRegistries, Vec3};
 use crate::protocol::packets::{
     ProfileProperty, encode_add_entity, encode_block_update, encode_entity_position_sync,
     encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     ids,
 };
 
-/// `minecraft:player` entity type registry ID (vanilla 26.3 placeholder until full registry codegen).
-pub const PLAYER_ENTITY_TYPE_ID: i32 = 148;
-
-/// Default creative hotbar block state IDs (`stone`, `grass_block`, `dirt`, `cobblestone`, `bedrock`, ...).
-const DEFAULT_HOTBAR_BLOCKS: [u32; 9] = [1, 9, 10, 14, 79, 1, 9, 10, 14];
+fn default_hotbar_blocks() -> [u32; 9] {
+    let regs = GameRegistries::global();
+    let stone = regs.block_id("minecraft:stone").unwrap_or(1);
+    let grass = regs.block_id("minecraft:grass_block").unwrap_or(stone);
+    let dirt = regs.block_id("minecraft:dirt").unwrap_or(stone);
+    let cobble = regs.block_id("minecraft:cobblestone").unwrap_or(stone);
+    let bedrock = regs.block_id("minecraft:bedrock").unwrap_or(stone);
+    [
+        stone, grass, dirt, cobble, bedrock, stone, grass, dirt, cobble,
+    ]
+}
 
 /// An encoded packet queued for asynchronous delivery to a player's TCP connection.
 #[derive(Debug, Clone)]
@@ -80,9 +86,10 @@ impl PlayerRegistry {
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
             encode_player_info_add(uuid, &name, &properties, true),
         );
+        let player_entity_type_id = GameRegistries::global().player_entity_type_id() as i32;
         let newcomer_spawn = OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(entity_id, uuid, PLAYER_ENTITY_TYPE_ID, spawn_pos, 0.0, 0.0),
+            encode_add_entity(entity_id, uuid, player_entity_type_id, spawn_pos, 0.0, 0.0),
         );
 
         let mut map = self.players.write().await;
@@ -97,7 +104,7 @@ impl PlayerRegistry {
                 encode_add_entity(
                     existing.entity_id,
                     existing.uuid,
-                    PLAYER_ENTITY_TYPE_ID,
+                    player_entity_type_id,
                     existing.position,
                     existing.yaw,
                     existing.pitch,
@@ -121,7 +128,7 @@ impl PlayerRegistry {
                 pitch: 0.0,
                 on_ground: true,
                 selected_slot: 0,
-                hotbar_blocks: DEFAULT_HOTBAR_BLOCKS,
+                hotbar_blocks: default_hotbar_blocks(),
                 tx,
             },
         );

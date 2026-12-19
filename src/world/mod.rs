@@ -10,7 +10,7 @@ pub mod manager;
 pub mod palette;
 pub mod region;
 
-pub use anvil::{AnvilIdMapper, BasicAnvilMapper, RegionStorage, chunk_from_nbt, chunk_to_nbt};
+pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};

@@ -672,7 +672,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Alice receives BlockChangedAck(7) + BlockUpdate((0, -48, 0), 9)
+        // Alice receives BlockChangedAck(7) + BlockUpdate((0, -48, 0), grass_id)
+        let grass_id = crate::core::GameRegistries::global()
+            .block_id("minecraft:grass_block")
+            .unwrap() as i32;
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
         assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
@@ -680,14 +683,14 @@ mod tests {
         assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
         let mut r = PacketReader::new(&body);
         assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
-        assert_eq!(r.read_varint().unwrap(), 9);
+        assert_eq!(r.read_varint().unwrap(), grass_id);
 
-        // Bob also receives BlockUpdate((0, -48, 0), 9)
+        // Bob also receives BlockUpdate((0, -48, 0), grass_id)
         let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
         let mut r = PacketReader::new(&body);
         assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
-        assert_eq!(r.read_varint().unwrap(), 9);
+        assert_eq!(r.read_varint().unwrap(), grass_id);
 
         // 5. Bob breaks (0, -48, 0) -> both receive BlockUpdate(..., 0)
         let dig = ServerboundPlayerAction {
