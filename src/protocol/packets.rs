@@ -70,6 +70,7 @@ pub mod ids {
     pub const PLAY_CB_BLOCK_UPDATE: i32 = 8;
     pub const PLAY_CB_CHUNK_BATCH_FINISHED: i32 = 11;
     pub const PLAY_CB_CHUNK_BATCH_START: i32 = 12;
+    pub const PLAY_CB_COMMANDS: i32 = 16;
     pub const PLAY_CB_CONTAINER_SET_CONTENT: i32 = 18;
     pub const PLAY_CB_CONTAINER_SET_SLOT: i32 = 20;
     pub const PLAY_CB_DISCONNECT: i32 = 32;

@@ -4,7 +4,7 @@
 //! 20 TPS tick loop. Async TCP connection tasks forward decoded inputs via `LevelHandle`
 //! and receive outbound packets over per-player `mpsc` channels.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -23,7 +23,8 @@ use crate::core::{
     BlockPos, ChunkPos, Direction, GameRegistries, Identifier, TICKS_PER_SECOND, Vec3,
 };
 use crate::entity::{
-    Entity, EntityId, EntityKind, GameMode, ItemStack, calculate_fall_damage, knockback_velocity,
+    Entity, EntityId, EntityKind, GameMode, ItemStack, MobKind, calculate_fall_damage, find_path,
+    knockback_velocity,
 };
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity, encode_block_changed_ack,
@@ -38,7 +39,7 @@ use crate::world::{
     chunk_view_diff, evaluate_redstone_power,
 };
 
-use super::command::execute_command;
+use super::command::{CommandTree, execute_command, permission};
 use super::tick::TickMetrics;
 
 /// Default player spawn point above the superflat stone floor.
@@ -150,6 +151,9 @@ pub struct ServerLevel {
     connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
     pub chunks: Arc<ChunkManager>,
     pub events: EventBus,
+    pub commands: CommandTree,
+    pub ops: HashSet<String>,
+    pub enforce_op: bool,
     pub ticks: LevelTicks,
     sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
@@ -175,6 +179,9 @@ impl ServerLevel {
             connections: HashMap::new(),
             chunks,
             events: EventBus::new(),
+            commands: CommandTree::build_default(),
+            ops: HashSet::new(),
+            enforce_op: false,
             ticks: LevelTicks::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
@@ -187,6 +194,26 @@ impl ServerLevel {
             pending_actions: Vec::new(),
         };
         (level, LevelHandle { tx })
+    }
+
+    pub fn add_op(&mut self, player_name: impl Into<String>) {
+        self.ops.insert(player_name.into().to_ascii_lowercase());
+    }
+
+    pub fn player_permission(&self, entity_id: EntityId) -> u8 {
+        if !self.enforce_op {
+            return permission::ADMIN;
+        }
+        let is_op = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| self.ops.contains(&p.name.to_ascii_lowercase()));
+        if is_op {
+            permission::ADMIN
+        } else {
+            permission::ALL
+        }
     }
 
     pub fn events_mut(&mut self) -> &mut EventBus {
@@ -276,6 +303,7 @@ impl ServerLevel {
         }
 
         self.tick_item_entities();
+        self.tick_mobs().await;
         self.flush_dirty_transforms();
 
         let tick = self.metrics.tick_count.fetch_add(1, Ordering::Relaxed) + 1;
@@ -629,6 +657,154 @@ impl ServerLevel {
         self.entities.insert(id, item_entity);
         self.broadcast(add_pkt);
         id
+    }
+
+    /// Spawns a passive or hostile mob and broadcasts `AddEntity` to all players.
+    pub fn spawn_mob(&mut self, mob_kind: MobKind, position: Vec3) -> EntityId {
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let mob = Entity::new_mob(id, mob_kind, position);
+        let add_pkt = OutboundPacket::new(
+            ids::PLAY_CB_ADD_ENTITY,
+            encode_add_entity(id, mob.uuid, mob.entity_type_id as i32, position, 0.0, 0.0),
+        );
+        self.entities.insert(id, mob);
+        self.broadcast(add_pkt);
+        id
+    }
+
+    /// Sends the player's permission-filtered Brigadier `ClientboundCommandsPacket` (`id = 16`).
+    pub fn send_commands_packet(&self, entity_id: EntityId) {
+        let perm = self.player_permission(entity_id);
+        let body = self.commands.encode_commands_packet(perm);
+        self.send_to(entity_id, OutboundPacket::new(ids::PLAY_CB_COMMANDS, body));
+    }
+
+    /// Ticks mob AI: hostile mobs acquire nearby survival players, pathfind via A*,
+    /// move along waypoints, and deal melee damage in range.
+    async fn tick_mobs(&mut self) {
+        let survival_players: Vec<(EntityId, Vec3)> = self
+            .entities
+            .values()
+            .filter(|e| {
+                e.player.as_ref().is_some_and(|p| {
+                    matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                }) && e.living.is_some_and(|l| !l.dead)
+            })
+            .map(|e| (e.id, e.transform.position))
+            .collect();
+
+        let mob_ids: Vec<EntityId> = self
+            .entities
+            .values()
+            .filter(|e| e.kind == EntityKind::Mob)
+            .map(|e| e.id)
+            .collect();
+
+        let mut melee_attacks = Vec::new();
+
+        for mob_id in mob_ids {
+            let (mob_kind, mob_pos, needs_repath) = {
+                let Some(entity) = self.entities.get_mut(&mob_id) else {
+                    continue;
+                };
+                let Some(mob) = entity.mob.as_mut() else {
+                    continue;
+                };
+                mob.repath_cooldown = mob.repath_cooldown.saturating_sub(1);
+                mob.attack_cooldown = mob.attack_cooldown.saturating_sub(1);
+                (
+                    mob.mob_kind,
+                    entity.transform.position,
+                    mob.repath_cooldown == 0 || mob.path_index >= mob.path.len(),
+                )
+            };
+
+            if !mob_kind.is_hostile() {
+                continue;
+            }
+
+            // Find nearest survival player within 16 blocks
+            let nearest = survival_players
+                .iter()
+                .filter(|(_, p)| p.distance_squared(mob_pos) <= 256.0)
+                .min_by(|(_, a), (_, b)| {
+                    a.distance_squared(mob_pos)
+                        .total_cmp(&b.distance_squared(mob_pos))
+                })
+                .copied();
+
+            let Some((target_id, target_pos)) = nearest else {
+                continue;
+            };
+
+            // Melee attack if within 1.5 blocks
+            if mob_pos.distance_squared(target_pos) <= 2.25 {
+                if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                    && mob.attack_cooldown == 0
+                {
+                    mob.attack_cooldown = 20;
+                    melee_attacks.push((mob_id, target_id, mob_kind.attack_damage()));
+                }
+                continue;
+            }
+
+            // Recompute A* path when cooldown elapsed
+            if needs_repath {
+                let start_block = mob_pos.block_pos();
+                let goal_block = target_pos.block_pos();
+                let mut walkable_cache = HashMap::new();
+                for dx in -8..=8 {
+                    for dz in -8..=8 {
+                        let p = start_block.offset(dx, 0, dz);
+                        let feet = self.get_world_block(p).await;
+                        let head = self.get_world_block(p.offset(0, 1, 0)).await;
+                        let ground = self.get_world_block(p.offset(0, -1, 0)).await;
+                        walkable_cache.insert(p, feet == 0 && head == 0 && ground != 0);
+                    }
+                }
+                if let Some(path) = find_path(start_block, goal_block, 128, |p| {
+                    walkable_cache.get(&p).copied().unwrap_or(false)
+                }) && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                {
+                    mob.target_entity = Some(target_id);
+                    mob.path = path;
+                    mob.path_index = 0;
+                    mob.repath_cooldown = 10;
+                }
+            }
+
+            // Step along current waypoint
+            if let Some(entity) = self.entities.get_mut(&mob_id)
+                && let Some(mob) = entity.mob.as_mut()
+                && let Some(&wp) = mob.path.get(mob.path_index)
+            {
+                let wp_pos = Vec3::new(
+                    f64::from(wp.x) + 0.5,
+                    f64::from(wp.y),
+                    f64::from(wp.z) + 0.5,
+                );
+                let dx = wp_pos.x - mob_pos.x;
+                let dz = wp_pos.z - mob_pos.z;
+                let dist = (dx * dx + dz * dz).sqrt();
+                let speed = mob_kind.move_speed();
+                let (next_pos, yaw) = if dist <= speed {
+                    mob.path_index += 1;
+                    (wp_pos, (-dx).atan2(dz).to_degrees() as f32)
+                } else {
+                    let next = Vec3::new(
+                        mob_pos.x + dx / dist * speed,
+                        wp_pos.y,
+                        mob_pos.z + dz / dist * speed,
+                    );
+                    (next, (-dx).atan2(dz).to_degrees() as f32)
+                };
+                entity.set_transform(next_pos, Some(yaw), Some(0.0), true);
+            }
+        }
+
+        for (mob_id, target_id, dmg) in melee_attacks {
+            self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg);
+        }
     }
 
     /// Advances dropped item timers, despawns expired items, and performs proximity pickup.
@@ -1060,16 +1236,25 @@ impl ServerLevel {
             ));
         }
 
-        if died && let Some(name) = player_name {
-            let mut death_ev = PlayerDeathEvent {
-                entity_id: victim_id,
-                player_name: name.clone(),
-                killer_id: attacker_id,
-                death_message: Some(format!("{name} died")),
-            };
-            self.events.dispatch(&mut death_ev);
-            if let Some(msg) = death_ev.death_message {
-                self.broadcast_system_chat(&msg);
+        if died {
+            if let Some(name) = player_name {
+                let mut death_ev = PlayerDeathEvent {
+                    entity_id: victim_id,
+                    player_name: name.clone(),
+                    killer_id: attacker_id,
+                    death_message: Some(format!("{name} died")),
+                };
+                self.events.dispatch(&mut death_ev);
+                if let Some(msg) = death_ev.death_message {
+                    self.broadcast_system_chat(&msg);
+                }
+            } else {
+                // Non-player living entity died -> despawn and broadcast RemoveEntities
+                self.entities.remove(&victim_id);
+                self.broadcast(OutboundPacket::new(
+                    ids::PLAY_CB_REMOVE_ENTITIES,
+                    encode_remove_entities(&[victim_id]),
+                ));
             }
         }
 

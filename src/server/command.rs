@@ -1,16 +1,197 @@
-//! Built-in server command dispatcher (`/tps`, `/tp`, `/gamemode`, `/time`, `/save-all`, `/stop`).
+//! Brigadier-style command tree, OP permission enforcement, `ClientboundCommandsPacket`
+//! serialization, and built-in command execution.
 //!
 //! Runs lock-free inside `ServerLevel`'s 20 TPS tick loop.
 
 use crate::core::{TICKS_PER_SECOND, Vec3};
-use crate::entity::{EntityId, GameMode};
+use crate::entity::{EntityId, GameMode, MobKind};
+use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, encode_game_event, encode_set_time, encode_system_chat, ids,
 };
 
 use super::level::{OutboundPacket, ServerLevel};
 
-/// Parses and executes a slash command directly against `ServerLevel`.
+/// Minimum permission levels mirroring vanilla `op-permission-level`.
+pub mod permission {
+    pub const ALL: u8 = 0;
+    pub const GAMEMASTER: u8 = 2;
+    pub const ADMIN: u8 = 4;
+}
+
+/// Brigadier argument parser types (`BuiltInRegistries.COMMAND_ARGUMENT_TYPE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgParser {
+    /// `brigadier:double` (id 2, flags = 0)
+    Double,
+    /// `brigadier:string` (id 5, SINGLE_WORD = 0)
+    SingleWord,
+}
+
+#[derive(Debug, Clone)]
+enum NodeKind {
+    Root,
+    Literal { name: String, min_perm: u8 },
+    Argument { name: String, parser: ArgParser },
+}
+
+#[derive(Debug, Clone)]
+struct CommandNode {
+    kind: NodeKind,
+    executable: bool,
+    children: Vec<usize>,
+}
+
+/// Brigadier-compatible command graph serialized into `ClientboundCommandsPacket` (`id = 16`).
+#[derive(Debug, Clone)]
+pub struct CommandTree {
+    nodes: Vec<CommandNode>,
+}
+
+impl CommandTree {
+    /// Builds the default ZCraft built-in command tree.
+    pub fn build_default() -> Self {
+        let mut tree = Self {
+            nodes: vec![CommandNode {
+                kind: NodeKind::Root,
+                executable: false,
+                children: Vec::new(),
+            }],
+        };
+
+        // /tps
+        tree.add_literal(0, "tps", true, permission::ALL);
+
+        // /tp <x> <y> <z>
+        let tp = tree.add_literal(0, "tp", false, permission::GAMEMASTER);
+        let x = tree.add_arg(tp, "x", ArgParser::Double, false);
+        let y = tree.add_arg(x, "y", ArgParser::Double, false);
+        tree.add_arg(y, "z", ArgParser::Double, true);
+
+        // /gamemode <mode>
+        let gm = tree.add_literal(0, "gamemode", false, permission::GAMEMASTER);
+        tree.add_arg(gm, "mode", ArgParser::SingleWord, true);
+
+        // /time <query | set <value>>
+        let time = tree.add_literal(0, "time", false, permission::GAMEMASTER);
+        tree.add_literal(time, "query", true, permission::GAMEMASTER);
+        let time_set = tree.add_literal(time, "set", false, permission::GAMEMASTER);
+        tree.add_arg(time_set, "value", ArgParser::SingleWord, true);
+
+        // /summon <mob>
+        let summon = tree.add_literal(0, "summon", false, permission::GAMEMASTER);
+        tree.add_arg(summon, "mob", ArgParser::SingleWord, true);
+
+        // /save-all, /stop
+        tree.add_literal(0, "save-all", true, permission::ADMIN);
+        tree.add_literal(0, "stop", true, permission::ADMIN);
+
+        tree
+    }
+
+    fn add_literal(&mut self, parent: usize, name: &str, executable: bool, min_perm: u8) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(CommandNode {
+            kind: NodeKind::Literal {
+                name: name.to_owned(),
+                min_perm,
+            },
+            executable,
+            children: Vec::new(),
+        });
+        self.nodes[parent].children.push(idx);
+        idx
+    }
+
+    fn add_arg(&mut self, parent: usize, name: &str, parser: ArgParser, executable: bool) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(CommandNode {
+            kind: NodeKind::Argument {
+                name: name.to_owned(),
+                parser,
+            },
+            executable,
+            children: Vec::new(),
+        });
+        self.nodes[parent].children.push(idx);
+        idx
+    }
+
+    /// Returns the required minimum permission level for a top-level command literal.
+    pub fn required_permission(&self, cmd_name: &str) -> u8 {
+        for &child_idx in &self.nodes[0].children {
+            if let NodeKind::Literal { name, min_perm } = &self.nodes[child_idx].kind
+                && name.eq_ignore_ascii_case(cmd_name)
+            {
+                return *min_perm;
+            }
+        }
+        permission::ALL
+    }
+
+    /// Encodes the command tree into MC 26.3 `ClientboundCommandsPacket` (`id = 16`)
+    /// filtered to commands accessible at `player_perm`.
+    pub fn encode_commands_packet(&self, player_perm: u8) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(256);
+        w.write_varint(self.nodes.len() as i32);
+
+        for (idx, node) in self.nodes.iter().enumerate() {
+            let mut flags: u8 = match node.kind {
+                NodeKind::Root => 0x00,
+                NodeKind::Literal { .. } => 0x01,
+                NodeKind::Argument { .. } => 0x02,
+            };
+            if node.executable {
+                flags |= 0x04;
+            }
+            w.write_u8(flags);
+
+            // Filter top-level children by permission
+            let children: Vec<usize> = if idx == 0 {
+                node.children
+                    .iter()
+                    .copied()
+                    .filter(|&c| match &self.nodes[c].kind {
+                        NodeKind::Literal { min_perm, .. } => player_perm >= *min_perm,
+                        _ => true,
+                    })
+                    .collect()
+            } else {
+                node.children.clone()
+            };
+
+            w.write_varint(children.len() as i32);
+            for child in children {
+                w.write_varint(child as i32);
+            }
+
+            match &node.kind {
+                NodeKind::Root => {}
+                NodeKind::Literal { name, .. } => {
+                    w.write_string(name);
+                }
+                NodeKind::Argument { name, parser } => {
+                    w.write_string(name);
+                    match parser {
+                        ArgParser::Double => {
+                            w.write_varint(2); // brigadier:double
+                            w.write_u8(0); // no min/max flags
+                        }
+                        ArgParser::SingleWord => {
+                            w.write_varint(5); // brigadier:string
+                            w.write_varint(0); // SINGLE_WORD
+                        }
+                    }
+                }
+            }
+        }
+
+        w.write_varint(0); // root index
+        w.into_bytes().to_vec()
+    }
+}
+
+/// Parses, checks permissions, and executes a slash command directly against `ServerLevel`.
 pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_command: &str) {
     let trimmed = raw_command.trim().trim_start_matches('/');
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -19,7 +200,18 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         return;
     };
 
-    match cmd.to_ascii_lowercase().as_str() {
+    let cmd_lower = cmd.to_ascii_lowercase();
+    let required = level.commands.required_permission(&cmd_lower);
+    if level.player_permission(entity_id) < required {
+        send_reply(
+            level,
+            entity_id,
+            &format!("Insufficient permissions to run /{cmd_lower}."),
+        );
+        return;
+    }
+
+    match cmd_lower.as_str() {
         "tps" => {
             let ticks = level.metrics.ticks();
             let mspt = level.metrics.last_mspt();
@@ -32,6 +224,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "tp" => handle_tp(level, entity_id, &parts[1..]),
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
         "time" => handle_time(level, entity_id, &parts[1..]),
+        "summon" => handle_summon(level, entity_id, &parts[1..]),
         "save-all" => match level.chunks.save_dirty_chunks().await {
             Ok(saved) => send_reply(
                 level,
@@ -50,7 +243,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /tp, /gamemode, /time, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /tp, /gamemode, /time, /summon, /save-all, /stop"
             ),
         ),
     }
@@ -184,5 +377,58 @@ fn handle_time(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
             entity_id,
             "Usage: /time <query | set <day|noon|night|midnight|ticks>>",
         ),
+    }
+}
+
+fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+    let Some(&mob_str) = args.first() else {
+        send_reply(level, entity_id, "Usage: /summon <pig|cow|sheep|zombie>");
+        return;
+    };
+    let Some(mob_kind) = MobKind::from_name(mob_str) else {
+        send_reply(
+            level,
+            entity_id,
+            &format!("Unknown mob: {mob_str}. Supported: pig, cow, sheep, zombie"),
+        );
+        return;
+    };
+    let Some(pos) = level.entities.get(&entity_id).map(|e| e.transform.position) else {
+        return;
+    };
+    let mob_id = level.spawn_mob(mob_kind, pos);
+    send_reply(
+        level,
+        entity_id,
+        &format!("Summoned {} (id={mob_id})", mob_kind.entity_type_name()),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::PacketReader;
+
+    #[test]
+    fn command_tree_encodes_and_filters_by_permission() {
+        let tree = CommandTree::build_default();
+        assert_eq!(tree.required_permission("tps"), permission::ALL);
+        assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
+        assert_eq!(tree.required_permission("stop"), permission::ADMIN);
+
+        let admin_bytes = tree.encode_commands_packet(permission::ADMIN);
+        let mut r = PacketReader::new(&admin_bytes);
+        let node_count = r.read_varint().unwrap();
+        assert!(node_count >= 10);
+        // Root node flags = 0x00, children count = 7 for admin
+        assert_eq!(r.read_u8().unwrap(), 0x00);
+        assert_eq!(r.read_varint().unwrap(), 7);
+
+        let player_bytes = tree.encode_commands_packet(permission::ALL);
+        let mut r2 = PacketReader::new(&player_bytes);
+        let _node_count = r2.read_varint().unwrap();
+        assert_eq!(r2.read_u8().unwrap(), 0x00);
+        // Only /tps is visible to permission::ALL
+        assert_eq!(r2.read_varint().unwrap(), 1);
     }
 }

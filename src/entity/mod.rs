@@ -2,6 +2,7 @@
 //!
 //! Entities are owned directly by `ServerLevel` and ticked lock-free in the 20 TPS main loop.
 
+pub mod ai;
 pub mod inventory;
 pub mod item;
 pub mod physics;
@@ -11,6 +12,7 @@ use uuid::Uuid;
 use crate::core::{Aabb, ChunkPos, GameRegistries, Vec3};
 use crate::protocol::packets::ProfileProperty;
 
+pub use ai::{MobData, MobKind, find_path};
 pub use inventory::{HOTBAR_START, Inventory, PLAYER_INVENTORY_SLOTS, click_type};
 pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};
 pub use physics::{
@@ -133,6 +135,7 @@ pub struct Entity {
     pub living: Option<LivingStats>,
     pub player: Option<PlayerData>,
     pub item: Option<ItemEntityData>,
+    pub mob: Option<MobData>,
     /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
     pub dirty_transform: bool,
 }
@@ -167,6 +170,7 @@ impl Entity {
                 view_distance,
             }),
             item: None,
+            mob: None,
             dirty_transform: false,
         }
     }
@@ -195,6 +199,37 @@ impl Entity {
                 pickup_delay_ticks,
                 age_ticks: 0,
             }),
+            mob: None,
+            dirty_transform: false,
+        }
+    }
+
+    /// Creates a passive or hostile mob entity using its exact MC 26.3 `EntityType` ID.
+    pub fn new_mob(id: EntityId, mob_kind: MobKind, position: Vec3) -> Self {
+        let regs = GameRegistries::global();
+        let entity_type_id = regs
+            .entity_types
+            .id_of(&crate::core::Identifier::parse(mob_kind.entity_type_name()).unwrap())
+            .unwrap_or(0);
+        let (half_width, height) = mob_kind.dimensions();
+        let max_health = mob_kind.max_health();
+        Self {
+            id,
+            uuid: Uuid::new_v4(),
+            entity_type_id,
+            kind: EntityKind::Mob,
+            transform: Transform::new(position, 0.0, 0.0, true),
+            velocity: Vec3::ZERO,
+            half_width,
+            height,
+            living: Some(LivingStats {
+                health: max_health,
+                max_health,
+                ..Default::default()
+            }),
+            player: None,
+            item: None,
+            mob: Some(MobData::new(mob_kind)),
             dirty_transform: false,
         }
     }

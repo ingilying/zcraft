@@ -20,7 +20,7 @@ use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION}
 use crate::world::{ChunkManager, SuperflatGenerator};
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
-pub use command::execute_command;
+pub use command::{CommandTree, execute_command, permission};
 pub use config::ServerConfig;
 pub use connection::SharedServerState;
 pub use level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
@@ -1314,5 +1314,99 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() {
+        use crate::entity::{GameMode, MobKind};
+        use crate::server::level::SPAWN_POS;
+        use tokio::sync::mpsc;
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let metrics = Arc::new(TickMetrics::default());
+        let next_id = Arc::new(AtomicI32::new(10));
+        let (shutdown_tx, _) = watch::channel(false);
+
+        let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
+        level.enforce_op = true;
+        level.add_op("Admin");
+
+        let (player_tx, mut player_rx) = mpsc::unbounded_channel();
+        let (admin_tx, mut admin_rx) = mpsc::unbounded_channel();
+
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::new_v4(),
+            name: "Guest".to_owned(),
+            properties: vec![],
+            view_distance: 0,
+            tx: player_tx,
+        });
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 2,
+            uuid: Uuid::new_v4(),
+            name: "Admin".to_owned(),
+            properties: vec![],
+            view_distance: 0,
+            tx: admin_tx,
+        });
+        level.tick().await;
+        while player_rx.try_recv().is_ok() {}
+        while admin_rx.try_recv().is_ok() {}
+
+        // 1. OP permission enforcement: Guest cannot run /summon, Admin can
+        handle.send(LevelAction::PlayerCommand {
+            entity_id: 1,
+            command: "summon zombie".to_owned(),
+        });
+        handle.send(LevelAction::PlayerCommand {
+            entity_id: 2,
+            command: "summon pig".to_owned(),
+        });
+        level.tick().await;
+
+        let guest_reply = player_rx.try_recv().unwrap();
+        assert_eq!(guest_reply.id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert!(
+            decode_system_chat(&guest_reply.body)
+                .unwrap()
+                .0
+                .contains("Insufficient permissions")
+        );
+
+        let mut admin_saw_pig = false;
+        while let Ok(pkt) = admin_rx.try_recv() {
+            if pkt.id == ids::PLAY_CB_ADD_ENTITY {
+                admin_saw_pig = true;
+            }
+        }
+        assert!(admin_saw_pig);
+
+        // 2. Hostile Zombie spawns 3 blocks away from Survival Guest -> walks over & attacks
+        level
+            .entities
+            .get_mut(&1)
+            .unwrap()
+            .player
+            .as_mut()
+            .unwrap()
+            .game_mode = GameMode::Survival;
+
+        let zombie_start = Vec3::new(SPAWN_POS.x + 3.0, SPAWN_POS.y, SPAWN_POS.z);
+        let zombie_id = level.spawn_mob(MobKind::Zombie, zombie_start);
+        assert_eq!(
+            level.entities.get(&zombie_id).unwrap().entity_type_id,
+            154 // exact MC 26.3 minecraft:zombie ID
+        );
+
+        for _ in 0..30 {
+            level.tick().await;
+        }
+
+        let zombie_pos = level.entities.get(&zombie_id).unwrap().transform.position;
+        assert!(zombie_pos.x < zombie_start.x);
+        assert!(level.entities.get(&1).unwrap().living.unwrap().health < 20.0);
     }
 }
