@@ -4,7 +4,7 @@ pub mod auth;
 pub mod command;
 pub mod config;
 pub mod connection;
-pub mod players;
+pub mod level;
 pub mod tick;
 
 use std::io;
@@ -16,12 +16,13 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION};
+use crate::world::{ChunkManager, SuperflatGenerator};
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
-pub use command::{CommandOutcome, execute_command};
+pub use command::execute_command;
 pub use config::ServerConfig;
 pub use connection::SharedServerState;
-pub use players::{OutboundPacket, PlayerRecord, PlayerRegistry};
+pub use level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
 pub use tick::TickMetrics;
 
 /// Top-level async ZCraft server instance.
@@ -29,6 +30,7 @@ pub struct ZCraftServer {
     listener: TcpListener,
     local_addr: SocketAddr,
     shared: Arc<SharedServerState>,
+    level: ServerLevel,
     metrics: Arc<TickMetrics>,
     internal_shutdown_rx: watch::Receiver<bool>,
 }
@@ -37,15 +39,32 @@ impl ZCraftServer {
     pub async fn bind(config: ServerConfig) -> io::Result<Self> {
         let metrics = Arc::new(TickMetrics::default());
         let (internal_shutdown_tx, internal_shutdown_rx) = watch::channel(false);
+
+        let generator = Arc::new(SuperflatGenerator::default());
+        let chunks = match &config.region_dir {
+            Some(dir) => ChunkManager::with_region_dir(dir.clone(), generator)
+                .map_err(|e| io::Error::other(format!("failed to open region dir: {e}")))?,
+            None => ChunkManager::in_memory(generator),
+        };
+        let chunks = Arc::new(chunks);
+
+        let (level, level_handle) = ServerLevel::new(
+            Arc::clone(&chunks),
+            Arc::clone(&metrics),
+            internal_shutdown_tx.clone(),
+        );
+
         let shared =
-            SharedServerState::new(config.clone(), Arc::clone(&metrics), internal_shutdown_tx)
+            SharedServerState::new(config.clone(), chunks, level_handle, internal_shutdown_tx)
                 .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
+
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
         Ok(Self {
             listener,
             local_addr,
             shared: Arc::new(shared),
+            level,
             metrics,
             internal_shutdown_rx,
         })
@@ -59,7 +78,7 @@ impl ZCraftServer {
         Arc::clone(&self.metrics)
     }
 
-    /// Runs the accept loop and 20 TPS tick loop until `shutdown` becomes `true` or `/stop` is issued.
+    /// Runs the accept loop and `ServerLevel` 20 TPS tick loop until shutdown or `/stop`.
     pub async fn run(mut self, mut external_shutdown: watch::Receiver<bool>) -> io::Result<()> {
         info!(
             addr = %self.local_addr,
@@ -72,10 +91,7 @@ impl ZCraftServer {
         );
 
         let shutdown_rx = self.internal_shutdown_rx.clone();
-        let tick_handle = tokio::spawn(tick::run_tick_loop(
-            Arc::clone(&self.metrics),
-            shutdown_rx.clone(),
-        ));
+        let level_handle = tokio::spawn(self.level.run(shutdown_rx.clone()));
 
         loop {
             tokio::select! {
@@ -107,7 +123,7 @@ impl ZCraftServer {
             }
         }
 
-        let _ = tick_handle.await;
+        let _ = level_handle.await;
         match self.shared.chunks.save_dirty_chunks().await {
             Ok(saved) if saved > 0 => info!(saved, "saved dirty chunks on shutdown"),
             Ok(_) => {}
@@ -672,18 +688,18 @@ mod tests {
             .await
             .unwrap();
 
-        // Alice receives BlockChangedAck(7) + BlockUpdate((0, -48, 0), grass_id)
+        // Alice receives BlockUpdate((0, -48, 0), grass_id) + BlockChangedAck(7)
         let grass_id = crate::core::GameRegistries::global()
             .block_id("minecraft:grass_block")
             .unwrap() as i32;
-        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
-        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
-        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
         let mut r = PacketReader::new(&body);
         assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
         assert_eq!(r.read_varint().unwrap(), grass_id);
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
+        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
 
         // Bob also receives BlockUpdate((0, -48, 0), grass_id)
         let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
@@ -692,7 +708,7 @@ mod tests {
         assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
         assert_eq!(r.read_varint().unwrap(), grass_id);
 
-        // 5. Bob breaks (0, -48, 0) -> both receive BlockUpdate(..., 0)
+        // 5. Bob breaks (0, -48, 0) -> both receive BlockUpdate(..., 0), Bob also receives BlockChangedAck(8)
         let dig = ServerboundPlayerAction {
             action: ServerboundPlayerAction::START_DESTROY_BLOCK,
             pos: BlockPos::new(0, -48, 0),
@@ -705,13 +721,13 @@ mod tests {
             .unwrap();
 
         let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
-        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
-        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 8);
-        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
         let mut r = PacketReader::new(&body);
         assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
         assert_eq!(r.read_varint().unwrap(), 0);
+        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
+        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 8);
 
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
@@ -800,11 +816,11 @@ mod tests {
             .await
             .unwrap();
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
-        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
-        assert!(decode_system_chat(&body).unwrap().0.contains("Survival"));
-        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_GAME_EVENT);
         assert_eq!(body[0], 3);
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert!(decode_system_chat(&body).unwrap().0.contains("Survival"));
 
         // 4. /time set noon -> SetTime broadcast to both + SystemChat reply to Alice
         let mut cmd_w = PacketWriter::new();
@@ -813,11 +829,11 @@ mod tests {
             .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
             .await
             .unwrap();
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_TIME);
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
         assert_eq!(decode_system_chat(&body).unwrap().0, "Set the time to 6000");
-        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
-        assert_eq!(id, ids::PLAY_CB_SET_TIME);
         let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_TIME);
 

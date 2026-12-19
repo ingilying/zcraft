@@ -1,0 +1,227 @@
+//! Unified entity model (`net.minecraft.world.entity.{Entity, LivingEntity, Player}`).
+//!
+//! Entities are owned directly by `ServerLevel` and ticked lock-free in the 20 TPS main loop.
+
+use uuid::Uuid;
+
+use crate::core::{Aabb, ChunkPos, GameRegistries, Vec3};
+use crate::protocol::packets::ProfileProperty;
+
+/// Unique runtime entity identifier within a world.
+pub type EntityId = i32;
+
+/// Player game mode (`net.minecraft.world.level.GameType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GameMode {
+    Survival = 0,
+    Creative = 1,
+    Adventure = 2,
+    Spectator = 3,
+}
+
+impl GameMode {
+    pub fn as_f32(self) -> f32 {
+        f32::from(self as u8)
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Survival => "Survival",
+            Self::Creative => "Creative",
+            Self::Adventure => "Adventure",
+            Self::Spectator => "Spectator",
+        }
+    }
+}
+
+/// Entity position, rotation, and groundedness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Transform {
+    pub const fn new(position: Vec3, yaw: f32, pitch: f32, on_ground: bool) -> Self {
+        Self {
+            position,
+            yaw,
+            pitch,
+            on_ground,
+        }
+    }
+}
+
+/// Shared living-entity stats (health, hunger, invulnerability frames).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LivingStats {
+    pub health: f32,
+    pub max_health: f32,
+    pub food: i32,
+    pub saturation: f32,
+    pub invulnerable_ticks: u16,
+}
+
+impl Default for LivingStats {
+    fn default() -> Self {
+        Self {
+            health: 20.0,
+            max_health: 20.0,
+            food: 20,
+            saturation: 5.0,
+            invulnerable_ticks: 0,
+        }
+    }
+}
+
+/// High-level entity classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    Player,
+    Item,
+    Mob,
+}
+
+/// Player-specific state attached to player entities.
+#[derive(Debug, Clone)]
+pub struct PlayerData {
+    pub name: String,
+    pub properties: Vec<ProfileProperty>,
+    pub game_mode: GameMode,
+    pub selected_slot: u8,
+    pub hotbar_blocks: [u32; 9],
+    pub current_chunk: ChunkPos,
+    pub view_distance: i32,
+}
+
+impl PlayerData {
+    pub fn held_block_state(&self) -> u32 {
+        self.hotbar_blocks[usize::from(self.selected_slot.min(8))]
+    }
+}
+
+/// Unified entity stored inside `ServerLevel`.
+#[derive(Debug, Clone)]
+pub struct Entity {
+    pub id: EntityId,
+    pub uuid: Uuid,
+    pub entity_type_id: u32,
+    pub kind: EntityKind,
+    pub transform: Transform,
+    pub velocity: Vec3,
+    pub half_width: f64,
+    pub height: f64,
+    pub living: Option<LivingStats>,
+    pub player: Option<PlayerData>,
+    /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
+    pub dirty_transform: bool,
+}
+
+impl Entity {
+    /// Creates a new player entity with standard Minecraft bounding dimensions (`0.6 x 1.8 x 0.6`).
+    pub fn new_player(
+        id: EntityId,
+        uuid: Uuid,
+        name: String,
+        properties: Vec<ProfileProperty>,
+        spawn_pos: Vec3,
+        view_distance: i32,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        Self {
+            id,
+            uuid,
+            entity_type_id: regs.player_entity_type_id(),
+            kind: EntityKind::Player,
+            transform: Transform::new(spawn_pos, 0.0, 0.0, true),
+            velocity: Vec3::ZERO,
+            half_width: 0.3,
+            height: 1.8,
+            living: Some(LivingStats::default()),
+            player: Some(PlayerData {
+                name,
+                properties,
+                game_mode: GameMode::Creative,
+                selected_slot: 0,
+                hotbar_blocks: default_hotbar_blocks(),
+                current_chunk: spawn_pos.block_pos().chunk_pos(),
+                view_distance,
+            }),
+            dirty_transform: false,
+        }
+    }
+
+    /// Computes this entity's current world-space axis-aligned bounding box.
+    pub fn bounding_box(&self) -> Aabb {
+        let p = self.transform.position;
+        Aabb::new(
+            p.x - self.half_width,
+            p.y,
+            p.z - self.half_width,
+            p.x + self.half_width,
+            p.y + self.height,
+            p.z + self.half_width,
+        )
+    }
+
+    pub fn set_transform(
+        &mut self,
+        position: Vec3,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        on_ground: bool,
+    ) {
+        self.transform.position = position;
+        if let Some(y) = yaw {
+            self.transform.yaw = y;
+        }
+        if let Some(p) = pitch {
+            self.transform.pitch = p;
+        }
+        self.transform.on_ground = on_ground;
+        self.dirty_transform = true;
+    }
+}
+
+fn default_hotbar_blocks() -> [u32; 9] {
+    let regs = GameRegistries::global();
+    let stone = regs.block_id("minecraft:stone").unwrap_or(1);
+    let grass = regs.block_id("minecraft:grass_block").unwrap_or(stone);
+    let dirt = regs.block_id("minecraft:dirt").unwrap_or(stone);
+    let cobble = regs.block_id("minecraft:cobblestone").unwrap_or(stone);
+    let bedrock = regs.block_id("minecraft:bedrock").unwrap_or(stone);
+    [
+        stone, grass, dirt, cobble, bedrock, stone, grass, dirt, cobble,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_entity_bounding_box_and_dirty_flag() {
+        let mut p = Entity::new_player(
+            1,
+            Uuid::new_v4(),
+            "Steve".to_owned(),
+            vec![],
+            Vec3::new(0.5, 64.0, 0.5),
+            4,
+        );
+        assert_eq!(p.entity_type_id, 159);
+        assert!(!p.dirty_transform);
+
+        let aabb = p.bounding_box();
+        assert!((aabb.min_x - 0.2).abs() < 1e-9);
+        assert!((aabb.max_x - 0.8).abs() < 1e-9);
+        assert!((aabb.max_y - 65.8).abs() < 1e-9);
+
+        p.set_transform(Vec3::new(1.5, 64.0, 0.5), Some(90.0), None, true);
+        assert!(p.dirty_transform);
+        assert_eq!(p.transform.yaw, 90.0);
+    }
+}

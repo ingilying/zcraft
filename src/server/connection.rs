@@ -1,8 +1,11 @@
 //! Per-connection async protocol state machine (`Handshake -> Status | Login -> Configuration -> Play`).
+//!
+//! During `Play`, this module performs pure async TCP framing/decoding and forwards
+//! all gameplay inputs to `ServerLevel` via `LevelHandle`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::TcpStream;
@@ -11,32 +14,27 @@ use tokio::time::interval;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::core::{BlockPos, ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
+use crate::core::{ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
     ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, ServerboundMovePlayerPos,
     ServerboundMovePlayerPosRot, ServerboundPlayerAction, ServerboundUseItemOn, StatusDescription,
     StatusPlayers, StatusVersion, decode_chat_command, decode_chat_message, decode_keep_alive,
-    decode_ping_request, decode_set_carried_item, encode_block_changed_ack, encode_brand_payload,
-    encode_chunk_batch_finished, encode_forget_level_chunk, encode_game_event, encode_keep_alive,
-    encode_login_compression, encode_login_disconnect, encode_pong_response,
-    encode_select_known_packs, encode_set_chunk_cache_center, encode_status_response,
-    encode_system_chat, ids,
+    decode_ping_request, decode_set_carried_item, encode_brand_payload,
+    encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
+    encode_login_disconnect, encode_pong_response, encode_select_known_packs,
+    encode_set_chunk_cache_center, encode_status_response, ids,
 };
 use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
     minecraft_server_hash, offline_player_uuid,
 };
-use crate::world::{ChunkManager, SuperflatGenerator, chunk_view_diff};
+use crate::world::{ChunkManager, chunk_view_diff};
 
 use super::auth::MojangAuthClient;
-use super::command::{CommandOutcome, execute_command};
 use super::config::ServerConfig;
-use super::players::{OutboundPacket, PlayerRegistry};
-use super::tick::TickMetrics;
-
-const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
+use super::level::{LevelAction, LevelHandle, OutboundPacket, SPAWN_POS};
 
 /// Shared server state visible to active client connections.
 pub struct SharedServerState {
@@ -44,40 +42,29 @@ pub struct SharedServerState {
     pub keypair: ServerKeypair,
     pub auth_client: MojangAuthClient,
     pub chunks: Arc<ChunkManager>,
-    pub players: PlayerRegistry,
-    pub metrics: Arc<TickMetrics>,
-    pub day_time: AtomicI64,
+    pub level: LevelHandle,
     pub online_players: AtomicU32,
     pub next_entity_id: AtomicI32,
-    pub next_teleport_id: AtomicI32,
     shutdown_tx: watch::Sender<bool>,
 }
 
 impl SharedServerState {
     pub fn new(
         config: ServerConfig,
-        metrics: Arc<TickMetrics>,
+        chunks: Arc<ChunkManager>,
+        level: LevelHandle,
         shutdown_tx: watch::Sender<bool>,
     ) -> Result<Self> {
         let keypair = ServerKeypair::generate()?;
         let auth_client = MojangAuthClient::new(&config.session_server_url);
-        let generator = Arc::new(SuperflatGenerator::default());
-        let chunks = match &config.region_dir {
-            Some(dir) => ChunkManager::with_region_dir(dir.clone(), generator)
-                .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?,
-            None => ChunkManager::in_memory(generator),
-        };
         Ok(Self {
             config,
             keypair,
             auth_client,
-            chunks: Arc::new(chunks),
-            players: PlayerRegistry::new(),
-            metrics,
-            day_time: AtomicI64::new(1000),
+            chunks,
+            level,
             online_players: AtomicU32::new(0),
             next_entity_id: AtomicI32::new(1),
-            next_teleport_id: AtomicI32::new(2),
             shutdown_tx,
         })
     }
@@ -409,31 +396,24 @@ async fn handle_play(
     let (out_tx, out_rx) = mpsc::unbounded_channel::<OutboundPacket>();
     let play_res = async {
         let spawn_chunk = SPAWN_POS.block_pos().chunk_pos();
-        send_initial_play_state(stream, framer, shared, entity_id, spawn_chunk).await?;
+        let radius = shared.config.view_distance.clamp(0, 16);
+        send_initial_play_state(stream, framer, shared, entity_id, spawn_chunk, radius).await?;
 
-        let initial_multiplayer = shared
-            .players
-            .join(
-                entity_id,
-                player.uuid,
-                player.name.clone(),
-                player.properties.clone(),
-                SPAWN_POS,
-                out_tx,
-            )
-            .await;
-        for pkt in initial_multiplayer {
-            framer.write_packet(stream, pkt.id, &pkt.body).await?;
-        }
+        shared.level.send(LevelAction::PlayerJoin {
+            entity_id,
+            uuid: player.uuid,
+            name: player.name.clone(),
+            properties: player.properties.clone(),
+            view_distance: radius,
+            tx: out_tx,
+        });
 
         run_play_loop(
             stream,
             framer,
             peer,
-            shared,
+            &shared.level,
             entity_id,
-            &player.name,
-            spawn_chunk,
             out_rx,
             shutdown,
         )
@@ -441,7 +421,7 @@ async fn handle_play(
     }
     .await;
 
-    shared.players.leave(entity_id).await;
+    shared.level.send(LevelAction::PlayerLeave { entity_id });
     shared.online_players.fetch_sub(1, Ordering::Relaxed);
     info!(%peer, player = %player.name, "player disconnected");
     play_res
@@ -453,6 +433,7 @@ async fn send_initial_play_state(
     shared: &SharedServerState,
     entity_id: i32,
     spawn_chunk: ChunkPos,
+    radius: i32,
 ) -> Result<()> {
     let overworld = Identifier::parse("minecraft:overworld")?;
     let play_login = ClientboundPlayLoginPacket {
@@ -483,7 +464,7 @@ async fn send_initial_play_state(
 
     let spawn = ClientboundPlayerPositionPacket {
         teleport_id: 1,
-        position: Vec3::new(0.5, -48.0, 0.5),
+        position: SPAWN_POS,
         delta_movement: Vec3::ZERO,
         yaw: 0.0,
         pitch: 0.0,
@@ -498,45 +479,23 @@ async fn send_initial_play_state(
         .write_packet(stream, ids::PLAY_CB_GAME_EVENT, &encode_game_event(13, 0.0))
         .await?;
 
-    let radius = shared.config.view_distance.clamp(0, 16);
-    stream_chunk_view_update(stream, framer, &shared.chunks, None, spawn_chunk, radius).await
-}
-
-async fn stream_chunk_view_update(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
-    chunks: &ChunkManager,
-    old_center: Option<ChunkPos>,
-    new_center: ChunkPos,
-    radius: i32,
-) -> Result<()> {
     framer
         .write_packet(
             stream,
             ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
-            &encode_set_chunk_cache_center(new_center.x, new_center.z),
+            &encode_set_chunk_cache_center(spawn_chunk.x, spawn_chunk.z),
         )
         .await?;
 
-    let (to_load, to_unload) = chunk_view_diff(old_center, new_center, radius);
-
-    for pos in to_unload {
-        framer
-            .write_packet(
-                stream,
-                ids::PLAY_CB_FORGET_LEVEL_CHUNK,
-                &encode_forget_level_chunk(pos),
-            )
-            .await?;
-    }
-
+    let (to_load, _) = chunk_view_diff(None, spawn_chunk, radius);
     if !to_load.is_empty() {
         framer
             .write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[])
             .await?;
-        let mut sent_chunks = 0;
+        let mut sent = 0;
         for pos in to_load {
-            let handle = chunks
+            let handle = shared
+                .chunks
                 .get_or_load_chunk(pos)
                 .await
                 .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
@@ -544,13 +503,13 @@ async fn stream_chunk_view_update(
             framer
                 .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
                 .await?;
-            sent_chunks += 1;
+            sent += 1;
         }
         framer
             .write_packet(
                 stream,
                 ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-                &encode_chunk_batch_finished(sent_chunks),
+                &encode_chunk_batch_finished(sent),
             )
             .await?;
     }
@@ -558,19 +517,15 @@ async fn stream_chunk_view_update(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_play_loop(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
     peer: SocketAddr,
-    shared: &SharedServerState,
+    level: &LevelHandle,
     entity_id: i32,
-    player_name: &str,
-    mut current_chunk: ChunkPos,
     mut out_rx: mpsc::UnboundedReceiver<OutboundPacket>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
-    let radius = shared.config.view_distance.clamp(0, 16);
     let mut keepalive_timer = interval(Duration::from_secs(15));
     keepalive_timer.tick().await; // consume immediate first tick
 
@@ -578,19 +533,7 @@ async fn run_play_loop(
         tokio::select! {
             pkt = framer.read_packet(stream) => {
                 let (pkt_id, body) = pkt?;
-                handle_play_packet(
-                    stream,
-                    framer,
-                    peer,
-                    shared,
-                    entity_id,
-                    player_name,
-                    &mut current_chunk,
-                    radius,
-                    pkt_id,
-                    &body,
-                )
-                .await?;
+                dispatch_play_packet(peer, level, entity_id, pkt_id, &body)?;
             }
             Some(out_pkt) = out_rx.recv() => {
                 framer.write_packet(stream, out_pkt.id, &out_pkt.body).await?;
@@ -613,16 +556,10 @@ async fn run_play_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_play_packet(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
+fn dispatch_play_packet(
     peer: SocketAddr,
-    shared: &SharedServerState,
+    level: &LevelHandle,
     entity_id: i32,
-    player_name: &str,
-    current_chunk: &mut ChunkPos,
-    radius: i32,
     pkt_id: i32,
     body: &[u8],
 ) -> Result<()> {
@@ -631,70 +568,59 @@ async fn handle_play_packet(
             let _id = decode_keep_alive(body)?;
         }
         ids::PLAY_SB_CHAT => {
-            let msg = decode_chat_message(body)?;
-            let formatted = format!("<{player_name}> {msg}");
-            let pkt = OutboundPacket::new(
-                ids::PLAY_CB_SYSTEM_CHAT,
-                encode_system_chat(&formatted, false)?,
-            );
-            shared.players.broadcast_packet(pkt).await;
+            let message = decode_chat_message(body)?;
+            level.send(LevelAction::PlayerChat { entity_id, message });
         }
         ids::PLAY_SB_CHAT_COMMAND | ids::PLAY_SB_CHAT_COMMAND_SIGNED => {
-            let raw_cmd = decode_chat_command(body)?;
-            handle_command(
-                stream,
-                framer,
-                shared,
-                entity_id,
-                current_chunk,
-                radius,
-                &raw_cmd,
-            )
-            .await?;
+            let command = decode_chat_command(body)?;
+            level.send(LevelAction::PlayerCommand { entity_id, command });
         }
         ids::PLAY_SB_MOVE_PLAYER_POS => {
             let mv = ServerboundMovePlayerPos::decode(body)?;
-            handle_player_move(
-                stream,
-                framer,
-                shared,
+            level.send(LevelAction::PlayerMove {
                 entity_id,
-                current_chunk,
-                radius,
-                mv.position,
-                None,
-                None,
-                (mv.flags & 1) != 0,
-            )
-            .await?;
+                position: mv.position,
+                yaw: None,
+                pitch: None,
+                on_ground: (mv.flags & 1) != 0,
+            });
         }
         ids::PLAY_SB_MOVE_PLAYER_POS_ROT => {
             let mv = ServerboundMovePlayerPosRot::decode(body)?;
-            handle_player_move(
-                stream,
-                framer,
-                shared,
+            level.send(LevelAction::PlayerMove {
                 entity_id,
-                current_chunk,
-                radius,
-                mv.position,
-                Some(mv.yaw),
-                Some(mv.pitch),
-                (mv.flags & 1) != 0,
-            )
-            .await?;
+                position: mv.position,
+                yaw: Some(mv.yaw),
+                pitch: Some(mv.pitch),
+                on_ground: (mv.flags & 1) != 0,
+            });
         }
         ids::PLAY_SB_PLAYER_ACTION => {
             let action = ServerboundPlayerAction::decode(body)?;
-            handle_player_action(stream, framer, shared, action).await?;
+            if matches!(
+                action.action,
+                ServerboundPlayerAction::START_DESTROY_BLOCK
+                    | ServerboundPlayerAction::STOP_DESTROY_BLOCK
+            ) {
+                level.send(LevelAction::PlayerBreakBlock {
+                    entity_id,
+                    pos: action.pos,
+                    sequence: action.sequence,
+                });
+            }
         }
         ids::PLAY_SB_USE_ITEM_ON => {
             let use_item = ServerboundUseItemOn::decode(body)?;
-            handle_use_item_on(stream, framer, shared, entity_id, use_item).await?;
+            level.send(LevelAction::PlayerPlaceBlock {
+                entity_id,
+                pos: use_item.pos,
+                direction: use_item.direction,
+                sequence: use_item.sequence,
+            });
         }
         ids::PLAY_SB_SET_CARRIED_ITEM => {
             let slot = decode_set_carried_item(body)?;
-            shared.players.set_selected_slot(entity_id, slot).await;
+            level.send(LevelAction::PlayerSelectSlot { entity_id, slot });
         }
         ids::PLAY_SB_ACCEPT_TELEPORTATION
         | ids::PLAY_SB_CHUNK_BATCH_RECEIVED
@@ -703,144 +629,6 @@ async fn handle_play_packet(
         other => {
             debug!(%peer, packet_id = other, "play packet received");
         }
-    }
-    Ok(())
-}
-
-async fn handle_command(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
-    shared: &SharedServerState,
-    entity_id: i32,
-    current_chunk: &mut ChunkPos,
-    radius: i32,
-    raw_cmd: &str,
-) -> Result<()> {
-    match execute_command(shared, entity_id, raw_cmd).await? {
-        CommandOutcome::Reply(reply) => {
-            let body = encode_system_chat(&reply, false)?;
-            framer
-                .write_packet(stream, ids::PLAY_CB_SYSTEM_CHAT, &body)
-                .await?;
-        }
-        CommandOutcome::Teleported { reply, new_pos } => {
-            let body = encode_system_chat(&reply, false)?;
-            framer
-                .write_packet(stream, ids::PLAY_CB_SYSTEM_CHAT, &body)
-                .await?;
-            let next_chunk = new_pos.block_pos().chunk_pos();
-            if next_chunk != *current_chunk {
-                stream_chunk_view_update(
-                    stream,
-                    framer,
-                    &shared.chunks,
-                    Some(*current_chunk),
-                    next_chunk,
-                    radius,
-                )
-                .await?;
-                *current_chunk = next_chunk;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_player_move(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
-    shared: &SharedServerState,
-    entity_id: i32,
-    current_chunk: &mut ChunkPos,
-    radius: i32,
-    position: Vec3,
-    yaw: Option<f32>,
-    pitch: Option<f32>,
-    on_ground: bool,
-) -> Result<()> {
-    shared
-        .players
-        .update_movement(entity_id, position, yaw, pitch, on_ground)
-        .await;
-
-    let next_chunk = position.block_pos().chunk_pos();
-    if next_chunk != *current_chunk {
-        stream_chunk_view_update(
-            stream,
-            framer,
-            &shared.chunks,
-            Some(*current_chunk),
-            next_chunk,
-            radius,
-        )
-        .await?;
-        *current_chunk = next_chunk;
-    }
-    Ok(())
-}
-
-async fn handle_player_action(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
-    shared: &SharedServerState,
-    action: ServerboundPlayerAction,
-) -> Result<()> {
-    if matches!(
-        action.action,
-        ServerboundPlayerAction::START_DESTROY_BLOCK | ServerboundPlayerAction::STOP_DESTROY_BLOCK
-    ) {
-        set_world_block(shared, action.pos, 0).await?;
-    }
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_BLOCK_CHANGED_ACK,
-            &encode_block_changed_ack(action.sequence),
-        )
-        .await
-}
-
-async fn handle_use_item_on(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
-    shared: &SharedServerState,
-    entity_id: i32,
-    use_item: ServerboundUseItemOn,
-) -> Result<()> {
-    let target = use_item.pos.relative(use_item.direction);
-    let block_state_id = shared.players.held_block_state(entity_id).await;
-    set_world_block(shared, target, block_state_id).await?;
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_BLOCK_CHANGED_ACK,
-            &encode_block_changed_ack(use_item.sequence),
-        )
-        .await
-}
-
-async fn set_world_block(
-    shared: &SharedServerState,
-    pos: BlockPos,
-    block_state_id: u32,
-) -> Result<()> {
-    let handle = shared
-        .chunks
-        .get_or_load_chunk(pos.chunk_pos())
-        .await
-        .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
-    let (lx, _, lz) = pos.section_local();
-    if handle
-        .write()
-        .await
-        .set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id)
-        .is_some()
-    {
-        shared
-            .players
-            .broadcast_block_update(pos, block_state_id)
-            .await;
     }
     Ok(())
 }
