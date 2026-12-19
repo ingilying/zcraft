@@ -17,11 +17,14 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION};
-use crate::world::{ChunkManager, SuperflatGenerator};
+use crate::world::{ChunkGenerator, ChunkManager, LevelData, SuperflatGenerator, VoidGenerator};
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
 pub use command::{CommandTree, execute_command, permission};
-pub use config::ServerConfig;
+pub use config::{
+    AntiXrayConfig, AntiXrayMode, ConfigError, EntityActivationConfig, GeneratorKind,
+    GlobalServerConfig, ServerConfig, WorldDefaultsConfig, WorldOverrideConfig, ZCraftConfig,
+};
 pub use connection::SharedServerState;
 pub use level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
 pub use tick::TickMetrics;
@@ -41,21 +44,55 @@ impl ZCraftServer {
         let metrics = Arc::new(TickMetrics::default());
         let (internal_shutdown_tx, internal_shutdown_rx) = watch::channel(false);
 
-        let generator = Arc::new(SuperflatGenerator::default());
-        let chunks = match &config.region_dir {
-            Some(dir) => ChunkManager::with_region_dir(dir.clone(), generator)
+        let generator: Arc<dyn ChunkGenerator> = match config.generator {
+            GeneratorKind::Void => Arc::new(VoidGenerator),
+            // NoiseChunkGenerator arrives in Phase 4.2; fall back to Superflat for now.
+            GeneratorKind::Superflat | GeneratorKind::Noise => {
+                Arc::new(SuperflatGenerator::default())
+            }
+        };
+        let chunks = match config.effective_region_dir() {
+            Some(dir) => ChunkManager::with_region_dir(dir, generator)
                 .map_err(|e| io::Error::other(format!("failed to open region dir: {e}")))?,
             None => ChunkManager::in_memory(generator),
         };
         let chunks = Arc::new(chunks);
 
         let next_entity_id = Arc::new(AtomicI32::new(1));
-        let (level, level_handle) = ServerLevel::new(
+        let (mut level, level_handle) = ServerLevel::new(
             Arc::clone(&chunks),
             Arc::clone(&metrics),
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
+        level.enforce_op = config.enforce_op;
+        for op in &config.ops {
+            level.add_op(op.clone());
+        }
+
+        if let Some(level_dat_path) = config.level_dat_path() {
+            let level_name = config
+                .world_dir
+                .as_ref()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("world")
+                .to_owned();
+            let defaults = LevelData {
+                level_name,
+                seed: config.seed,
+                ..Default::default()
+            };
+            let loaded = LevelData::load_or_create(&level_dat_path, defaults)
+                .map_err(|e| io::Error::other(format!("failed to load level.dat: {e}")))?;
+            level.apply_level_data(loaded, Some(level_dat_path));
+        } else {
+            let defaults = LevelData {
+                seed: config.seed,
+                ..Default::default()
+            };
+            level.apply_level_data(defaults, None);
+        }
 
         let shared = SharedServerState::new(
             config.clone(),

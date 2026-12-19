@@ -1,10 +1,253 @@
-//! Server configuration.
+//! Layered server and per-dimension configuration (`zcraft.toml`).
+//!
+//! Mirrors Paper's two-tier configuration model (`paper-global.yml` + `paper-world-defaults.yml`
+//! with per-world overrides).
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::auth::DEFAULT_SESSION_SERVER_URL;
 
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("config I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("failed to parse TOML config: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("failed to serialize TOML config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+/// Terrain generator preset selectable per world in `zcraft.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratorKind {
+    #[default]
+    Superflat,
+    Void,
+    Noise,
+}
+
+/// Paper-style Anti-Xray engine mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AntiXrayMode {
+    #[default]
+    Off,
+    Hide,
+    Obfuscate,
+}
+
+/// Paper-style Anti-Xray configuration (`io.papermc.paper.antixray`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AntiXrayConfig {
+    pub enabled: bool,
+    pub mode: AntiXrayMode,
+    pub max_y: i32,
+}
+
+impl Default for AntiXrayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: AntiXrayMode::Hide,
+            max_y: 64,
+        }
+    }
+}
+
+/// Paper-style Entity Activation Range (EAR) distances in blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntityActivationConfig {
+    pub monsters: u32,
+    pub animals: u32,
+    pub misc: u32,
+    pub items: u32,
+}
+
+impl Default for EntityActivationConfig {
+    fn default() -> Self {
+        Self {
+            monsters: 32,
+            animals: 32,
+            misc: 16,
+            items: 16,
+        }
+    }
+}
+
+/// Global `[server]` section of `zcraft.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalServerConfig {
+    pub bind_addr: SocketAddr,
+    pub motd: String,
+    pub max_players: u32,
+    pub compression_threshold: Option<usize>,
+    pub online_mode: bool,
+    pub session_server_url: String,
+    /// Root world directory containing `level.dat` and `region/`. `None` keeps world in memory.
+    pub world_dir: Option<PathBuf>,
+    pub enforce_op: bool,
+    pub ops: Vec<String>,
+}
+
+impl Default for GlobalServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1:25565".parse().unwrap(),
+            motd: "ZCraft Rust Server (MC 26.3)".to_owned(),
+            max_players: 100,
+            compression_threshold: Some(256),
+            online_mode: true,
+            session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
+            world_dir: Some(PathBuf::from("world")),
+            enforce_op: false,
+            ops: Vec::new(),
+        }
+    }
+}
+
+/// `[world_defaults]` section of `zcraft.toml` (overridable per dimension under `[worlds.<id>]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldDefaultsConfig {
+    pub view_distance: i32,
+    pub simulation_distance: i32,
+    pub generator: GeneratorKind,
+    pub seed: i64,
+    pub chunk_unload_delay_secs: u64,
+    pub anti_xray: AntiXrayConfig,
+    pub entity_activation_range: EntityActivationConfig,
+}
+
+impl Default for WorldDefaultsConfig {
+    fn default() -> Self {
+        Self {
+            view_distance: 4,
+            simulation_distance: 4,
+            generator: GeneratorKind::Superflat,
+            seed: 0,
+            chunk_unload_delay_secs: 60,
+            anti_xray: AntiXrayConfig::default(),
+            entity_activation_range: EntityActivationConfig::default(),
+        }
+    }
+}
+
+/// Sparse per-dimension override under `[worlds."minecraft:the_nether"]`, etc.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldOverrideConfig {
+    pub view_distance: Option<i32>,
+    pub simulation_distance: Option<i32>,
+    pub generator: Option<GeneratorKind>,
+    pub seed: Option<i64>,
+    pub chunk_unload_delay_secs: Option<u64>,
+    pub anti_xray: Option<AntiXrayConfig>,
+    pub entity_activation_range: Option<EntityActivationConfig>,
+}
+
+impl WorldDefaultsConfig {
+    /// Merges a sparse per-dimension override on top of these defaults.
+    pub fn apply_override(&self, ov: &WorldOverrideConfig) -> Self {
+        Self {
+            view_distance: ov.view_distance.unwrap_or(self.view_distance),
+            simulation_distance: ov.simulation_distance.unwrap_or(self.simulation_distance),
+            generator: ov.generator.unwrap_or(self.generator),
+            seed: ov.seed.unwrap_or(self.seed),
+            chunk_unload_delay_secs: ov
+                .chunk_unload_delay_secs
+                .unwrap_or(self.chunk_unload_delay_secs),
+            anti_xray: ov
+                .anti_xray
+                .clone()
+                .unwrap_or_else(|| self.anti_xray.clone()),
+            entity_activation_range: ov
+                .entity_activation_range
+                .unwrap_or(self.entity_activation_range),
+        }
+    }
+}
+
+/// Top-level `zcraft.toml` document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZCraftConfig {
+    pub server: GlobalServerConfig,
+    pub world_defaults: WorldDefaultsConfig,
+    #[serde(default)]
+    pub worlds: BTreeMap<String, WorldOverrideConfig>,
+}
+
+impl ZCraftConfig {
+    pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
+        Ok(toml::from_str(input)?)
+    }
+
+    pub fn to_toml_string(&self) -> Result<String, ConfigError> {
+        Ok(toml::to_string_pretty(self)?)
+    }
+
+    /// Loads `zcraft.toml` from `path`, or writes a default config file if it does not exist.
+    pub fn load_or_create(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let path = path.as_ref();
+        if path.exists() {
+            let content = fs::read_to_string(path)?;
+            Self::from_toml_str(&content)
+        } else {
+            let cfg = Self::default();
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, cfg.to_toml_string()?)?;
+            Ok(cfg)
+        }
+    }
+
+    /// Resolves the effective world configuration for `dimension` (e.g. `"minecraft:overworld"`).
+    pub fn resolve_world(&self, dimension: &str) -> WorldDefaultsConfig {
+        match self.worlds.get(dimension) {
+            Some(ov) => self.world_defaults.apply_override(ov),
+            None => self.world_defaults.clone(),
+        }
+    }
+
+    /// Converts this layered TOML configuration into the runtime `ServerConfig`.
+    pub fn to_server_config(&self) -> ServerConfig {
+        let overworld = self.resolve_world("minecraft:overworld");
+        ServerConfig {
+            bind_addr: self.server.bind_addr,
+            motd: self.server.motd.clone(),
+            max_players: self.server.max_players,
+            view_distance: overworld.view_distance,
+            simulation_distance: overworld.simulation_distance,
+            compression_threshold: self.server.compression_threshold,
+            online_mode: self.server.online_mode,
+            session_server_url: self.server.session_server_url.clone(),
+            region_dir: None,
+            world_dir: self.server.world_dir.clone(),
+            generator: overworld.generator,
+            seed: overworld.seed,
+            enforce_op: self.server.enforce_op,
+            ops: self.server.ops.clone(),
+            world_defaults: self.world_defaults.clone(),
+            world_overrides: self.worlds.clone(),
+        }
+    }
+}
+
+/// Runtime server configuration passed to `ZCraftServer::bind`.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
@@ -15,8 +258,38 @@ pub struct ServerConfig {
     pub compression_threshold: Option<usize>,
     pub online_mode: bool,
     pub session_server_url: String,
-    /// Optional path to Anvil `region/` directory. When `None`, chunks stay in memory only.
+    /// Optional explicit Anvil `region/` directory. Takes precedence over `world_dir/region`.
     pub region_dir: Option<PathBuf>,
+    /// Optional root world directory containing `level.dat` and `region/`.
+    pub world_dir: Option<PathBuf>,
+    pub generator: GeneratorKind,
+    pub seed: i64,
+    pub enforce_op: bool,
+    pub ops: Vec<String>,
+    pub world_defaults: WorldDefaultsConfig,
+    pub world_overrides: BTreeMap<String, WorldOverrideConfig>,
+}
+
+impl ServerConfig {
+    /// Returns the effective `region/` directory path if disk persistence is enabled.
+    pub fn effective_region_dir(&self) -> Option<PathBuf> {
+        self.region_dir
+            .clone()
+            .or_else(|| self.world_dir.as_ref().map(|w| w.join("region")))
+    }
+
+    /// Returns the `level.dat` path when `world_dir` is configured.
+    pub fn level_dat_path(&self) -> Option<PathBuf> {
+        self.world_dir.as_ref().map(|w| w.join("level.dat"))
+    }
+
+    /// Resolves effective per-dimension settings by merging `world_overrides` over `world_defaults`.
+    pub fn resolve_world(&self, dimension: &str) -> WorldDefaultsConfig {
+        match self.world_overrides.get(dimension) {
+            Some(ov) => self.world_defaults.apply_override(ov),
+            None => self.world_defaults.clone(),
+        }
+    }
 }
 
 impl Default for ServerConfig {
@@ -31,6 +304,93 @@ impl Default for ServerConfig {
             online_mode: true,
             session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
             region_dir: None,
+            world_dir: None,
+            generator: GeneratorKind::Superflat,
+            seed: 0,
+            enforce_op: false,
+            ops: Vec::new(),
+            world_defaults: WorldDefaultsConfig::default(),
+            world_overrides: BTreeMap::new(),
         }
+    }
+}
+
+impl From<&ZCraftConfig> for ServerConfig {
+    fn from(cfg: &ZCraftConfig) -> Self {
+        cfg.to_server_config()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn toml_layered_config_parses_and_merges_per_world_overrides() {
+        let raw = r#"
+[server]
+bind_addr = "0.0.0.0:25570"
+motd = "Layered ZCraft"
+online_mode = false
+enforce_op = true
+ops = ["Alice"]
+
+[world_defaults]
+view_distance = 8
+simulation_distance = 6
+generator = "noise"
+seed = 123456789
+
+[world_defaults.anti_xray]
+enabled = true
+mode = "obfuscate"
+max_y = 48
+
+[worlds."minecraft:the_nether"]
+view_distance = 5
+generator = "void"
+
+[worlds."minecraft:the_nether".anti_xray]
+enabled = false
+mode = "off"
+max_y = 32
+"#;
+        let cfg = ZCraftConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.server.bind_addr.port(), 25570);
+        assert!(!cfg.server.online_mode);
+        assert!(cfg.server.enforce_op);
+        assert_eq!(cfg.server.ops, vec!["Alice"]);
+
+        let overworld = cfg.resolve_world("minecraft:overworld");
+        assert_eq!(overworld.view_distance, 8);
+        assert_eq!(overworld.generator, GeneratorKind::Noise);
+        assert_eq!(overworld.seed, 123456789);
+        assert!(overworld.anti_xray.enabled);
+        assert_eq!(overworld.anti_xray.mode, AntiXrayMode::Obfuscate);
+
+        let nether = cfg.resolve_world("minecraft:the_nether");
+        assert_eq!(nether.view_distance, 5);
+        assert_eq!(nether.simulation_distance, 6); // inherited from defaults
+        assert_eq!(nether.generator, GeneratorKind::Void);
+        assert_eq!(nether.seed, 123456789); // inherited from defaults
+        assert!(!nether.anti_xray.enabled);
+
+        let runtime = cfg.to_server_config();
+        assert_eq!(runtime.view_distance, 8);
+        assert_eq!(runtime.seed, 123456789);
+        assert_eq!(runtime.generator, GeneratorKind::Noise);
+    }
+
+    #[test]
+    fn load_or_create_writes_default_and_reloads_identically() {
+        let path = std::env::temp_dir()
+            .join(format!("zcraft_cfg_{}", Uuid::new_v4().simple()))
+            .join("zcraft.toml");
+        let created = ZCraftConfig::load_or_create(&path).unwrap();
+        assert!(path.exists());
+        let reloaded = ZCraftConfig::load_or_create(&path).unwrap();
+        assert_eq!(created, reloaded);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

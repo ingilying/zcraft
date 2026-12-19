@@ -1321,3 +1321,69 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
     assert!(zombie_pos.x < zombie_start.x);
     assert!(level.entities.get(&1).unwrap().living.unwrap().health < 20.0);
 }
+
+#[tokio::test]
+async fn end_to_end_zcraft_toml_and_level_dat_restart_persistence() {
+    use zcraft::server::{GeneratorKind, ZCraftConfig};
+    use zcraft::world::LevelData;
+
+    let base_dir = std::env::temp_dir().join(format!("zcraft_4_1_{}", Uuid::new_v4().simple()));
+    let world_dir = base_dir.join("my_world");
+    let cfg_path = base_dir.join("zcraft.toml");
+
+    let mut layered = ZCraftConfig::default();
+    layered.server.bind_addr = "127.0.0.1:0".parse().unwrap();
+    layered.server.online_mode = false;
+    layered.server.world_dir = Some(world_dir.clone());
+    layered.world_defaults.generator = GeneratorKind::Void;
+    layered.world_defaults.seed = 424_242;
+    layered.world_defaults.view_distance = 1;
+
+    std::fs::create_dir_all(&base_dir).unwrap();
+    std::fs::write(&cfg_path, layered.to_toml_string().unwrap()).unwrap();
+
+    // First run: server boots from zcraft.toml, ticks, and persists level.dat on shutdown
+    let first_game_time;
+    {
+        let loaded_cfg = ZCraftConfig::load_or_create(&cfg_path).unwrap();
+        let server = ZCraftServer::bind(loaded_cfg.to_server_config())
+            .await
+            .unwrap();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        let _ = tx.send(true);
+        task.await.unwrap();
+
+        let saved = LevelData::load(world_dir.join("level.dat")).unwrap();
+        assert_eq!(saved.level_name, "my_world");
+        assert_eq!(saved.seed, 424_242);
+        assert!(
+            saved.game_time >= 2,
+            "expected game_time >= 2, got {}",
+            saved.game_time
+        );
+        assert!(saved.day_time > 1000);
+        first_game_time = saved.game_time;
+    }
+
+    // Second run: server reloads level.dat and continues advancing time monotonically
+    {
+        let loaded_cfg = ZCraftConfig::load_or_create(&cfg_path).unwrap();
+        let server = ZCraftServer::bind(loaded_cfg.to_server_config())
+            .await
+            .unwrap();
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        let _ = tx.send(true);
+        task.await.unwrap();
+
+        let saved2 = LevelData::load(world_dir.join("level.dat")).unwrap();
+        assert_eq!(saved2.seed, 424_242);
+        assert!(saved2.game_time > first_game_time);
+        assert!(world_dir.join("level.dat_old").exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

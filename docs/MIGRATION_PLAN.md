@@ -100,15 +100,13 @@
 
 ### Phase 4：世界生成、多维度与 Paper 特色优化（8–12 周）
 - **目标**：支持在线生成新区块、下界/末地切换，并落地 Paper 级别的高并发与防作弊能力。
-- **关键任务**：
-  1. **世界生成管线**（`net.minecraft.world.level.levelgen`，458 文件）：
-     - 噪声函数（Perlin/Simplex/DensityFunction）、群系源、地表规则、洞穴雕刻器、基础结构生成，使用 `rayon` 线程池异步并行生成。
-  2. **多维度**：Overworld / Nether / The End 维度管理与传送门逻辑。
-  3. **Paper 专项特性迁移**：
-     - Anti-Xray（对应 `io.papermc.paper.antixray`，在区块序列化发包前替换隐藏矿石）
-     - 分层配置文件（`zcraft.toml` / 世界级覆盖配置，对标 `paper-global.yml` & `paper-world-defaults.yml`）
-     - 实体激活范围（Entity Activation Range）与区块实体上限控制
-     - 异步区块 I/O 与区域并行（借鉴 Moonrise / Folia 思路）
+- **细分里程碑**：
+  - **4.1 分层配置与存档元数据（`zcraft.toml` + `level.dat`）**：对标 Paper `paper-global.yml` + `paper-world-defaults.yml` 实现全局与按维度覆盖的 `zcraft.toml` 配置，以及原版 `level.dat` Gzip NBT（`DataVersion=5023`、种子、出生点、世界时间、游戏模式）持久化。
+  - **4.2 噪声引擎与异步地形生成管线（`NoiseChunkGenerator`）**：`Xoroshiro128++` 随机数、多八度 Perlin/Simplex 噪声、基础密度函数、生物群系分布、地表覆层、海平面、基础矿脉/树木装饰与 `rayon` 异步并行生成。
+  - **4.3 多维度架构与跨维度传送（Overworld / Nether / The End）**：多维度管理（`region/`、`DIM-1/region/`、`DIM1/region/`）、`ClientboundRespawnPacket` 切图流程、下界门/末地门与跨维度传送命令。
+  - **4.4 Paper Anti-Xray 与方块光照传播**：Anti-Xray Engine Mode 1/2（区块发包前替换隐藏矿石 + 挖块还原邻块）与 4-bit `BlockLight` 光源 BFS 传播/衰减。
+  - **4.5 实体激活范围（EAR）与高负载治理**：按距离与实体类型的动态激活休眠、单区块实体上限、无人区区块定时卸载回收与压测对比。
+  - **4.6 原版协议与存档互操作回归扩展**：扩展原版 26.3 `.class` 无头测试客户端覆盖自然地形、跨维度 `Respawn`、Anti-Xray 还原及 `.mca` 双向互操作校验。
 - **验收标准**：探索未生成区域能稳定高 TPS 生成地形；支持下界门/末地门跨维度传送。
 
 ### Phase 5：插件生态与运维完善（持续演进）

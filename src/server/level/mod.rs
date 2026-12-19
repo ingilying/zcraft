@@ -9,13 +9,14 @@ mod mob_ai;
 mod world_sim;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval};
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::api::{
@@ -30,7 +31,7 @@ use crate::protocol::packets::{
     encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
-use crate::world::{ChunkManager, LevelTicks, SimulationBlocks, chunk_view_diff};
+use crate::world::{ChunkManager, LevelData, LevelTicks, SimulationBlocks, chunk_view_diff};
 
 use super::command::{CommandTree, execute_command, permission};
 use super::tick::TickMetrics;
@@ -155,6 +156,8 @@ pub struct ServerLevel {
     pub metrics: Arc<TickMetrics>,
     pub current_tick: u64,
     pub day_time: i64,
+    pub level_data: LevelData,
+    level_dat_path: Option<PathBuf>,
     pub(super) next_entity_id: Arc<AtomicI32>,
     next_teleport_id: i32,
     shutdown_tx: watch::Sender<bool>,
@@ -183,6 +186,8 @@ impl ServerLevel {
             metrics,
             current_tick: 0,
             day_time: 1000,
+            level_data: LevelData::default(),
+            level_dat_path: None,
             next_entity_id,
             next_teleport_id: 2,
             shutdown_tx,
@@ -198,6 +203,25 @@ impl ServerLevel {
 
     pub fn add_op(&mut self, player_name: impl Into<String>) {
         self.ops.insert(player_name.into().to_ascii_lowercase());
+    }
+
+    /// Applies loaded `LevelData` (world seed, time, spawn) and optional `level.dat` path.
+    pub fn apply_level_data(&mut self, data: LevelData, path: Option<PathBuf>) {
+        self.current_tick = data.game_time.max(0) as u64;
+        self.day_time = data.day_time;
+        self.level_data = data;
+        self.level_dat_path = path;
+    }
+
+    /// Persists updated `level.dat` (game time, day time, spawn, seed) when disk persistence is active.
+    pub fn save_level_data(&mut self) {
+        self.level_data.game_time = self.current_tick as i64;
+        self.level_data.day_time = self.day_time;
+        if let Some(path) = &self.level_dat_path
+            && let Err(e) = self.level_data.save(path)
+        {
+            warn!(path = %path.display(), error = %e, "failed to save level.dat");
+        }
     }
 
     pub fn player_permission(&self, entity_id: EntityId) -> u8 {
@@ -291,6 +315,8 @@ impl ServerLevel {
                 }
             }
         }
+
+        self.save_level_data();
     }
 
     /// Executes one deterministic world tick.

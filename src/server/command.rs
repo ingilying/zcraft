@@ -225,14 +225,17 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
         "time" => handle_time(level, entity_id, &parts[1..]),
         "summon" => handle_summon(level, entity_id, &parts[1..]),
-        "save-all" => match level.chunks.save_dirty_chunks().await {
-            Ok(saved) => send_reply(
-                level,
-                entity_id,
-                &format!("Saved {saved} dirty chunk(s) to disk."),
-            ),
-            Err(e) => send_reply(level, entity_id, &format!("Save failed: {e}")),
-        },
+        "save-all" => {
+            level.save_level_data();
+            match level.chunks.save_dirty_chunks().await {
+                Ok(saved) => send_reply(
+                    level,
+                    entity_id,
+                    &format!("Saved {saved} dirty chunk(s) and level.dat to disk."),
+                ),
+                Err(e) => send_reply(level, entity_id, &format!("Save failed: {e}")),
+            }
+        }
         "stop" => {
             if let Ok(body) = encode_system_chat("Stopping the server...", false) {
                 level.broadcast(OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body));
