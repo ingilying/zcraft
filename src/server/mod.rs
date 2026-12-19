@@ -17,10 +17,12 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION};
+use crate::core::{
+    MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
+};
 use crate::world::{
-    ChunkGenerator, ChunkManager, LevelData, NoiseChunkGenerator, StructureRegistry,
-    SuperflatGenerator, VoidGenerator,
+    ChunkGenerator, ChunkManager, LevelData, NoiseChunkGenerator, OverworldDataPack,
+    StructureRegistry, SuperflatGenerator, VoidGenerator,
 };
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
@@ -52,38 +54,55 @@ impl ZCraftServer {
         let metrics = Arc::new(TickMetrics::default());
         let (internal_shutdown_tx, internal_shutdown_rx) = watch::channel(false);
 
+        // Resolve runtime vanilla datapack directory (explicit `datapack_dir`, or auto-downloaded official Mojang jar)
+        let vanilla_data_dir = if let Some(dir) = &config.datapack_dir {
+            Some(dir.clone())
+        } else if config.auto_download_vanilla_data {
+            match ensure_vanilla_data(&config.vanilla_cache_dir, MC_VERSION, true).await {
+                Ok(dir) => Some(dir),
+                Err(e) => {
+                    warn!(error = %e, "failed to prepare official vanilla data; falling back to defaults");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let synchronized_data = Arc::new(match &vanilla_data_dir {
+            Some(dir) => RuntimeSynchronizedData::load_from_datapack(dir),
+            None => RuntimeSynchronizedData::from_embedded(),
+        });
+
+        let overworld_pack = match &vanilla_data_dir {
+            Some(dir) => OverworldDataPack::load_from_datapack(dir),
+            None => OverworldDataPack::default_fallback(),
+        };
+        let sea_level = overworld_pack.sea_level;
+
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
             GeneratorKind::Void => Arc::new(VoidGenerator),
             GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
             GeneratorKind::Noise => {
-                let data_dir = if let Some(dir) = &config.datapack_dir {
-                    Some(dir.clone())
-                } else if config.auto_download_vanilla_data {
-                    match ensure_vanilla_data(&config.vanilla_cache_dir, MC_VERSION, true).await {
-                        Ok(dir) => Some(dir),
-                        Err(e) => {
-                            warn!(error = %e, "failed to prepare official vanilla data; continuing without structures");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                let structures = match data_dir {
+                let structures = match &vanilla_data_dir {
                     Some(dir) => {
-                        let reg = StructureRegistry::load_from_vanilla_datapack(&dir);
+                        let reg = StructureRegistry::load_from_vanilla_datapack(dir);
                         info!(
                             datapack = %dir.display(),
                             structure_rules = reg.rules().len(),
                             templates = reg.template_count(),
-                            "loaded data-driven vanilla structures"
+                            loot_tables = reg.loot_tables().len(),
+                            ores = overworld_pack.ores.len(),
+                            trees = overworld_pack.trees.len(),
+                            "loaded data-driven vanilla worldgen, structures, and loot tables"
                         );
                         Arc::new(reg)
                     }
                     None => Arc::new(StructureRegistry::empty()),
                 };
-                Arc::new(NoiseChunkGenerator::with_structures(
+                Arc::new(NoiseChunkGenerator::from_datapack(
                     config.seed,
+                    overworld_pack,
                     structures,
                 ))
             }
@@ -135,6 +154,8 @@ impl ZCraftServer {
             config.clone(),
             chunks,
             level_handle,
+            synchronized_data,
+            sea_level,
             next_entity_id,
             internal_shutdown_tx,
         )

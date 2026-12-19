@@ -41,11 +41,15 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
 
 #[tokio::test]
 async fn vanilla_minecraft_classes_decode_noise_overworld_chunks() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vanilla_data = manifest_dir
+        .join("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
     run_vanilla_client_against(
         ServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             view_distance: 1,
             online_mode: false,
+            datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
             generator: zcraft::server::GeneratorKind::Noise,
             seed: 1337,
             ..Default::default()

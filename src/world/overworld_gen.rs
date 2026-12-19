@@ -1,148 +1,106 @@
-//! Natural Overworld terrain, biome, cave, ore, tree, and building generator
+//! Data-driven Overworld terrain, biome, cave, ore, tree, and structure generator
 //! (`net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator`).
 
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries};
 
-use super::chunk::{Chunk, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+use super::chunk::Chunk;
 use super::generator::ChunkGenerator;
 use super::noise::{OctaveNoise, coord_hash};
 use super::structure::{StructureRegistry, StructureRotation};
+use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
 
-/// Vanilla Overworld sea level (`Y = 63`).
+/// Vanilla Overworld sea level default (`Y = 63`).
 pub const OVERWORLD_SEA_LEVEL: i32 = 63;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverworldBiome {
-    Ocean,
-    Plains,
-    Forest,
-    Desert,
-    SnowyPlains,
-    WindsweptHills,
-}
-
-impl OverworldBiome {
-    pub fn identifier(self) -> &'static str {
-        match self {
-            Self::Ocean => "minecraft:ocean",
-            Self::Plains => "minecraft:plains",
-            Self::Forest => "minecraft:forest",
-            Self::Desert => "minecraft:desert",
-            Self::SnowyPlains => "minecraft:snowy_plains",
-            Self::WindsweptHills => "minecraft:windswept_hills",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PaletteIds {
-    bedrock: u32,
-    stone: u32,
-    deepslate: u32,
-    dirt: u32,
-    grass_block: u32,
-    sand: u32,
-    sandstone: u32,
-    snow_block: u32,
-    gravel: u32,
-    water: u32,
-    coal_ore: u32,
-    iron_ore: u32,
-    gold_ore: u32,
-    diamond_ore: u32,
-    deepslate_diamond_ore: u32,
-    oak_log: u32,
-    oak_leaves: u32,
-    birch_log: u32,
-    birch_leaves: u32,
-    cobblestone: u32,
-    // Biomes
-    biome_ocean: u32,
-    biome_plains: u32,
-    biome_forest: u32,
-    biome_desert: u32,
-    biome_snowy_plains: u32,
-    biome_hills: u32,
-}
-
-impl PaletteIds {
-    fn load() -> Self {
-        let regs = GameRegistries::global();
-        let b = |name: &str| regs.block_state_id(name).unwrap_or(1);
-        let bio = |name: &str| regs.biome_id(name).unwrap_or(0);
-        Self {
-            bedrock: b("minecraft:bedrock"),
-            stone: b("minecraft:stone"),
-            deepslate: b("minecraft:deepslate"),
-            dirt: b("minecraft:dirt"),
-            grass_block: b("minecraft:grass_block"),
-            sand: b("minecraft:sand"),
-            sandstone: b("minecraft:sandstone"),
-            snow_block: b("minecraft:snow_block"),
-            gravel: b("minecraft:gravel"),
-            water: b("minecraft:water"),
-            coal_ore: b("minecraft:coal_ore"),
-            iron_ore: b("minecraft:iron_ore"),
-            gold_ore: b("minecraft:gold_ore"),
-            diamond_ore: b("minecraft:diamond_ore"),
-            deepslate_diamond_ore: b("minecraft:deepslate_diamond_ore"),
-            oak_log: b("minecraft:oak_log"),
-            oak_leaves: b("minecraft:oak_leaves"),
-            birch_log: b("minecraft:birch_log"),
-            birch_leaves: b("minecraft:birch_leaves"),
-            cobblestone: b("minecraft:cobblestone"),
-            biome_ocean: bio("minecraft:ocean"),
-            biome_plains: bio("minecraft:plains"),
-            biome_forest: bio("minecraft:forest"),
-            biome_desert: bio("minecraft:desert"),
-            biome_snowy_plains: bio("minecraft:snowy_plains"),
-            biome_hills: bio("minecraft:windswept_hills"),
-        }
-    }
-
-    fn biome_id(&self, kind: OverworldBiome) -> u32 {
-        match kind {
-            OverworldBiome::Ocean => self.biome_ocean,
-            OverworldBiome::Plains => self.biome_plains,
-            OverworldBiome::Forest => self.biome_forest,
-            OverworldBiome::Desert => self.biome_desert,
-            OverworldBiome::SnowyPlains => self.biome_snowy_plains,
-            OverworldBiome::WindsweptHills => self.biome_hills,
-        }
-    }
-}
-
-/// Deterministic multi-octave Overworld terrain, biome, cave, ore, tree, and data-driven structure generator.
+/// Deterministic data-driven Overworld terrain, biome, cave, ore, tree, and structure generator.
 #[derive(Debug, Clone)]
 pub struct NoiseChunkGenerator {
     seed: i64,
-    ids: PaletteIds,
+    min_y: i32,
+    section_count: usize,
+    sea_level: i32,
+    bedrock: u32,
+    deepslate: u32,
+    cobblestone: u32,
+    sand: u32,
+    default_block: u32,
+    default_fluid: u32,
     continentalness: OctaveNoise,
     erosion: OctaveNoise,
     peaks: OctaveNoise,
     temperature: OctaveNoise,
     humidity: OctaveNoise,
     caves: OctaveNoise,
+    ores: Vec<OreRule>,
+    trees: Vec<TreeRule>,
+    biomes: Vec<BiomeRule>,
+    ocean_idx: usize,
+    hills_idx: usize,
+    desert_idx: usize,
+    snowy_idx: usize,
+    forest_idx: usize,
+    plains_idx: usize,
     structures: Arc<StructureRegistry>,
 }
 
 impl NoiseChunkGenerator {
     pub fn new(seed: i64) -> Self {
-        Self::with_structures(seed, Arc::new(StructureRegistry::empty()))
+        Self::from_datapack(
+            seed,
+            OverworldDataPack::default_fallback(),
+            Arc::new(StructureRegistry::empty()),
+        )
     }
 
     pub fn with_structures(seed: i64, structures: Arc<StructureRegistry>) -> Self {
+        Self::from_datapack(seed, OverworldDataPack::default_fallback(), structures)
+    }
+
+    /// Builds a generator fully driven by vanilla `OverworldDataPack` JSONs and `StructureRegistry`.
+    pub fn from_datapack(
+        seed: i64,
+        pack: OverworldDataPack,
+        structures: Arc<StructureRegistry>,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        let b = |name: &str| regs.block_state_id(name).unwrap_or(1);
+
+        let find_biome = |id: &str| pack.biomes.iter().position(|r| r.id == id).unwrap_or(0);
+        let plains_idx = find_biome("minecraft:plains");
+        let forest_idx = find_biome("minecraft:forest");
+        let desert_idx = find_biome("minecraft:desert");
+        let snowy_idx = find_biome("minecraft:snowy_plains");
+        let hills_idx = find_biome("minecraft:windswept_hills");
+        let ocean_idx = find_biome("minecraft:ocean");
+
         Self {
             seed,
-            ids: PaletteIds::load(),
-            continentalness: OctaveNoise::new(seed ^ 0x1111_2222_3333_4444, -9, &[1.0, 0.5, 0.25]),
-            erosion: OctaveNoise::new(seed ^ 0x2222_3333_4444_5555, -8, &[1.0, 0.5, 0.25]),
-            peaks: OctaveNoise::new(seed ^ 0x3333_4444_5555_6666, -7, &[1.0, 0.5, 0.25, 0.125]),
-            temperature: OctaveNoise::new(seed ^ 0x4444_5555_6666_7777, -10, &[1.0, 0.5]),
-            humidity: OctaveNoise::new(seed ^ 0x5555_6666_7777_8888, -10, &[1.0, 0.5]),
-            caves: OctaveNoise::new(seed ^ 0x6666_7777_8888_9999, -6, &[1.0, 0.5]),
+            min_y: pack.dimension.min_y,
+            section_count: pack.dimension.section_count(),
+            sea_level: pack.sea_level,
+            bedrock: b("minecraft:bedrock"),
+            deepslate: b("minecraft:deepslate"),
+            cobblestone: b("minecraft:cobblestone"),
+            sand: b("minecraft:sand"),
+            default_block: pack.default_block,
+            default_fluid: pack.default_fluid,
+            continentalness: pack.continentalness.build(seed ^ 0x1111_2222_3333_4444),
+            erosion: pack.erosion.build(seed ^ 0x2222_3333_4444_5555),
+            peaks: pack.ridge.build(seed ^ 0x3333_4444_5555_6666),
+            temperature: pack.temperature.build(seed ^ 0x4444_5555_6666_7777),
+            humidity: pack.vegetation.build(seed ^ 0x5555_6666_7777_8888),
+            caves: pack.cave_entrance.build(seed ^ 0x6666_7777_8888_9999),
+            ores: pack.ores,
+            trees: pack.trees,
+            biomes: pack.biomes,
+            ocean_idx,
+            hills_idx,
+            desert_idx,
+            snowy_idx,
+            forest_idx,
+            plains_idx,
             structures,
         }
     }
@@ -151,62 +109,64 @@ impl NoiseChunkGenerator {
         self.seed
     }
 
-    /// Samples deterministic surface height `Y` and biome at world column `(wx, wz)`.
-    pub fn sample_column(&self, wx: i32, wz: i32) -> (i32, OverworldBiome) {
+    pub fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+
+    /// Samples deterministic surface height `Y` and biome index at world column `(wx, wz)`.
+    pub fn sample_column(&self, wx: i32, wz: i32) -> (i32, usize) {
         let fx = f64::from(wx);
         let fz = f64::from(wz);
 
-        let cont = self.continentalness.sample2d(fx, fz); // [-1, 1]
+        let cont = self.continentalness.sample2d(fx, fz);
         let eros = self.erosion.sample2d(fx, fz);
         let peak = self.peaks.sample2d(fx, fz);
         let temp = self.temperature.sample2d(fx, fz);
         let humid = self.humidity.sample2d(fx, fz);
 
-        // Base elevation from continentalness + ridge relief damped by erosion
-        let base = 66.0 + cont * 26.0;
+        let base = f64::from(self.sea_level + 3) + cont * 26.0;
         let relief = (1.0 - eros.abs() * 0.6) * (peak.abs() * 22.0 + peak * 8.0);
-        let surface_y = (base + relief).round().clamp(-48.0, 180.0) as i32;
+        let max_surface = f64::from(self.min_y + (self.section_count as i32) * 16 - 40);
+        let surface_y = (base + relief)
+            .round()
+            .clamp(f64::from(self.min_y + 16), max_surface) as i32;
 
-        let biome = if surface_y < OVERWORLD_SEA_LEVEL - 2 {
-            OverworldBiome::Ocean
-        } else if surface_y > 92 {
-            OverworldBiome::WindsweptHills
+        let biome_idx = if surface_y < self.sea_level - 2 {
+            self.ocean_idx
+        } else if surface_y > self.sea_level + 29 {
+            self.hills_idx
         } else if temp > 0.25 && humid < 0.05 {
-            OverworldBiome::Desert
+            self.desert_idx
         } else if temp < -0.25 {
-            OverworldBiome::SnowyPlains
+            self.snowy_idx
         } else if humid > 0.15 {
-            OverworldBiome::Forest
+            self.forest_idx
         } else {
-            OverworldBiome::Plains
+            self.plains_idx
         };
 
-        (surface_y, biome)
+        (surface_y, biome_idx)
     }
 
     fn pick_underground_block(&self, wx: i32, y: i32, wz: i32) -> u32 {
         let h = coord_hash(self.seed ^ 0x7777_8888_9999_AAAA, wx, y, wz);
-        let roll = h & 0x3FF; // 0..1023
-        if (-60..=16).contains(&y) && roll < 3 {
-            return if y < 0 {
-                self.ids.deepslate_diamond_ore
-            } else {
-                self.ids.diamond_ore
-            };
-        }
-        if (-56..=32).contains(&y) && roll < 9 {
-            return self.ids.gold_ore;
-        }
-        if (-32..=64).contains(&y) && roll < 22 {
-            return self.ids.iron_ore;
-        }
-        if (0..=96).contains(&y) && roll < 38 {
-            return self.ids.coal_ore;
+        let mut cursor = h & 0x3FF; // 0..1023
+        for ore in &self.ores {
+            if (ore.min_y..=ore.max_y).contains(&y) {
+                if cursor < ore.density_per_1024 {
+                    return if y < 0 {
+                        ore.deepslate_ore_state
+                    } else {
+                        ore.stone_ore_state
+                    };
+                }
+                cursor = cursor.saturating_sub(ore.density_per_1024);
+            }
         }
         if y < 0 {
-            self.ids.deepslate
+            self.deepslate
         } else {
-            self.ids.stone
+            self.default_block
         }
     }
 
@@ -214,22 +174,22 @@ impl NoiseChunkGenerator {
         &self,
         chunk: &mut Chunk,
         heights: &[[i32; 16]; 16],
-        biomes: &[[OverworldBiome; 16]; 16],
+        biome_indices: &[[usize; 16]; 16],
     ) {
+        if self.trees.is_empty() {
+            return;
+        }
         let base_wx = chunk.pos().x * 16;
         let base_wz = chunk.pos().z * 16;
 
-        // Keep trees inside [2..14) so 5x5 canopy stays cleanly within the chunk
-        for lz in 2..14 {
-            for lx in 2..14 {
-                let biome = biomes[lz][lx];
-                let chance: u64 = match biome {
-                    OverworldBiome::Forest => 18,
-                    OverworldBiome::Plains => 95,
-                    _ => continue,
+        for lz in 3..13 {
+            for lx in 3..13 {
+                let biome = &self.biomes[biome_indices[lz][lx]];
+                let Some(chance) = biome.tree_density_chance else {
+                    continue;
                 };
                 let surface_y = heights[lz][lx];
-                if surface_y <= OVERWORLD_SEA_LEVEL {
+                if surface_y <= self.sea_level {
                     continue;
                 }
                 let wx = base_wx + lx as i32;
@@ -239,21 +199,19 @@ impl NoiseChunkGenerator {
                     continue;
                 }
 
-                let is_birch = (h >> 16).is_multiple_of(3);
-                let (log, leaves) = if is_birch {
-                    (self.ids.birch_log, self.ids.birch_leaves)
-                } else {
-                    (self.ids.oak_log, self.ids.oak_leaves)
-                };
-                let trunk_h = 4 + ((h >> 8) % 3) as i32;
+                let tree = &self.trees[((h >> 16) as usize) % self.trees.len()];
+                let trunk_h =
+                    tree.base_height + ((h >> 8) % u64::from(tree.height_rand.max(1))) as i32;
 
-                // Trunk
                 for dy in 1..=trunk_h {
-                    chunk.set_block(lx, surface_y + dy, lz, log);
+                    chunk.set_block(lx, surface_y + dy, lz, tree.trunk_state);
                 }
-                // Canopy (2 layers radius 2, 1 layer radius 1, top cap)
                 for dy in (trunk_h - 1)..=(trunk_h + 1) {
-                    let radius: i32 = if dy == trunk_h + 1 { 1 } else { 2 };
+                    let radius = if dy == trunk_h + 1 {
+                        1
+                    } else {
+                        tree.canopy_radius.min(2)
+                    };
                     for dz in -radius..=radius {
                         for dx in -radius..=radius {
                             if dx == 0 && dz == 0 && dy <= trunk_h {
@@ -265,7 +223,7 @@ impl NoiseChunkGenerator {
                             let nx = (lx as i32 + dx) as usize;
                             let nz = (lz as i32 + dz) as usize;
                             if chunk.get_block(nx, surface_y + dy, nz) == 0 {
-                                chunk.set_block(nx, surface_y + dy, nz, leaves);
+                                chunk.set_block(nx, surface_y + dy, nz, tree.foliage_state);
                             }
                         }
                     }
@@ -289,7 +247,6 @@ impl NoiseChunkGenerator {
             let grid_x = pos.x.div_euclid(spacing);
             let grid_z = pos.z.div_euclid(spacing);
 
-            // Check this cell and neighbors so multi-chunk templates stitch seamlessly across borders
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let struct_chunk = rule.chunk_in_cell(self.seed, grid_x + dx, grid_z + dz);
@@ -311,10 +268,9 @@ impl NoiseChunkGenerator {
 
                     let origin_wx = struct_chunk.x * 16 + 3;
                     let origin_wz = struct_chunk.z * 16 + 3;
-                    let (surface_y, biome) = self.sample_column(origin_wx, origin_wz);
-                    if surface_y <= OVERWORLD_SEA_LEVEL + 1
-                        || !rule.matches_biome(biome.identifier())
-                    {
+                    let (surface_y, biome_idx) = self.sample_column(origin_wx, origin_wz);
+                    let biome_id = &self.biomes[biome_idx].id;
+                    if surface_y <= self.sea_level + 1 || !rule.matches_biome(biome_id) {
                         continue;
                     }
 
@@ -322,7 +278,6 @@ impl NoiseChunkGenerator {
                     let (foot_x, foot_z) = rot.rotated_footprint(tpl.size[0], tpl.size[2]);
                     let origin = BlockPos::new(origin_wx, surface_y + rule.y_offset, origin_wz);
 
-                    // Fill foundation pillars under the footprint on sloped terrain
                     if origin.x + foot_x > min_wx
                         && origin.x <= max_wx
                         && origin.z + foot_z > min_wz
@@ -338,18 +293,24 @@ impl NoiseChunkGenerator {
                                 let lx = (wx - min_wx) as usize;
                                 let lz = (wz - min_wz) as usize;
                                 let mut fill_y = origin.y - 1;
-                                while fill_y >= OVERWORLD_MIN_Y + 4
+                                while fill_y >= self.min_y + 4
                                     && (chunk.get_block(lx, fill_y, lz) == 0
-                                        || chunk.get_block(lx, fill_y, lz) == self.ids.water)
+                                        || chunk.get_block(lx, fill_y, lz) == self.default_fluid)
                                 {
-                                    chunk.set_block(lx, fill_y, lz, self.ids.cobblestone);
+                                    chunk.set_block(lx, fill_y, lz, self.cobblestone);
                                     fill_y -= 1;
                                 }
                             }
                         }
                     }
 
-                    tpl.place_in_chunk(chunk, origin, rot, self.seed ^ rule.salt);
+                    tpl.place_in_chunk(
+                        chunk,
+                        origin,
+                        rot,
+                        self.seed ^ rule.salt,
+                        Some(self.structures.loot_tables()),
+                    );
                 }
             }
         }
@@ -358,37 +319,39 @@ impl NoiseChunkGenerator {
 
 impl ChunkGenerator for NoiseChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
-        let mut chunk = Chunk::new_empty(pos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS);
+        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         let base_wx = pos.x * 16;
         let base_wz = pos.z * 16;
 
         let mut heights = [[0i32; 16]; 16];
-        let mut biomes = [[OverworldBiome::Plains; 16]; 16];
+        let mut biome_indices = [[0usize; 16]; 16];
 
         for lz in 0..16 {
             for lx in 0..16 {
                 let wx = base_wx + lx as i32;
                 let wz = base_wz + lz as i32;
-                let (surface_y, biome) = self.sample_column(wx, wz);
+                let (surface_y, biome_idx) = self.sample_column(wx, wz);
                 heights[lz][lx] = surface_y;
-                biomes[lz][lx] = biome;
+                biome_indices[lz][lx] = biome_idx;
+                let biome = &self.biomes[biome_idx];
 
-                // Bedrock floor (-64 solid, -63..-60 scattered)
-                chunk.set_block(lx, OVERWORLD_MIN_Y, lz, self.ids.bedrock);
-                for y in (OVERWORLD_MIN_Y + 1)..=(OVERWORLD_MIN_Y + 4) {
-                    let chance = (y - OVERWORLD_MIN_Y) as u64 + 1;
+                // Bedrock floor
+                chunk.set_block(lx, self.min_y, lz, self.bedrock);
+                for y in (self.min_y + 1)..=(self.min_y + 4) {
+                    let chance = (y - self.min_y) as u64 + 1;
                     if coord_hash(self.seed, wx, y, wz).is_multiple_of(chance) {
-                        chunk.set_block(lx, y, lz, self.ids.bedrock);
+                        chunk.set_block(lx, y, lz, self.bedrock);
                     } else {
-                        chunk.set_block(lx, y, lz, self.ids.deepslate);
+                        chunk.set_block(lx, y, lz, self.deepslate);
                     }
                 }
 
-                // Underground stone/deepslate + ores + 3D Perlin cave carving
-                let top_subsurface = (surface_y - 4).max(OVERWORLD_MIN_Y + 5);
-                for y in (OVERWORLD_MIN_Y + 5)..=top_subsurface {
+                // Underground rock, data-driven ores, and 3D Perlin caves
+                let top_subsurface = (surface_y - 4).max(self.min_y + 5);
+                let is_ocean = biome_idx == self.ocean_idx;
+                for y in (self.min_y + 5)..=top_subsurface {
                     let carve = y <= surface_y - 4
-                        && (biome != OverworldBiome::Ocean || y < surface_y - 8)
+                        && (!is_ocean || y < surface_y - 8)
                         && self
                             .caves
                             .sample3d(f64::from(wx), f64::from(y) * 1.4, f64::from(wz))
@@ -400,29 +363,21 @@ impl ChunkGenerator for NoiseChunkGenerator {
                     }
                 }
 
-                // Biome-specific surface rules (top 4 blocks)
-                let (top_block, filler_block) = match biome {
-                    OverworldBiome::Desert => (self.ids.sand, self.ids.sandstone),
-                    OverworldBiome::SnowyPlains => (self.ids.snow_block, self.ids.dirt),
-                    OverworldBiome::WindsweptHills => (self.ids.stone, self.ids.gravel),
-                    OverworldBiome::Ocean => (self.ids.sand, self.ids.dirt),
-                    OverworldBiome::Plains | OverworldBiome::Forest => {
-                        if surface_y < OVERWORLD_SEA_LEVEL {
-                            (self.ids.sand, self.ids.dirt)
-                        } else {
-                            (self.ids.grass_block, self.ids.dirt)
-                        }
-                    }
+                // Biome surface layers
+                let top_block = if surface_y < self.sea_level && biome_idx != self.desert_idx {
+                    self.sand
+                } else {
+                    biome.top_block_state
                 };
                 for y in (top_subsurface + 1)..surface_y {
-                    chunk.set_block(lx, y, lz, filler_block);
+                    chunk.set_block(lx, y, lz, biome.filler_block_state);
                 }
                 chunk.set_block(lx, surface_y, lz, top_block);
 
-                // Water up to sea level
-                if surface_y < OVERWORLD_SEA_LEVEL {
-                    for y in (surface_y + 1)..=OVERWORLD_SEA_LEVEL {
-                        chunk.set_block(lx, y, lz, self.ids.water);
+                // Default fluid up to sea level
+                if surface_y < self.sea_level {
+                    for y in (surface_y + 1)..=self.sea_level {
+                        chunk.set_block(lx, y, lz, self.default_fluid);
                     }
                 }
             }
@@ -432,7 +387,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
         for section in chunk.sections_mut() {
             for bz in 0..4 {
                 for bx in 0..4 {
-                    let bio_id = self.ids.biome_id(biomes[bz * 4][bx * 4]);
+                    let bio_id = self.biomes[biome_indices[bz * 4][bx * 4]].biome_id;
                     for by in 0..4 {
                         section.set_biome(bx, by, bz, bio_id);
                     }
@@ -440,7 +395,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
             }
         }
 
-        self.place_trees(&mut chunk, &heights, &biomes);
+        self.place_trees(&mut chunk, &heights, &biome_indices);
         self.place_structures(&mut chunk);
         chunk
     }
@@ -449,7 +404,11 @@ impl ChunkGenerator for NoiseChunkGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::structure::{StructureBlock, StructureRule, StructureTemplate};
+    use crate::world::chunk::OVERWORLD_MIN_Y;
+    use crate::world::loot_table::{LootTable, LootTableRegistry};
+    use crate::world::structure::{
+        StructureBlock, StructureChest, StructureRule, StructureTemplate,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -458,8 +417,20 @@ mod tests {
         let planks = regs.block_state_id("minecraft:oak_planks").unwrap();
         let chest = regs.block_state_id("minecraft:chest").unwrap();
 
-        // Build a data-driven `.nbt` template and load it back via `StructureTemplate::from_nbt_bytes`
-        let raw_nbt = StructureTemplate {
+        let loot_json = r#"{
+            "type": "minecraft:chest",
+            "pools": [{
+                "rolls": 2,
+                "entries": [{ "type": "minecraft:item", "name": "minecraft:bread" }]
+            }]
+        }"#;
+        let mut loot_reg = LootTableRegistry::empty();
+        loot_reg.insert(
+            "minecraft:chests/test_loot",
+            LootTable::from_json_str(loot_json).unwrap(),
+        );
+
+        let parsed = StructureTemplate {
             id: "test:outpost".to_owned(),
             size: [3, 2, 3],
             blocks: vec![
@@ -476,11 +447,11 @@ mod tests {
                     state_id: chest,
                 },
             ],
-            chest_offsets: vec![[1, 1, 1]],
-        }
-        .to_nbt_bytes()
-        .unwrap();
-        let parsed = StructureTemplate::from_nbt_bytes("test:outpost", &raw_nbt).unwrap();
+            chests: vec![StructureChest {
+                pos: [1, 1, 1],
+                loot_table: Some("minecraft:chests/test_loot".to_owned()),
+            }],
+        };
 
         let rule = StructureRule {
             id: "test:outpost_set".to_owned(),
@@ -499,7 +470,9 @@ mod tests {
         };
         let mut templates = HashMap::new();
         templates.insert("test:outpost".to_owned(), parsed);
-        let registry = Arc::new(StructureRegistry::new(templates, vec![rule.clone()]));
+        let registry = Arc::new(
+            StructureRegistry::new(templates, vec![rule.clone()]).with_loot_tables(loot_reg),
+        );
 
         let gen_a = NoiseChunkGenerator::with_structures(1337, Arc::clone(&registry));
         let gen_b = NoiseChunkGenerator::with_structures(1337, registry);
@@ -514,24 +487,30 @@ mod tests {
         let bedrock = regs.block_state_id("minecraft:bedrock").unwrap();
         assert_eq!(c1.get_block(0, OVERWORLD_MIN_Y, 0), bedrock);
 
-        // Verify data-driven structure placed into at least one land cell with its loot chest
-        let mut found_structure_chest = false;
+        let mut found_looted_chest = false;
         for gx in -2..=2 {
             for gz in -2..=2 {
                 let sc = rule.chunk_in_cell(1337, gx, gz);
                 let chunk = gen_a.generate_chunk(sc);
-                if !chunk.block_entities().is_empty() {
-                    found_structure_chest = true;
+                for be in chunk.block_entities().values() {
+                    if let crate::world::BlockEntity::Chest { items } = be
+                        && !items.is_empty()
+                    {
+                        found_looted_chest = true;
+                        break;
+                    }
+                }
+                if found_looted_chest {
                     break;
                 }
             }
-            if found_structure_chest {
+            if found_looted_chest {
                 break;
             }
         }
         assert!(
-            found_structure_chest,
-            "expected data-driven NBT structure to place a chest in nearby land cells"
+            found_looted_chest,
+            "expected data-driven structure chest populated from JSON loot table"
         );
     }
 }

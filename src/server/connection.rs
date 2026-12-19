@@ -14,7 +14,9 @@ use tokio::time::interval;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::core::{ChunkPos, GameRegistries, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
+use crate::core::{
+    ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, Vec3,
+};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
@@ -45,6 +47,8 @@ pub struct SharedServerState {
     pub auth_client: MojangAuthClient,
     pub chunks: Arc<ChunkManager>,
     pub level: LevelHandle,
+    pub synchronized_data: Arc<RuntimeSynchronizedData>,
+    pub sea_level: i32,
     pub online_players: AtomicU32,
     pub next_entity_id: Arc<AtomicI32>,
     shutdown_tx: watch::Sender<bool>,
@@ -55,6 +59,8 @@ impl SharedServerState {
         config: ServerConfig,
         chunks: Arc<ChunkManager>,
         level: LevelHandle,
+        synchronized_data: Arc<RuntimeSynchronizedData>,
+        sea_level: i32,
         next_entity_id: Arc<AtomicI32>,
         shutdown_tx: watch::Sender<bool>,
     ) -> Result<Self> {
@@ -66,6 +72,8 @@ impl SharedServerState {
             auth_client,
             chunks,
             level,
+            synchronized_data,
+            sea_level,
             online_players: AtomicU32::new(0),
             next_entity_id,
             shutdown_tx,
@@ -105,7 +113,7 @@ pub async fn handle_connection(
         HandshakeOutcome::Login => {
             match handle_login(&mut stream, &mut framer, peer, &shared).await {
                 Ok(Some(player)) => {
-                    handle_configuration(&mut stream, &mut framer, peer).await?;
+                    handle_configuration(&mut stream, &mut framer, peer, &shared).await?;
                     handle_play(&mut stream, &mut framer, peer, &shared, &player, shutdown).await
                 }
                 Ok(None) => Ok(()),
@@ -346,6 +354,7 @@ async fn handle_configuration(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
     peer: SocketAddr,
+    shared: &SharedServerState,
 ) -> Result<()> {
     let brand = encode_brand_payload("ZCraft")?;
     framer
@@ -381,9 +390,9 @@ async fn handle_configuration(
             | ids::CONFIG_SB_CUSTOM_PAYLOAD
             | ids::CONFIG_SB_KEEP_ALIVE => {}
             ids::CONFIG_SB_SELECT_KNOWN_PACKS => {
-                // Send all 31 MC 26.3 synchronized datapack registries (empty NBT payload
-                // because `minecraft:core:26.3` is negotiated as a known pack).
-                for synced in GameRegistries::global().synchronized_registries() {
+                // Send all synchronized datapack registries (loaded from runtime Mojang datapack
+                // when present, with empty NBT payload since `minecraft:core:26.3` is negotiated).
+                for synced in &shared.synchronized_data.registries {
                     let entries: Vec<(Identifier, Option<_>)> = synced
                         .entries
                         .iter()
@@ -399,7 +408,7 @@ async fn handle_configuration(
                     .write_packet(
                         stream,
                         ids::CONFIG_CB_UPDATE_TAGS,
-                        &encode_update_tags(GameRegistries::global().synchronized_tags()),
+                        &encode_update_tags(&shared.synchronized_data.tags),
                     )
                     .await?;
                 framer
@@ -487,7 +496,7 @@ async fn send_initial_play_state(
         is_debug: false,
         is_flat: true,
         portal_cooldown: 0,
-        sea_level: 63,
+        sea_level: shared.sea_level,
         online_mode: shared.config.online_mode,
         enforces_secure_chat: false,
     };

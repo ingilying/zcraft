@@ -1,0 +1,164 @@
+//! Data-driven vanilla `dimension_type/*.json` definitions
+//! (`net.minecraft.world.level.dimension.DimensionType`).
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use super::chunk::{OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+
+/// Parsed vanilla `data/minecraft/dimension_type/<id>.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DimensionTypeDef {
+    pub id: String,
+    pub min_y: i32,
+    pub height: i32,
+    pub logical_height: i32,
+    pub has_skylight: bool,
+    pub has_ceiling: bool,
+    pub coordinate_scale: f64,
+    pub ambient_light: f32,
+    pub default_clock: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDimensionType {
+    min_y: i32,
+    height: i32,
+    logical_height: i32,
+    has_skylight: bool,
+    has_ceiling: bool,
+    coordinate_scale: f64,
+    ambient_light: f32,
+    #[serde(default)]
+    default_clock: Option<String>,
+}
+
+impl DimensionTypeDef {
+    pub fn overworld_default() -> Self {
+        Self {
+            id: "minecraft:overworld".to_owned(),
+            min_y: OVERWORLD_MIN_Y,
+            height: (OVERWORLD_SECTIONS as i32) * 16,
+            logical_height: (OVERWORLD_SECTIONS as i32) * 16,
+            has_skylight: true,
+            has_ceiling: false,
+            coordinate_scale: 1.0,
+            ambient_light: 0.0,
+            default_clock: Some("minecraft:overworld".to_owned()),
+        }
+    }
+
+    pub fn from_json_str(id: impl Into<String>, text: &str) -> Option<Self> {
+        let raw: RawDimensionType = serde_json::from_str(text).ok()?;
+        Some(Self {
+            id: id.into(),
+            min_y: raw.min_y,
+            height: raw.height,
+            logical_height: raw.logical_height,
+            has_skylight: raw.has_skylight,
+            has_ceiling: raw.has_ceiling,
+            coordinate_scale: raw.coordinate_scale,
+            ambient_light: raw.ambient_light,
+            default_clock: raw.default_clock,
+        })
+    }
+
+    /// Number of 16-block vertical chunk sections in this dimension.
+    #[inline]
+    pub fn section_count(&self) -> usize {
+        (self.height.max(16) / 16) as usize
+    }
+
+    #[inline]
+    pub fn max_y(&self) -> i32 {
+        self.min_y + self.height
+    }
+}
+
+/// Collection of `DimensionTypeDef`s loaded from `<data_dir>/minecraft/dimension_type/`.
+#[derive(Debug, Clone, Default)]
+pub struct DimensionTypeRegistry {
+    dims: HashMap<String, DimensionTypeDef>,
+}
+
+impl DimensionTypeRegistry {
+    pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
+        let dir = data_dir.as_ref().join("minecraft/dimension_type");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Self::default();
+        };
+        let mut dims = HashMap::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let id = format!("minecraft:{stem}");
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(def) = DimensionTypeDef::from_json_str(&id, &text)
+            {
+                dims.insert(id, def);
+            }
+        }
+        Self { dims }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&DimensionTypeDef> {
+        self.dims.get(id)
+    }
+
+    pub fn overworld(&self) -> DimensionTypeDef {
+        self.dims
+            .get("minecraft:overworld")
+            .cloned()
+            .unwrap_or_else(DimensionTypeDef::overworld_default)
+    }
+
+    pub fn len(&self) -> usize {
+        self.dims.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.dims.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_real_vanilla_dimension_types_if_present() {
+        let data_dir =
+            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
+        if !data_dir.exists() {
+            return;
+        }
+        let reg = DimensionTypeRegistry::load_from_datapack(data_dir);
+        assert!(reg.len() >= 3);
+
+        let overworld = reg.get("minecraft:overworld").unwrap();
+        assert_eq!(overworld.min_y, -64);
+        assert_eq!(overworld.height, 384);
+        assert_eq!(overworld.section_count(), 24);
+        assert!(overworld.has_skylight);
+        assert!(!overworld.has_ceiling);
+
+        let nether = reg.get("minecraft:the_nether").unwrap();
+        assert_eq!(nether.min_y, 0);
+        assert_eq!(nether.height, 256);
+        assert_eq!(nether.section_count(), 16);
+        assert!(nether.has_ceiling);
+        assert!((nether.coordinate_scale - 8.0).abs() < 1e-6);
+
+        let end = reg.get("minecraft:the_end").unwrap();
+        assert_eq!(end.min_y, 0);
+        assert_eq!(end.height, 256);
+    }
+}

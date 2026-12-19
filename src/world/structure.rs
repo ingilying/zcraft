@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier};
-use crate::entity::ItemStack;
 use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_gzip_named_root};
 
 use super::block_entity::BlockEntity;
 use super::chunk::Chunk;
 use super::error::{Result, WorldError};
+use super::loot_table::LootTableRegistry;
 use super::noise::coord_hash;
 
 /// 90-degree Y-axis rotation applied when stamping a `StructureTemplate`.
@@ -67,13 +67,20 @@ pub struct StructureBlock {
     pub state_id: u32,
 }
 
+/// A chest block inside a `.nbt` structure template with its optional vanilla `LootTable` ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructureChest {
+    pub pos: [i32; 3],
+    pub loot_table: Option<String>,
+}
+
 /// Reusable 3D structure blueprint parsed from a vanilla `.nbt` structure file.
 #[derive(Debug, Clone)]
 pub struct StructureTemplate {
     pub id: String,
     pub size: [i32; 3],
     pub blocks: Vec<StructureBlock>,
-    pub chest_offsets: Vec<[i32; 3]>,
+    pub chests: Vec<StructureChest>,
 }
 
 impl StructureTemplate {
@@ -135,7 +142,7 @@ impl StructureTemplate {
         }
 
         let mut blocks = Vec::new();
-        let mut chest_offsets = Vec::new();
+        let mut chests = Vec::new();
         if let Some(raw_blocks) = root.get_list("blocks") {
             for entry in raw_blocks {
                 let NbtTag::Compound(c) = entry else {
@@ -162,7 +169,14 @@ impl StructureTemplate {
                     state_id,
                 });
                 if state_id == chest_state {
-                    chest_offsets.push([*x, *y, *z]);
+                    let loot_table = c
+                        .get_compound("nbt")
+                        .and_then(|nbt| nbt.get_string("LootTable"))
+                        .map(ToOwned::to_owned);
+                    chests.push(StructureChest {
+                        pos: [*x, *y, *z],
+                        loot_table,
+                    });
                 }
             }
         }
@@ -171,7 +185,7 @@ impl StructureTemplate {
             id: id.into(),
             size,
             blocks,
-            chest_offsets,
+            chests,
         })
     }
 
@@ -228,6 +242,7 @@ impl StructureTemplate {
         origin: BlockPos,
         rotation: StructureRotation,
         loot_seed: i64,
+        loot_tables: Option<&LootTableRegistry>,
     ) -> usize {
         let min_wx = chunk.pos().x * 16;
         let max_wx = min_wx + 15;
@@ -265,37 +280,28 @@ impl StructureTemplate {
             }
         }
 
-        for &[cx, cy, cz] in &self.chest_offsets {
+        for chest in &self.chests {
+            let [cx, cy, cz] = chest.pos;
             let (rx, rz) = rotation.transform(cx, cz, self.size[0], self.size[2]);
             let wx = origin.x + rx;
             let wy = origin.y + cy;
             let wz = origin.z + rz;
             if wx >= min_wx && wx <= max_wx && wz >= min_wz && wz <= max_wz {
                 let mut be = BlockEntity::new_chest();
-                populate_structure_loot(&mut be, coord_hash(loot_seed, wx, wy, wz));
+                if let (Some(reg), Some(table_id)) = (loot_tables, chest.loot_table.as_deref())
+                    && let Some(table) = reg.get(table_id)
+                    && let BlockEntity::Chest { items } = &mut be
+                {
+                    let seed = coord_hash(loot_seed, wx, wy, wz);
+                    for (slot, stack) in table.roll(seed).into_iter().take(27).enumerate() {
+                        items.insert(slot as u8, stack);
+                    }
+                }
                 chunk.set_block_entity(BlockPos::new(wx, wy, wz), be);
             }
         }
 
         placed
-    }
-}
-
-fn populate_structure_loot(be: &mut BlockEntity, hash: u64) {
-    let BlockEntity::Chest { items } = be else {
-        return;
-    };
-    let candidates = [
-        ("minecraft:bread", 3 + (hash % 4) as u8),
-        ("minecraft:iron_ingot", 1 + ((hash >> 4) % 4) as u8),
-        ("minecraft:oak_planks", 4 + ((hash >> 8) % 8) as u8),
-        ("minecraft:torch", 4 + ((hash >> 12) % 6) as u8),
-        ("minecraft:diamond", 1 + ((hash >> 16) % 2) as u8),
-    ];
-    for (slot, (name, count)) in candidates.iter().enumerate() {
-        if let Some(stack) = ItemStack::from_name(name, *count) {
-            items.insert((slot * 3) as u8, stack);
-        }
     }
 }
 
@@ -339,11 +345,12 @@ impl StructureRule {
     }
 }
 
-/// Loaded `.nbt` structure templates and placement rules for a world.
+/// Loaded `.nbt` structure templates, placement rules, and chest loot tables for a world.
 #[derive(Debug, Clone, Default)]
 pub struct StructureRegistry {
     templates: HashMap<String, StructureTemplate>,
     rules: Vec<StructureRule>,
+    loot_tables: LootTableRegistry,
 }
 
 impl StructureRegistry {
@@ -352,7 +359,20 @@ impl StructureRegistry {
     }
 
     pub fn new(templates: HashMap<String, StructureTemplate>, rules: Vec<StructureRule>) -> Self {
-        Self { templates, rules }
+        Self {
+            templates,
+            rules,
+            loot_tables: LootTableRegistry::empty(),
+        }
+    }
+
+    pub fn with_loot_tables(mut self, loot_tables: LootTableRegistry) -> Self {
+        self.loot_tables = loot_tables;
+        self
+    }
+
+    pub fn loot_tables(&self) -> &LootTableRegistry {
+        &self.loot_tables
     }
 
     /// Resolves `<data_dir>/<namespace>/structure/<path>.nbt` for a template identifier.
@@ -476,7 +496,12 @@ impl StructureRegistry {
             }
         }
 
-        Self { templates, rules }
+        let loot_tables = LootTableRegistry::load_chests_from_datapack(data_dir);
+        Self {
+            templates,
+            rules,
+            loot_tables,
+        }
     }
 
     pub fn rules(&self) -> &[StructureRule] {
@@ -666,14 +691,17 @@ mod tests {
                     state_id: chest,
                 },
             ],
-            chest_offsets: vec![[4, 1, 2]],
+            chests: vec![StructureChest {
+                pos: [4, 1, 2],
+                loot_table: None,
+            }],
         };
 
         let bytes = original.to_nbt_bytes().unwrap();
         let loaded = StructureTemplate::from_nbt_bytes("test:cabin", &bytes).unwrap();
         assert_eq!(loaded.size, [6, 3, 4]);
         assert_eq!(loaded.blocks.len(), 3);
-        assert_eq!(loaded.chest_offsets, vec![[4, 1, 2]]);
+        assert_eq!(loaded.chests.len(), 1);
 
         // Place straddling chunk (0, 0) and chunk (1, 0) at x = 14
         let origin = BlockPos::new(14, 64, 4);
@@ -683,11 +711,11 @@ mod tests {
             Chunk::new_empty(ChunkPos::new(1, 0), OVERWORLD_MIN_Y, OVERWORLD_SECTIONS);
 
         assert_eq!(
-            loaded.place_in_chunk(&mut chunk_a, origin, StructureRotation::None, 42),
+            loaded.place_in_chunk(&mut chunk_a, origin, StructureRotation::None, 42, None),
             1
         );
         assert_eq!(
-            loaded.place_in_chunk(&mut chunk_b, origin, StructureRotation::None, 42),
+            loaded.place_in_chunk(&mut chunk_b, origin, StructureRotation::None, 42, None),
             2
         );
         assert!(

@@ -9,7 +9,10 @@ pub mod registry;
 
 pub use bitvec::order::Lsb0;
 pub use bitvec::vec::BitVec;
-pub use game_registries::{GameRegistries, REGISTRIES_JSON};
+pub use game_registries::{
+    GameRegistries, REGISTRIES_JSON, RegistryTagEntry, RuntimeSynchronizedData,
+    SynchronizedRegistry, SynchronizedRegistryTags,
+};
 pub use identifier::{Identifier, IdentifierError};
 pub use math::{Aabb, Axis, BlockPos, ChunkPos, Direction, SectionPos, Vec3};
 pub use registry::{Registry, RegistryError};

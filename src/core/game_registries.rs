@@ -1,5 +1,8 @@
 //! Embedded static Minecraft 26.3 registries extracted from Paper/Mojang (`data/generated/registries.json`).
 
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -237,6 +240,253 @@ impl GameRegistries {
     pub fn biome_name(&self, id: u32) -> Option<String> {
         self.biomes.get_key_by_id(id).map(ToString::to_string)
     }
+}
+
+/// Runtime-loaded Configuration-phase synchronized registries & tags extracted from
+/// Mojang's official `data/minecraft/` directory.
+#[derive(Debug, Clone)]
+pub struct RuntimeSynchronizedData {
+    pub registries: Vec<SynchronizedRegistry>,
+    pub tags: Vec<SynchronizedRegistryTags>,
+}
+
+/// Exact `RegistryDataLoader.SYNCHRONIZED_REGISTRIES` order in MC 26.3.
+const SYNCHRONIZED_REGISTRY_PATHS: &[&str] = &[
+    "worldgen/biome",
+    "chat_type",
+    "trim_pattern",
+    "trim_material",
+    "wolf_variant",
+    "wolf_sound_variant",
+    "pig_variant",
+    "pig_sound_variant",
+    "frog_variant",
+    "cat_variant",
+    "cat_sound_variant",
+    "cow_sound_variant",
+    "cow_variant",
+    "chicken_sound_variant",
+    "chicken_variant",
+    "zombie_nautilus_variant",
+    "painting_variant",
+    "sulfur_cube_archetype",
+    "dimension_type",
+    "damage_type",
+    "banner_pattern",
+    "enchantment",
+    "jukebox_song",
+    "instrument",
+    "test_environment",
+    "test_instance",
+    "dialog",
+    "world_clock",
+    "timeline",
+    "decorated_pot_pattern",
+    "block_transformer",
+    "block_state_provider",
+];
+
+impl RuntimeSynchronizedData {
+    /// Uses the embedded static fallback (used when no runtime datapack directory is mounted).
+    pub fn from_embedded() -> Self {
+        let g = GameRegistries::global();
+        Self {
+            registries: g.synchronized_registries().to_vec(),
+            tags: g.synchronized_tags().to_vec(),
+        }
+    }
+
+    /// Dynamically loads all synchronized registries and tags directly from an extracted
+    /// vanilla `data/` directory at runtime.
+    pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
+        let mc_root = data_dir.as_ref().join("minecraft");
+        if !mc_root.is_dir() {
+            return Self::from_embedded();
+        }
+
+        let mut registries = Vec::new();
+        let mut entry_maps: HashMap<String, HashMap<String, i32>> = HashMap::new();
+
+        for &reg_path in SYNCHRONIZED_REGISTRY_PATHS {
+            let dir = mc_root.join(reg_path);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut names = Vec::new();
+            collect_json_identifiers(&dir, &dir, &mut names);
+            names.sort();
+            if names.is_empty() {
+                continue;
+            }
+            // Pin deterministic index 0 entries matching `GameRegistries`
+            if reg_path == "dimension_type"
+                && let Some(pos) = names.iter().position(|n| n == "minecraft:overworld")
+            {
+                let v = names.remove(pos);
+                names.insert(0, v);
+            }
+            if reg_path == "worldgen/biome"
+                && let Some(pos) = names.iter().position(|n| n == "minecraft:plains")
+            {
+                let v = names.remove(pos);
+                names.insert(0, v);
+            }
+
+            let reg_id_str = format!("minecraft:{reg_path}");
+            let mut id_map = HashMap::with_capacity(names.len());
+            let mut entries = Vec::with_capacity(names.len());
+            for (idx, name) in names.into_iter().enumerate() {
+                if let Ok(ident) = Identifier::parse(&name) {
+                    id_map.insert(name, idx as i32);
+                    entries.push(ident);
+                }
+            }
+            if let Ok(reg_ident) = Identifier::parse(&reg_id_str) {
+                entry_maps.insert(reg_id_str, id_map);
+                registries.push(SynchronizedRegistry {
+                    registry: reg_ident,
+                    entries,
+                });
+            }
+        }
+
+        if registries.is_empty() {
+            return Self::from_embedded();
+        }
+
+        let tags_root = mc_root.join("tags");
+        let mut tags = Vec::new();
+        for reg in &registries {
+            let rel = reg.registry.path();
+            let tag_dir = tags_root.join(rel);
+            if !tag_dir.is_dir() {
+                continue;
+            }
+            let Some(id_map) = entry_maps.get(&reg.registry.to_string()) else {
+                continue;
+            };
+            let mut raw_tags: HashMap<String, Vec<String>> = HashMap::new();
+            collect_raw_tags(&tag_dir, &tag_dir, &mut raw_tags);
+
+            let mut resolved_cache: HashMap<String, Vec<i32>> = HashMap::new();
+            let mut tag_names: Vec<String> = raw_tags.keys().cloned().collect();
+            tag_names.sort();
+
+            let mut tag_entries = Vec::new();
+            for tag_name in tag_names {
+                let ids = resolve_tag_ids(
+                    &tag_name,
+                    &raw_tags,
+                    id_map,
+                    &mut resolved_cache,
+                    &mut HashSet::new(),
+                );
+                if let Ok(id) = Identifier::parse(&tag_name) {
+                    tag_entries.push(RegistryTagEntry { id, entries: ids });
+                }
+            }
+            if !tag_entries.is_empty() {
+                tags.push(SynchronizedRegistryTags {
+                    registry: reg.registry.clone(),
+                    tags: tag_entries,
+                });
+            }
+        }
+
+        Self { registries, tags }
+    }
+}
+
+fn collect_json_identifiers(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_json_identifiers(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("json")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let rel_posix = rel
+                .with_extension("")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push(format!("minecraft:{rel_posix}"));
+        }
+    }
+}
+
+fn collect_raw_tags(root: &Path, dir: &Path, out: &mut HashMap<String, Vec<String>>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_raw_tags(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("json")
+            && let Ok(rel) = path.strip_prefix(root)
+            && let Ok(text) = fs::read_to_string(&path)
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let rel_posix = rel
+                .with_extension("")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let mut values = Vec::new();
+            if let Some(arr) = json.get("values").and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(s) = v
+                        .as_str()
+                        .or_else(|| v.get("id").and_then(|id| id.as_str()))
+                    {
+                        values.push(s.to_owned());
+                    }
+                }
+            }
+            out.insert(format!("minecraft:{rel_posix}"), values);
+        }
+    }
+}
+
+fn resolve_tag_ids(
+    tag_name: &str,
+    raw_tags: &HashMap<String, Vec<String>>,
+    id_map: &HashMap<String, i32>,
+    cache: &mut HashMap<String, Vec<i32>>,
+    stack: &mut HashSet<String>,
+) -> Vec<i32> {
+    if let Some(cached) = cache.get(tag_name) {
+        return cached.clone();
+    }
+    if !stack.insert(tag_name.to_owned()) {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(values) = raw_tags.get(tag_name) {
+        for v in values {
+            if let Some(sub) = v.strip_prefix('#') {
+                for sub_id in resolve_tag_ids(sub, raw_tags, id_map, cache, stack) {
+                    if seen.insert(sub_id) {
+                        ids.push(sub_id);
+                    }
+                }
+            } else if let Some(&eid) = id_map.get(v)
+                && seen.insert(eid)
+            {
+                ids.push(eid);
+            }
+        }
+    }
+    stack.remove(tag_name);
+    cache.insert(tag_name.to_owned(), ids.clone());
+    ids
 }
 
 fn build_registry(name: &str, keys: &[String]) -> Registry<()> {
