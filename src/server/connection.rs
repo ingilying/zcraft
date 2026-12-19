@@ -21,8 +21,8 @@ use crate::protocol::packets::{
     ServerStatusPayload, ServerboundContainerClick, ServerboundHelloPacket, ServerboundKeyPacket,
     ServerboundMovePlayerPos, ServerboundMovePlayerPosRot, ServerboundPlayerAction,
     ServerboundSetCreativeModeSlot, ServerboundUseItemOn, StatusDescription, StatusPlayers,
-    StatusVersion, decode_chat_command, decode_chat_message, decode_keep_alive,
-    decode_ping_request, decode_set_carried_item, encode_brand_payload,
+    StatusVersion, decode_attack, decode_chat_command, decode_chat_message, decode_client_command,
+    decode_keep_alive, decode_ping_request, decode_set_carried_item, encode_brand_payload,
     encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
     encode_login_disconnect, encode_pong_response, encode_select_known_packs,
     encode_set_chunk_cache_center, encode_status_response, ids,
@@ -568,6 +568,20 @@ fn dispatch_play_packet(
     match pkt_id {
         ids::PLAY_SB_KEEP_ALIVE => {
             let _id = decode_keep_alive(body)?;
+        }
+        ids::PLAY_SB_ATTACK => {
+            let target_id = decode_attack(body)?;
+            level.send(LevelAction::PlayerAttack {
+                attacker_id: entity_id,
+                target_id,
+            });
+        }
+        ids::PLAY_SB_CLIENT_COMMAND => {
+            let action_id = decode_client_command(body)?;
+            if action_id == 0 {
+                // PERFORM_RESPAWN
+                level.send(LevelAction::PlayerRespawn { entity_id });
+            }
         }
         ids::PLAY_SB_CHAT => {
             let message = decode_chat_message(body)?;

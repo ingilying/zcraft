@@ -197,3 +197,56 @@ impl Cancellable for EntityPickupItemEvent {
         self.cancelled = cancelled;
     }
 }
+
+/// High-level damage source classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageKind {
+    Fall,
+    Melee,
+    Generic,
+}
+
+/// Fired before damage is applied to a living entity. Listeners may alter `amount` or cancel.
+#[derive(Debug, Clone)]
+pub struct EntityDamageEvent {
+    pub victim_id: EntityId,
+    pub attacker_id: Option<EntityId>,
+    pub kind: DamageKind,
+    pub amount: f32,
+    pub cancelled: bool,
+}
+
+impl Event for EntityDamageEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for EntityDamageEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired when a player's health reaches `0.0`.
+#[derive(Debug, Clone)]
+pub struct PlayerDeathEvent {
+    pub entity_id: EntityId,
+    pub player_name: String,
+    pub killer_id: Option<EntityId>,
+    pub death_message: Option<String>,
+}
+
+impl Event for PlayerDeathEvent {}
+
+/// Fired when a dead player requests respawn. Listeners may override `respawn_pos`.
+#[derive(Debug, Clone)]
+pub struct PlayerRespawnEvent {
+    pub entity_id: EntityId,
+    pub respawn_pos: Vec3,
+}
+
+impl Event for PlayerRespawnEvent {}

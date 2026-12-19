@@ -1100,4 +1100,119 @@ mod tests {
             diamonds
         );
     }
+
+    #[tokio::test]
+    async fn server_level_fall_damage_melee_combat_death_and_respawn() {
+        use crate::api::DamageKind;
+        use crate::entity::GameMode;
+        use crate::server::level::SPAWN_POS;
+        use tokio::sync::mpsc;
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let metrics = Arc::new(TickMetrics::default());
+        let next_id = Arc::new(AtomicI32::new(10));
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+
+        let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
+        let (alice_tx, mut alice_rx) = mpsc::unbounded_channel();
+        let (bob_tx, mut bob_rx) = mpsc::unbounded_channel();
+
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::new_v4(),
+            name: "Alice".to_owned(),
+            properties: vec![],
+            view_distance: 0,
+            tx: alice_tx,
+        });
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 2,
+            uuid: Uuid::new_v4(),
+            name: "Bob".to_owned(),
+            properties: vec![],
+            view_distance: 0,
+            tx: bob_tx,
+        });
+        level.tick().await;
+        while alice_rx.try_recv().is_ok() {}
+        while bob_rx.try_recv().is_ok() {}
+
+        // Switch Bob to Survival so he can take damage
+        level
+            .entities
+            .get_mut(&2)
+            .unwrap()
+            .player
+            .as_mut()
+            .unwrap()
+            .game_mode = GameMode::Survival;
+
+        // 1. Fall damage: Bob drops 7.0 blocks onto ground -> 4.0 HP damage (health 20 -> 16)
+        handle.send(LevelAction::PlayerMove {
+            entity_id: 2,
+            position: Vec3::new(0.5, SPAWN_POS.y + 7.0, 0.5),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+        handle.send(LevelAction::PlayerMove {
+            entity_id: 2,
+            position: SPAWN_POS,
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        });
+        level.tick().await;
+        assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 16.0);
+        let pkt = bob_rx.try_recv().unwrap();
+        assert_eq!(pkt.id, ids::PLAY_CB_SET_HEALTH);
+
+        // Immediate second hit during 10-tick invulnerability frames is ignored
+        assert!(!level.hurt(2, Some(1), DamageKind::Melee, 1.0));
+        for _ in 0..10 {
+            level.tick().await;
+        }
+        while alice_rx.try_recv().is_ok() {}
+        while bob_rx.try_recv().is_ok() {}
+
+        // 2. Alice melee-attacks Bob -> health 16 -> 15 + SetEntityMotion knockback
+        handle.send(LevelAction::PlayerAttack {
+            attacker_id: 1,
+            target_id: 2,
+        });
+        level.tick().await;
+        assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 15.0);
+        assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
+        assert_eq!(
+            bob_rx.try_recv().unwrap().id,
+            ids::PLAY_CB_SET_ENTITY_MOTION
+        );
+        assert_eq!(
+            alice_rx.try_recv().unwrap().id,
+            ids::PLAY_CB_SET_ENTITY_MOTION
+        );
+
+        // 3. Lethal hit -> Bob dies and death message broadcasts
+        for _ in 0..10 {
+            level.tick().await;
+        }
+        assert!(level.hurt(2, Some(1), DamageKind::Generic, 20.0));
+        assert!(level.entities.get(&2).unwrap().living.unwrap().dead);
+        assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
+        let death_pkt = bob_rx.try_recv().unwrap();
+        assert_eq!(death_pkt.id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(decode_system_chat(&death_pkt.body).unwrap().0, "Bob died");
+
+        // 4. Bob requests respawn -> Respawn + SetHealth(20) + PlayerPosition
+        handle.send(LevelAction::PlayerRespawn { entity_id: 2 });
+        level.tick().await;
+        let living = level.entities.get(&2).unwrap().living.unwrap();
+        assert!(!living.dead);
+        assert_eq!(living.health, 20.0);
+        assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_RESPAWN);
+        assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
+        assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_PLAYER_POSITION);
+    }
 }

@@ -49,10 +49,12 @@ pub mod ids {
 
     // Play (verified from data/generated/packets.json)
     pub const PLAY_SB_ACCEPT_TELEPORTATION: i32 = 0;
+    pub const PLAY_SB_ATTACK: i32 = 1;
     pub const PLAY_SB_CHAT_COMMAND: i32 = 7;
     pub const PLAY_SB_CHAT_COMMAND_SIGNED: i32 = 8;
     pub const PLAY_SB_CHAT: i32 = 9;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
+    pub const PLAY_SB_CLIENT_COMMAND: i32 = 12;
     pub const PLAY_SB_CONTAINER_CLICK: i32 = 18;
     pub const PLAY_SB_KEEP_ALIVE: i32 = 28;
     pub const PLAY_SB_MOVE_PLAYER_POS: i32 = 30;
@@ -81,8 +83,11 @@ pub mod ids {
     pub const PLAY_CB_PLAYER_INFO_UPDATE: i32 = 71;
     pub const PLAY_CB_PLAYER_POSITION: i32 = 73;
     pub const PLAY_CB_REMOVE_ENTITIES: i32 = 78;
+    pub const PLAY_CB_RESPAWN: i32 = 84;
     pub const PLAY_CB_ROTATE_HEAD: i32 = 85;
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
+    pub const PLAY_CB_SET_ENTITY_MOTION: i32 = 103;
+    pub const PLAY_CB_SET_HEALTH: i32 = 106;
     pub const PLAY_CB_SET_TIME: i32 = 115;
     pub const PLAY_CB_SYSTEM_CHAT: i32 = 124;
     pub const PLAY_CB_TAKE_ITEM_ENTITY: i32 = 127;
@@ -944,4 +949,85 @@ impl ServerboundContainerClick {
         w.write_bool(false); // empty HashedStack carriedItem
         w.into_bytes().to_vec()
     }
+}
+
+/// Encodes a velocity vector using MC 26.3's `LpVec3.write` (`Vec3.LP_STREAM_CODEC`).
+pub fn write_lp_vec3(w: &mut PacketWriter, v: Vec3) {
+    let sanitize = |x: f64| {
+        if x.is_nan() {
+            0.0
+        } else {
+            x.clamp(-1.717_986_918_3e10, 1.717_986_918_3e10)
+        }
+    };
+    let pack = |x: f64| ((x * 0.5 + 0.5) * 32766.0).round() as u64;
+
+    let x = sanitize(v.x);
+    let y = sanitize(v.y);
+    let z = sanitize(v.z);
+    let chessboard = x.abs().max(y.abs().max(z.abs()));
+    if chessboard < 3.051_944_088_384_301e-5 {
+        w.write_u8(0);
+        return;
+    }
+
+    let scale = chessboard.ceil() as u64;
+    let is_partial = (scale & 3) != scale;
+    let markers = if is_partial { (scale & 3) | 4 } else { scale };
+    let xn = pack(x / scale as f64) << 3;
+    let yn = pack(y / scale as f64) << 18;
+    let zn = pack(z / scale as f64) << 33;
+    let buf = markers | xn | yn | zn;
+    w.write_u8(buf as u8);
+    w.write_u8((buf >> 8) as u8);
+    w.write_i32((buf >> 16) as i32);
+    if is_partial {
+        w.write_varint((scale >> 2) as i32);
+    }
+}
+
+/// `ClientboundSetHealthPacket` (`id = 106`).
+pub fn encode_set_health(health: f32, food: i32, saturation: f32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(13);
+    w.write_f32(health);
+    w.write_varint(food);
+    w.write_f32(saturation);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundSetEntityMotionPacket` (`id = 103`, MC 26.3 with `LpVec3`).
+pub fn encode_set_entity_motion(entity_id: i32, velocity: Vec3) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(16);
+    w.write_varint(entity_id);
+    write_lp_vec3(&mut w, velocity);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundRespawnPacket` (`id = 84`, `CommonPlayerSpawnInfo` + `dataToKeep`).
+pub fn encode_respawn(dimension: &Identifier, game_type: u8, data_to_keep: u8) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64);
+    w.write_varint(0); // dimension_type_id = overworld
+    w.write_identifier(dimension);
+    w.write_i64(0); // hashed_seed
+    w.write_u8(game_type);
+    w.write_u8(0xFF); // previous_game_type = -1
+    w.write_bool(false); // is_debug
+    w.write_bool(true); // is_flat
+    w.write_bool(false); // lastDeathLocation = empty
+    w.write_varint(0); // portal_cooldown
+    w.write_varint(63); // sea_level
+    w.write_u8(data_to_keep);
+    w.into_bytes().to_vec()
+}
+
+/// Decodes `ServerboundAttackPacket` (`id = 1`) -> target entity ID.
+pub fn decode_attack(body: &[u8]) -> Result<i32> {
+    let mut r = PacketReader::new(body);
+    r.read_varint()
+}
+
+/// Decodes `ServerboundClientCommandPacket` (`id = 12`): `0 = PERFORM_RESPAWN`, `1 = REQUEST_STATS`.
+pub fn decode_client_command(body: &[u8]) -> Result<i32> {
+    let mut r = PacketReader::new(body);
+    r.read_varint()
 }

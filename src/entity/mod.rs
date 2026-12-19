@@ -4,6 +4,7 @@
 
 pub mod inventory;
 pub mod item;
+pub mod physics;
 
 use uuid::Uuid;
 
@@ -12,6 +13,10 @@ use crate::protocol::packets::ProfileProperty;
 
 pub use inventory::{HOTBAR_START, Inventory, PLAYER_INVENTORY_SLOTS, click_type};
 pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};
+pub use physics::{
+    CollisionResult, FALL_DAMAGE_THRESHOLD, HORIZONTAL_DRAG, ITEM_GRAVITY, LIVING_GRAVITY,
+    VERTICAL_DRAG, calculate_fall_damage, knockback_velocity, resolve_aabb_movement,
+};
 
 /// Unique runtime entity identifier within a world.
 pub type EntityId = i32;
@@ -61,14 +66,16 @@ impl Transform {
     }
 }
 
-/// Shared living-entity stats (health, hunger, invulnerability frames).
+/// Shared living-entity stats (health, hunger, fall distance, invulnerability frames).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LivingStats {
     pub health: f32,
     pub max_health: f32,
     pub food: i32,
     pub saturation: f32,
+    pub fall_distance: f64,
     pub invulnerable_ticks: u16,
+    pub dead: bool,
 }
 
 impl Default for LivingStats {
@@ -78,7 +85,9 @@ impl Default for LivingStats {
             max_health: 20.0,
             food: 20,
             saturation: 5.0,
+            fall_distance: 0.0,
             invulnerable_ticks: 0,
+            dead: false,
         }
     }
 }
