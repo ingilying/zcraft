@@ -1,8 +1,8 @@
 //! Single-owner 20 TPS `ServerLevel` actor (`net.minecraft.server.level.ServerLevel`).
 //!
-//! Owns all entities and gameplay state lock-free inside the 20 TPS tick loop.
-//! Async TCP connection tasks forward decoded inputs via `LevelHandle` (`mpsc`) and
-//! receive outbound packets over per-player `mpsc` channels.
+//! Owns all entities, gameplay state, and the synchronous `EventBus` lock-free inside the
+//! 20 TPS tick loop. Async TCP connection tasks forward decoded inputs via `LevelHandle`
+//! and receive outbound packets over per-player `mpsc` channels.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,13 +14,18 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::debug;
 use uuid::Uuid;
 
+use crate::api::{
+    BlockBreakEvent, BlockPlaceEvent, EventBus, PlayerChatEvent, PlayerCommandPreprocessEvent,
+    PlayerJoinEvent, PlayerMoveEvent, PlayerQuitEvent,
+};
 use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
 use crate::entity::{Entity, EntityId};
 use crate::protocol::packets::{
-    ProfileProperty, encode_add_entity, encode_block_changed_ack, encode_block_update,
-    encode_chunk_batch_finished, encode_entity_position_sync, encode_forget_level_chunk,
-    encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
-    encode_set_chunk_cache_center, encode_system_chat, ids,
+    ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity, encode_block_changed_ack,
+    encode_block_update, encode_chunk_batch_finished, encode_entity_position_sync,
+    encode_forget_level_chunk, encode_player_info_add, encode_player_info_remove,
+    encode_remove_entities, encode_rotate_head, encode_set_chunk_cache_center, encode_system_chat,
+    ids,
 };
 use crate::world::{ChunkManager, chunk_view_diff};
 
@@ -106,6 +111,7 @@ pub struct ServerLevel {
     pub entities: HashMap<EntityId, Entity>,
     connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
     pub chunks: Arc<ChunkManager>,
+    pub events: EventBus,
     pub metrics: Arc<TickMetrics>,
     pub day_time: i64,
     next_teleport_id: i32,
@@ -125,6 +131,7 @@ impl ServerLevel {
             entities: HashMap::new(),
             connections: HashMap::new(),
             chunks,
+            events: EventBus::new(),
             metrics,
             day_time: 1000,
             next_teleport_id: 2,
@@ -133,6 +140,10 @@ impl ServerLevel {
             pending_actions: Vec::new(),
         };
         (level, LevelHandle { tx })
+    }
+
+    pub fn events_mut(&mut self) -> &mut EventBus {
+        &mut self.events
     }
 
     pub fn next_teleport_id(&mut self) -> i32 {
@@ -165,6 +176,12 @@ impl ServerLevel {
         }
     }
 
+    fn broadcast_system_chat(&self, text: &str) {
+        if let Ok(body) = encode_system_chat(text, false) {
+            self.broadcast(OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body));
+        }
+    }
+
     /// Runs the 20 TPS (`50ms/tick`) main world loop until `shutdown` becomes `true`.
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
         let tick_duration = Duration::from_micros(1_000_000 / u64::from(TICKS_PER_SECOND));
@@ -188,11 +205,7 @@ impl ServerLevel {
         }
     }
 
-    /// Executes one deterministic world tick:
-    /// 1. Drain and apply all queued `LevelAction`s
-    /// 2. Advance world time and living-entity timers
-    /// 3. Flush dirty entity transforms (tick-end diff sync)
-    /// 4. Record MSPT metrics
+    /// Executes one deterministic world tick.
     pub async fn tick(&mut self) {
         let start = Instant::now();
 
@@ -238,80 +251,37 @@ impl ServerLevel {
                 properties,
                 view_distance,
                 tx,
-            } => {
-                self.handle_player_join(entity_id, uuid, name, properties, view_distance, tx);
-            }
-            LevelAction::PlayerLeave { entity_id } => {
-                self.handle_player_leave(entity_id);
-            }
+            } => self.handle_player_join(entity_id, uuid, name, properties, view_distance, tx),
+            LevelAction::PlayerLeave { entity_id } => self.handle_player_leave(entity_id),
             LevelAction::PlayerMove {
                 entity_id,
                 position,
                 yaw,
                 pitch,
                 on_ground,
-            } => {
-                self.handle_player_move(entity_id, position, yaw, pitch, on_ground);
-            }
+            } => self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground),
             LevelAction::PlayerSelectSlot { entity_id, slot } => {
-                if let Some(player) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
-                    player.selected_slot = slot.min(8);
-                }
+                self.handle_select_slot(entity_id, slot);
             }
             LevelAction::PlayerBreakBlock {
                 entity_id,
                 pos,
                 sequence,
-            } => {
-                self.set_world_block(pos, 0).await;
-                self.send_to(
-                    entity_id,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_BLOCK_CHANGED_ACK,
-                        encode_block_changed_ack(sequence),
-                    ),
-                );
-            }
+            } => self.handle_break_block(entity_id, pos, sequence).await,
             LevelAction::PlayerPlaceBlock {
                 entity_id,
                 pos,
                 direction,
                 sequence,
             } => {
-                let block_state_id = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .map(|p| p.held_block_state())
-                    .unwrap_or(1);
-                let target = pos.relative(direction);
-                self.set_world_block(target, block_state_id).await;
-                self.send_to(
-                    entity_id,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_BLOCK_CHANGED_ACK,
-                        encode_block_changed_ack(sequence),
-                    ),
-                );
+                self.handle_place_block(entity_id, pos, direction, sequence)
+                    .await;
             }
             LevelAction::PlayerChat { entity_id, message } => {
-                let name = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("Unknown");
-                let formatted = format!("<{name}> {message}");
-                if let Ok(body) = encode_system_chat(&formatted, false) {
-                    self.broadcast(OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body));
-                }
+                self.handle_player_chat(entity_id, message);
             }
             LevelAction::PlayerCommand { entity_id, command } => {
-                execute_command(self, entity_id, &command).await;
+                self.handle_player_command(entity_id, command).await;
             }
         }
     }
@@ -334,7 +304,6 @@ impl ServerLevel {
             view_distance,
         );
 
-        // Send self PlayerInfoUpdate first
         let _ = tx.send(OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
             encode_player_info_add(uuid, &name, &properties, true),
@@ -356,7 +325,6 @@ impl ServerLevel {
             ),
         );
 
-        // Sync existing players <-> newcomer
         for existing in self.entities.values() {
             let Some(p) = &existing.player else {
                 continue;
@@ -385,6 +353,17 @@ impl ServerLevel {
 
         self.entities.insert(entity_id, entity);
         self.connections.insert(entity_id, tx);
+
+        let mut ev = PlayerJoinEvent {
+            entity_id,
+            uuid,
+            name,
+            join_message: None,
+        };
+        self.events.dispatch(&mut ev);
+        if let Some(msg) = ev.join_message {
+            self.broadcast_system_chat(&msg);
+        }
     }
 
     fn handle_player_leave(&mut self, entity_id: EntityId) {
@@ -396,14 +375,80 @@ impl ServerLevel {
             ids::PLAY_CB_REMOVE_ENTITIES,
             encode_remove_entities(&[entity_id]),
         ));
-        if removed.player.is_some() {
+        if let Some(player) = removed.player {
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_PLAYER_INFO_REMOVE,
                 encode_player_info_remove(&[removed.uuid]),
             ));
+            let mut ev = PlayerQuitEvent {
+                entity_id,
+                uuid: removed.uuid,
+                name: player.name,
+                quit_message: None,
+            };
+            self.events.dispatch(&mut ev);
+            if let Some(msg) = ev.quit_message {
+                self.broadcast_system_chat(&msg);
+            }
         }
     }
 
+    fn handle_select_slot(&mut self, entity_id: EntityId, slot: u8) {
+        if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            player.selected_slot = slot.min(8);
+        }
+    }
+
+    fn handle_player_move_checked(
+        &mut self,
+        entity_id: EntityId,
+        position: Vec3,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        on_ground: bool,
+    ) {
+        let Some(from) = self.entities.get(&entity_id).map(|e| e.transform.position) else {
+            return;
+        };
+
+        let mut ev = PlayerMoveEvent {
+            entity_id,
+            from,
+            to: position,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+
+        if ev.cancelled {
+            let tp_id = self.next_teleport_id();
+            let (cur_yaw, cur_pitch) = self
+                .entities
+                .get(&entity_id)
+                .map(|e| (e.transform.yaw, e.transform.pitch))
+                .unwrap_or((0.0, 0.0));
+            let rollback = ClientboundPlayerPositionPacket {
+                teleport_id: tp_id,
+                position: from,
+                delta_movement: Vec3::ZERO,
+                yaw: cur_yaw,
+                pitch: cur_pitch,
+                relative_flags: 0,
+            };
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, rollback.encode()),
+            );
+            return;
+        }
+
+        self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
+    }
+
+    /// Applies a player position update without firing `PlayerMoveEvent` (used by `/tp` & post-event move).
     pub fn handle_player_move(
         &mut self,
         entity_id: EntityId,
@@ -439,6 +484,128 @@ impl ServerLevel {
                 radius,
             );
         }
+    }
+
+    async fn handle_break_block(&mut self, entity_id: EntityId, pos: BlockPos, sequence: i32) {
+        let previous_block = self.get_world_block(pos).await;
+        let mut ev = BlockBreakEvent {
+            entity_id,
+            pos,
+            previous_block,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+
+        if ev.cancelled {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(pos, previous_block as i32),
+                ),
+            );
+        } else {
+            self.set_world_block(pos, 0).await;
+        }
+
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                encode_block_changed_ack(sequence),
+            ),
+        );
+    }
+
+    async fn handle_place_block(
+        &mut self,
+        entity_id: EntityId,
+        pos: BlockPos,
+        direction: Direction,
+        sequence: i32,
+    ) {
+        let target = pos.relative(direction);
+        let block_state_id = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .map(|p| p.held_block_state())
+            .unwrap_or(1);
+        let previous_block = self.get_world_block(target).await;
+
+        let mut ev = BlockPlaceEvent {
+            entity_id,
+            pos: target,
+            block_state_id,
+            previous_block,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+
+        if ev.cancelled {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(target, previous_block as i32),
+                ),
+            );
+        } else {
+            self.set_world_block(target, ev.block_state_id).await;
+        }
+
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                encode_block_changed_ack(sequence),
+            ),
+        );
+    }
+
+    fn handle_player_chat(&self, entity_id: EntityId, message: String) {
+        let player_name = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned());
+
+        let mut ev = PlayerChatEvent {
+            entity_id,
+            player_name,
+            message,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+
+        if !ev.cancelled {
+            self.broadcast_system_chat(&format!("<{}> {}", ev.player_name, ev.message));
+        }
+    }
+
+    async fn handle_player_command(&mut self, entity_id: EntityId, command: String) {
+        let mut ev = PlayerCommandPreprocessEvent {
+            entity_id,
+            command,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+
+        if !ev.cancelled {
+            execute_command(self, entity_id, &ev.command).await;
+        }
+    }
+
+    async fn get_world_block(&self, pos: BlockPos) -> u32 {
+        let Ok(handle) = self.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle
+            .read()
+            .await
+            .get_block(usize::from(lx), pos.y, usize::from(lz))
     }
 
     async fn set_world_block(&self, pos: BlockPos, block_state_id: u32) {

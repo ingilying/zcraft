@@ -1,0 +1,152 @@
+//! Core gameplay and player events mirroring Paper / Bukkit events.
+
+use uuid::Uuid;
+
+use crate::core::{BlockPos, Vec3};
+use crate::entity::EntityId;
+
+use super::bus::{Cancellable, Event};
+
+/// Fired when a player joins the `Play` state.
+#[derive(Debug, Clone)]
+pub struct PlayerJoinEvent {
+    pub entity_id: EntityId,
+    pub uuid: Uuid,
+    pub name: String,
+    /// Optional system chat message broadcast to all online players when `Some`.
+    pub join_message: Option<String>,
+}
+
+impl Event for PlayerJoinEvent {}
+
+/// Fired when a player leaves the `Play` state.
+#[derive(Debug, Clone)]
+pub struct PlayerQuitEvent {
+    pub entity_id: EntityId,
+    pub uuid: Uuid,
+    pub name: String,
+    /// Optional system chat message broadcast to remaining players when `Some`.
+    pub quit_message: Option<String>,
+}
+
+impl Event for PlayerQuitEvent {}
+
+/// Fired when a player sends a chat message. Listeners may rewrite `message` / `format` or cancel.
+#[derive(Debug, Clone)]
+pub struct PlayerChatEvent {
+    pub entity_id: EntityId,
+    pub player_name: String,
+    pub message: String,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerChatEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for PlayerChatEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired when a player moves to a new position. Cancelling teleports the player back to `from`.
+#[derive(Debug, Clone)]
+pub struct PlayerMoveEvent {
+    pub entity_id: EntityId,
+    pub from: Vec3,
+    pub to: Vec3,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerMoveEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for PlayerMoveEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired before a player breaks a block. Cancelling prevents modification and rolls back the client.
+#[derive(Debug, Clone)]
+pub struct BlockBreakEvent {
+    pub entity_id: EntityId,
+    pub pos: BlockPos,
+    pub previous_block: u32,
+    pub cancelled: bool,
+}
+
+impl Event for BlockBreakEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for BlockBreakEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired before a player places a block. Listeners may alter `block_state_id` or cancel placement.
+#[derive(Debug, Clone)]
+pub struct BlockPlaceEvent {
+    pub entity_id: EntityId,
+    pub pos: BlockPos,
+    pub block_state_id: u32,
+    pub previous_block: u32,
+    pub cancelled: bool,
+}
+
+impl Event for BlockPlaceEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for BlockPlaceEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired before a player command is executed. Listeners may rewrite `command` or cancel execution.
+#[derive(Debug, Clone)]
+pub struct PlayerCommandPreprocessEvent {
+    pub entity_id: EntityId,
+    pub command: String,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerCommandPreprocessEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for PlayerCommandPreprocessEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}

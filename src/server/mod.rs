@@ -78,6 +78,11 @@ impl ZCraftServer {
         Arc::clone(&self.metrics)
     }
 
+    /// Mutable access to the server's synchronous `EventBus` for registering listeners before `run`.
+    pub fn events_mut(&mut self) -> &mut crate::api::EventBus {
+        self.level.events_mut()
+    }
+
     /// Runs the accept loop and `ServerLevel` 20 TPS tick loop until shutdown or `/stop`.
     pub async fn run(mut self, mut external_shutdown: watch::Receiver<bool>) -> io::Result<()> {
         info!(
@@ -860,6 +865,83 @@ mod tests {
             .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
             .await
             .unwrap();
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn end_to_end_event_bus_cancel_and_modify() {
+        use crate::api::{BlockBreakEvent, Cancellable, PlayerChatEvent, PlayerJoinEvent};
+
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 0,
+            online_mode: false,
+            ..Default::default()
+        };
+        let mut server = ZCraftServer::bind(cfg).await.unwrap();
+        let addr = server.local_addr();
+
+        // Register Paper-style listeners
+        server.events_mut().on::<PlayerJoinEvent, _>(|ev| {
+            ev.join_message = Some(format!("Welcome, {}!", ev.name));
+        });
+        server.events_mut().on::<BlockBreakEvent, _>(|ev| {
+            // Protect the floor at y = -49
+            if ev.pos.y == -49 {
+                ev.set_cancelled(true);
+            }
+        });
+        server.events_mut().on::<PlayerChatEvent, _>(|ev| {
+            ev.message = ev.message.replace("badword", "***");
+        });
+
+        let (tx, rx) = watch::channel(false);
+        let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+        let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+
+        // 1. Verify custom join_message from PlayerJoinEvent
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(decode_system_chat(&body).unwrap().0, "Welcome, Alice!");
+
+        // 2. Try breaking protected block (0, -49, 0) -> rolled back to stone (1) + BlockChangedAck
+        let dig = ServerboundPlayerAction {
+            action: ServerboundPlayerAction::START_DESTROY_BLOCK,
+            pos: BlockPos::new(0, -49, 0),
+            direction: Direction::Up,
+            sequence: 42,
+        };
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_PLAYER_ACTION, &dig.encode())
+            .await
+            .unwrap();
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -49, 0));
+        assert_eq!(r.read_varint().unwrap(), 1); // rolled back to stone!
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
+        assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 42);
+
+        // 3. Chat filter rewrites message
+        let mut chat_w = PacketWriter::new();
+        chat_w.write_string("hello badword");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT, chat_w.as_slice())
+            .await
+            .unwrap();
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(decode_system_chat(&body).unwrap().0, "<Alice> hello ***");
+
+        let _ = tx.send(true);
         server_task.await.unwrap();
     }
 }
