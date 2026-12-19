@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{BlockPos, ChunkPos, Direction, Identifier, Vec3};
-use crate::nbt::NbtTag;
+use crate::nbt::{NbtCompound, NbtTag};
 
 use super::codec::{PacketReader, PacketWriter};
 use super::error::{ProtocolError, Result};
@@ -48,6 +48,9 @@ pub mod ids {
 
     // Play (verified from data/generated/packets.json)
     pub const PLAY_SB_ACCEPT_TELEPORTATION: i32 = 0;
+    pub const PLAY_SB_CHAT_COMMAND: i32 = 7;
+    pub const PLAY_SB_CHAT_COMMAND_SIGNED: i32 = 8;
+    pub const PLAY_SB_CHAT: i32 = 9;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
     pub const PLAY_SB_KEEP_ALIVE: i32 = 28;
     pub const PLAY_SB_MOVE_PLAYER_POS: i32 = 30;
@@ -76,6 +79,8 @@ pub mod ids {
     pub const PLAY_CB_REMOVE_ENTITIES: i32 = 78;
     pub const PLAY_CB_ROTATE_HEAD: i32 = 85;
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
+    pub const PLAY_CB_SET_TIME: i32 = 115;
+    pub const PLAY_CB_SYSTEM_CHAT: i32 = 124;
 }
 
 // ============================================================================
@@ -773,4 +778,54 @@ pub fn decode_set_carried_item(body: &[u8]) -> Result<u8> {
     let mut r = PacketReader::new(body);
     let slot = r.read_i16()?;
     Ok((slot.clamp(0, 8)) as u8)
+}
+
+/// `ClientboundSystemChatPacket` (`id = 124`, MC 26.3 network NBT text component + overlay flag).
+pub fn encode_system_chat(text: &str, overlay: bool) -> Result<Vec<u8>> {
+    let mut comp = NbtCompound::new();
+    comp.insert("text", NbtTag::String(text.to_owned()));
+    let tag = NbtTag::Compound(comp);
+
+    let mut w = PacketWriter::with_capacity(text.len() + 24);
+    w.write_network_nbt(Some(&tag))?;
+    w.write_bool(overlay);
+    Ok(w.into_bytes().to_vec())
+}
+
+/// Decodes a `ClientboundSystemChatPacket` back into `(text, overlay)`.
+pub fn decode_system_chat(body: &[u8]) -> Result<(String, bool)> {
+    let mut r = PacketReader::new(body);
+    let tag = r.read_network_nbt()?;
+    let overlay = r.read_bool()?;
+    let text = match tag {
+        Some(NbtTag::String(s)) => s,
+        Some(NbtTag::Compound(c)) => c.get_string("text").unwrap_or_default().to_owned(),
+        _ => String::new(),
+    };
+    Ok((text, overlay))
+}
+
+/// Decodes the chat message from `ServerboundChatPacket` (`id = 9`).
+pub fn decode_chat_message(body: &[u8]) -> Result<String> {
+    let mut r = PacketReader::new(body);
+    r.read_string(256)
+}
+
+/// Decodes the command string (without leading `/`) from `ServerboundChatCommandPacket` (`id = 7`)
+/// or `ServerboundChatCommandSignedPacket` (`id = 8`).
+pub fn decode_chat_command(body: &[u8]) -> Result<String> {
+    let mut r = PacketReader::new(body);
+    r.read_string(256)
+}
+
+/// `ClientboundSetTimePacket` (`id = 115`, MC 26.3 `gameTime` + `Map<WorldClock, ClockNetworkState>`).
+pub fn encode_set_time(game_time: i64, day_time: i64, rate: f32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(28);
+    w.write_i64(game_time);
+    w.write_varint(1); // 1 clock update (overworld clock id 0)
+    w.write_varint(0); // WorldClock holder ID 0
+    w.write_varlong(day_time);
+    w.write_f32(0.0); // partialTick
+    w.write_f32(rate);
+    w.into_bytes().to_vec()
 }

@@ -199,9 +199,21 @@ impl PlayerRegistry {
             ids::PLAY_CB_BLOCK_UPDATE,
             encode_block_update(pos, block_state_id as i32),
         );
+        self.broadcast_packet(pkt).await;
+    }
+
+    /// Broadcasts any encoded packet to all online players.
+    pub async fn broadcast_packet(&self, pkt: OutboundPacket) {
         let map = self.players.read().await;
         for player in map.values() {
             let _ = player.tx.send(pkt.clone());
+        }
+    }
+
+    /// Queues an encoded packet for a single player by entity ID.
+    pub async fn send_to(&self, entity_id: i32, pkt: OutboundPacket) {
+        if let Some(player) = self.players.read().await.get(&entity_id) {
+            let _ = player.tx.send(pkt);
         }
     }
 

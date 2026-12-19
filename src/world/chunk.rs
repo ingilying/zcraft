@@ -1,9 +1,10 @@
 //! Chunk sections, heightmaps, and MC 26.3 chunk packet serialization
 //! (`net.minecraft.world.level.chunk.{LevelChunkSection, LevelChunk}`).
 
-use crate::core::{BitSet, ChunkPos};
+use crate::core::ChunkPos;
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
+use super::light::ChunkLightData;
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
 /// Default Overworld minimum Y coordinate (`-64`).
@@ -290,14 +291,9 @@ impl Chunk {
         // 3. Block entities (empty for now)
         w.write_varint(0);
 
-        // 4. Light update data (empty BitSets & update lists until Phase 2.5 lighting)
-        let empty_bits = BitSet::new();
-        w.write_bitset(&empty_bits);
-        w.write_bitset(&empty_bits);
-        w.write_bitset(&empty_bits);
-        w.write_bitset(&empty_bits);
-        w.write_varint(0);
-        w.write_varint(0);
+        // 4. Light update data (direct skylight computed from heightmap)
+        let light = ChunkLightData::compute_skylight(self);
+        light.write_network(&mut w);
 
         w.into_bytes().to_vec()
     }

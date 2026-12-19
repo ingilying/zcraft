@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::TcpStream;
@@ -17,11 +17,12 @@ use crate::protocol::packets::{
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
     ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, ServerboundMovePlayerPos,
     ServerboundMovePlayerPosRot, ServerboundPlayerAction, ServerboundUseItemOn, StatusDescription,
-    StatusPlayers, StatusVersion, decode_keep_alive, decode_ping_request, decode_set_carried_item,
-    encode_block_changed_ack, encode_brand_payload, encode_chunk_batch_finished,
-    encode_forget_level_chunk, encode_game_event, encode_keep_alive, encode_login_compression,
-    encode_login_disconnect, encode_pong_response, encode_select_known_packs,
-    encode_set_chunk_cache_center, encode_status_response, ids,
+    StatusPlayers, StatusVersion, decode_chat_command, decode_chat_message, decode_keep_alive,
+    decode_ping_request, decode_set_carried_item, encode_block_changed_ack, encode_brand_payload,
+    encode_chunk_batch_finished, encode_forget_level_chunk, encode_game_event, encode_keep_alive,
+    encode_login_compression, encode_login_disconnect, encode_pong_response,
+    encode_select_known_packs, encode_set_chunk_cache_center, encode_status_response,
+    encode_system_chat, ids,
 };
 use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -30,8 +31,10 @@ use crate::protocol::{
 use crate::world::{ChunkManager, SuperflatGenerator, chunk_view_diff};
 
 use super::auth::MojangAuthClient;
+use super::command::{CommandOutcome, execute_command};
 use super::config::ServerConfig;
 use super::players::{OutboundPacket, PlayerRegistry};
+use super::tick::TickMetrics;
 
 const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
 
@@ -42,12 +45,20 @@ pub struct SharedServerState {
     pub auth_client: MojangAuthClient,
     pub chunks: Arc<ChunkManager>,
     pub players: PlayerRegistry,
+    pub metrics: Arc<TickMetrics>,
+    pub day_time: AtomicI64,
     pub online_players: AtomicU32,
     pub next_entity_id: AtomicI32,
+    pub next_teleport_id: AtomicI32,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl SharedServerState {
-    pub fn new(config: ServerConfig) -> Result<Self> {
+    pub fn new(
+        config: ServerConfig,
+        metrics: Arc<TickMetrics>,
+        shutdown_tx: watch::Sender<bool>,
+    ) -> Result<Self> {
         let keypair = ServerKeypair::generate()?;
         let auth_client = MojangAuthClient::new(&config.session_server_url);
         let generator = Arc::new(SuperflatGenerator::default());
@@ -62,9 +73,17 @@ impl SharedServerState {
             auth_client,
             chunks: Arc::new(chunks),
             players: PlayerRegistry::new(),
+            metrics,
+            day_time: AtomicI64::new(1000),
             online_players: AtomicU32::new(0),
             next_entity_id: AtomicI32::new(1),
+            next_teleport_id: AtomicI32::new(2),
+            shutdown_tx,
         })
+    }
+
+    pub fn request_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
     }
 }
 
@@ -413,6 +432,7 @@ async fn handle_play(
             peer,
             shared,
             entity_id,
+            &player.name,
             spawn_chunk,
             out_rx,
             shutdown,
@@ -545,6 +565,7 @@ async fn run_play_loop(
     peer: SocketAddr,
     shared: &SharedServerState,
     entity_id: i32,
+    player_name: &str,
     mut current_chunk: ChunkPos,
     mut out_rx: mpsc::UnboundedReceiver<OutboundPacket>,
     mut shutdown: watch::Receiver<bool>,
@@ -563,6 +584,7 @@ async fn run_play_loop(
                     peer,
                     shared,
                     entity_id,
+                    player_name,
                     &mut current_chunk,
                     radius,
                     pkt_id,
@@ -598,6 +620,7 @@ async fn handle_play_packet(
     peer: SocketAddr,
     shared: &SharedServerState,
     entity_id: i32,
+    player_name: &str,
     current_chunk: &mut ChunkPos,
     radius: i32,
     pkt_id: i32,
@@ -606,6 +629,28 @@ async fn handle_play_packet(
     match pkt_id {
         ids::PLAY_SB_KEEP_ALIVE => {
             let _id = decode_keep_alive(body)?;
+        }
+        ids::PLAY_SB_CHAT => {
+            let msg = decode_chat_message(body)?;
+            let formatted = format!("<{player_name}> {msg}");
+            let pkt = OutboundPacket::new(
+                ids::PLAY_CB_SYSTEM_CHAT,
+                encode_system_chat(&formatted, false)?,
+            );
+            shared.players.broadcast_packet(pkt).await;
+        }
+        ids::PLAY_SB_CHAT_COMMAND | ids::PLAY_SB_CHAT_COMMAND_SIGNED => {
+            let raw_cmd = decode_chat_command(body)?;
+            handle_command(
+                stream,
+                framer,
+                shared,
+                entity_id,
+                current_chunk,
+                radius,
+                &raw_cmd,
+            )
+            .await?;
         }
         ids::PLAY_SB_MOVE_PLAYER_POS => {
             let mv = ServerboundMovePlayerPos::decode(body)?;
@@ -657,6 +702,45 @@ async fn handle_play_packet(
         | ids::PLAY_SB_SET_CREATIVE_MODE_SLOT => {}
         other => {
             debug!(%peer, packet_id = other, "play packet received");
+        }
+    }
+    Ok(())
+}
+
+async fn handle_command(
+    stream: &mut TcpStream,
+    framer: &mut PacketFramer,
+    shared: &SharedServerState,
+    entity_id: i32,
+    current_chunk: &mut ChunkPos,
+    radius: i32,
+    raw_cmd: &str,
+) -> Result<()> {
+    match execute_command(shared, entity_id, raw_cmd).await? {
+        CommandOutcome::Reply(reply) => {
+            let body = encode_system_chat(&reply, false)?;
+            framer
+                .write_packet(stream, ids::PLAY_CB_SYSTEM_CHAT, &body)
+                .await?;
+        }
+        CommandOutcome::Teleported { reply, new_pos } => {
+            let body = encode_system_chat(&reply, false)?;
+            framer
+                .write_packet(stream, ids::PLAY_CB_SYSTEM_CHAT, &body)
+                .await?;
+            let next_chunk = new_pos.block_pos().chunk_pos();
+            if next_chunk != *current_chunk {
+                stream_chunk_view_update(
+                    stream,
+                    framer,
+                    &shared.chunks,
+                    Some(*current_chunk),
+                    next_chunk,
+                    radius,
+                )
+                .await?;
+                *current_chunk = next_chunk;
+            }
         }
     }
     Ok(())

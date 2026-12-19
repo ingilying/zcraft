@@ -1,6 +1,7 @@
 //! Async Minecraft server runtime (`net.minecraft.server`).
 
 pub mod auth;
+pub mod command;
 pub mod config;
 pub mod connection;
 pub mod players;
@@ -17,6 +18,7 @@ use tracing::{info, warn};
 use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION};
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
+pub use command::{CommandOutcome, execute_command};
 pub use config::ServerConfig;
 pub use connection::SharedServerState;
 pub use players::{OutboundPacket, PlayerRecord, PlayerRegistry};
@@ -28,19 +30,24 @@ pub struct ZCraftServer {
     local_addr: SocketAddr,
     shared: Arc<SharedServerState>,
     metrics: Arc<TickMetrics>,
+    internal_shutdown_rx: watch::Receiver<bool>,
 }
 
 impl ZCraftServer {
     pub async fn bind(config: ServerConfig) -> io::Result<Self> {
-        let shared = SharedServerState::new(config.clone())
-            .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
+        let metrics = Arc::new(TickMetrics::default());
+        let (internal_shutdown_tx, internal_shutdown_rx) = watch::channel(false);
+        let shared =
+            SharedServerState::new(config.clone(), Arc::clone(&metrics), internal_shutdown_tx)
+                .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
         Ok(Self {
             listener,
             local_addr,
             shared: Arc::new(shared),
-            metrics: Arc::new(TickMetrics::default()),
+            metrics,
+            internal_shutdown_rx,
         })
     }
 
@@ -52,8 +59,8 @@ impl ZCraftServer {
         Arc::clone(&self.metrics)
     }
 
-    /// Runs the accept loop and 20 TPS tick loop until `shutdown` becomes `true`.
-    pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> io::Result<()> {
+    /// Runs the accept loop and 20 TPS tick loop until `shutdown` becomes `true` or `/stop` is issued.
+    pub async fn run(mut self, mut external_shutdown: watch::Receiver<bool>) -> io::Result<()> {
         info!(
             addr = %self.local_addr,
             mc = MC_VERSION,
@@ -64,9 +71,10 @@ impl ZCraftServer {
             "ZCraft server listening"
         );
 
+        let shutdown_rx = self.internal_shutdown_rx.clone();
         let tick_handle = tokio::spawn(tick::run_tick_loop(
             Arc::clone(&self.metrics),
-            shutdown.clone(),
+            shutdown_rx.clone(),
         ));
 
         loop {
@@ -75,7 +83,7 @@ impl ZCraftServer {
                     match accepted {
                         Ok((stream, peer)) => {
                             let shared = Arc::clone(&self.shared);
-                            let conn_shutdown = shutdown.clone();
+                            let conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {
                                 let _ = connection::handle_connection(stream, peer, shared, conn_shutdown).await;
                             });
@@ -85,8 +93,14 @@ impl ZCraftServer {
                         }
                     }
                 }
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
+                changed = external_shutdown.changed() => {
+                    if changed.is_err() || *external_shutdown.borrow() {
+                        self.shared.request_shutdown();
+                        break;
+                    }
+                }
+                changed = self.internal_shutdown_rx.changed() => {
+                    if changed.is_err() || *self.internal_shutdown_rx.borrow() {
                         break;
                     }
                 }
@@ -119,9 +133,9 @@ mod tests {
         ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, KnownPack,
         ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket,
         ServerboundMovePlayerPos, ServerboundPlayerAction, ServerboundUseItemOn,
-        encode_select_known_packs, ids,
+        decode_system_chat, encode_select_known_packs, ids,
     };
-    use crate::protocol::{PacketFramer, PacketReader, minecraft_server_hash};
+    use crate::protocol::{PacketFramer, PacketReader, PacketWriter, minecraft_server_hash};
 
     #[tokio::test]
     async fn end_to_end_status_ping_and_offline_play_join() {
@@ -710,6 +724,123 @@ mod tests {
         assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_REMOVE);
 
         let _ = tx.send(true);
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn end_to_end_chat_and_commands() {
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 0,
+            online_mode: false,
+            ..Default::default()
+        };
+        let server = ZCraftServer::bind(cfg).await.unwrap();
+        let addr = server.local_addr();
+        let (_tx, rx) = watch::channel(false);
+        let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+        let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
+        let _ = alice_f.read_packet(&mut alice_s).await.unwrap(); // self info
+
+        let (mut bob_s, mut bob_f) = join_offline_player(addr, "Bob", 1).await;
+        for _ in 0..3 {
+            let _ = bob_f.read_packet(&mut bob_s).await.unwrap(); // self info, Alice info, Alice entity
+        }
+        for _ in 0..2 {
+            let _ = alice_f.read_packet(&mut alice_s).await.unwrap(); // Bob info, Bob entity
+        }
+
+        // 1. Alice sends chat message -> both Alice and Bob receive SystemChat("<Alice> hello")
+        let mut chat_w = PacketWriter::new();
+        chat_w.write_string("hello");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT, chat_w.as_slice())
+            .await
+            .unwrap();
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(
+            decode_system_chat(&body).unwrap(),
+            ("<Alice> hello".to_owned(), false)
+        );
+
+        let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(
+            decode_system_chat(&body).unwrap(),
+            ("<Alice> hello".to_owned(), false)
+        );
+
+        // 2. /tps
+        let mut cmd_w = PacketWriter::new();
+        cmd_w.write_string("tps");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+            .await
+            .unwrap();
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert!(
+            decode_system_chat(&body)
+                .unwrap()
+                .0
+                .starts_with("TPS: 20.0")
+        );
+
+        // 3. /gamemode survival -> GameEvent(3, 0.0) + SystemChat
+        let mut cmd_w = PacketWriter::new();
+        cmd_w.write_string("gamemode survival");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+            .await
+            .unwrap();
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert!(decode_system_chat(&body).unwrap().0.contains("Survival"));
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_GAME_EVENT);
+        assert_eq!(body[0], 3);
+
+        // 4. /time set noon -> SetTime broadcast to both + SystemChat reply to Alice
+        let mut cmd_w = PacketWriter::new();
+        cmd_w.write_string("time set noon");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+            .await
+            .unwrap();
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(decode_system_chat(&body).unwrap().0, "Set the time to 6000");
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_TIME);
+        let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_TIME);
+
+        // 5. /save-all
+        let mut cmd_w = PacketWriter::new();
+        cmd_w.write_string("save-all");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+            .await
+            .unwrap();
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert!(
+            decode_system_chat(&body)
+                .unwrap()
+                .0
+                .contains("Saved 0 dirty chunk")
+        );
+
+        // 6. /stop triggers graceful server shutdown
+        let mut cmd_w = PacketWriter::new();
+        cmd_w.write_string("stop");
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+            .await
+            .unwrap();
         server_task.await.unwrap();
     }
 }
