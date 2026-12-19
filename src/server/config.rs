@@ -96,6 +96,13 @@ pub struct GlobalServerConfig {
     pub session_server_url: String,
     /// Root world directory containing `level.dat` and `region/`. `None` keeps world in memory.
     pub world_dir: Option<PathBuf>,
+    /// Optional explicit Minecraft datapack `data/` directory for loading `.nbt` structure templates.
+    pub datapack_dir: Option<PathBuf>,
+    /// Cache directory for runtime-downloaded official Mojang `server.jar` and extracted `data/`.
+    pub vanilla_cache_dir: PathBuf,
+    /// When `true` and `datapack_dir` is unset, ZCraft downloads Mojang's official `server.jar`
+    /// at startup (verified via SHA-1) and extracts vanilla worldgen/structure data automatically.
+    pub auto_download_vanilla_data: bool,
     pub enforce_op: bool,
     pub ops: Vec<String>,
 }
@@ -110,6 +117,9 @@ impl Default for GlobalServerConfig {
             online_mode: true,
             session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
             world_dir: Some(PathBuf::from("world")),
+            datapack_dir: None,
+            vanilla_cache_dir: PathBuf::from(".zcraft/vanilla"),
+            auto_download_vanilla_data: true,
             enforce_op: false,
             ops: Vec::new(),
         }
@@ -237,6 +247,9 @@ impl ZCraftConfig {
             session_server_url: self.server.session_server_url.clone(),
             region_dir: None,
             world_dir: self.server.world_dir.clone(),
+            datapack_dir: self.server.datapack_dir.clone(),
+            vanilla_cache_dir: self.server.vanilla_cache_dir.clone(),
+            auto_download_vanilla_data: self.server.auto_download_vanilla_data,
             generator: overworld.generator,
             seed: overworld.seed,
             enforce_op: self.server.enforce_op,
@@ -262,6 +275,12 @@ pub struct ServerConfig {
     pub region_dir: Option<PathBuf>,
     /// Optional root world directory containing `level.dat` and `region/`.
     pub world_dir: Option<PathBuf>,
+    /// Optional explicit Minecraft datapack `data/` directory for loading `.nbt` structure templates.
+    pub datapack_dir: Option<PathBuf>,
+    /// Cache directory for runtime-downloaded official Mojang `server.jar` and extracted `data/`.
+    pub vanilla_cache_dir: PathBuf,
+    /// Whether to download & extract official Mojang `server.jar` data automatically at startup.
+    pub auto_download_vanilla_data: bool,
     pub generator: GeneratorKind,
     pub seed: i64,
     pub enforce_op: bool,
@@ -305,6 +324,9 @@ impl Default for ServerConfig {
             session_server_url: DEFAULT_SESSION_SERVER_URL.to_owned(),
             region_dir: None,
             world_dir: None,
+            datapack_dir: None,
+            vanilla_cache_dir: PathBuf::from(".zcraft/vanilla"),
+            auto_download_vanilla_data: false,
             generator: GeneratorKind::Superflat,
             seed: 0,
             enforce_op: false,

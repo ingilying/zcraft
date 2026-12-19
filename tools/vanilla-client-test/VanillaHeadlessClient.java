@@ -107,6 +107,7 @@ public final class VanillaHeadlessClient {
         int port = Integer.parseInt(args[1]);
         String playerName = args.length >= 3 ? args[2] : "VanillaBot";
         java.nio.file.Path dataDir = args.length >= 4 ? java.nio.file.Path.of(args[3]) : null;
+        String expectedFloor = args.length >= 5 ? args[4] : "minecraft:stone";
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -118,7 +119,7 @@ public final class VanillaHeadlessClient {
         EventLoopGroupHolder eventLoop = EventLoopGroupHolder.remote(false);
         try {
             runStatusCheck(host, port, eventLoop);
-            runFullPlaySession(host, port, playerName, dataDir, eventLoop);
+            runFullPlaySession(host, port, playerName, dataDir, expectedFloor, eventLoop);
             System.out.println("VANILLA_HEADLESS_OK");
         } finally {
             eventLoop.eventLoopGroup().shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
@@ -171,7 +172,7 @@ public final class VanillaHeadlessClient {
         System.out.println("[Status] OK: version=" + status.status().version().get().name() + " protocol=" + proto);
     }
 
-    private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, EventLoopGroupHolder eventLoop) throws Exception {
+    private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, String expectedFloor, EventLoopGroupHolder eventLoop) throws Exception {
         Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
 
         CompletableFuture<Void> loginFinishedFut = new CompletableFuture<>();
@@ -454,8 +455,9 @@ public final class VanillaHeadlessClient {
         LevelChunkSection bottomSection = palFactory.createForBlockStates() != null ? new LevelChunkSection(palFactory) : null;
         bottomSection.read(chunkBuf);
         BlockState floorBlock = bottomSection.getBlockState(0, 0, 0);
-        if (!floorBlock.is(Blocks.STONE)) {
-            throw new AssertionError("Expected superflat floor block to be minecraft:stone, got " + floorBlock);
+        String actualFloorId = BuiltInRegistries.BLOCK.getKey(floorBlock.getBlock()).toString();
+        if (!actualFloorId.equals(expectedFloor)) {
+            throw new AssertionError("Expected floor block " + expectedFloor + ", got " + actualFloorId);
         }
         // Read remaining 23 sections to assert exact buffer consumption!
         for (int i = 1; i < 24; i++) {

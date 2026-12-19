@@ -6,6 +6,7 @@ pub mod config;
 pub mod connection;
 pub mod level;
 pub mod tick;
+pub mod vanilla_assets;
 
 use std::io;
 use std::net::SocketAddr;
@@ -17,7 +18,10 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND, WORLD_VERSION};
-use crate::world::{ChunkGenerator, ChunkManager, LevelData, SuperflatGenerator, VoidGenerator};
+use crate::world::{
+    ChunkGenerator, ChunkManager, LevelData, NoiseChunkGenerator, StructureRegistry,
+    SuperflatGenerator, VoidGenerator,
+};
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
 pub use command::{CommandTree, execute_command, permission};
@@ -28,6 +32,10 @@ pub use config::{
 pub use connection::SharedServerState;
 pub use level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
 pub use tick::TickMetrics;
+pub use vanilla_assets::{
+    VanillaAssetsError, download_official_server_jar, ensure_vanilla_data,
+    extract_data_from_server_jar,
+};
 
 /// Top-level async ZCraft server instance.
 pub struct ZCraftServer {
@@ -46,9 +54,38 @@ impl ZCraftServer {
 
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
             GeneratorKind::Void => Arc::new(VoidGenerator),
-            // NoiseChunkGenerator arrives in Phase 4.2; fall back to Superflat for now.
-            GeneratorKind::Superflat | GeneratorKind::Noise => {
-                Arc::new(SuperflatGenerator::default())
+            GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
+            GeneratorKind::Noise => {
+                let data_dir = if let Some(dir) = &config.datapack_dir {
+                    Some(dir.clone())
+                } else if config.auto_download_vanilla_data {
+                    match ensure_vanilla_data(&config.vanilla_cache_dir, MC_VERSION, true).await {
+                        Ok(dir) => Some(dir),
+                        Err(e) => {
+                            warn!(error = %e, "failed to prepare official vanilla data; continuing without structures");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let structures = match data_dir {
+                    Some(dir) => {
+                        let reg = StructureRegistry::load_from_vanilla_datapack(&dir);
+                        info!(
+                            datapack = %dir.display(),
+                            structure_rules = reg.rules().len(),
+                            templates = reg.template_count(),
+                            "loaded data-driven vanilla structures"
+                        );
+                        Arc::new(reg)
+                    }
+                    None => Arc::new(StructureRegistry::empty()),
+                };
+                Arc::new(NoiseChunkGenerator::with_structures(
+                    config.seed,
+                    structures,
+                ))
             }
         };
         let chunks = match config.effective_region_dir() {

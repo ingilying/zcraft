@@ -1,0 +1,731 @@
+//! Data-driven Minecraft structure templates (`.nbt`) and deterministic grid-spread
+//! structure placement (`net.minecraft.world.level.levelgen.structure`).
+//!
+//! All buildings are loaded purely from `.nbt` structure template files and placement rules
+//! (no hardcoded building geometry in Rust).
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier};
+use crate::entity::ItemStack;
+use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_gzip_named_root};
+
+use super::block_entity::BlockEntity;
+use super::chunk::Chunk;
+use super::error::{Result, WorldError};
+use super::noise::coord_hash;
+
+/// 90-degree Y-axis rotation applied when stamping a `StructureTemplate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StructureRotation {
+    #[default]
+    None,
+    Clockwise90,
+    Clockwise180,
+    Counterclockwise90,
+}
+
+impl StructureRotation {
+    pub fn from_hash(h: u64) -> Self {
+        match h & 3 {
+            0 => Self::None,
+            1 => Self::Clockwise90,
+            2 => Self::Clockwise180,
+            _ => Self::Counterclockwise90,
+        }
+    }
+
+    #[inline]
+    pub fn transform(self, x: i32, z: i32, size_x: i32, size_z: i32) -> (i32, i32) {
+        match self {
+            Self::None => (x, z),
+            Self::Clockwise90 => (size_z - 1 - z, x),
+            Self::Clockwise180 => (size_x - 1 - x, size_z - 1 - z),
+            Self::Counterclockwise90 => (z, size_x - 1 - x),
+        }
+    }
+
+    #[inline]
+    pub fn rotated_footprint(self, size_x: i32, size_z: i32) -> (i32, i32) {
+        match self {
+            Self::None | Self::Clockwise180 => (size_x, size_z),
+            Self::Clockwise90 | Self::Counterclockwise90 => (size_z, size_x),
+        }
+    }
+}
+
+/// A single block offset inside a `StructureTemplate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StructureBlock {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub state_id: u32,
+}
+
+/// Reusable 3D structure blueprint parsed from a vanilla `.nbt` structure file.
+#[derive(Debug, Clone)]
+pub struct StructureTemplate {
+    pub id: String,
+    pub size: [i32; 3],
+    pub blocks: Vec<StructureBlock>,
+    pub chest_offsets: Vec<[i32; 3]>,
+}
+
+impl StructureTemplate {
+    /// Loads a `.nbt` structure file from disk.
+    pub fn from_file(id: impl Into<String>, path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = fs::read(path.as_ref())?;
+        Self::from_nbt_bytes(id, &bytes)
+    }
+
+    /// Parses a vanilla Minecraft structure `.nbt` file (Gzip/Zlib/uncompressed).
+    ///
+    /// Automatically skips vanilla structure-authoring markers (`minecraft:structure_void`,
+    /// `minecraft:jigsaw`, `minecraft:structure_block`).
+    pub fn from_nbt_bytes(id: impl Into<String>, bytes: &[u8]) -> Result<Self> {
+        let (_, root_tag) = read_auto_named_root(bytes, &mut NbtAccounter::unlimited())?;
+        let NbtTag::Compound(root) = root_tag else {
+            return Err(WorldError::InvalidAnvilNbt(
+                "structure template root must be a compound".to_owned(),
+            ));
+        };
+
+        let size_list = root
+            .get_list("size")
+            .ok_or_else(|| WorldError::InvalidAnvilNbt("missing structure size".to_owned()))?;
+        if size_list.len() != 3 {
+            return Err(WorldError::InvalidAnvilNbt(
+                "structure size must have 3 ints".to_owned(),
+            ));
+        }
+        let mut size = [0i32; 3];
+        for (i, item) in size_list.iter().enumerate() {
+            if let NbtTag::Int(v) = item {
+                size[i] = *v;
+            }
+        }
+
+        let regs = GameRegistries::global();
+        let chest_state = regs.block_state_id("minecraft:chest").unwrap_or(u32::MAX);
+
+        // `None` in palette_ids marks a skipped authoring block (e.g. structure_void / jigsaw)
+        let mut palette_ids: Vec<Option<u32>> = Vec::new();
+        if let Some(palette) = root.get_list("palette") {
+            for entry in palette {
+                let mapped = if let NbtTag::Compound(c) = entry {
+                    match c.get_string("Name") {
+                        Some(
+                            "minecraft:structure_void"
+                            | "minecraft:jigsaw"
+                            | "minecraft:structure_block",
+                        ) => None,
+                        Some(name) => Some(regs.block_state_id(name).unwrap_or(0)),
+                        None => Some(0),
+                    }
+                } else {
+                    Some(0)
+                };
+                palette_ids.push(mapped);
+            }
+        }
+
+        let mut blocks = Vec::new();
+        let mut chest_offsets = Vec::new();
+        if let Some(raw_blocks) = root.get_list("blocks") {
+            for entry in raw_blocks {
+                let NbtTag::Compound(c) = entry else {
+                    continue;
+                };
+                let Some(pos) = c.get_list("pos") else {
+                    continue;
+                };
+                if pos.len() != 3 {
+                    continue;
+                }
+                let (NbtTag::Int(x), NbtTag::Int(y), NbtTag::Int(z)) = (&pos[0], &pos[1], &pos[2])
+                else {
+                    continue;
+                };
+                let state_idx = c.get_int("state").unwrap_or(0) as usize;
+                let Some(Some(state_id)) = palette_ids.get(state_idx).copied() else {
+                    continue;
+                };
+                blocks.push(StructureBlock {
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                    state_id,
+                });
+                if state_id == chest_state {
+                    chest_offsets.push([*x, *y, *z]);
+                }
+            }
+        }
+
+        Ok(Self {
+            id: id.into(),
+            size,
+            blocks,
+            chest_offsets,
+        })
+    }
+
+    /// Serializes this template to a vanilla Gzip-compressed `.nbt` structure file.
+    pub fn to_nbt_bytes(&self) -> Result<Vec<u8>> {
+        let regs = GameRegistries::global();
+        let mut palette_map: HashMap<u32, i32> = HashMap::new();
+        let mut palette_tags: Vec<NbtTag> = Vec::new();
+        let mut block_tags: Vec<NbtTag> = Vec::with_capacity(self.blocks.len());
+
+        for blk in &self.blocks {
+            let idx = *palette_map.entry(blk.state_id).or_insert_with(|| {
+                let next = palette_tags.len() as i32;
+                let mut entry = NbtCompound::new();
+                let name = regs
+                    .block_name_from_state(blk.state_id)
+                    .unwrap_or_else(|| "minecraft:air".to_owned());
+                entry.insert("Name", NbtTag::String(name));
+                palette_tags.push(NbtTag::Compound(entry));
+                next
+            });
+            let mut b = NbtCompound::new();
+            b.insert(
+                "pos",
+                NbtTag::List(vec![
+                    NbtTag::Int(blk.x),
+                    NbtTag::Int(blk.y),
+                    NbtTag::Int(blk.z),
+                ]),
+            );
+            b.insert("state", NbtTag::Int(idx));
+            block_tags.push(NbtTag::Compound(b));
+        }
+
+        let mut root = NbtCompound::new();
+        root.insert(
+            "size",
+            NbtTag::List(vec![
+                NbtTag::Int(self.size[0]),
+                NbtTag::Int(self.size[1]),
+                NbtTag::Int(self.size[2]),
+            ]),
+        );
+        root.insert("palette", NbtTag::List(palette_tags));
+        root.insert("blocks", NbtTag::List(block_tags));
+        root.insert("entities", NbtTag::List(vec![]));
+        Ok(write_gzip_named_root("", &NbtTag::Compound(root))?)
+    }
+
+    /// Places the slice of this structure overlapping `chunk` at world `origin` with `rotation`.
+    pub fn place_in_chunk(
+        &self,
+        chunk: &mut Chunk,
+        origin: BlockPos,
+        rotation: StructureRotation,
+        loot_seed: i64,
+    ) -> usize {
+        let min_wx = chunk.pos().x * 16;
+        let max_wx = min_wx + 15;
+        let min_wz = chunk.pos().z * 16;
+        let max_wz = min_wz + 15;
+        let (foot_x, foot_z) = rotation.rotated_footprint(self.size[0], self.size[2]);
+
+        if origin.x + foot_x <= min_wx
+            || origin.x > max_wx
+            || origin.z + foot_z <= min_wz
+            || origin.z > max_wz
+        {
+            return 0;
+        }
+
+        let mut placed = 0;
+        for blk in &self.blocks {
+            let (rx, rz) = rotation.transform(blk.x, blk.z, self.size[0], self.size[2]);
+            let wx = origin.x + rx;
+            let wy = origin.y + blk.y;
+            let wz = origin.z + rz;
+            if wx < min_wx || wx > max_wx || wz < min_wz || wz > max_wz {
+                continue;
+            }
+            if chunk
+                .set_block(
+                    (wx - min_wx) as usize,
+                    wy,
+                    (wz - min_wz) as usize,
+                    blk.state_id,
+                )
+                .is_some()
+            {
+                placed += 1;
+            }
+        }
+
+        for &[cx, cy, cz] in &self.chest_offsets {
+            let (rx, rz) = rotation.transform(cx, cz, self.size[0], self.size[2]);
+            let wx = origin.x + rx;
+            let wy = origin.y + cy;
+            let wz = origin.z + rz;
+            if wx >= min_wx && wx <= max_wx && wz >= min_wz && wz <= max_wz {
+                let mut be = BlockEntity::new_chest();
+                populate_structure_loot(&mut be, coord_hash(loot_seed, wx, wy, wz));
+                chunk.set_block_entity(BlockPos::new(wx, wy, wz), be);
+            }
+        }
+
+        placed
+    }
+}
+
+fn populate_structure_loot(be: &mut BlockEntity, hash: u64) {
+    let BlockEntity::Chest { items } = be else {
+        return;
+    };
+    let candidates = [
+        ("minecraft:bread", 3 + (hash % 4) as u8),
+        ("minecraft:iron_ingot", 1 + ((hash >> 4) % 4) as u8),
+        ("minecraft:oak_planks", 4 + ((hash >> 8) % 8) as u8),
+        ("minecraft:torch", 4 + ((hash >> 12) % 6) as u8),
+        ("minecraft:diamond", 1 + ((hash >> 16) % 2) as u8),
+    ];
+    for (slot, (name, count)) in candidates.iter().enumerate() {
+        if let Some(stack) = ItemStack::from_name(name, *count) {
+            items.insert((slot * 3) as u8, stack);
+        }
+    }
+}
+
+/// Data-driven structure placement rule parsed from vanilla `worldgen/structure_set/*.json`,
+/// `worldgen/structure/*.json`, `worldgen/template_pool/**/*.json`, and biome tag JSONs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructureRule {
+    pub id: String,
+    /// Candidate `.nbt` template identifiers (chosen deterministically per placement cell).
+    pub templates: Vec<String>,
+    /// Resolved biome identifiers where this structure may spawn (e.g. `["minecraft:plains"]`).
+    pub biomes: Vec<String>,
+    pub spacing: i32,
+    pub separation: i32,
+    pub salt: i64,
+    #[serde(default)]
+    pub y_offset: i32,
+}
+
+impl StructureRule {
+    /// Deterministic chunk origin inside a `(grid_x, grid_z)` placement cell.
+    pub fn chunk_in_cell(&self, world_seed: i64, grid_x: i32, grid_z: i32) -> ChunkPos {
+        let h = coord_hash(world_seed ^ self.salt, grid_x, 0, grid_z);
+        let range = (self.spacing - self.separation).max(1) as u64;
+        let ox = (h % range) as i32;
+        let oz = ((h >> 16) % range) as i32;
+        ChunkPos::new(grid_x * self.spacing + ox, grid_z * self.spacing + oz)
+    }
+
+    pub fn matches_biome(&self, biome_name: &str) -> bool {
+        self.biomes.iter().any(|b| b == biome_name)
+    }
+
+    /// Deterministically picks one `.nbt` template identifier from `self.templates`.
+    pub fn pick_template(&self, hash: u64) -> Option<&str> {
+        if self.templates.is_empty() {
+            None
+        } else {
+            Some(&self.templates[(hash as usize) % self.templates.len()])
+        }
+    }
+}
+
+/// Loaded `.nbt` structure templates and placement rules for a world.
+#[derive(Debug, Clone, Default)]
+pub struct StructureRegistry {
+    templates: HashMap<String, StructureTemplate>,
+    rules: Vec<StructureRule>,
+}
+
+impl StructureRegistry {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn new(templates: HashMap<String, StructureTemplate>, rules: Vec<StructureRule>) -> Self {
+        Self { templates, rules }
+    }
+
+    /// Resolves `<data_dir>/<namespace>/structure/<path>.nbt` for a template identifier.
+    pub fn resolve_template_path(data_dir: &Path, template_id: &str) -> Option<PathBuf> {
+        let ident = Identifier::parse(template_id).ok()?;
+        Some(
+            data_dir
+                .join(ident.namespace())
+                .join("structure")
+                .join(format!("{}.nbt", ident.path())),
+        )
+    }
+
+    /// Loads all data-driven surface structures directly from an extracted vanilla `data/` directory
+    /// (`worldgen/structure_set/*.json` -> `worldgen/structure/*.json` -> `worldgen/template_pool/**/*.json`
+    /// + `tags/worldgen/biome/**/*.json` -> `structure/**/*.nbt`).
+    pub fn load_from_vanilla_datapack(data_dir: impl AsRef<Path>) -> Self {
+        let data_dir = data_dir.as_ref();
+        let set_dir = data_dir.join("minecraft/worldgen/structure_set");
+        let Ok(entries) = fs::read_dir(&set_dir) else {
+            return Self::empty();
+        };
+
+        let mut biome_tag_cache: HashMap<String, Vec<String>> = HashMap::new();
+        let mut templates: HashMap<String, StructureTemplate> = HashMap::new();
+        let mut rules: Vec<StructureRule> = Vec::new();
+
+        let mut set_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        set_paths.sort();
+
+        for set_path in set_paths {
+            let Ok(text) = fs::read_to_string(&set_path) else {
+                continue;
+            };
+            let Ok(set_json) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(placement) = set_json.get("placement") else {
+                continue;
+            };
+            if placement.get("type").and_then(|v| v.as_str()) != Some("minecraft:random_spread") {
+                continue;
+            }
+            let spacing = placement
+                .get("spacing")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(32) as i32;
+            let separation = placement
+                .get("separation")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(8) as i32;
+            let salt = placement.get("salt").and_then(|v| v.as_i64()).unwrap_or(0);
+
+            let Some(struct_list) = set_json.get("structures").and_then(|v| v.as_array()) else {
+                continue;
+            };
+
+            for item in struct_list {
+                let Some(struct_id) = item.get("structure").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Ok(struct_ident) = Identifier::parse(struct_id) else {
+                    continue;
+                };
+                let struct_path = data_dir
+                    .join(struct_ident.namespace())
+                    .join("worldgen/structure")
+                    .join(format!("{}.json", struct_ident.path()));
+                let Ok(struct_text) = fs::read_to_string(&struct_path) else {
+                    continue;
+                };
+                let Ok(struct_json) = serde_json::from_str::<serde_json::Value>(&struct_text)
+                else {
+                    continue;
+                };
+
+                if struct_json.get("step").and_then(|v| v.as_str()) != Some("surface_structures") {
+                    continue;
+                }
+
+                let biomes =
+                    resolve_biomes_field(data_dir, struct_json.get("biomes"), &mut biome_tag_cache);
+                if biomes.is_empty() {
+                    continue;
+                }
+
+                let candidate_templates = resolve_structure_templates(data_dir, &struct_json);
+                let mut loaded_ids = Vec::new();
+                for tpl_id in candidate_templates {
+                    if !templates.contains_key(&tpl_id) {
+                        let Some(nbt_path) = Self::resolve_template_path(data_dir, &tpl_id) else {
+                            continue;
+                        };
+                        if !nbt_path.is_file() {
+                            continue;
+                        }
+                        if let Ok(tpl) = StructureTemplate::from_file(&tpl_id, &nbt_path) {
+                            templates.insert(tpl_id.clone(), tpl);
+                        } else {
+                            continue;
+                        }
+                    }
+                    loaded_ids.push(tpl_id);
+                }
+
+                if !loaded_ids.is_empty() {
+                    rules.push(StructureRule {
+                        id: struct_id.to_owned(),
+                        templates: loaded_ids,
+                        biomes,
+                        spacing,
+                        separation,
+                        salt,
+                        y_offset: 0,
+                    });
+                }
+            }
+        }
+
+        Self { templates, rules }
+    }
+
+    pub fn rules(&self) -> &[StructureRule] {
+        &self.rules
+    }
+
+    pub fn template(&self, id: &str) -> Option<&StructureTemplate> {
+        self.templates.get(id)
+    }
+
+    pub fn template_count(&self) -> usize {
+        self.templates.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+}
+
+fn resolve_biomes_field(
+    data_dir: &Path,
+    field: Option<&serde_json::Value>,
+    cache: &mut HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    match field {
+        Some(serde_json::Value::String(s)) => {
+            if let Some(tag) = s.strip_prefix('#') {
+                out.extend(resolve_biome_tag(data_dir, tag, cache, 0));
+            } else {
+                out.push(s.clone());
+            }
+        }
+        Some(serde_json::Value::Array(arr)) => {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    if let Some(tag) = s.strip_prefix('#') {
+                        out.extend(resolve_biome_tag(data_dir, tag, cache, 0));
+                    } else {
+                        out.push(s.to_owned());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn resolve_biome_tag(
+    data_dir: &Path,
+    tag_id: &str,
+    cache: &mut HashMap<String, Vec<String>>,
+    depth: u8,
+) -> Vec<String> {
+    if depth > 8 {
+        return Vec::new();
+    }
+    if let Some(cached) = cache.get(tag_id) {
+        return cached.clone();
+    }
+    let Ok(ident) = Identifier::parse(tag_id) else {
+        return Vec::new();
+    };
+    let path = data_dir
+        .join(ident.namespace())
+        .join("tags/worldgen/biome")
+        .join(format!("{}.json", ident.path()));
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut resolved = Vec::new();
+    if let Some(values) = json.get("values").and_then(|v| v.as_array()) {
+        for v in values {
+            let entry = v
+                .as_str()
+                .or_else(|| v.get("id").and_then(|id| id.as_str()));
+            if let Some(s) = entry {
+                if let Some(sub) = s.strip_prefix('#') {
+                    resolved.extend(resolve_biome_tag(data_dir, sub, cache, depth + 1));
+                } else {
+                    resolved.push(s.to_owned());
+                }
+            }
+        }
+    }
+    resolved.sort();
+    resolved.dedup();
+    cache.insert(tag_id.to_owned(), resolved.clone());
+    resolved
+}
+
+fn resolve_structure_templates(data_dir: &Path, struct_json: &serde_json::Value) -> Vec<String> {
+    let mut result = Vec::new();
+
+    if let Some(pool_id) = struct_json.get("start_pool").and_then(|v| v.as_str())
+        && let Ok(pool_ident) = Identifier::parse(pool_id)
+    {
+        let pool_path = data_dir
+            .join(pool_ident.namespace())
+            .join("worldgen/template_pool")
+            .join(format!("{}.json", pool_ident.path()));
+        if let Ok(pool_text) = fs::read_to_string(&pool_path)
+            && let Ok(pool_json) = serde_json::from_str::<serde_json::Value>(&pool_text)
+            && let Some(elements) = pool_json.get("elements").and_then(|v| v.as_array())
+        {
+            for el in elements {
+                if let Some(loc) = el
+                    .get("element")
+                    .and_then(|e| e.get("location"))
+                    .and_then(|l| l.as_str())
+                    && !result.iter().any(|existing| existing == loc)
+                {
+                    result.push(loc.to_owned());
+                }
+            }
+        }
+    }
+
+    if result.is_empty()
+        && let Some(struct_type) = struct_json.get("type").and_then(|v| v.as_str())
+        && let Ok(ident) = Identifier::parse(struct_type)
+    {
+        let dir = data_dir
+            .join(ident.namespace())
+            .join("structure")
+            .join(ident.path());
+        if dir.is_dir()
+            && let Ok(entries) = fs::read_dir(&dir)
+        {
+            let mut nbt_names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("nbt"))
+                .filter_map(|p| {
+                    p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+            nbt_names.sort();
+            if let Some(first) = nbt_names.into_iter().next() {
+                result.push(format!("{}:{}/{}", ident.namespace(), ident.path(), first));
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::chunk::{OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+
+    #[test]
+    fn nbt_structure_template_roundtrips_and_places_across_chunk_boundaries() {
+        let regs = GameRegistries::global();
+        let planks = regs.block_state_id("minecraft:oak_planks").unwrap();
+        let chest = regs.block_state_id("minecraft:chest").unwrap();
+
+        let original = StructureTemplate {
+            id: "test:cabin".to_owned(),
+            size: [6, 3, 4],
+            blocks: vec![
+                StructureBlock {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    state_id: planks,
+                },
+                StructureBlock {
+                    x: 5,
+                    y: 0,
+                    z: 3,
+                    state_id: planks,
+                },
+                StructureBlock {
+                    x: 4,
+                    y: 1,
+                    z: 2,
+                    state_id: chest,
+                },
+            ],
+            chest_offsets: vec![[4, 1, 2]],
+        };
+
+        let bytes = original.to_nbt_bytes().unwrap();
+        let loaded = StructureTemplate::from_nbt_bytes("test:cabin", &bytes).unwrap();
+        assert_eq!(loaded.size, [6, 3, 4]);
+        assert_eq!(loaded.blocks.len(), 3);
+        assert_eq!(loaded.chest_offsets, vec![[4, 1, 2]]);
+
+        // Place straddling chunk (0, 0) and chunk (1, 0) at x = 14
+        let origin = BlockPos::new(14, 64, 4);
+        let mut chunk_a =
+            Chunk::new_empty(ChunkPos::new(0, 0), OVERWORLD_MIN_Y, OVERWORLD_SECTIONS);
+        let mut chunk_b =
+            Chunk::new_empty(ChunkPos::new(1, 0), OVERWORLD_MIN_Y, OVERWORLD_SECTIONS);
+
+        assert_eq!(
+            loaded.place_in_chunk(&mut chunk_a, origin, StructureRotation::None, 42),
+            1
+        );
+        assert_eq!(
+            loaded.place_in_chunk(&mut chunk_b, origin, StructureRotation::None, 42),
+            2
+        );
+        assert!(
+            chunk_b
+                .block_entities()
+                .contains_key(&BlockPos::new(18, 65, 6))
+        );
+    }
+
+    #[test]
+    fn loads_all_vanilla_structure_sets_and_templates_from_datapack_if_present() {
+        let data_dir =
+            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
+        if !data_dir.exists() {
+            return;
+        }
+        let registry = StructureRegistry::load_from_vanilla_datapack(data_dir);
+        assert!(
+            registry.rules().len() >= 5,
+            "expected >=5 vanilla surface structure rules, got {}",
+            registry.rules().len()
+        );
+        assert!(
+            registry.template_count() >= 5,
+            "expected >=5 vanilla NBT templates loaded, got {}",
+            registry.template_count()
+        );
+        assert!(
+            registry
+                .rules()
+                .iter()
+                .any(|r| r.id == "minecraft:village_plains" && r.matches_biome("minecraft:plains"))
+        );
+        assert!(
+            registry
+                .rules()
+                .iter()
+                .any(|r| r.id == "minecraft:pillager_outpost")
+        );
+    }
+}

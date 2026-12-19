@@ -27,6 +27,35 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[tokio::test]
 async fn vanilla_minecraft_classes_headless_client_full_session() {
+    run_vanilla_client_against(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 1,
+            online_mode: false,
+            ..Default::default()
+        },
+        "minecraft:stone",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn vanilla_minecraft_classes_decode_noise_overworld_chunks() {
+    run_vanilla_client_against(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 1,
+            online_mode: false,
+            generator: zcraft::server::GeneratorKind::Noise,
+            seed: 1337,
+            ..Default::default()
+        },
+        "minecraft:bedrock",
+    )
+    .await;
+}
+
+async fn run_vanilla_client_against(cfg: ServerConfig, expected_floor: &'static str) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
     let mc_jar = paperweight.join("taskCache/codebook-minecraft.jar");
@@ -51,8 +80,11 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
         .collect::<Vec<_>>()
         .join(sep);
 
-    let build_dir =
-        std::env::temp_dir().join(format!("zcraft_vanilla_client_{}", std::process::id()));
+    let build_dir = std::env::temp_dir().join(format!(
+        "zcraft_vanilla_client_{}_{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&build_dir).unwrap();
 
     let javac = Command::new("javac")
@@ -71,12 +103,6 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
     );
 
     // Start live ZCraftServer
-    let cfg = ServerConfig {
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        view_distance: 1,
-        online_mode: false,
-        ..Default::default()
-    };
     let server = ZCraftServer::bind(cfg).await.unwrap();
     let addr = server.local_addr();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -94,6 +120,7 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
             .arg(addr.port().to_string())
             .arg("VanillaBot")
             .arg(&vanilla_data_dir)
+            .arg(expected_floor)
             .output()
             .expect("failed to invoke java")
     })

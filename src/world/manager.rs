@@ -141,6 +141,41 @@ impl ChunkManager {
         })
     }
 
+    /// Generates all uncached chunks in `positions` in parallel across Rayon worker threads
+    /// without blocking the Tokio runtime, inserting them into the chunk cache.
+    pub async fn preload_chunks_parallel(&self, positions: &[ChunkPos]) -> usize {
+        let missing: Vec<ChunkPos> = {
+            let guard = self.chunks.read().await;
+            positions
+                .iter()
+                .copied()
+                .filter(|p| !guard.contains_key(p))
+                .collect()
+        };
+        if missing.is_empty() {
+            return 0;
+        }
+        let generator = Arc::clone(&self.generator);
+        let generated: Vec<(ChunkPos, Chunk)> = tokio::task::spawn_blocking(move || {
+            use rayon::prelude::*;
+            missing
+                .into_par_iter()
+                .map(|pos| (pos, generator.generate_chunk(pos)))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+
+        let count = generated.len();
+        let mut guard = self.chunks.write().await;
+        for (pos, chunk) in generated {
+            guard
+                .entry(pos)
+                .or_insert_with(|| Arc::new(RwLock::new(chunk)));
+        }
+        count
+    }
+
     /// Returns a loaded chunk immediately if cached, or loads it from disk / generates it
     /// asynchronously without blocking the caller's executor. Concurrent requests for the
     /// same `ChunkPos` are deduplicated into a single load/generation task.

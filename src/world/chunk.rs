@@ -232,6 +232,11 @@ impl Chunk {
         &self.sections
     }
 
+    pub fn sections_mut(&mut self) -> &mut [ChunkSection] {
+        self.cached_packet = None;
+        &mut self.sections
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

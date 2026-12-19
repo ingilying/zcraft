@@ -6,6 +6,7 @@ Cargo.lock
 /Paper/
 
 # Runtime server data
+/.zcraft/
 /world/
 /world_nether/
 /world_the_end/

@@ -102,7 +102,7 @@
 - **目标**：支持在线生成新区块、下界/末地切换，并落地 Paper 级别的高并发与防作弊能力。
 - **细分里程碑**：
   - **4.1 分层配置与存档元数据（`zcraft.toml` + `level.dat`）**：对标 Paper `paper-global.yml` + `paper-world-defaults.yml` 实现全局与按维度覆盖的 `zcraft.toml` 配置，以及原版 `level.dat` Gzip NBT（`DataVersion=5023`、种子、出生点、世界时间、游戏模式）持久化。
-  - **4.2 噪声引擎与异步地形生成管线（`NoiseChunkGenerator`）**：`Xoroshiro128++` 随机数、多八度 Perlin/Simplex 噪声、基础密度函数、生物群系分布、地表覆层、海平面、基础矿脉/树木装饰与 `rayon` 异步并行生成。
+  - **4.2 噪声引擎、异步地形与数据驱动结构生成管线（`NoiseChunkGenerator`）**：`Xoroshiro128++` 随机数、多八度 Perlin 噪声、基础密度函数、生物群系分布、地表覆层、海平面、洞穴雕刻、矿脉/树木装饰、纯数据驱动 `.nbt` 结构模板加载与旋转/跨区块放置（兼容原版 datapack 建筑物）以及 `rayon` 异步并行生成。
   - **4.3 多维度架构与跨维度传送（Overworld / Nether / The End）**：多维度管理（`region/`、`DIM-1/region/`、`DIM1/region/`）、`ClientboundRespawnPacket` 切图流程、下界门/末地门与跨维度传送命令。
   - **4.4 Paper Anti-Xray 与方块光照传播**：Anti-Xray Engine Mode 1/2（区块发包前替换隐藏矿石 + 挖块还原邻块）与 4-bit `BlockLight` 光源 BFS 传播/衰减。
   - **4.5 实体激活范围（EAR）与高负载治理**：按距离与实体类型的动态激活休眠、单区块实体上限、无人区区块定时卸载回收与压测对比。
