@@ -3,11 +3,107 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::chunk::{OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+
+/// Canonical vanilla dimension identifiers (`net.minecraft.world.level.Level`).
+pub const DIM_OVERWORLD: &str = "minecraft:overworld";
+pub const DIM_THE_NETHER: &str = "minecraft:the_nether";
+pub const DIM_THE_END: &str = "minecraft:the_end";
+
+/// All built-in vanilla dimensions in canonical order.
+pub const VANILLA_DIMENSIONS: [&str; 3] = [DIM_OVERWORLD, DIM_THE_NETHER, DIM_THE_END];
+
+/// Normalizes user/command aliases (`overworld`, `nether`, `the_nether`, `end`, `the_end`, or full
+/// `minecraft:*` identifiers) into a canonical dimension ID.
+pub fn normalize_dimension_id(input: &str) -> Option<&'static str> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "overworld" | "minecraft:overworld" => Some(DIM_OVERWORLD),
+        "nether" | "the_nether" | "minecraft:the_nether" => Some(DIM_THE_NETHER),
+        "end" | "the_end" | "minecraft:the_end" => Some(DIM_THE_END),
+        _ => None,
+    }
+}
+
+/// Returns the vanilla/Paper Anvil `.mca` region directory for `dim_id` under `world_dir`:
+/// - `minecraft:overworld` -> `<world_dir>/region`
+/// - `minecraft:the_nether` -> `<world_dir>/DIM-1/region`
+/// - `minecraft:the_end` -> `<world_dir>/DIM1/region`
+pub fn dimension_region_dir(world_dir: &Path, dim_id: &str) -> PathBuf {
+    match dim_id {
+        DIM_OVERWORLD => world_dir.join("region"),
+        DIM_THE_NETHER => world_dir.join("DIM-1").join("region"),
+        DIM_THE_END => world_dir.join("DIM1").join("region"),
+        other => {
+            let safe = other.replace(':', "_");
+            world_dir.join(safe).join("region")
+        }
+    }
+}
+
+/// Basic noise-settings parameters parsed from `worldgen/noise_settings/<name>.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DimensionNoiseSettings {
+    pub sea_level: i32,
+    pub default_block: String,
+    pub default_fluid: String,
+    pub min_y: i32,
+    pub height: i32,
+}
+
+impl DimensionNoiseSettings {
+    pub fn nether_default() -> Self {
+        Self {
+            sea_level: 32,
+            default_block: "minecraft:netherrack".to_owned(),
+            default_fluid: "minecraft:lava".to_owned(),
+            min_y: 0,
+            height: 128,
+        }
+    }
+
+    pub fn end_default() -> Self {
+        Self {
+            sea_level: 0,
+            default_block: "minecraft:end_stone".to_owned(),
+            default_fluid: "minecraft:air".to_owned(),
+            min_y: 0,
+            height: 128,
+        }
+    }
+
+    pub fn load_from_datapack(data_dir: impl AsRef<Path>, name: &str) -> Option<Self> {
+        let path = data_dir
+            .as_ref()
+            .join("minecraft/worldgen/noise_settings")
+            .join(format!("{name}.json"));
+        let text = fs::read_to_string(path).ok()?;
+        let val: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let sea_level = val.get("sea_level")?.as_i64()? as i32;
+        let default_block = parse_block_name(val.get("default_block")?)?;
+        let default_fluid = parse_block_name(val.get("default_fluid")?)?;
+        let noise = val.get("noise")?;
+        let min_y = noise.get("min_y")?.as_i64()? as i32;
+        let height = noise.get("height")?.as_i64()? as i32;
+        Some(Self {
+            sea_level,
+            default_block,
+            default_fluid,
+            min_y,
+            height,
+        })
+    }
+}
+
+fn parse_block_name(v: &serde_json::Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        return Some(s.to_owned());
+    }
+    v.get("Name").and_then(|n| n.as_str()).map(str::to_owned)
+}
 
 /// Parsed vanilla `data/minecraft/dimension_type/<id>.json`.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +135,7 @@ struct RawDimensionType {
 impl DimensionTypeDef {
     pub fn overworld_default() -> Self {
         Self {
-            id: "minecraft:overworld".to_owned(),
+            id: DIM_OVERWORLD.to_owned(),
             min_y: OVERWORLD_MIN_Y,
             height: (OVERWORLD_SECTIONS as i32) * 16,
             logical_height: (OVERWORLD_SECTIONS as i32) * 16,
@@ -48,6 +144,34 @@ impl DimensionTypeDef {
             coordinate_scale: 1.0,
             ambient_light: 0.0,
             default_clock: Some("minecraft:overworld".to_owned()),
+        }
+    }
+
+    pub fn nether_default() -> Self {
+        Self {
+            id: DIM_THE_NETHER.to_owned(),
+            min_y: 0,
+            height: 256,
+            logical_height: 128,
+            has_skylight: false,
+            has_ceiling: true,
+            coordinate_scale: 8.0,
+            ambient_light: 0.1,
+            default_clock: None,
+        }
+    }
+
+    pub fn end_default() -> Self {
+        Self {
+            id: DIM_THE_END.to_owned(),
+            min_y: 0,
+            height: 256,
+            logical_height: 256,
+            has_skylight: true,
+            has_ceiling: false,
+            coordinate_scale: 1.0,
+            ambient_light: 0.25,
+            default_clock: None,
         }
     }
 
@@ -115,9 +239,23 @@ impl DimensionTypeRegistry {
 
     pub fn overworld(&self) -> DimensionTypeDef {
         self.dims
-            .get("minecraft:overworld")
+            .get(DIM_OVERWORLD)
             .cloned()
             .unwrap_or_else(DimensionTypeDef::overworld_default)
+    }
+
+    pub fn nether(&self) -> DimensionTypeDef {
+        self.dims
+            .get(DIM_THE_NETHER)
+            .cloned()
+            .unwrap_or_else(DimensionTypeDef::nether_default)
+    }
+
+    pub fn the_end(&self) -> DimensionTypeDef {
+        self.dims
+            .get(DIM_THE_END)
+            .cloned()
+            .unwrap_or_else(DimensionTypeDef::end_default)
     }
 
     pub fn len(&self) -> usize {

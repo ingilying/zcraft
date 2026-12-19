@@ -478,23 +478,30 @@ async fn send_initial_play_state(
     radius: i32,
 ) -> Result<()> {
     let overworld = Identifier::parse("minecraft:overworld")?;
+    let nether = Identifier::parse("minecraft:the_nether")?;
+    let the_end = Identifier::parse("minecraft:the_end")?;
     let play_login = ClientboundPlayLoginPacket {
         player_id: entity_id,
         hardcore: false,
-        dimensions: vec![overworld.clone()],
+        dimensions: vec![overworld.clone(), nether, the_end],
         max_players: shared.config.max_players as i32,
         view_distance: shared.config.view_distance,
         simulation_distance: shared.config.simulation_distance,
         reduced_debug_info: false,
         show_death_screen: true,
         do_limited_crafting: false,
-        dimension_type_id: 0,
+        dimension_type_id: shared
+            .synchronized_data
+            .dimension_type_id("minecraft:overworld"),
         dimension: overworld.clone(),
         hashed_seed: 0,
         game_type: 1, // Creative
         previous_game_type: -1,
         is_debug: false,
-        is_flat: true,
+        is_flat: matches!(
+            shared.config.generator,
+            super::config::GeneratorKind::Superflat
+        ),
         portal_cooldown: 0,
         sea_level: shared.sea_level,
         online_mode: shared.config.online_mode,

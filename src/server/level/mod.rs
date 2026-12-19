@@ -4,9 +4,12 @@
 //! lock-free inside the 20 TPS tick loop.
 
 mod combat;
+mod dimension;
 mod inventory;
 mod mob_ai;
 mod world_sim;
+
+pub use dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -32,7 +35,8 @@ use crate::protocol::packets::{
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
 use crate::world::{
-    ChunkManager, GameplayDataPack, LevelData, LevelTicks, SimulationBlocks, chunk_view_diff,
+    ChunkManager, DIM_OVERWORLD, DimensionTypeDef, GameplayDataPack, LevelData, LevelTicks,
+    OVERWORLD_SEA_LEVEL, SimulationBlocks, chunk_view_diff,
 };
 
 use super::command::{CommandTree, execute_command, permission};
@@ -149,6 +153,7 @@ pub struct ServerLevel {
     pub entities: HashMap<EntityId, Entity>,
     pub(super) connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
     pub chunks: Arc<ChunkManager>,
+    pub dimensions: HashMap<String, DimensionWorld>,
     pub gameplay_data: Arc<GameplayDataPack>,
     pub events: EventBus,
     pub commands: CommandTree,
@@ -176,10 +181,24 @@ impl ServerLevel {
         shutdown_tx: watch::Sender<bool>,
     ) -> (Self, LevelHandle) {
         let (tx, action_rx) = mpsc::unbounded_channel();
+        let mut dimensions = HashMap::new();
+        dimensions.insert(
+            DIM_OVERWORLD.to_owned(),
+            DimensionWorld {
+                id: DIM_OVERWORLD.to_owned(),
+                dimension_type: DimensionTypeDef::overworld_default(),
+                dimension_type_id: 0,
+                sea_level: OVERWORLD_SEA_LEVEL,
+                is_flat: true,
+                spawn_pos: SPAWN_POS,
+                chunks: Arc::clone(&chunks),
+            },
+        );
         let level = Self {
             entities: HashMap::new(),
             connections: HashMap::new(),
             chunks,
+            dimensions,
             gameplay_data: Arc::new(GameplayDataPack::empty()),
             events: EventBus::new(),
             commands: CommandTree::build_default(),
@@ -325,6 +344,12 @@ impl ServerLevel {
         }
 
         self.save_level_data();
+        match self.save_all_dimensions().await {
+            Ok(saved) if saved > 0 => debug!(saved, "saved dirty chunks across all dimensions"),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "failed to save dirty chunks on level shutdown"),
+        }
+        self.shutdown_all_dimensions();
     }
 
     /// Executes one deterministic world tick.
@@ -347,6 +372,9 @@ impl ServerLevel {
         for entity in self.entities.values_mut() {
             if let Some(living) = &mut entity.living {
                 living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
+            }
+            if let Some(player) = &mut entity.player {
+                player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
             }
         }
 
@@ -386,7 +414,10 @@ impl ServerLevel {
                 yaw,
                 pitch,
                 on_ground,
-            } => self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground),
+            } => {
+                self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground)
+                    .await;
+            }
             LevelAction::PlayerSelectSlot { entity_id, slot } => {
                 self.handle_select_slot(entity_id, slot);
             }
@@ -478,21 +509,26 @@ impl ServerLevel {
                 ids::PLAY_CB_PLAYER_INFO_UPDATE,
                 encode_player_info_add(existing.uuid, &p.name, &p.properties, true),
             ));
-            let _ = tx.send(OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity(
-                    existing.id,
-                    existing.uuid,
-                    existing.entity_type_id as i32,
-                    existing.transform.position,
-                    existing.transform.yaw,
-                    existing.transform.pitch,
-                ),
-            ));
+            let same_dim = existing.dimension == entity.dimension;
+            if same_dim {
+                let _ = tx.send(OutboundPacket::new(
+                    ids::PLAY_CB_ADD_ENTITY,
+                    encode_add_entity(
+                        existing.id,
+                        existing.uuid,
+                        existing.entity_type_id as i32,
+                        existing.transform.position,
+                        existing.transform.yaw,
+                        existing.transform.pitch,
+                    ),
+                ));
+            }
 
             if let Some(other_tx) = self.connections.get(&existing.id) {
                 let _ = other_tx.send(newcomer_info.clone());
-                let _ = other_tx.send(newcomer_spawn.clone());
+                if same_dim {
+                    let _ = other_tx.send(newcomer_spawn.clone());
+                }
             }
         }
 
@@ -550,7 +586,7 @@ impl ServerLevel {
         }
     }
 
-    fn handle_player_move_checked(
+    async fn handle_player_move_checked(
         &mut self,
         entity_id: EntityId,
         position: Vec3,
@@ -620,6 +656,8 @@ impl ServerLevel {
         if fall_damage > 0.0 {
             self.hurt(entity_id, None, DamageKind::Fall, fall_damage);
         }
+
+        self.check_player_portal_trigger(entity_id).await;
     }
 
     /// Applies a player position update without firing `PlayerMoveEvent` (used by `/tp` & post-event move).
@@ -635,6 +673,7 @@ impl ServerLevel {
             return;
         };
         entity.set_transform(position, yaw, pitch, on_ground);
+        let dim_id = entity.dimension.clone();
 
         let chunk_change = entity.player.as_mut().and_then(|p| {
             let next_chunk = position.block_pos().chunk_pos();
@@ -650,13 +689,8 @@ impl ServerLevel {
         if let Some((old_chunk, new_chunk, radius)) = chunk_change
             && let Some(tx) = self.connections.get(&entity_id).cloned()
         {
-            spawn_chunk_view_stream(
-                Arc::clone(&self.chunks),
-                tx,
-                Some(old_chunk),
-                new_chunk,
-                radius,
-            );
+            let dim_chunks = self.chunks_for_dimension(&dim_id);
+            spawn_chunk_view_stream(dim_chunks, tx, Some(old_chunk), new_chunk, radius);
         }
     }
 
@@ -694,17 +728,18 @@ impl ServerLevel {
         }
     }
 
-    /// Tick-end diff sync: broadcasts updated transforms only to players within `ENTITY_TRACKING_RANGE`.
+    /// Tick-end diff sync: broadcasts updated transforms only to players in the same dimension
+    /// within `ENTITY_TRACKING_RANGE`.
     fn flush_dirty_transforms(&mut self) {
         let mut updates = Vec::new();
         for entity in self.entities.values_mut() {
             if entity.dirty_transform {
                 entity.dirty_transform = false;
-                updates.push((entity.id, entity.transform));
+                updates.push((entity.id, entity.dimension.clone(), entity.transform));
             }
         }
 
-        for (entity_id, transform) in updates {
+        for (entity_id, dim_id, transform) in updates {
             let sync_pkt = OutboundPacket::new(
                 ids::PLAY_CB_ENTITY_POSITION_SYNC,
                 encode_entity_position_sync(
@@ -719,13 +754,15 @@ impl ServerLevel {
                 ids::PLAY_CB_ROTATE_HEAD,
                 encode_rotate_head(entity_id, transform.yaw),
             );
-            self.broadcast_within_range(
+            self.broadcast_within_range_in_dimension(
+                &dim_id,
                 transform.position,
                 entity_id,
                 ENTITY_TRACKING_RANGE_SQ,
                 sync_pkt,
             );
-            self.broadcast_within_range(
+            self.broadcast_within_range_in_dimension(
+                &dim_id,
                 transform.position,
                 entity_id,
                 ENTITY_TRACKING_RANGE_SQ,

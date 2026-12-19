@@ -9,6 +9,7 @@ use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, encode_game_event, encode_set_time, encode_system_chat, ids,
 };
+use crate::world::normalize_dimension_id;
 
 use super::level::{OutboundPacket, ServerLevel};
 
@@ -62,11 +63,15 @@ impl CommandTree {
         // /tps
         tree.add_literal(0, "tps", true, permission::ALL);
 
-        // /tp <x> <y> <z>
+        // /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]
         let tp = tree.add_literal(0, "tp", false, permission::GAMEMASTER);
         let x = tree.add_arg(tp, "x", ArgParser::Double, false);
         let y = tree.add_arg(x, "y", ArgParser::Double, false);
         tree.add_arg(y, "z", ArgParser::Double, true);
+
+        // /dimension <overworld|nether|end>
+        let dim = tree.add_literal(0, "dimension", false, permission::GAMEMASTER);
+        tree.add_arg(dim, "target", ArgParser::SingleWord, true);
 
         // /gamemode <mode>
         let gm = tree.add_literal(0, "gamemode", false, permission::GAMEMASTER);
@@ -221,13 +226,14 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
                 &format!("TPS: {TICKS_PER_SECOND}.0 | MSPT: {mspt:.2}ms | Ticks: {ticks}"),
             );
         }
-        "tp" => handle_tp(level, entity_id, &parts[1..]),
+        "tp" => handle_tp(level, entity_id, &parts[1..]).await,
+        "dimension" => handle_dimension(level, entity_id, &parts[1..]).await,
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
         "time" => handle_time(level, entity_id, &parts[1..]),
         "summon" => handle_summon(level, entity_id, &parts[1..]),
         "save-all" => {
             level.save_level_data();
-            match level.chunks.save_dirty_chunks().await {
+            match level.save_all_dimensions().await {
                 Ok(saved) => send_reply(
                     level,
                     entity_id,
@@ -246,7 +252,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /tp, /gamemode, /time, /summon, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /tp, /dimension, /gamemode, /time, /summon, /save-all, /stop"
             ),
         ),
     }
@@ -261,9 +267,65 @@ fn send_reply(level: &ServerLevel, entity_id: EntityId, msg: &str) {
     }
 }
 
-fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+    // Support `/tp <dimension>` and `/tp <dimension> <x> <y> <z>`
+    if let Some(&first) = args.first()
+        && let Some(target_dim) = normalize_dimension_id(first)
+    {
+        let dest_pos = if args.len() == 1 {
+            None
+        } else if args.len() == 4 {
+            let (Ok(x), Ok(y), Ok(z)) = (
+                args[1].parse::<f64>(),
+                args[2].parse::<f64>(),
+                args[3].parse::<f64>(),
+            ) else {
+                send_reply(
+                    level,
+                    entity_id,
+                    "Invalid coordinates. Usage: /tp <dimension> <x> <y> <z>",
+                );
+                return;
+            };
+            Some(Vec3::new(x, y, z))
+        } else {
+            send_reply(level, entity_id, "Usage: /tp <dimension> [<x> <y> <z>]");
+            return;
+        };
+
+        if level
+            .transfer_player_dimension(entity_id, target_dim, dest_pos)
+            .await
+        {
+            let pos = level
+                .entities
+                .get(&entity_id)
+                .map(|e| e.transform.position)
+                .unwrap_or(Vec3::ZERO);
+            send_reply(
+                level,
+                entity_id,
+                &format!(
+                    "Teleported to {target_dim} ({:.1}, {:.1}, {:.1})",
+                    pos.x, pos.y, pos.z
+                ),
+            );
+        } else {
+            send_reply(
+                level,
+                entity_id,
+                &format!("Dimension {target_dim} is not available."),
+            );
+        }
+        return;
+    }
+
     if args.len() != 3 {
-        send_reply(level, entity_id, "Usage: /tp <x> <y> <z>");
+        send_reply(
+            level,
+            entity_id,
+            "Usage: /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]",
+        );
         return;
     }
     let (Ok(x), Ok(y), Ok(z)) = (
@@ -299,6 +361,38 @@ fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
         entity_id,
         &format!("Teleported to ({x:.1}, {y:.1}, {z:.1})"),
     );
+}
+
+async fn handle_dimension(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+    let Some(&dim_arg) = args.first() else {
+        let cur = level.entity_dimension(entity_id).to_owned();
+        send_reply(
+            level,
+            entity_id,
+            &format!("Current dimension: {cur}. Usage: /dimension <overworld|nether|end>"),
+        );
+        return;
+    };
+    let Some(target_dim) = normalize_dimension_id(dim_arg) else {
+        send_reply(
+            level,
+            entity_id,
+            &format!("Unknown dimension '{dim_arg}'. Valid: overworld, nether, end"),
+        );
+        return;
+    };
+    if level
+        .transfer_player_dimension(entity_id, target_dim, None)
+        .await
+    {
+        send_reply(level, entity_id, &format!("Switched to {target_dim}"));
+    } else {
+        send_reply(
+            level,
+            entity_id,
+            &format!("Dimension {target_dim} is not available."),
+        );
+    }
 }
 
 fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
@@ -423,9 +517,9 @@ mod tests {
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
         assert!(node_count >= 10);
-        // Root node flags = 0x00, children count = 7 for admin
+        // Root node flags = 0x00, children count = 8 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 7);
+        assert_eq!(r.read_varint().unwrap(), 8);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);

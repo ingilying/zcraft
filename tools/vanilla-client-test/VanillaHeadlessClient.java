@@ -58,6 +58,7 @@ import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
@@ -190,6 +191,9 @@ public final class VanillaHeadlessClient {
         CompletableFuture<ClientboundBlockUpdatePacket> blockUpdateFut = new CompletableFuture<>();
         CompletableFuture<ClientboundBlockChangedAckPacket> blockAckFut = new CompletableFuture<>();
         CompletableFuture<ClientboundSystemChatPacket> commandReplyFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
+        AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
+            new AtomicReference<>(chunkBatchFinishedFut);
         CompletableFuture<Throwable> disconnectErr = new CompletableFuture<>();
 
         Map<ResourceKey<? extends Registry<?>>, List<RegistrySynchronization.PackedRegistryEntry>> syncedEntries = new ConcurrentHashMap<>();
@@ -261,7 +265,8 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
                         else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) receivedChunks.add(p);
-                        else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) chunkBatchFinishedFut.complete(p);
+                        else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) activeBatchFinishedRef.get().complete(p);
+                        else if (pkt instanceof ClientboundRespawnPacket p) respawnFut.complete(p);
                         else if (pkt instanceof ClientboundCommandsPacket p) commandsFut.complete(p);
                         else if (pkt instanceof ClientboundContainerSetContentPacket p) inventoryFut.complete(p);
                         else if (pkt instanceof ClientboundSetTimePacket p) timeFut.complete(p);
@@ -491,6 +496,54 @@ public final class VanillaHeadlessClient {
             throw new AssertionError("Expected /tps reply to contain TPS, got: " + replyText);
         }
         System.out.println("[Play/Command] OK: /tps -> " + replyText);
+
+        // Cross-dimension transfer test: Overworld -> Nether via `/tp minecraft:the_nether 0 64 0`
+        receivedChunks.clear();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> netherBatchFut = new CompletableFuture<>();
+        activeBatchFinishedRef.set(netherBatchFut);
+        conn.send(new ServerboundChatCommandPacket("tp minecraft:the_nether 0 64 0"));
+
+        ClientboundRespawnPacket respawnPkt = respawnFut.get(5, TimeUnit.SECONDS);
+        String respawnDim = respawnPkt.commonPlayerSpawnInfo().dimension().identifier().toString();
+        var respawnDimType = respawnPkt.commonPlayerSpawnInfo().dimensionType().value();
+        if (!respawnDim.equals("minecraft:the_nether")) {
+            throw new AssertionError("Expected respawn dimension minecraft:the_nether, got " + respawnDim);
+        }
+        if (respawnDimType.minY() != 0 || respawnDimType.height() != 256) {
+            throw new AssertionError("Unexpected Nether dimension type bounds: minY=" + respawnDimType.minY() + " height=" + respawnDimType.height());
+        }
+
+        ClientboundChunkBatchFinishedPacket netherBatchFin = netherBatchFut.get(5, TimeUnit.SECONDS);
+        if (receivedChunks.size() != netherBatchFin.batchSize() || receivedChunks.isEmpty()) {
+            throw new AssertionError("Nether chunk count mismatch: received=" + receivedChunks.size() + " batchSize=" + netherBatchFin.batchSize());
+        }
+        ClientboundLevelChunkWithLightPacket netherChunk0 = receivedChunks.stream()
+            .filter(c -> c.x() == 0 && c.z() == 0)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing Nether chunk (0, 0)"));
+        FriendlyByteBuf netherBuf = netherChunk0.chunkData().getReadBuffer();
+        LevelChunkSection netherSec0 = new LevelChunkSection(palFactory);
+        netherSec0.read(netherBuf);
+        String netherFloorId = BuiltInRegistries.BLOCK.getKey(netherSec0.getBlockState(0, 0, 0).getBlock()).toString();
+        if (!netherFloorId.equals("minecraft:bedrock")) {
+            throw new AssertionError("Expected Nether floor minecraft:bedrock, got " + netherFloorId);
+        }
+        String netherRoofId = "";
+        for (int i = 1; i < 16; i++) {
+            LevelChunkSection sec = new LevelChunkSection(palFactory);
+            sec.read(netherBuf);
+            if (i == 7) {
+                netherRoofId = BuiltInRegistries.BLOCK.getKey(sec.getBlockState(0, 15, 0).getBlock()).toString();
+            }
+        }
+        if (!netherRoofId.equals("minecraft:bedrock")) {
+            throw new AssertionError("Expected Nether ceiling (Y=127) minecraft:bedrock, got " + netherRoofId);
+        }
+        if (netherBuf.readableBytes() != 0) {
+            throw new AssertionError("Trailing bytes in Nether chunk buffer: " + netherBuf.readableBytes());
+        }
+        System.out.println("[Play/DimensionTransfer] OK: Respawned into " + respawnDim
+            + " (minY=0, height=256, decoded " + receivedChunks.size() + " x 16-section chunks, floor=" + netherFloorId + ", roof=" + netherRoofId + ")");
 
         if (disconnectErr.isDone()) {
             throw new AssertionError("Unexpected disconnect", disconnectErr.get());

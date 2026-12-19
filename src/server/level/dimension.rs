@@ -1,0 +1,401 @@
+//! Multi-dimension world registry, cross-dimension `ClientboundRespawnPacket` teleportation,
+//! and Nether/End portal triggers for `ServerLevel`.
+
+use std::sync::Arc;
+
+use crate::core::{GameRegistries, Identifier, Vec3};
+use crate::entity::EntityId;
+use crate::protocol::packets::{
+    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
+    encode_chunk_batch_finished, encode_game_event, encode_remove_entities,
+    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
+};
+use crate::world::{
+    ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, chunk_view_diff,
+};
+
+use super::{OutboundPacket, SPAWN_POS, ServerLevel};
+
+/// Default Nether spawn point (inside the safe clearing at `(0, 64, 0)`).
+pub const NETHER_SPAWN_POS: Vec3 = Vec3::new(0.5, 64.0, 0.5);
+
+/// Default End arrival point (above the obsidian platform at `(0, 64, 0)`).
+pub const END_SPAWN_POS: Vec3 = Vec3::new(0.5, 65.0, 0.5);
+
+/// Cooldown ticks after a portal transfer to prevent immediate bounce-back (4 seconds).
+pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
+
+/// Per-dimension runtime state owned by `ServerLevel`.
+pub struct DimensionWorld {
+    pub id: String,
+    pub dimension_type: DimensionTypeDef,
+    pub dimension_type_id: i32,
+    pub sea_level: i32,
+    pub is_flat: bool,
+    pub spawn_pos: Vec3,
+    pub chunks: Arc<ChunkManager>,
+}
+
+impl ServerLevel {
+    /// Registers (or replaces) a dimension instance in this server.
+    pub fn register_dimension(&mut self, world: DimensionWorld) {
+        if world.id == DIM_OVERWORLD {
+            self.chunks = Arc::clone(&world.chunks);
+        }
+        self.dimensions.insert(world.id.clone(), world);
+    }
+
+    pub fn dimension(&self, id: &str) -> Option<&DimensionWorld> {
+        self.dimensions.get(id)
+    }
+
+    pub fn entity_dimension(&self, entity_id: EntityId) -> &str {
+        self.entities
+            .get(&entity_id)
+            .map(|e| e.dimension.as_str())
+            .unwrap_or(DIM_OVERWORLD)
+    }
+
+    pub fn chunks_for_dimension(&self, dim_id: &str) -> Arc<ChunkManager> {
+        self.dimensions
+            .get(dim_id)
+            .map(|d| Arc::clone(&d.chunks))
+            .unwrap_or_else(|| Arc::clone(&self.chunks))
+    }
+
+    pub fn chunks_for_entity(&self, entity_id: EntityId) -> Arc<ChunkManager> {
+        let dim = self.entity_dimension(entity_id);
+        self.chunks_for_dimension(dim)
+    }
+
+    /// Saves dirty chunks across every registered dimension.
+    pub async fn save_all_dimensions(&self) -> crate::world::Result<usize> {
+        let mut total = 0;
+        let mut saved_overworld = false;
+        for (id, dim) in &self.dimensions {
+            if id == DIM_OVERWORLD {
+                saved_overworld = true;
+            }
+            total += dim.chunks.save_dirty_chunks().await?;
+        }
+        if !saved_overworld {
+            total += self.chunks.save_dirty_chunks().await?;
+        }
+        Ok(total)
+    }
+
+    /// Shuts down background region I/O threads for every registered dimension.
+    pub fn shutdown_all_dimensions(&self) {
+        for dim in self.dimensions.values() {
+            dim.chunks.shutdown();
+        }
+        self.chunks.shutdown();
+    }
+
+    pub fn broadcast_in_dimension(&self, dim_id: &str, pkt: OutboundPacket) {
+        for (&id, tx) in &self.connections {
+            if self
+                .entities
+                .get(&id)
+                .is_some_and(|e| e.dimension == dim_id)
+            {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    pub fn broadcast_within_range_in_dimension(
+        &self,
+        dim_id: &str,
+        origin: Vec3,
+        excluded: EntityId,
+        range_sq: f64,
+        pkt: OutboundPacket,
+    ) {
+        for (&id, tx) in &self.connections {
+            if id == excluded {
+                continue;
+            }
+            if let Some(other) = self.entities.get(&id)
+                && other.dimension == dim_id
+                && other.transform.position.distance_squared(origin) <= range_sq
+            {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    /// Transfers a player to `target_dim` at `target_pos` (or the dimension's default spawn),
+    /// sending the complete vanilla MC 26.3 `ClientboundRespawnPacket` + chunk reload sequence.
+    pub async fn transfer_player_dimension(
+        &mut self,
+        entity_id: EntityId,
+        target_dim: &str,
+        target_pos: Option<Vec3>,
+    ) -> bool {
+        let Some((
+            target_dim_type_id,
+            target_sea_level,
+            target_is_flat,
+            default_spawn,
+            target_chunks,
+        )) = self.dimensions.get(target_dim).map(|d| {
+            (
+                d.dimension_type_id,
+                d.sea_level,
+                d.is_flat,
+                d.spawn_pos,
+                Arc::clone(&d.chunks),
+            )
+        })
+        else {
+            return false;
+        };
+
+        let dest_pos = target_pos.unwrap_or(default_spawn);
+        let dest_chunk = dest_pos.block_pos().chunk_pos();
+
+        let Some((old_dim, player_uuid, entity_type_id, game_mode, view_distance, yaw, pitch)) =
+            self.entities.get(&entity_id).and_then(|e| {
+                let p = e.player.as_ref()?;
+                Some((
+                    e.dimension.clone(),
+                    e.uuid,
+                    e.entity_type_id,
+                    p.game_mode,
+                    p.view_distance,
+                    e.transform.yaw,
+                    e.transform.pitch,
+                ))
+            })
+        else {
+            return false;
+        };
+
+        // 1. Despawn from old dimension viewers and despawn old-dimension entities from this client
+        if old_dim != target_dim {
+            let remove_self = OutboundPacket::new(
+                ids::PLAY_CB_REMOVE_ENTITIES,
+                encode_remove_entities(&[entity_id]),
+            );
+            let mut old_dim_entity_ids = Vec::new();
+            for other in self.entities.values() {
+                if other.id == entity_id || other.dimension != old_dim {
+                    continue;
+                }
+                old_dim_entity_ids.push(other.id);
+                if let Some(other_tx) = self.connections.get(&other.id) {
+                    let _ = other_tx.send(remove_self.clone());
+                }
+            }
+            if !old_dim_entity_ids.is_empty() {
+                self.send_to(
+                    entity_id,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_REMOVE_ENTITIES,
+                        encode_remove_entities(&old_dim_entity_ids),
+                    ),
+                );
+            }
+        }
+
+        // 2. Update authoritative player state
+        if let Some(entity) = self.entities.get_mut(&entity_id) {
+            entity.dimension = target_dim.to_owned();
+            entity.transform.position = dest_pos;
+            entity.velocity = Vec3::ZERO;
+            entity.dirty_transform = false;
+            if let Some(p) = entity.player.as_mut() {
+                p.current_chunk = dest_chunk;
+                p.portal_cooldown = PORTAL_COOLDOWN_TICKS;
+            }
+        }
+
+        // 3. Send ClientboundRespawnPacket (keep attributes + metadata = 0x03)
+        let Ok(dim_ident) = Identifier::parse(target_dim) else {
+            return false;
+        };
+        let respawn = ClientboundRespawnPacket {
+            dimension_type_id: target_dim_type_id,
+            dimension: dim_ident.clone(),
+            hashed_seed: 0,
+            game_type: game_mode as u8,
+            previous_game_type: game_mode as i8,
+            is_debug: false,
+            is_flat: target_is_flat,
+            portal_cooldown: PORTAL_COOLDOWN_TICKS as i32,
+            sea_level: target_sea_level,
+            data_to_keep: 0x03,
+        };
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(ids::PLAY_CB_RESPAWN, respawn.encode()),
+        );
+
+        // 4. Send target dimension spawn, chunk load start, center, chunks, and position sync
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
+                encode_set_default_spawn_position(&dim_ident, default_spawn.block_pos(), 0.0, 0.0),
+            ),
+        );
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(ids::PLAY_CB_GAME_EVENT, encode_game_event(13, 0.0)),
+        );
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+                encode_set_chunk_cache_center(dest_chunk.x, dest_chunk.z),
+            ),
+        );
+
+        let (to_load, _) = chunk_view_diff(None, dest_chunk, view_distance.clamp(0, 16));
+        if !to_load.is_empty() {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(ids::PLAY_CB_CHUNK_BATCH_START, vec![]),
+            );
+            let mut sent = 0;
+            for pos in to_load {
+                if let Ok(body) = target_chunks.encode_chunk_cached(pos).await {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, body.to_vec()),
+                    );
+                    sent += 1;
+                }
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_CHUNK_BATCH_FINISHED,
+                    encode_chunk_batch_finished(sent),
+                ),
+            );
+        }
+
+        let tp_id = self.next_teleport_id();
+        let pos_pkt = ClientboundPlayerPositionPacket {
+            teleport_id: tp_id,
+            position: dest_pos,
+            delta_movement: Vec3::ZERO,
+            yaw,
+            pitch,
+            relative_flags: 0,
+        };
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pos_pkt.encode()),
+        );
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_TIME,
+                encode_set_time(self.current_tick as i64, self.day_time, 1.0),
+            ),
+        );
+        self.sync_inventory(entity_id);
+
+        // 5. Spawn entities in the target dimension to this player and vice versa
+        if old_dim != target_dim {
+            let spawn_self = OutboundPacket::new(
+                ids::PLAY_CB_ADD_ENTITY,
+                encode_add_entity(
+                    entity_id,
+                    player_uuid,
+                    entity_type_id as i32,
+                    dest_pos,
+                    yaw,
+                    pitch,
+                ),
+            );
+            let mut target_spawns = Vec::new();
+            for other in self.entities.values() {
+                if other.id == entity_id || other.dimension != target_dim {
+                    continue;
+                }
+                target_spawns.push(OutboundPacket::new(
+                    ids::PLAY_CB_ADD_ENTITY,
+                    encode_add_entity(
+                        other.id,
+                        other.uuid,
+                        other.entity_type_id as i32,
+                        other.transform.position,
+                        other.transform.yaw,
+                        other.transform.pitch,
+                    ),
+                ));
+                if let Some(other_tx) = self.connections.get(&other.id) {
+                    let _ = other_tx.send(spawn_self.clone());
+                }
+            }
+            for pkt in target_spawns {
+                self.send_to(entity_id, pkt);
+            }
+        }
+
+        true
+    }
+
+    /// Checks whether a player is standing inside a `minecraft:nether_portal` or
+    /// `minecraft:end_portal` block and transfers them across dimensions when off cooldown.
+    pub(super) async fn check_player_portal_trigger(&mut self, entity_id: EntityId) {
+        let Some((cur_dim, pos, cooldown)) = self.entities.get(&entity_id).and_then(|e| {
+            let p = e.player.as_ref()?;
+            Some((e.dimension.clone(), e.transform.position, p.portal_cooldown))
+        }) else {
+            return;
+        };
+        if cooldown > 0 {
+            return;
+        }
+
+        let block_pos = pos.block_pos();
+        let state_id = self.get_world_block_in(&cur_dim, block_pos).await;
+        if state_id == 0 {
+            return;
+        }
+        let Some(block_name) = GameRegistries::global().block_name_from_state(state_id) else {
+            return;
+        };
+
+        match block_name.as_str() {
+            "minecraft:nether_portal" => {
+                if cur_dim == DIM_OVERWORLD && self.dimensions.contains_key(DIM_THE_NETHER) {
+                    let scale = self
+                        .dimensions
+                        .get(DIM_THE_NETHER)
+                        .map(|d| d.dimension_type.coordinate_scale)
+                        .unwrap_or(8.0)
+                        .max(1.0);
+                    let dest = Vec3::new(pos.x / scale, pos.y.clamp(33.0, 118.0), pos.z / scale);
+                    self.transfer_player_dimension(entity_id, DIM_THE_NETHER, Some(dest))
+                        .await;
+                } else if cur_dim == DIM_THE_NETHER && self.dimensions.contains_key(DIM_OVERWORLD) {
+                    let scale = self
+                        .dimensions
+                        .get(DIM_THE_NETHER)
+                        .map(|d| d.dimension_type.coordinate_scale)
+                        .unwrap_or(8.0)
+                        .max(1.0);
+                    let dest = Vec3::new(pos.x * scale, pos.y.clamp(-50.0, 200.0), pos.z * scale);
+                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(dest))
+                        .await;
+                }
+            }
+            "minecraft:end_portal" => {
+                if cur_dim == DIM_OVERWORLD && self.dimensions.contains_key(DIM_THE_END) {
+                    self.transfer_player_dimension(entity_id, DIM_THE_END, Some(END_SPAWN_POS))
+                        .await;
+                } else if cur_dim == DIM_THE_END && self.dimensions.contains_key(DIM_OVERWORLD) {
+                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(SPAWN_POS))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+}

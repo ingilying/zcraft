@@ -1387,3 +1387,260 @@ async fn end_to_end_zcraft_toml_and_level_dat_restart_persistence() {
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[tokio::test]
+async fn end_to_end_multi_dimension_commands_and_region_persistence() {
+    let world_dir = std::env::temp_dir().join(format!("zcraft_4_3_{}", Uuid::new_v4().simple()));
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 0,
+        online_mode: false,
+        world_dir: Some(world_dir.clone()),
+        ..Default::default()
+    };
+    let server = ZCraftServer::bind(cfg).await.unwrap();
+    let addr = server.local_addr();
+    let (tx, rx) = watch::channel(false);
+    let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+    let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
+    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
+
+    // 1. `/tp nether 0 64 0` -> Respawn(minecraft:the_nether) + chunks + position + reply
+    let mut cmd_w = PacketWriter::new();
+    cmd_w.write_string("tp nether 0 64 0");
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+        .await
+        .unwrap();
+
+    let mut saw_respawn = false;
+    let mut saw_nether_chunk = false;
+    let mut saw_reply = false;
+    for _ in 0..20 {
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        if id == ids::PLAY_CB_RESPAWN {
+            let mut r = PacketReader::new(&body);
+            let dim_type_id = r.read_varint().unwrap();
+            let dim_id = r.read_identifier().unwrap();
+            assert_eq!(dim_id.to_string(), "minecraft:the_nether");
+            assert_eq!(dim_type_id, 3);
+            saw_respawn = true;
+        } else if id == ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT {
+            saw_nether_chunk = true;
+        } else if id == ids::PLAY_CB_SYSTEM_CHAT {
+            let text = decode_system_chat(&body).unwrap().0;
+            assert!(text.contains("minecraft:the_nether"), "got: {text}");
+            saw_reply = true;
+            break;
+        }
+    }
+    assert!(saw_respawn && saw_nether_chunk && saw_reply);
+
+    // 2. Break a block in Nether so chunk (0,0) becomes dirty in DIM-1
+    let dig_nether = ServerboundPlayerAction {
+        action: ServerboundPlayerAction::START_DESTROY_BLOCK,
+        pos: BlockPos::new(0, 63, 0),
+        direction: Direction::Up,
+        sequence: 11,
+    };
+    alice_f
+        .write_packet(
+            &mut alice_s,
+            ids::PLAY_SB_PLAYER_ACTION,
+            &dig_nether.encode(),
+        )
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        if id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
+            break;
+        }
+    }
+
+    // 3. `/dimension end` -> Respawn(minecraft:the_end)
+    let mut cmd_w = PacketWriter::new();
+    cmd_w.write_string("dimension end");
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+        .await
+        .unwrap();
+
+    let mut saw_end_respawn = false;
+    for _ in 0..20 {
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        if id == ids::PLAY_CB_RESPAWN {
+            let mut r = PacketReader::new(&body);
+            let dim_type_id = r.read_varint().unwrap();
+            let dim_id = r.read_identifier().unwrap();
+            assert_eq!(dim_id.to_string(), "minecraft:the_end");
+            assert_eq!(dim_type_id, 2);
+            saw_end_respawn = true;
+        } else if id == ids::PLAY_CB_SYSTEM_CHAT {
+            break;
+        }
+    }
+    assert!(saw_end_respawn);
+
+    // 4. Break obsidian platform block in End so chunk (0,0) becomes dirty in DIM1
+    let dig_end = ServerboundPlayerAction {
+        action: ServerboundPlayerAction::START_DESTROY_BLOCK,
+        pos: BlockPos::new(0, 64, 0),
+        direction: Direction::Up,
+        sequence: 12,
+    };
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_PLAYER_ACTION, &dig_end.encode())
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        if id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
+            break;
+        }
+    }
+
+    // 5. `/save-all` flushes dirty chunks across all dimensions
+    let mut cmd_w = PacketWriter::new();
+    cmd_w.write_string("save-all");
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
+        .await
+        .unwrap();
+    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert!(
+        decode_system_chat(&body)
+            .unwrap()
+            .0
+            .contains("Saved 2 dirty chunk")
+    );
+
+    let _ = tx.send(true);
+    server_task.await.unwrap();
+
+    assert!(world_dir.join("DIM-1/region/r.0.0.mca").exists());
+    assert!(world_dir.join("DIM1/region/r.0.0.mca").exists());
+
+    let _ = std::fs::remove_dir_all(&world_dir);
+}
+
+#[tokio::test]
+async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
+    use tokio::sync::mpsc;
+    use zcraft::core::GameRegistries;
+    use zcraft::server::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS};
+    use zcraft::world::{
+        DIM_THE_END, DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeDef, EndChunkGenerator,
+        NetherChunkGenerator,
+    };
+
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let metrics = Arc::new(TickMetrics::default());
+    let next_id = Arc::new(AtomicI32::new(10));
+    let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+
+    let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
+    let nether_dim = DimensionTypeDef::nether_default();
+    let nether_settings = DimensionNoiseSettings::nether_default();
+    level.register_dimension(DimensionWorld {
+        id: DIM_THE_NETHER.to_owned(),
+        dimension_type_id: 3,
+        sea_level: nether_settings.sea_level,
+        is_flat: false,
+        spawn_pos: NETHER_SPAWN_POS,
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(
+            NetherChunkGenerator::new(1, &nether_dim, &nether_settings),
+        ))),
+        dimension_type: nether_dim,
+    });
+    let end_dim = DimensionTypeDef::end_default();
+    let end_settings = DimensionNoiseSettings::end_default();
+    level.register_dimension(DimensionWorld {
+        id: DIM_THE_END.to_owned(),
+        dimension_type_id: 2,
+        sea_level: end_settings.sea_level,
+        is_flat: false,
+        spawn_pos: END_SPAWN_POS,
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(EndChunkGenerator::new(
+            1,
+            &end_dim,
+            &end_settings,
+        )))),
+        dimension_type: end_dim,
+    });
+
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::new_v4(),
+        name: "Traveler".to_owned(),
+        properties: vec![],
+        view_distance: 0,
+        tx: out_tx,
+    });
+    level.tick().await;
+    while out_rx.try_recv().is_ok() {}
+
+    // Place a nether_portal block at (80, -48, 80) in Overworld and walk into it
+    let nether_portal = GameRegistries::global()
+        .block_state_id("minecraft:nether_portal")
+        .unwrap();
+    level
+        .set_world_block(BlockPos::new(80, -48, 80), nether_portal)
+        .await;
+
+    handle.send(LevelAction::PlayerMove {
+        entity_id: 1,
+        position: Vec3::new(80.5, -48.0, 80.5),
+        yaw: None,
+        pitch: None,
+        on_ground: true,
+    });
+    level.tick().await;
+
+    let player = level.entities.get(&1).unwrap();
+    assert_eq!(player.dimension, DIM_THE_NETHER);
+    assert!((player.transform.position.x - 10.0625).abs() < 1e-4);
+    assert!((player.transform.position.z - 10.0625).abs() < 1e-4);
+    assert!(player.player.as_ref().unwrap().portal_cooldown > 0);
+
+    // Return to Overworld and step into an end_portal block
+    assert!(
+        level
+            .transfer_player_dimension(1, "minecraft:overworld", None)
+            .await
+    );
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .portal_cooldown = 0;
+
+    let end_portal = GameRegistries::global()
+        .block_state_id("minecraft:end_portal")
+        .unwrap();
+    level
+        .set_world_block(BlockPos::new(5, -48, 5), end_portal)
+        .await;
+    handle.send(LevelAction::PlayerMove {
+        entity_id: 1,
+        position: Vec3::new(5.5, -48.0, 5.5),
+        yaw: None,
+        pitch: None,
+        on_ground: true,
+    });
+    level.tick().await;
+
+    let player = level.entities.get(&1).unwrap();
+    assert_eq!(player.dimension, DIM_THE_END);
+    assert_eq!(player.transform.position, END_SPAWN_POS);
+}

@@ -395,6 +395,25 @@ impl RuntimeSynchronizedData {
 
         Self { registries, tags }
     }
+
+    /// Looks up the exact synchronized network index for a `minecraft:dimension_type` entry
+    /// (e.g., `"minecraft:overworld"`, `"minecraft:the_nether"`, `"minecraft:the_end"`).
+    /// Returns `0` (`minecraft:overworld`) if not found.
+    pub fn dimension_type_id(&self, dim_type_id: &str) -> i32 {
+        let Some(reg) = self.registries.iter().find(|r| {
+            r.registry.namespace() == "minecraft" && r.registry.path() == "dimension_type"
+        }) else {
+            return 0;
+        };
+        let Ok(target) = Identifier::parse(dim_type_id) else {
+            return 0;
+        };
+        reg.entries
+            .iter()
+            .position(|e| e == &target)
+            .map(|idx| idx as i32)
+            .unwrap_or(0)
+    }
 }
 
 fn collect_json_identifiers(root: &Path, dir: &Path, out: &mut Vec<String>) {

@@ -1058,20 +1058,58 @@ pub fn encode_set_entity_motion(entity_id: i32, velocity: Vec3) -> Vec<u8> {
 }
 
 /// `ClientboundRespawnPacket` (`id = 84`, `CommonPlayerSpawnInfo` + `dataToKeep`).
+/// `ClientboundRespawnPacket` (MC 26.3 `CommonPlayerSpawnInfo` + `dataToKeep`).
+#[derive(Debug, Clone)]
+pub struct ClientboundRespawnPacket {
+    pub dimension_type_id: i32,
+    pub dimension: Identifier,
+    pub hashed_seed: i64,
+    pub game_type: u8,
+    pub previous_game_type: i8,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub portal_cooldown: i32,
+    pub sea_level: i32,
+    pub data_to_keep: u8,
+}
+
+impl ClientboundRespawnPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(64);
+        w.write_varint(self.dimension_type_id);
+        w.write_identifier(&self.dimension);
+        w.write_i64(self.hashed_seed);
+        w.write_varint(i32::from(self.game_type));
+        let prev_opt = if self.previous_game_type < 0 {
+            0
+        } else {
+            i32::from(self.previous_game_type) + 1
+        };
+        w.write_varint(prev_opt);
+        w.write_bool(self.is_debug);
+        w.write_bool(self.is_flat);
+        w.write_bool(false); // Optional<GlobalPos> lastDeathLocation = empty
+        w.write_varint(self.portal_cooldown);
+        w.write_varint(self.sea_level);
+        w.write_u8(self.data_to_keep);
+        w.into_bytes().to_vec()
+    }
+}
+
 pub fn encode_respawn(dimension: &Identifier, game_type: u8, data_to_keep: u8) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(64);
-    w.write_varint(0); // dimension_type_id = overworld
-    w.write_identifier(dimension);
-    w.write_i64(0); // hashed_seed
-    w.write_varint(i32::from(game_type));
-    w.write_varint(0); // previous_game_type = Optional.empty() (OPTIONAL_VAR_INT)
-    w.write_bool(false); // is_debug
-    w.write_bool(true); // is_flat
-    w.write_bool(false); // lastDeathLocation = empty
-    w.write_varint(0); // portal_cooldown
-    w.write_varint(63); // sea_level
-    w.write_u8(data_to_keep);
-    w.into_bytes().to_vec()
+    ClientboundRespawnPacket {
+        dimension_type_id: 0,
+        dimension: dimension.clone(),
+        hashed_seed: 0,
+        game_type,
+        previous_game_type: -1,
+        is_debug: false,
+        is_flat: true,
+        portal_cooldown: 0,
+        sea_level: 63,
+        data_to_keep,
+    }
+    .encode()
 }
 
 /// Decodes `ServerboundAttackPacket` (`id = 1`) -> target entity ID.

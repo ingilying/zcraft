@@ -16,15 +16,17 @@ impl ServerLevel {
         if attacker_id == target_id {
             return;
         }
-        let (Some(attacker_pos), Some(target_pos)) = (
+        let (Some((attacker_dim, attacker_pos)), Some((target_dim, target_pos))) = (
             self.entities
                 .get(&attacker_id)
-                .map(|e| e.transform.position),
-            self.entities.get(&target_id).map(|e| e.transform.position),
+                .map(|e| (e.dimension.as_str(), e.transform.position)),
+            self.entities
+                .get(&target_id)
+                .map(|e| (e.dimension.as_str(), e.transform.position)),
         ) else {
             return;
         };
-        if attacker_pos.distance_squared(target_pos) > 36.0 {
+        if attacker_dim != target_dim || attacker_pos.distance_squared(target_pos) > 36.0 {
             return;
         }
         self.hurt(target_id, Some(attacker_id), DamageKind::Melee, 1.0);
@@ -212,6 +214,7 @@ impl ServerLevel {
                 living.invulnerable_ticks = 0;
                 living.dead = false;
             }
+            entity.dimension = "minecraft:overworld".to_owned();
             entity.velocity = Vec3::ZERO;
             entity
                 .player

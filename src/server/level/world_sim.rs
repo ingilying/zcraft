@@ -8,7 +8,7 @@ use crate::entity::{EntityId, GameMode};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 use crate::world::noise::coord_hash;
 use crate::world::{
-    BlockEntity, Chunk, TagRegistry, TickKind, TickPriority, evaluate_redstone_power,
+    BlockEntity, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority, evaluate_redstone_power,
 };
 
 use super::{OutboundPacket, ServerLevel};
@@ -20,7 +20,8 @@ impl ServerLevel {
         pos: BlockPos,
         sequence: i32,
     ) {
-        let previous_block = self.get_world_block(pos).await;
+        let dim = self.entity_dimension(entity_id).to_owned();
+        let previous_block = self.get_world_block_in(&dim, pos).await;
         let mut ev = BlockBreakEvent {
             entity_id,
             pos,
@@ -38,7 +39,7 @@ impl ServerLevel {
                 ),
             );
         } else {
-            self.set_world_block(pos, 0).await;
+            self.set_world_block_in(&dim, pos, 0).await;
             let is_survival = self
                 .entities
                 .get(&entity_id)
@@ -97,7 +98,8 @@ impl ServerLevel {
             );
             return;
         };
-        let previous_block = self.get_world_block(target).await;
+        let dim = self.entity_dimension(entity_id).to_owned();
+        let previous_block = self.get_world_block_in(&dim, target).await;
 
         let mut ev = BlockPlaceEvent {
             entity_id,
@@ -117,7 +119,8 @@ impl ServerLevel {
                 ),
             );
         } else {
-            self.set_world_block(target, ev.block_state_id).await;
+            self.set_world_block_in(&dim, target, ev.block_state_id)
+                .await;
         }
 
         self.send_to(
@@ -130,7 +133,12 @@ impl ServerLevel {
     }
 
     pub async fn get_world_block(&self, pos: BlockPos) -> u32 {
-        let Ok(handle) = self.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+        self.get_world_block_in(DIM_OVERWORLD, pos).await
+    }
+
+    pub async fn get_world_block_in(&self, dim_id: &str, pos: BlockPos) -> u32 {
+        let chunks = self.chunks_for_dimension(dim_id);
+        let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return 0;
         };
         let (lx, _, lz) = pos.section_local();
@@ -141,7 +149,13 @@ impl ServerLevel {
     }
 
     pub async fn set_world_block(&mut self, pos: BlockPos, block_state_id: u32) {
-        let Ok(handle) = self.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+        self.set_world_block_in(DIM_OVERWORLD, pos, block_state_id)
+            .await;
+    }
+
+    pub async fn set_world_block_in(&mut self, dim_id: &str, pos: BlockPos, block_state_id: u32) {
+        let chunks = self.chunks_for_dimension(dim_id);
+        let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return;
         };
         let (lx, _, lz) = pos.section_local();
@@ -160,11 +174,16 @@ impl ServerLevel {
         };
 
         if changed {
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_BLOCK_UPDATE,
-                encode_block_update(pos, block_state_id as i32),
-            ));
-            self.schedule_neighbor_updates(pos, block_state_id).await;
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(pos, block_state_id as i32),
+                ),
+            );
+            if dim_id == DIM_OVERWORLD {
+                self.schedule_neighbor_updates(pos, block_state_id).await;
+            }
         }
     }
 

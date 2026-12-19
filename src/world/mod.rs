@@ -12,6 +12,7 @@ pub mod level_data;
 pub mod light;
 pub mod loot_table;
 pub mod manager;
+pub mod nether_end_gen;
 pub mod noise;
 pub mod overworld_gen;
 pub mod palette;
@@ -27,13 +28,17 @@ pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nb
 pub use block_entity::BlockEntity;
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 pub use damage_type::{DamageTypeDef, DamageTypeRegistry};
-pub use dimension::{DimensionTypeDef, DimensionTypeRegistry};
+pub use dimension::{
+    DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeDef,
+    DimensionTypeRegistry, VANILLA_DIMENSIONS, dimension_region_dir, normalize_dimension_id,
+};
 pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};
 pub use level_data::LevelData;
 pub use light::{ChunkLightData, DATA_LAYER_BYTES, DataLayer};
 pub use loot_table::{LootEntry, LootPool, LootTable, LootTableRegistry};
 pub use manager::{ChunkHandle, ChunkManager, chunk_view_diff};
+pub use nether_end_gen::{EndChunkGenerator, NetherChunkGenerator};
 pub use noise::{ImprovedNoise, OctaveNoise, Xoroshiro128PlusPlus};
 pub use overworld_gen::{NoiseChunkGenerator, OVERWORLD_SEA_LEVEL};
 pub use palette::{PackedLongArray, PaletteConfig, PalettedContainer};

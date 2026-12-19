@@ -111,6 +111,7 @@ pub struct PlayerData {
     pub inventory: Inventory,
     pub current_chunk: ChunkPos,
     pub view_distance: i32,
+    pub portal_cooldown: u32,
 }
 
 /// Dropped-item state attached to `ItemEntity` instances.
@@ -128,6 +129,7 @@ pub struct Entity {
     pub uuid: Uuid,
     pub entity_type_id: u32,
     pub kind: EntityKind,
+    pub dimension: String,
     pub transform: Transform,
     pub velocity: Vec3,
     pub half_width: f64,
@@ -156,6 +158,7 @@ impl Entity {
             uuid,
             entity_type_id: regs.player_entity_type_id(),
             kind: EntityKind::Player,
+            dimension: "minecraft:overworld".to_owned(),
             transform: Transform::new(spawn_pos, 0.0, 0.0, true),
             velocity: Vec3::ZERO,
             half_width: 0.3,
@@ -168,6 +171,7 @@ impl Entity {
                 inventory: Inventory::with_default_hotbar(),
                 current_chunk: spawn_pos.block_pos().chunk_pos(),
                 view_distance,
+                portal_cooldown: 0,
             }),
             item: None,
             mob: None,
@@ -188,6 +192,7 @@ impl Entity {
             uuid: Uuid::new_v4(),
             entity_type_id: regs.item_entity_type_id(),
             kind: EntityKind::Item,
+            dimension: "minecraft:overworld".to_owned(),
             transform: Transform::new(position, 0.0, 0.0, true),
             velocity: Vec3::ZERO,
             half_width: 0.125,
@@ -218,6 +223,7 @@ impl Entity {
             uuid: Uuid::new_v4(),
             entity_type_id,
             kind: EntityKind::Mob,
+            dimension: "minecraft:overworld".to_owned(),
             transform: Transform::new(position, 0.0, 0.0, true),
             velocity: Vec3::ZERO,
             half_width,

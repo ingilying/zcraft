@@ -21,8 +21,10 @@ use crate::core::{
     MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
 };
 use crate::world::{
-    ChunkGenerator, ChunkManager, GameplayDataPack, LevelData, NoiseChunkGenerator,
-    OverworldDataPack, StructureRegistry, SuperflatGenerator, VoidGenerator,
+    ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER,
+    DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator, GameplayDataPack, LevelData,
+    NetherChunkGenerator, NoiseChunkGenerator, OverworldDataPack, StructureRegistry,
+    SuperflatGenerator, VoidGenerator, dimension_region_dir,
 };
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
@@ -32,7 +34,10 @@ pub use config::{
     GlobalServerConfig, ServerConfig, WorldDefaultsConfig, WorldOverrideConfig, ZCraftConfig,
 };
 pub use connection::SharedServerState;
-pub use level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
+pub use level::{
+    DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, NETHER_SPAWN_POS, OutboundPacket,
+    SPAWN_POS, ServerLevel,
+};
 pub use tick::TickMetrics;
 pub use vanilla_assets::{
     VanillaAssetsError, download_official_server_jar, ensure_vanilla_data,
@@ -78,6 +83,10 @@ impl ZCraftServer {
             Some(dir) => OverworldDataPack::load_from_datapack(dir),
             None => OverworldDataPack::default_fallback(),
         };
+        let dim_types = match &vanilla_data_dir {
+            Some(dir) => DimensionTypeRegistry::load_from_datapack(dir),
+            None => DimensionTypeRegistry::default(),
+        };
         let sea_level = overworld_pack.sea_level;
 
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
@@ -114,6 +123,46 @@ impl ZCraftServer {
         };
         let chunks = Arc::new(chunks);
 
+        // Initialize Nether (`DIM-1/region`) and The End (`DIM1/region`) dimensions
+        let nether_dim_type = dim_types.nether();
+        let nether_settings = vanilla_data_dir
+            .as_ref()
+            .and_then(|d| DimensionNoiseSettings::load_from_datapack(d, "nether"))
+            .unwrap_or_else(DimensionNoiseSettings::nether_default);
+        let nether_gen: Arc<dyn ChunkGenerator> = Arc::new(NetherChunkGenerator::new(
+            config.seed,
+            &nether_dim_type,
+            &nether_settings,
+        ));
+        let nether_chunks = match &config.world_dir {
+            Some(world_dir) => ChunkManager::with_region_dir(
+                dimension_region_dir(world_dir, DIM_THE_NETHER),
+                nether_gen,
+            )
+            .map_err(|e| io::Error::other(format!("failed to open Nether region dir: {e}")))?,
+            None => ChunkManager::in_memory(nether_gen),
+        };
+        let nether_chunks = Arc::new(nether_chunks);
+
+        let end_dim_type = dim_types.the_end();
+        let end_settings = vanilla_data_dir
+            .as_ref()
+            .and_then(|d| DimensionNoiseSettings::load_from_datapack(d, "end"))
+            .unwrap_or_else(DimensionNoiseSettings::end_default);
+        let end_gen: Arc<dyn ChunkGenerator> = Arc::new(EndChunkGenerator::new(
+            config.seed,
+            &end_dim_type,
+            &end_settings,
+        ));
+        let end_chunks = match &config.world_dir {
+            Some(world_dir) => {
+                ChunkManager::with_region_dir(dimension_region_dir(world_dir, DIM_THE_END), end_gen)
+                    .map_err(|e| io::Error::other(format!("failed to open End region dir: {e}")))?
+            }
+            None => ChunkManager::in_memory(end_gen),
+        };
+        let end_chunks = Arc::new(end_chunks);
+
         let next_entity_id = Arc::new(AtomicI32::new(1));
         let (mut level, level_handle) = ServerLevel::new(
             Arc::clone(&chunks),
@@ -121,6 +170,33 @@ impl ZCraftServer {
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
+        level.register_dimension(DimensionWorld {
+            id: DIM_OVERWORLD.to_owned(),
+            dimension_type: dim_types.overworld(),
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_OVERWORLD),
+            sea_level,
+            is_flat: matches!(config.generator, GeneratorKind::Superflat),
+            spawn_pos: SPAWN_POS,
+            chunks: Arc::clone(&chunks),
+        });
+        level.register_dimension(DimensionWorld {
+            id: DIM_THE_NETHER.to_owned(),
+            dimension_type: nether_dim_type,
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_NETHER),
+            sea_level: nether_settings.sea_level,
+            is_flat: false,
+            spawn_pos: NETHER_SPAWN_POS,
+            chunks: nether_chunks,
+        });
+        level.register_dimension(DimensionWorld {
+            id: DIM_THE_END.to_owned(),
+            dimension_type: end_dim_type,
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_END),
+            sea_level: end_settings.sea_level,
+            is_flat: false,
+            spawn_pos: END_SPAWN_POS,
+            chunks: end_chunks,
+        });
         if let Some(dir) = &vanilla_data_dir {
             let gameplay = GameplayDataPack::load_from_datapack(dir);
             info!(
