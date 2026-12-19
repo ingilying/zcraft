@@ -2,6 +2,7 @@
 //! (`net.minecraft.world.level.chunk.{LevelChunkSection, LevelChunk}`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos};
 use crate::protocol::{PacketReader, PacketWriter, Result};
@@ -150,14 +151,26 @@ impl ChunkSection {
 }
 
 /// A full 16x(N*16)x16 chunk column (`net.minecraft.world.level.chunk.LevelChunk`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Chunk {
     pos: ChunkPos,
     min_y: i32,
     sections: Vec<ChunkSection>,
     block_entities: HashMap<BlockPos, BlockEntity>,
     dirty: bool,
+    cached_packet: Option<Arc<[u8]>>,
 }
+
+impl PartialEq for Chunk {
+    fn eq(&self, other: &Self) -> bool {
+        self.pos == other.pos
+            && self.min_y == other.min_y
+            && self.sections == other.sections
+            && self.block_entities == other.block_entities
+    }
+}
+
+impl Eq for Chunk {}
 
 impl Chunk {
     pub fn new_empty(pos: ChunkPos, min_y: i32, section_count: usize) -> Self {
@@ -169,6 +182,7 @@ impl Chunk {
                 .collect(),
             block_entities: HashMap::new(),
             dirty: false,
+            cached_packet: None,
         }
     }
 
@@ -179,6 +193,7 @@ impl Chunk {
             sections,
             block_entities: HashMap::new(),
             dirty: false,
+            cached_packet: None,
         }
     }
 
@@ -189,12 +204,14 @@ impl Chunk {
     pub fn set_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) {
         self.block_entities.insert(pos, entity);
         self.dirty = true;
+        self.cached_packet = None;
     }
 
     pub fn remove_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         let removed = self.block_entities.remove(&pos);
         if removed.is_some() {
             self.dirty = true;
+            self.cached_packet = None;
         }
         removed
     }
@@ -243,6 +260,7 @@ impl Chunk {
         let old = self.sections[sec_idx].set_block(local_x & 15, local_y, local_z & 15, state_id);
         if old != state_id {
             self.dirty = true;
+            self.cached_packet = None;
         }
         Some(old)
     }
@@ -284,6 +302,22 @@ impl Chunk {
             }
         }
         arr
+    }
+
+    /// Returns the already-cached encoded chunk packet if valid (usable under a shared read lock).
+    pub fn get_cached_packet(&self) -> Option<Arc<[u8]>> {
+        self.cached_packet.as_ref().map(Arc::clone)
+    }
+
+    /// Returns a cached zero-copy `Arc<[u8]>` of the encoded MC 26.3
+    /// `ClientboundLevelChunkWithLightPacket` body, computing and caching it on first access.
+    pub fn cached_chunk_with_light_packet(&mut self) -> Arc<[u8]> {
+        if let Some(cached) = &self.cached_packet {
+            return Arc::clone(cached);
+        }
+        let encoded: Arc<[u8]> = self.encode_chunk_with_light_packet().into();
+        self.cached_packet = Some(Arc::clone(&encoded));
+        encoded
     }
 
     /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body.

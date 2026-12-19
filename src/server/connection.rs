@@ -496,12 +496,11 @@ async fn send_initial_play_state(
             .await?;
         let mut sent = 0;
         for pos in to_load {
-            let handle = shared
+            let chunk_body = shared
                 .chunks
-                .get_or_load_chunk(pos)
+                .encode_chunk_cached(pos)
                 .await
                 .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
-            let chunk_body = handle.read().await.encode_chunk_with_light_packet();
             framer
                 .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
                 .await?;

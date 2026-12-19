@@ -254,6 +254,16 @@ impl ChunkManager {
         self.chunks.read().await.len()
     }
 
+    /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Arc<[u8]>`).
+    /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
+    pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Arc<[u8]>> {
+        let handle = self.get_or_load_chunk(pos).await?;
+        if let Some(cached) = handle.read().await.get_cached_packet() {
+            return Ok(cached);
+        }
+        Ok(handle.write().await.cached_chunk_with_light_packet())
+    }
+
     pub fn shutdown(&self) {
         if let Some(io) = &self.io {
             io.shutdown();
