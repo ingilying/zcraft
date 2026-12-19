@@ -236,7 +236,7 @@ impl ServerLevel {
 
 fn sync_block_entity_for_block(chunk: &mut Chunk, pos: BlockPos, block_state_id: u32) {
     let regs = GameRegistries::global();
-    let Some(name) = regs.block_name(block_state_id) else {
+    let Some(name) = regs.block_name_from_state(block_state_id) else {
         chunk.remove_block_entity(pos);
         return;
     };

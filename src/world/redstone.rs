@@ -30,17 +30,21 @@ impl SimulationBlocks {
     pub fn load() -> Self {
         let regs = GameRegistries::global();
         Self {
-            water: regs.block_id("minecraft:water").unwrap_or(u32::MAX),
-            lava: regs.block_id("minecraft:lava").unwrap_or(u32::MAX),
+            water: regs.block_state_id("minecraft:water").unwrap_or(u32::MAX),
+            lava: regs.block_state_id("minecraft:lava").unwrap_or(u32::MAX),
             redstone_block: regs
-                .block_id("minecraft:redstone_block")
+                .block_state_id("minecraft:redstone_block")
                 .unwrap_or(u32::MAX),
             redstone_torch: regs
-                .block_id("minecraft:redstone_torch")
+                .block_state_id("minecraft:redstone_torch")
                 .unwrap_or(u32::MAX),
-            lever: regs.block_id("minecraft:lever").unwrap_or(u32::MAX),
-            redstone_wire: regs.block_id("minecraft:redstone_wire").unwrap_or(u32::MAX),
-            redstone_lamp: regs.block_id("minecraft:redstone_lamp").unwrap_or(u32::MAX),
+            lever: regs.block_state_id("minecraft:lever").unwrap_or(u32::MAX),
+            redstone_wire: regs
+                .block_state_id("minecraft:redstone_wire")
+                .unwrap_or(u32::MAX),
+            redstone_lamp: regs
+                .block_state_id("minecraft:redstone_lamp")
+                .unwrap_or(u32::MAX),
         }
     }
 

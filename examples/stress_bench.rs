@@ -275,6 +275,7 @@ async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
                 .unwrap();
 
             let _ = framer.read_packet(&mut stream).await.unwrap(); // brand
+            let _ = framer.read_packet(&mut stream).await.unwrap(); // enabled features
             let _ = framer.read_packet(&mut stream).await.unwrap(); // known packs
             let packs = [KnownPack {
                 namespace: "minecraft".to_owned(),
@@ -289,14 +290,19 @@ async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
                 )
                 .await
                 .unwrap();
-            let _ = framer.read_packet(&mut stream).await.unwrap(); // finish config
+            loop {
+                let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+                if id == ids::CONFIG_CB_FINISH {
+                    break;
+                }
+            }
             framer
                 .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
                 .await
                 .unwrap();
 
-            // Receive PlayLogin + SpawnPos + GameEvent + Center + ChunkBatchStart + chunks + BatchFinished
-            for _ in 0..(5 + expected_chunks + 1) {
+            // Receive PlayLogin + DefaultSpawnPos + SpawnPos + GameEvent + Center + ChunkBatchStart + chunks + BatchFinished
+            for _ in 0..(6 + expected_chunks + 1) {
                 let _ = framer.read_packet(&mut stream).await.unwrap();
             }
         }));

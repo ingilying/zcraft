@@ -1,4 +1,4 @@
-//! Embedded static Minecraft 26.3 registries extracted from Paper (`data/generated/registries.json`).
+//! Embedded static Minecraft 26.3 registries extracted from Paper/Mojang (`data/generated/registries.json`).
 
 use std::sync::OnceLock;
 
@@ -7,24 +7,80 @@ use serde::Deserialize;
 use super::identifier::Identifier;
 use super::registry::Registry;
 
-/// Raw embedded `data/generated/registries.json` extracted from Paper 26.3.
+/// Raw embedded `data/generated/registries.json` extracted from MC 26.3.
 pub const REGISTRIES_JSON: &str = include_str!("../../data/generated/registries.json");
 
 #[derive(Debug, Deserialize)]
 struct RawRegistries {
+    total_block_states: u32,
     entity_types: Vec<String>,
     blocks: Vec<String>,
+    block_states: Vec<[u32; 3]>,
     items: Vec<String>,
     biomes: Vec<String>,
+    synchronized_registries: Vec<RawSynchronizedRegistry>,
+    synchronized_tags: Vec<RawSynchronizedRegistryTags>,
 }
 
-/// Frozen static Minecraft 26.3 registries (`entity_type`, `block`, `item`, `biome`).
+#[derive(Debug, Deserialize)]
+struct RawSynchronizedRegistry {
+    registry: String,
+    entries: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSynchronizedRegistryTags {
+    registry: String,
+    tags: Vec<RawTagEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTagEntry {
+    id: String,
+    entries: Vec<i32>,
+}
+
+/// A vanilla synchronized datapack registry sent during the Configuration phase.
+#[derive(Debug, Clone)]
+pub struct SynchronizedRegistry {
+    pub registry: Identifier,
+    pub entries: Vec<Identifier>,
+}
+
+/// A single tag (`#namespace:path` -> entry integer IDs) for `ClientboundUpdateTagsPacket`.
+#[derive(Debug, Clone)]
+pub struct RegistryTagEntry {
+    pub id: Identifier,
+    pub entries: Vec<i32>,
+}
+
+/// All vanilla tags belonging to one synchronized registry.
+#[derive(Debug, Clone)]
+pub struct SynchronizedRegistryTags {
+    pub registry: Identifier,
+    pub tags: Vec<RegistryTagEntry>,
+}
+
+/// Contiguous vanilla `BlockState` ID range for a single block (`[first_id, first_id + count)`).
+#[derive(Debug, Clone, Copy)]
+struct BlockStateRange {
+    first_id: u32,
+    count: u32,
+    default_id: u32,
+}
+
+/// Frozen static Minecraft 26.3 registries (`entity_type`, `block`, `block_state`, `item`, `biome`,
+/// and all Configuration-synchronized registries).
 #[derive(Debug)]
 pub struct GameRegistries {
     pub entity_types: Registry<()>,
     pub blocks: Registry<()>,
     pub items: Registry<()>,
     pub biomes: Registry<()>,
+    block_states: Vec<BlockStateRange>,
+    total_block_states: u32,
+    synchronized_registries: Vec<SynchronizedRegistry>,
+    synchronized_tags: Vec<SynchronizedRegistryTags>,
     player_entity_type_id: u32,
     item_entity_type_id: u32,
 }
@@ -45,6 +101,50 @@ impl GameRegistries {
         let items = build_registry("minecraft:item", &raw.items);
         let biomes = build_registry("minecraft:worldgen/biome", &raw.biomes);
 
+        assert_eq!(
+            raw.blocks.len(),
+            raw.block_states.len(),
+            "block_states must align 1:1 with blocks"
+        );
+        let block_states = raw
+            .block_states
+            .into_iter()
+            .map(|[first_id, count, default_id]| BlockStateRange {
+                first_id,
+                count,
+                default_id,
+            })
+            .collect();
+
+        let synchronized_registries = raw
+            .synchronized_registries
+            .into_iter()
+            .map(|r| SynchronizedRegistry {
+                registry: Identifier::parse(&r.registry).expect("valid registry identifier"),
+                entries: r
+                    .entries
+                    .iter()
+                    .map(|e| Identifier::parse(e).expect("valid entry identifier"))
+                    .collect(),
+            })
+            .collect();
+
+        let synchronized_tags = raw
+            .synchronized_tags
+            .into_iter()
+            .map(|rt| SynchronizedRegistryTags {
+                registry: Identifier::parse(&rt.registry).expect("valid tag registry identifier"),
+                tags: rt
+                    .tags
+                    .into_iter()
+                    .map(|t| RegistryTagEntry {
+                        id: Identifier::parse(&t.id).expect("valid tag identifier"),
+                        entries: t.entries,
+                    })
+                    .collect(),
+            })
+            .collect();
+
         let player_entity_type_id = entity_types
             .id_of(&Identifier::parse("minecraft:player").unwrap())
             .expect("minecraft:player must exist in entity_types");
@@ -57,6 +157,10 @@ impl GameRegistries {
             blocks,
             items,
             biomes,
+            block_states,
+            total_block_states: raw.total_block_states,
+            synchronized_registries,
+            synchronized_tags,
             player_entity_type_id,
             item_entity_type_id,
         }
@@ -72,13 +176,52 @@ impl GameRegistries {
         self.item_entity_type_id
     }
 
+    /// Total number of vanilla `BlockState` IDs (`35,723` in MC 26.3).
+    pub fn total_block_states(&self) -> u32 {
+        self.total_block_states
+    }
+
+    /// All Configuration-phase synchronized registries in vanilla order.
+    pub fn synchronized_registries(&self) -> &[SynchronizedRegistry] {
+        &self.synchronized_registries
+    }
+
+    /// All vanilla tags for synchronized datapack registries.
+    pub fn synchronized_tags(&self) -> &[SynchronizedRegistryTags] {
+        &self.synchronized_tags
+    }
+
+    /// Returns the block's registry ID (`0..1286`).
     pub fn block_id(&self, name: &str) -> Option<u32> {
         let ident = Identifier::parse(name).ok()?;
         self.blocks.id_of(&ident)
     }
 
+    /// Returns the block's canonical identifier from its block registry ID (`0..1286`).
     pub fn block_name(&self, id: u32) -> Option<String> {
         self.blocks.get_key_by_id(id).map(ToString::to_string)
+    }
+
+    /// Returns the exact vanilla default `BlockState` global ID (`0..35723`) for a block name.
+    pub fn block_state_id(&self, name: &str) -> Option<u32> {
+        let block_idx = self.block_id(name)? as usize;
+        self.block_states.get(block_idx).map(|r| r.default_id)
+    }
+
+    /// Maps any vanilla `BlockState` global ID (`0..35723`) back to its owning block identifier.
+    pub fn block_name_from_state(&self, state_id: u32) -> Option<String> {
+        let idx = self
+            .block_states
+            .partition_point(|r| r.first_id <= state_id)
+            .checked_sub(1)?;
+        let range = self.block_states.get(idx)?;
+        if state_id < range.first_id + range.count {
+            self.blocks
+                .get_key_by_id(idx as u32)
+                .map(ToString::to_string)
+        } else {
+            None
+        }
     }
 
     pub fn item_id(&self, name: &str) -> Option<u32> {
@@ -119,17 +262,31 @@ mod tests {
         assert_eq!(regs.item_entity_type_id(), 72);
 
         assert_eq!(regs.blocks.len(), 1286);
-        assert_eq!(regs.block_id("minecraft:air"), Some(0));
-        assert_eq!(regs.block_id("minecraft:stone"), Some(1));
-        assert!(regs.block_id("minecraft:grass_block").is_some());
-        assert!(regs.block_id("minecraft:diamond_ore").is_some());
+        assert_eq!(regs.total_block_states(), 35_723);
+        assert_eq!(regs.block_state_id("minecraft:air"), Some(0));
+        assert_eq!(regs.block_state_id("minecraft:stone"), Some(1));
+        assert_eq!(regs.block_state_id("minecraft:grass_block"), Some(9));
+        assert_eq!(regs.block_state_id("minecraft:dirt"), Some(10));
+        assert_eq!(regs.block_state_id("minecraft:bedrock"), Some(88));
+        assert_eq!(regs.block_state_id("minecraft:water"), Some(89));
+        assert_eq!(
+            regs.block_name_from_state(9).as_deref(),
+            Some("minecraft:grass_block")
+        );
+        assert_eq!(
+            regs.block_name_from_state(88).as_deref(),
+            Some("minecraft:bedrock")
+        );
 
         assert_eq!(regs.items.len(), 1658);
         assert_eq!(regs.item_id("minecraft:air"), Some(0));
+        assert_eq!(regs.item_id("minecraft:stone"), Some(1));
         assert!(regs.item_id("minecraft:diamond_pickaxe").is_some());
 
         assert_eq!(regs.biomes.len(), 67);
         assert_eq!(regs.biome_id("minecraft:plains"), Some(0));
         assert!(regs.biome_id("minecraft:cherry_grove").is_some());
+
+        assert_eq!(regs.synchronized_registries().len(), 31);
     }
 }

@@ -1,0 +1,520 @@
+import io.netty.buffer.Unpooled;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.RegistrySynchronization;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.Connection;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.PacketListener;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
+import net.minecraft.network.protocol.common.ClientboundKeepAlivePacket;
+import net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket;
+import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
+import net.minecraft.network.protocol.configuration.ClientConfigurationPacketListener;
+import net.minecraft.network.protocol.configuration.ClientboundFinishConfigurationPacket;
+import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
+import net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks;
+import net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeaturesPacket;
+import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
+import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurationPacket;
+import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundChunkBatchFinishedPacket;
+import net.minecraft.network.protocol.game.ClientboundChunkBatchStartPacket;
+import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
+import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
+import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.GameProtocols;
+import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.login.ClientLoginPacketListener;
+import net.minecraft.network.protocol.login.ClientboundLoginCompressionPacket;
+import net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket;
+import net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket;
+import net.minecraft.network.protocol.login.ServerboundHelloPacket;
+import net.minecraft.network.protocol.login.ServerboundLoginAcknowledgedPacket;
+import net.minecraft.network.protocol.ping.ClientboundPongResponsePacket;
+import net.minecraft.network.protocol.ping.ServerboundPingRequestPacket;
+import net.minecraft.network.protocol.status.ClientStatusPacketListener;
+import net.minecraft.network.protocol.status.ClientboundStatusResponsePacket;
+import net.minecraft.network.protocol.status.ServerboundStatusRequestPacket;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.network.EventLoopGroupHolder;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.VanillaPackResources;
+import net.minecraft.server.packs.VanillaPackResourcesBuilder;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+
+/**
+ * Headless Minecraft 26.3 integration test client powered directly by Mojang's vanilla
+ * {@code net.minecraft.network.Connection}, Netty pipeline, {@code StreamCodec}s,
+ * {@code RegistryDataLoader}, and {@code LevelChunkSection}.
+ */
+public final class VanillaHeadlessClient {
+    public static void main(String[] args) throws Exception {
+        if (args.length < 2) {
+            System.err.println("Usage: VanillaHeadlessClient <host> <port> [playerName]");
+            System.exit(2);
+        }
+        String host = args[0];
+        int port = Integer.parseInt(args[1]);
+        String playerName = args.length >= 3 ? args[2] : "VanillaBot";
+        java.nio.file.Path dataDir = args.length >= 4 ? java.nio.file.Path.of(args[3]) : null;
+
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        org.apache.logging.log4j.core.config.Configurator.setLevel(
+            "net.minecraft.network.Connection",
+            org.apache.logging.log4j.Level.DEBUG
+        );
+
+        EventLoopGroupHolder eventLoop = EventLoopGroupHolder.remote(false);
+        try {
+            runStatusCheck(host, port, eventLoop);
+            runFullPlaySession(host, port, playerName, dataDir, eventLoop);
+            System.out.println("VANILLA_HEADLESS_OK");
+        } finally {
+            eventLoop.eventLoopGroup().shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+        System.exit(0);
+    }
+
+    private static void runStatusCheck(String host, int port, EventLoopGroupHolder eventLoop) throws Exception {
+        CompletableFuture<ClientboundStatusResponsePacket> statusFut = new CompletableFuture<>();
+        CompletableFuture<Long> pongFut = new CompletableFuture<>();
+        Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
+
+        ClientStatusPacketListener listener = new ClientStatusPacketListener() {
+            @Override
+            public void handleStatusResponse(ClientboundStatusResponsePacket pkt) {
+                statusFut.complete(pkt);
+                conn.send(new ServerboundPingRequestPacket(987654321L));
+            }
+
+            @Override
+            public void handlePongResponse(ClientboundPongResponsePacket pkt) {
+                pongFut.complete(pkt.time());
+            }
+
+            @Override
+            public void onDisconnect(DisconnectionDetails details) {
+                if (!pongFut.isDone()) {
+                    pongFut.completeExceptionally(new RuntimeException("Status disconnected: " + details.reason().getString()));
+                }
+            }
+
+            @Override
+            public boolean isAcceptingMessages() {
+                return conn.isConnected();
+            }
+        };
+
+        conn.initiateServerboundStatusConnection(host, port, listener);
+        conn.send(ServerboundStatusRequestPacket.INSTANCE);
+
+        ClientboundStatusResponsePacket status = statusFut.get(5, TimeUnit.SECONDS);
+        long pong = pongFut.get(5, TimeUnit.SECONDS);
+        if (pong != 987654321L) {
+            throw new AssertionError("Expected pong 987654321, got " + pong);
+        }
+        int proto = status.status().version().orElseThrow().protocol();
+        if (proto != SharedConstants.getProtocolVersion()) {
+            throw new AssertionError("Protocol mismatch: server=" + proto + " vanilla=" + SharedConstants.getProtocolVersion());
+        }
+        System.out.println("[Status] OK: version=" + status.status().version().get().name() + " protocol=" + proto);
+    }
+
+    private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, EventLoopGroupHolder eventLoop) throws Exception {
+        Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
+
+        CompletableFuture<Void> loginFinishedFut = new CompletableFuture<>();
+        CompletableFuture<Void> configFinishedFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundLoginPacket> playLoginFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundSetDefaultSpawnPositionPacket> defaultSpawnFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundPlayerPositionPacket> playerPosFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundGameEventPacket> gameEventFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundSetChunkCacheCenterPacket> chunkCenterFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> chunkBatchFinishedFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundCommandsPacket> commandsFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundContainerSetContentPacket> inventoryFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundSetTimePacket> timeFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundPlayerInfoUpdatePacket> playerInfoFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundBlockUpdatePacket> blockUpdateFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundBlockChangedAckPacket> blockAckFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundSystemChatPacket> commandReplyFut = new CompletableFuture<>();
+        CompletableFuture<Throwable> disconnectErr = new CompletableFuture<>();
+
+        Map<ResourceKey<? extends Registry<?>>, List<RegistrySynchronization.PackedRegistryEntry>> syncedEntries = new ConcurrentHashMap<>();
+        Map<ResourceKey<? extends Registry<?>>, net.minecraft.tags.TagNetworkSerialization.NetworkPayload> syncedTags = new ConcurrentHashMap<>();
+        Set<Identifier> enabledFeatures = Collections.synchronizedSet(new HashSet<>());
+        List<ClientboundLevelChunkWithLightPacket> receivedChunks = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<RegistryAccess.Frozen> frozenRegistriesRef = new AtomicReference<>();
+        AtomicInteger totalPlayPackets = new AtomicInteger();
+
+        net.minecraft.server.packs.PackResources fakePack = (net.minecraft.server.packs.PackResources) Proxy.newProxyInstance(
+            net.minecraft.server.packs.PackResources.class.getClassLoader(),
+            new Class<?>[]{net.minecraft.server.packs.PackResources.class},
+            (p, m, a) -> switch (m.getName()) {
+                case "packId" -> "vanilla";
+                case "knownPackInfo" -> java.util.Optional.of(new net.minecraft.server.packs.repository.KnownPack("minecraft", "core", SharedConstants.getCurrentVersion().id()));
+                default -> null;
+            }
+        );
+        // ResourceProvider pointing directly at vanilla MC 26.3's `data/` directory so Mojang's
+        // RegistryDataLoader resolves every known-pack registry entry sent by ZCraft!
+        net.minecraft.server.packs.resources.ResourceProvider resourceProvider = (id) -> {
+            java.nio.file.Path file = dataDir.resolve(id.getNamespace()).resolve(id.getPath());
+            if (!java.nio.file.Files.isRegularFile(file)) {
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of(new net.minecraft.server.packs.resources.Resource(
+                fakePack,
+                () -> java.nio.file.Files.newInputStream(file)
+            ));
+        };
+
+        // Play listener via dynamic proxy: intercepts all 100+ ClientGamePacketListener methods cleanly
+        ClientGamePacketListener playListener = (ClientGamePacketListener) Proxy.newProxyInstance(
+            ClientGamePacketListener.class.getClassLoader(),
+            new Class<?>[]{ClientGamePacketListener.class},
+            new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method method, Object[] mArgs) {
+                    String name = method.getName();
+                    if (name.equals("isAcceptingMessages")) {
+                        return conn.isConnected();
+                    }
+                    if (name.equals("protocol")) {
+                        return net.minecraft.network.ConnectionProtocol.PLAY;
+                    }
+                    if (name.equals("flow")) {
+                        return net.minecraft.network.protocol.PacketFlow.CLIENTBOUND;
+                    }
+                    if (name.equals("onDisconnect")) {
+                        DisconnectionDetails details = (DisconnectionDetails) mArgs[0];
+                        System.err.println("[Play] onDisconnect: " + details.reason().getString());
+                        disconnectErr.complete(new RuntimeException("Play disconnected: " + details.reason().getString()));
+                        return null;
+                    }
+                    if (name.equals("onPacketError")) {
+                        System.err.println("[Play] onPacketError: " + mArgs[0] + " -> " + mArgs[1]);
+                        ((Throwable) mArgs[1]).printStackTrace(System.err);
+                        return null;
+                    }
+                    if (name.equals("shouldHandleMessage")) {
+                        return Boolean.TRUE;
+                    }
+                    if (mArgs != null && mArgs.length == 1 && mArgs[0] instanceof Packet<?> pkt) {
+                        System.out.println("[Play] recv: " + pkt.getClass().getSimpleName());
+                        totalPlayPackets.incrementAndGet();
+                        if (pkt instanceof ClientboundLoginPacket p) playLoginFut.complete(p);
+                        else if (pkt instanceof ClientboundSetDefaultSpawnPositionPacket p) defaultSpawnFut.complete(p);
+                        else if (pkt instanceof ClientboundPlayerPositionPacket p) playerPosFut.complete(p);
+                        else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
+                        else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
+                        else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) receivedChunks.add(p);
+                        else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) chunkBatchFinishedFut.complete(p);
+                        else if (pkt instanceof ClientboundCommandsPacket p) commandsFut.complete(p);
+                        else if (pkt instanceof ClientboundContainerSetContentPacket p) inventoryFut.complete(p);
+                        else if (pkt instanceof ClientboundSetTimePacket p) timeFut.complete(p);
+                        else if (pkt instanceof ClientboundPlayerInfoUpdatePacket p) playerInfoFut.complete(p);
+                        else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdateFut.complete(p);
+                        else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAckFut.complete(p);
+                        else if (pkt instanceof ClientboundSystemChatPacket p) commandReplyFut.complete(p);
+                        else if (pkt instanceof ClientboundKeepAlivePacket p) conn.send(new ServerboundKeepAlivePacket(p.getId()));
+                        else if (pkt instanceof ClientboundDisconnectPacket p) {
+                            disconnectErr.complete(new RuntimeException("Server kicked in Play: " + p.reason().getString()));
+                        }
+                    }
+                    return null;
+                }
+            }
+        );
+
+        ClientConfigurationPacketListener configListener = (ClientConfigurationPacketListener) Proxy.newProxyInstance(
+            ClientConfigurationPacketListener.class.getClassLoader(),
+            new Class<?>[]{ClientConfigurationPacketListener.class},
+            new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method method, Object[] mArgs) {
+                    String name = method.getName();
+                    if (name.equals("isAcceptingMessages")) return conn.isConnected();
+                    if (name.equals("protocol")) return net.minecraft.network.ConnectionProtocol.CONFIGURATION;
+                    if (name.equals("flow")) return net.minecraft.network.protocol.PacketFlow.CLIENTBOUND;
+                    if (name.equals("shouldHandleMessage")) return Boolean.TRUE;
+                    if (name.equals("onDisconnect")) {
+                        DisconnectionDetails details = (DisconnectionDetails) mArgs[0];
+                        RuntimeException ex = new RuntimeException("Config disconnected: " + details.reason().getString());
+                        configFinishedFut.completeExceptionally(ex);
+                        disconnectErr.complete(ex);
+                        return null;
+                    }
+                    if (mArgs != null && mArgs.length == 1 && mArgs[0] instanceof Packet<?> pkt) {
+                        if (pkt instanceof ClientboundCustomPayloadPacket) {
+                            // Brand payload
+                        } else if (pkt instanceof ClientboundUpdateEnabledFeaturesPacket p) {
+                            enabledFeatures.addAll(p.features());
+                        } else if (pkt instanceof ClientboundSelectKnownPacks p) {
+                            conn.send(new ServerboundSelectKnownPacks(p.knownPacks()));
+                        } else if (pkt instanceof ClientboundRegistryDataPacket p) {
+                            syncedEntries.put(p.registry(), p.entries());
+                        } else if (pkt instanceof ClientboundUpdateTagsPacket p) {
+                            syncedTags.putAll(p.tags());
+                        } else if (pkt instanceof ClientboundFinishConfigurationPacket) {
+                            configFinishedFut.complete(null);
+                        } else if (pkt instanceof ClientboundKeepAlivePacket p) {
+                            conn.send(new ServerboundKeepAlivePacket(p.getId()));
+                        } else if (pkt instanceof ClientboundDisconnectPacket p) {
+                            configFinishedFut.completeExceptionally(new RuntimeException("Config kick: " + p.reason().getString()));
+                        }
+                    }
+                    return null;
+                }
+            }
+        );
+
+        ClientLoginPacketListener loginListener = new ClientLoginPacketListener() {
+            @Override
+            public void handleHello(net.minecraft.network.protocol.login.ClientboundHelloPacket pkt) {
+                loginFinishedFut.completeExceptionally(new UnsupportedOperationException("Unexpected online-mode hello"));
+            }
+
+            @Override
+            public void handleLoginFinished(ClientboundLoginFinishedPacket pkt) {
+                loginFinishedFut.complete(null);
+            }
+
+            @Override
+            public void handleDisconnect(ClientboundLoginDisconnectPacket pkt) {
+                loginFinishedFut.completeExceptionally(new RuntimeException("Login disconnect: " + pkt.reason().getString()));
+            }
+
+            @Override
+            public void handleCompression(ClientboundLoginCompressionPacket pkt) {
+                conn.setupCompression(pkt.getCompressionThreshold(), false);
+            }
+
+            @Override
+            public void handleCustomQuery(net.minecraft.network.protocol.login.ClientboundCustomQueryPacket pkt) {}
+
+            @Override
+            public void handleRequestCookie(net.minecraft.network.protocol.cookie.ClientboundCookieRequestPacket pkt) {}
+
+            @Override
+            public void onDisconnect(DisconnectionDetails details) {
+                if (!loginFinishedFut.isDone()) {
+                    loginFinishedFut.completeExceptionally(new RuntimeException("Login disconnected: " + details.reason().getString()));
+                }
+            }
+
+            @Override
+            public boolean isAcceptingMessages() {
+                return conn.isConnected();
+            }
+        };
+
+        conn.initiateServerboundPlayConnection(host, port, loginListener);
+        conn.send(new ServerboundHelloPacket(playerName, UUID.randomUUID()));
+
+        loginFinishedFut.get(5, TimeUnit.SECONDS);
+        conn.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, configListener);
+        conn.send(ServerboundLoginAcknowledgedPacket.INSTANCE);
+        conn.setupOutboundProtocol(ConfigurationProtocols.SERVERBOUND);
+        System.out.println("[Login] OK (compression + LoginFinished + LoginAcknowledged decoded by vanilla Netty)");
+
+        configFinishedFut.get(10, TimeUnit.SECONDS);
+        Map<ResourceKey<? extends Registry<?>>, RegistryDataLoader.NetworkedRegistryData> syncedRegistries = new HashMap<>();
+        syncedEntries.forEach((k, v) -> syncedRegistries.put(
+            k,
+            new RegistryDataLoader.NetworkedRegistryData(
+                v,
+                syncedTags.getOrDefault(k, net.minecraft.tags.TagNetworkSerialization.NetworkPayload.EMPTY)
+            )
+        ));
+        RegistryAccess.Frozen staticRegs = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        List<HolderLookup.RegistryLookup<?>> context = new ArrayList<>();
+        staticRegs.registries().forEach(e -> context.add(wrapWithLenientTags(e.value())));
+        RegistryAccess.Frozen dynamicRegs = RegistryDataLoader.load(
+            syncedRegistries,
+            resourceProvider,
+            context,
+            RegistryDataLoader.SYNCHRONIZED_REGISTRIES,
+            Runnable::run
+        ).join();
+
+        Map<ResourceKey<? extends Registry<?>>, Registry<?>> combined = new HashMap<>();
+        staticRegs.registries().forEach(e -> combined.put(e.key(), e.value()));
+        dynamicRegs.registries().forEach(e -> combined.put(e.key(), e.value()));
+        RegistryAccess.Frozen fullAccess = new RegistryAccess.ImmutableRegistryAccess(combined).freeze();
+        frozenRegistriesRef.set(fullAccess);
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(fullAccess)
+            .forEach(net.minecraft.core.component.DataComponentInitializers.PendingComponents::apply);
+
+        var decorator = RegistryFriendlyByteBuf.decorator(fullAccess);
+        conn.setupInboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(decorator), playListener);
+        conn.send(ServerboundFinishConfigurationPacket.INSTANCE);
+        conn.setupOutboundProtocol(GameProtocols.SERVERBOUND_TEMPLATE.bind(decorator, new GameProtocols.Context() {
+            @Override
+            public boolean hasInfiniteMaterials() { return true; }
+            @Override
+            public boolean canUseCommandBlocks() { return true; }
+        }));
+        System.out.println("[Configuration] OK: enabledFeatures=" + enabledFeatures + ", syncedRegistries=" + syncedEntries.size() + ", tagRegistries=" + syncedTags.size());
+        if (!enabledFeatures.contains(Identifier.withDefaultNamespace("vanilla"))) {
+            throw new AssertionError("Missing minecraft:vanilla enabled feature");
+        }
+        if (syncedEntries.size() < 25) {
+            throw new AssertionError("Expected synchronized registries, got " + syncedEntries.size());
+        }
+
+        // Verify all initial Play join packets decoded cleanly by vanilla StreamCodecs!
+        ClientboundLoginPacket loginPkt;
+        try {
+            loginPkt = playLoginFut.get(3, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException te) {
+            conn.handleDisconnection();
+            throw new AssertionError("Timed out waiting for PlayLogin! connected=" + conn.isConnected()
+                + " disconnection=" + conn.getDisconnectionDetails()
+                + " totalPlayPackets=" + totalPlayPackets.get(), te);
+        }
+        ClientboundSetDefaultSpawnPositionPacket defaultSpawn = defaultSpawnFut.get(5, TimeUnit.SECONDS);
+        ClientboundPlayerPositionPacket playerPos = playerPosFut.get(5, TimeUnit.SECONDS);
+        ClientboundGameEventPacket gameEvent = gameEventFut.get(5, TimeUnit.SECONDS);
+        ClientboundSetChunkCacheCenterPacket center = chunkCenterFut.get(5, TimeUnit.SECONDS);
+        ClientboundChunkBatchFinishedPacket batchFin = chunkBatchFinishedFut.get(5, TimeUnit.SECONDS);
+        ClientboundCommandsPacket commandsPkt = commandsFut.get(5, TimeUnit.SECONDS);
+        ClientboundContainerSetContentPacket invPkt = inventoryFut.get(5, TimeUnit.SECONDS);
+        ClientboundSetTimePacket timePkt = timeFut.get(5, TimeUnit.SECONDS);
+        ClientboundPlayerInfoUpdatePacket infoPkt = playerInfoFut.get(5, TimeUnit.SECONDS);
+
+        if (gameEvent.getEvent() != ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START) {
+            throw new AssertionError("Expected LEVEL_CHUNKS_LOAD_START, got " + gameEvent.getEvent());
+        }
+        if (receivedChunks.size() != batchFin.batchSize() || receivedChunks.isEmpty()) {
+            throw new AssertionError("Chunk count mismatch: received=" + receivedChunks.size() + " batchSize=" + batchFin.batchSize());
+        }
+        if (invPkt.items().size() != 46) {
+            throw new AssertionError("Expected 46 inventory slots, got " + invPkt.items().size());
+        }
+
+        // Decode chunk (0, 0) using Mojang's own LevelChunkSection.read()!
+        ClientboundLevelChunkWithLightPacket chunk0 = receivedChunks.stream()
+            .filter(c -> c.x() == 0 && c.z() == 0)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing chunk (0, 0)"));
+        PalettedContainerFactory palFactory = PalettedContainerFactory.create(frozenRegistriesRef.get());
+        FriendlyByteBuf chunkBuf = chunk0.chunkData().getReadBuffer();
+        LevelChunkSection bottomSection = palFactory.createForBlockStates() != null ? new LevelChunkSection(palFactory) : null;
+        bottomSection.read(chunkBuf);
+        BlockState floorBlock = bottomSection.getBlockState(0, 0, 0);
+        if (!floorBlock.is(Blocks.STONE)) {
+            throw new AssertionError("Expected superflat floor block to be minecraft:stone, got " + floorBlock);
+        }
+        // Read remaining 23 sections to assert exact buffer consumption!
+        for (int i = 1; i < 24; i++) {
+            LevelChunkSection sec = new LevelChunkSection(palFactory);
+            sec.read(chunkBuf);
+        }
+        if (chunkBuf.readableBytes() != 0) {
+            throw new AssertionError("Trailing bytes in chunk buffer: " + chunkBuf.readableBytes());
+        }
+        System.out.println("[Play/Chunks] OK: decoded " + receivedChunks.size() + " chunks via vanilla LevelChunkSection (floor=" + floorBlock + ", 0 trailing bytes)");
+
+        // Test gameplay roundtrips: Move + Break block + Chat command (/list)
+        conn.send(new ServerboundMovePlayerPacket.Pos(2.5, -48.0, 2.5, true, false));
+        conn.send(new ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+            new BlockPos(0, -49, 0),
+            Direction.UP,
+            7
+        ));
+        ClientboundBlockUpdatePacket blkUpd = blockUpdateFut.get(5, TimeUnit.SECONDS);
+        ClientboundBlockChangedAckPacket blkAck = blockAckFut.get(5, TimeUnit.SECONDS);
+        if (!blkUpd.getBlockState().isAir() || blkAck.sequence() != 7) {
+            throw new AssertionError("Block break mismatch: state=" + blkUpd.getBlockState() + " seq=" + blkAck.sequence());
+        }
+        System.out.println("[Play/BlockBreak] OK: blockUpdate=" + blkUpd.getBlockState() + ", ackSeq=" + blkAck.sequence());
+
+        conn.send(new ServerboundChatCommandPacket("tps"));
+        ClientboundSystemChatPacket reply = commandReplyFut.get(5, TimeUnit.SECONDS);
+        String replyText = reply.content().getString();
+        if (!replyText.contains("TPS")) {
+            throw new AssertionError("Expected /tps reply to contain TPS, got: " + replyText);
+        }
+        System.out.println("[Play/Command] OK: /tps -> " + replyText);
+
+        if (disconnectErr.isDone()) {
+            throw new AssertionError("Unexpected disconnect", disconnectErr.get());
+        }
+        System.out.println("[Summary] loginEntityId=" + loginPkt.playerId()
+            + " spawn=" + defaultSpawn.respawnData().globalPos().pos()
+            + " center=(" + center.getX() + "," + center.getZ() + ")"
+            + " invSlots=" + invPkt.items().size()
+            + " totalPlayPackets=" + totalPlayPackets.get());
+        conn.disconnect(net.minecraft.network.chat.Component.literal("Test complete"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> HolderLookup.RegistryLookup<T> wrapWithLenientTags(Registry<T> reg) {
+        return new HolderLookup.RegistryLookup.Delegate<T>() {
+            @Override
+            public HolderLookup.RegistryLookup<T> parent() {
+                return reg;
+            }
+
+            @Override
+            public java.util.Optional<net.minecraft.core.HolderSet.Named<T>> get(net.minecraft.tags.TagKey<T> id) {
+                return reg.get(id).or(() -> java.util.Optional.of(
+                    net.minecraft.core.HolderSet.emptyNamed(this, id)
+                ));
+            }
+        };
+    }
+}

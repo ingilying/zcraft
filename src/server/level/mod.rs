@@ -28,7 +28,7 @@ use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity,
     encode_chunk_batch_finished, encode_entity_position_sync, encode_forget_level_chunk,
     encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
-    encode_set_chunk_cache_center, encode_system_chat, ids,
+    encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
 use crate::world::{ChunkManager, LevelTicks, SimulationBlocks, chunk_view_diff};
 
@@ -464,6 +464,18 @@ impl ServerLevel {
 
         self.entities.insert(entity_id, entity);
         self.connections.insert(entity_id, tx);
+
+        // Send initial Play state packets required by vanilla clients:
+        // Brigadier command tree, 46-slot inventory contents, and world time.
+        self.send_commands_packet(entity_id);
+        self.sync_inventory(entity_id);
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_TIME,
+                encode_set_time(self.current_tick as i64, self.day_time, 1.0),
+            ),
+        );
 
         let mut ev = PlayerJoinEvent {
             entity_id,

@@ -13,6 +13,27 @@ use crate::protocol::packets::{
 use super::{ITEM_DESPAWN_AGE, OutboundPacket, PLAYER_DROP_PICKUP_DELAY, ServerLevel};
 
 impl ServerLevel {
+    pub(super) fn sync_inventory(&mut self, entity_id: EntityId) {
+        let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        else {
+            return;
+        };
+        let state_id = player.inventory.next_state_id();
+        let pkt = OutboundPacket::new(
+            ids::PLAY_CB_CONTAINER_SET_CONTENT,
+            encode_container_set_content(
+                0,
+                state_id,
+                player.inventory.slots(),
+                &player.inventory.carried,
+            ),
+        );
+        self.send_to(entity_id, pkt);
+    }
+
     pub(super) fn handle_select_slot(&mut self, entity_id: EntityId, slot: u8) {
         if let Some(player) = self
             .entities

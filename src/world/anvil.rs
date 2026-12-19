@@ -31,7 +31,7 @@ pub struct RegistryAnvilMapper;
 impl AnvilIdMapper for RegistryAnvilMapper {
     fn block_state_to_nbt(&self, state_id: u32) -> NbtCompound {
         let name = GameRegistries::global()
-            .block_name(state_id)
+            .block_name_from_state(state_id)
             .unwrap_or_else(|| format!("zcraft:state_{state_id}"));
         let mut entry = NbtCompound::new();
         entry.insert("Name", NbtTag::String(name));
@@ -48,7 +48,7 @@ impl AnvilIdMapper for RegistryAnvilMapper {
         ) {
             return 0;
         }
-        if let Some(id) = GameRegistries::global().block_id(name) {
+        if let Some(id) = GameRegistries::global().block_state_id(name) {
             return id;
         }
         name.strip_prefix("zcraft:state_")
@@ -403,20 +403,31 @@ mod tests {
 
         let dir = temp_test_dir("anvil");
 
+        let regs = GameRegistries::global();
+        let grass_state = regs.block_state_id("minecraft:grass_block").unwrap();
+        let dirt_state = regs.block_state_id("minecraft:dirt").unwrap();
+        let bedrock_state = regs.block_state_id("minecraft:bedrock").unwrap();
+        let distinct_states: Vec<u32> = (1..=270u32)
+            .map(|idx| {
+                let name = regs.block_name(idx).unwrap();
+                regs.block_state_id(&name).unwrap()
+            })
+            .collect();
+
         let mut chunk_a = SuperflatGenerator::default().generate_chunk(ChunkPos::new(0, 0));
-        chunk_a.set_block(1, -48, 2, 9); // grass_block
-        chunk_a.set_block(3, 12, 4, 14); // cobblestone
-        chunk_a.set_block(5, 100, 6, 79); // bedrock
+        chunk_a.set_block(1, -48, 2, grass_state);
+        chunk_a.set_block(3, 12, 4, dirt_state);
+        chunk_a.set_block(5, 100, 6, bedrock_state);
         // Force a section into Direct palette (>256 distinct block states)
-        for i in 0..270u32 {
-            let x = (i % 16) as usize;
-            let z = ((i / 16) % 16) as usize;
+        for (i, &state_id) in distinct_states.iter().enumerate() {
+            let x = i % 16;
+            let z = (i / 16) % 16;
             let y = 16 + ((i / 256) as i32);
-            chunk_a.set_block(x, y, z, 200 + i);
+            chunk_a.set_block(x, y, z, state_id);
         }
 
         let mut chunk_b = SuperflatGenerator {
-            floor_block_state_id: 10,
+            floor_block_state_id: dirt_state,
         }
         .generate_chunk(ChunkPos::new(-33, 35)); // different region (-2, 1)
         chunk_b.set_block(15, 0, 15, 1);
@@ -436,18 +447,18 @@ mod tests {
 
             let loaded_a = storage.load_chunk(ChunkPos::new(0, 0)).unwrap().unwrap();
             assert_eq!(loaded_a.get_block(0, -64, 0), 1);
-            assert_eq!(loaded_a.get_block(1, -48, 2), 9);
-            assert_eq!(loaded_a.get_block(3, 12, 4), 14);
-            assert_eq!(loaded_a.get_block(5, 100, 6), 79);
-            for i in 0..270u32 {
-                let x = (i % 16) as usize;
-                let z = ((i / 16) % 16) as usize;
+            assert_eq!(loaded_a.get_block(1, -48, 2), grass_state);
+            assert_eq!(loaded_a.get_block(3, 12, 4), dirt_state);
+            assert_eq!(loaded_a.get_block(5, 100, 6), bedrock_state);
+            for (i, &state_id) in distinct_states.iter().enumerate() {
+                let x = i % 16;
+                let z = (i / 16) % 16;
                 let y = 16 + ((i / 256) as i32);
-                assert_eq!(loaded_a.get_block(x, y, z), 200 + i);
+                assert_eq!(loaded_a.get_block(x, y, z), state_id);
             }
 
             let loaded_b = storage.load_chunk(ChunkPos::new(-33, 35)).unwrap().unwrap();
-            assert_eq!(loaded_b.get_block(0, -64, 0), 10);
+            assert_eq!(loaded_b.get_block(0, -64, 0), dirt_state);
             assert_eq!(loaded_b.get_block(15, 0, 15), 1);
         }
 

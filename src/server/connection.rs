@@ -14,7 +14,7 @@ use tokio::time::interval;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::core::{ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
+use crate::core::{ChunkPos, GameRegistries, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
@@ -24,8 +24,9 @@ use crate::protocol::packets::{
     StatusVersion, decode_attack, decode_chat_command, decode_chat_message, decode_client_command,
     decode_keep_alive, decode_ping_request, decode_set_carried_item, encode_brand_payload,
     encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
-    encode_login_disconnect, encode_pong_response, encode_select_known_packs,
-    encode_set_chunk_cache_center, encode_status_response, ids,
+    encode_login_disconnect, encode_pong_response, encode_registry_data, encode_select_known_packs,
+    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
+    encode_update_enabled_features, encode_update_tags, ids,
 };
 use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -351,6 +352,15 @@ async fn handle_configuration(
         .write_packet(stream, ids::CONFIG_CB_CUSTOM_PAYLOAD, &brand)
         .await?;
 
+    let vanilla_feature = [Identifier::parse("minecraft:vanilla")?];
+    framer
+        .write_packet(
+            stream,
+            ids::CONFIG_CB_UPDATE_ENABLED_FEATURES,
+            &encode_update_enabled_features(&vanilla_feature),
+        )
+        .await?;
+
     let known_packs = [KnownPack {
         namespace: "minecraft".to_owned(),
         id: "core".to_owned(),
@@ -371,6 +381,27 @@ async fn handle_configuration(
             | ids::CONFIG_SB_CUSTOM_PAYLOAD
             | ids::CONFIG_SB_KEEP_ALIVE => {}
             ids::CONFIG_SB_SELECT_KNOWN_PACKS => {
+                // Send all 31 MC 26.3 synchronized datapack registries (empty NBT payload
+                // because `minecraft:core:26.3` is negotiated as a known pack).
+                for synced in GameRegistries::global().synchronized_registries() {
+                    let entries: Vec<(Identifier, Option<_>)> = synced
+                        .entries
+                        .iter()
+                        .cloned()
+                        .map(|id| (id, None))
+                        .collect();
+                    let body = encode_registry_data(&synced.registry, &entries)?;
+                    framer
+                        .write_packet(stream, ids::CONFIG_CB_REGISTRY_DATA, &body)
+                        .await?;
+                }
+                framer
+                    .write_packet(
+                        stream,
+                        ids::CONFIG_CB_UPDATE_TAGS,
+                        &encode_update_tags(GameRegistries::global().synchronized_tags()),
+                    )
+                    .await?;
                 framer
                     .write_packet(stream, ids::CONFIG_CB_FINISH, &[])
                     .await?;
@@ -449,7 +480,7 @@ async fn send_initial_play_state(
         show_death_screen: true,
         do_limited_crafting: false,
         dimension_type_id: 0,
-        dimension: overworld,
+        dimension: overworld.clone(),
         hashed_seed: 0,
         game_type: 1, // Creative
         previous_game_type: -1,
@@ -462,6 +493,14 @@ async fn send_initial_play_state(
     };
     framer
         .write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode())
+        .await?;
+
+    framer
+        .write_packet(
+            stream,
+            ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
+            &encode_set_default_spawn_position(&overworld, SPAWN_POS.block_pos(), 0.0, 0.0),
+        )
         .await?;
 
     let spawn = ClientboundPlayerPositionPacket {

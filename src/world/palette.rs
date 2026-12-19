@@ -108,15 +108,16 @@ impl PaletteConfig {
         entry_count: 4096,
         min_indirect_bits: 4,
         max_indirect_bits: 8,
-        direct_bits: 15,
+        // MC 26.3 has 35,723 block states -> ceil(log2(35723)) = 16 bits.
+        direct_bits: 16,
     };
 
-    /// 4x4x4 biome cells per chunk section (indirect 1..=3 bits, direct 6 bits).
+    /// 4x4x4 biome cells per chunk section (indirect 1..=3 bits, direct 7 bits for 67 biomes).
     pub const BIOMES: Self = Self {
         entry_count: 64,
         min_indirect_bits: 1,
         max_indirect_bits: 3,
-        direct_bits: 6,
+        direct_bits: 7,
     };
 }
 
@@ -446,11 +447,11 @@ mod tests {
             assert_eq!(container.get(i as usize), i);
         }
 
-        // Exceed 8-bit capacity (256 entries) -> Direct (15 bits)
+        // Exceed 8-bit capacity (256 entries) -> Direct (16 bits for MC 26.3's 35,723 states)
         for i in 0..300u32 {
             container.set(i as usize, 1000 + i);
         }
-        assert_eq!(container.bits_per_entry(), 15);
+        assert_eq!(container.bits_per_entry(), 16);
         for i in 0..300u32 {
             assert_eq!(container.get(i as usize), 1000 + i);
         }
@@ -471,8 +472,8 @@ mod tests {
         for i in 0..10u32 {
             biomes.set(i as usize, i);
         }
-        // 10 distinct biomes exceeds 3-bit indirect max (8) -> Direct (6 bits)
-        assert_eq!(biomes.bits_per_entry(), 6);
+        // 10 distinct biomes exceeds 3-bit indirect max (8) -> Direct (7 bits for 67 biomes)
+        assert_eq!(biomes.bits_per_entry(), 7);
 
         let mut w = PacketWriter::new();
         biomes.write_network(&mut w);

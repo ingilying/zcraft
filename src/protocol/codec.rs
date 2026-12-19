@@ -304,16 +304,16 @@ impl PacketWriter {
         self.write_f64(v.z);
     }
 
+    /// Encodes a `BitSet` using MC 26.3's `ByteBufCodecs.BIT_SET` (`BitSet.toByteArray()`).
     pub fn write_bitset(&mut self, bits: &BitSet) {
-        let words = bits.as_raw_slice();
-        let mut len = words.len();
-        while len > 0 && words[len - 1] == 0 {
-            len -= 1;
+        let mut bytes = Vec::with_capacity(bits.as_raw_slice().len() * 8);
+        for &w in bits.as_raw_slice() {
+            bytes.extend_from_slice(&w.to_le_bytes());
         }
-        self.write_varint(len as i32);
-        for &w in &words[..len] {
-            self.write_i64(w as i64);
+        while bytes.last() == Some(&0) {
+            bytes.pop();
         }
+        self.write_byte_array(&bytes);
     }
 
     pub fn write_network_nbt(&mut self, tag: Option<&NbtTag>) -> Result<()> {

@@ -45,7 +45,9 @@ pub mod ids {
     pub const CONFIG_CB_FINISH: i32 = 3;
     pub const CONFIG_CB_KEEP_ALIVE: i32 = 4;
     pub const CONFIG_CB_REGISTRY_DATA: i32 = 7;
-    pub const CONFIG_CB_SELECT_KNOWN_PACKS: i32 = 14;
+    pub const CONFIG_CB_UPDATE_ENABLED_FEATURES: i32 = 13;
+    pub const CONFIG_CB_UPDATE_TAGS: i32 = 14;
+    pub const CONFIG_CB_SELECT_KNOWN_PACKS: i32 = 15;
 
     // Play (verified from data/generated/packets.json)
     pub const PLAY_SB_ACCEPT_TELEPORTATION: i32 = 0;
@@ -87,6 +89,7 @@ pub mod ids {
     pub const PLAY_CB_RESPAWN: i32 = 84;
     pub const PLAY_CB_ROTATE_HEAD: i32 = 85;
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
+    pub const PLAY_CB_SET_DEFAULT_SPAWN_POSITION: i32 = 99;
     pub const PLAY_CB_SET_ENTITY_MOTION: i32 = 103;
     pub const PLAY_CB_SET_HEALTH: i32 = 106;
     pub const PLAY_CB_SET_TIME: i32 = 115;
@@ -388,6 +391,51 @@ pub fn encode_registry_data(
     Ok(w.into_bytes().to_vec())
 }
 
+/// `ClientboundUpdateEnabledFeaturesPacket` (`id = 13`).
+pub fn encode_update_enabled_features(features: &[Identifier]) -> Vec<u8> {
+    let mut w = PacketWriter::new();
+    w.write_varint(features.len() as i32);
+    for feature in features {
+        w.write_identifier(feature);
+    }
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundUpdateTagsPacket` (`id = 14` in Configuration).
+pub fn encode_update_tags(
+    registries: &[crate::core::game_registries::SynchronizedRegistryTags],
+) -> Vec<u8> {
+    let mut w = PacketWriter::new();
+    w.write_varint(registries.len() as i32);
+    for reg in registries {
+        w.write_identifier(&reg.registry);
+        w.write_varint(reg.tags.len() as i32);
+        for tag in &reg.tags {
+            w.write_identifier(&tag.id);
+            w.write_varint(tag.entries.len() as i32);
+            for &id in &tag.entries {
+                w.write_varint(id);
+            }
+        }
+    }
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundSetDefaultSpawnPositionPacket` (`id = 99` in Play, MC 26.3 `RespawnData`).
+pub fn encode_set_default_spawn_position(
+    dimension: &Identifier,
+    pos: BlockPos,
+    yaw: f32,
+    pitch: f32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(48);
+    w.write_identifier(dimension);
+    w.write_block_pos(pos);
+    w.write_f32(yaw);
+    w.write_f32(pitch);
+    w.into_bytes().to_vec()
+}
+
 // ============================================================================
 // Play (Minimal Set)
 // ============================================================================
@@ -432,12 +480,17 @@ impl ClientboundPlayLoginPacket {
         w.write_bool(self.reduced_debug_info);
         w.write_bool(self.show_death_screen);
         w.write_bool(self.do_limited_crafting);
-        // CommonPlayerSpawnInfo
+        // CommonPlayerSpawnInfo (MC 26.3: GameType.STREAM_CODEC + OPTIONAL_STREAM_CODEC)
         w.write_varint(self.dimension_type_id);
         w.write_identifier(&self.dimension);
         w.write_i64(self.hashed_seed);
-        w.write_u8(self.game_type);
-        w.write_u8(self.previous_game_type as u8);
+        w.write_varint(i32::from(self.game_type));
+        let prev_opt = if self.previous_game_type < 0 {
+            0
+        } else {
+            i32::from(self.previous_game_type) + 1
+        };
+        w.write_varint(prev_opt);
         w.write_bool(self.is_debug);
         w.write_bool(self.is_flat);
         w.write_bool(false); // Optional<GlobalPos> lastDeathLocation = empty
@@ -1010,8 +1063,8 @@ pub fn encode_respawn(dimension: &Identifier, game_type: u8, data_to_keep: u8) -
     w.write_varint(0); // dimension_type_id = overworld
     w.write_identifier(dimension);
     w.write_i64(0); // hashed_seed
-    w.write_u8(game_type);
-    w.write_u8(0xFF); // previous_game_type = -1
+    w.write_varint(i32::from(game_type));
+    w.write_varint(0); // previous_game_type = Optional.empty() (OPTIONAL_VAR_INT)
     w.write_bool(false); // is_debug
     w.write_bool(true); // is_flat
     w.write_bool(false); // lastDeathLocation = empty

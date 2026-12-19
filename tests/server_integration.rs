@@ -117,9 +117,11 @@ async fn end_to_end_status_ping_and_offline_play_join() {
             .await
             .unwrap();
 
-        // Configuration: Brand + SelectKnownPacks
+        // Configuration: Brand + UpdateEnabledFeatures + SelectKnownPacks
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::CONFIG_CB_CUSTOM_PAYLOAD);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::CONFIG_CB_UPDATE_ENABLED_FEATURES);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::CONFIG_CB_SELECT_KNOWN_PACKS);
 
@@ -137,16 +139,33 @@ async fn end_to_end_status_ping_and_offline_play_join() {
             .await
             .unwrap();
 
-        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-        assert_eq!(id, ids::CONFIG_CB_FINISH);
+        // Expect all synchronized RegistryData packets, then UpdateTags, then FinishConfiguration
+        let mut registry_count = 0usize;
+        loop {
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            match id {
+                ids::CONFIG_CB_REGISTRY_DATA => registry_count += 1,
+                ids::CONFIG_CB_UPDATE_TAGS => {}
+                ids::CONFIG_CB_FINISH => break,
+                other => panic!("unexpected config packet id {other}"),
+            }
+        }
+        assert_eq!(
+            registry_count,
+            zcraft::core::GameRegistries::global()
+                .synchronized_registries()
+                .len()
+        );
         framer
             .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
             .await
             .unwrap();
 
-        // Play: Login, PlayerPosition, GameEvent(13), SetChunkCacheCenter, ChunkBatchStart, 9 chunks, ChunkBatchFinished
+        // Play: Login, SetDefaultSpawnPosition, PlayerPosition, GameEvent(13), SetChunkCacheCenter, ChunkBatchStart, 9 chunks, ChunkBatchFinished
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_LOGIN);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_PLAYER_POSITION);
         let (id, body) = framer.read_packet(&mut stream).await.unwrap();
@@ -163,9 +182,15 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         }
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
-        // Expect self PlayerInfoUpdate
+        // Expect self PlayerInfoUpdate + Commands + ContainerSetContent + SetTime
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_COMMANDS);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_TIME);
 
         // Move player into chunk (1, 0): expect SetChunkCacheCenter(1, 0),
         // 3 ForgetLevelChunk (x=-1), ChunkBatchStart, 3 LevelChunkWithLight (x=2), ChunkBatchFinished
@@ -443,6 +468,8 @@ async fn join_offline_player(
     let (id, _) = framer.read_packet(&mut stream).await.unwrap();
     assert_eq!(id, ids::CONFIG_CB_CUSTOM_PAYLOAD);
     let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+    assert_eq!(id, ids::CONFIG_CB_UPDATE_ENABLED_FEATURES);
+    let (id, _) = framer.read_packet(&mut stream).await.unwrap();
     assert_eq!(id, ids::CONFIG_CB_SELECT_KNOWN_PACKS);
 
     let ack_packs = [KnownPack {
@@ -459,8 +486,12 @@ async fn join_offline_player(
         .await
         .unwrap();
 
-    let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-    assert_eq!(id, ids::CONFIG_CB_FINISH);
+    loop {
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        if id == ids::CONFIG_CB_FINISH {
+            break;
+        }
+    }
     framer
         .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
         .await
@@ -469,6 +500,7 @@ async fn join_offline_player(
     // Drain initial Play state up through ChunkBatchFinished
     for expected_id in [
         ids::PLAY_CB_LOGIN,
+        ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
         ids::PLAY_CB_PLAYER_POSITION,
         ids::PLAY_CB_GAME_EVENT,
         ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
@@ -485,6 +517,17 @@ async fn join_offline_player(
     assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
 
     (stream, framer)
+}
+
+async fn drain_join_init_packets(stream: &mut TcpStream, framer: &mut PacketFramer) {
+    for expected in [
+        ids::PLAY_CB_COMMANDS,
+        ids::PLAY_CB_CONTAINER_SET_CONTENT,
+        ids::PLAY_CB_SET_TIME,
+    ] {
+        let (id, _) = framer.read_packet(stream).await.unwrap();
+        assert_eq!(id, expected);
+    }
 }
 
 #[tokio::test]
@@ -504,6 +547,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // self
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
 
     // 2. Bob joins -> Bob sees self + Alice, Alice sees Bob
     let (mut bob_s, mut bob_f) = join_offline_player(addr, "Bob", 1).await;
@@ -513,6 +557,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Alice info
     let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity
+    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
 
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob info
@@ -631,11 +676,13 @@ async fn end_to_end_chat_and_commands() {
 
     let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
     let _ = alice_f.read_packet(&mut alice_s).await.unwrap(); // self info
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
 
     let (mut bob_s, mut bob_f) = join_offline_player(addr, "Bob", 1).await;
     for _ in 0..3 {
         let _ = bob_f.read_packet(&mut bob_s).await.unwrap(); // self info, Alice info, Alice entity
     }
+    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
     for _ in 0..2 {
         let _ = alice_f.read_packet(&mut alice_s).await.unwrap(); // Bob info, Bob entity
     }
@@ -766,6 +813,7 @@ async fn end_to_end_event_bus_cancel_and_modify() {
     let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
 
     // 1. Verify custom join_message from PlayerJoinEvent
     let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
@@ -829,6 +877,7 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
     let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
 
     // 1. Creative set slot 41 (hotbar slot 5) to 16x minecraft:dirt
     let dirt = ItemStack::from_name("minecraft:dirt", 16).unwrap();
@@ -929,11 +978,17 @@ async fn server_level_item_entity_proximity_pickup() {
         tx: out_tx,
     });
     level.tick().await;
-    // Drain join PlayerInfoUpdate
+    // Drain join packets (PlayerInfoUpdate, Commands, ContainerSetContent, SetTime)
     assert_eq!(
         out_rx.try_recv().unwrap().id,
         ids::PLAY_CB_PLAYER_INFO_UPDATE
     );
+    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_COMMANDS);
+    assert_eq!(
+        out_rx.try_recv().unwrap().id,
+        ids::PLAY_CB_CONTAINER_SET_CONTENT
+    );
+    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_TIME);
 
     // Spawn a 5x diamond drop right at player's feet with 0 pickup delay
     let diamonds = ItemStack::from_name("minecraft:diamond", 5).unwrap();
@@ -1086,11 +1141,11 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
     );
     let dir = std::env::temp_dir().join(unique);
     let regs = GameRegistries::global();
-    let water = regs.block_id("minecraft:water").unwrap();
-    let chest = regs.block_id("minecraft:chest").unwrap();
-    let rs_block = regs.block_id("minecraft:redstone_block").unwrap();
-    let rs_wire = regs.block_id("minecraft:redstone_wire").unwrap();
-    let rs_lamp = regs.block_id("minecraft:redstone_lamp").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let chest = regs.block_state_id("minecraft:chest").unwrap();
+    let rs_block = regs.block_state_id("minecraft:redstone_block").unwrap();
+    let rs_wire = regs.block_state_id("minecraft:redstone_wire").unwrap();
+    let rs_lamp = regs.block_state_id("minecraft:redstone_lamp").unwrap();
 
     let chest_pos = BlockPos::new(5, -48, 5);
     let diamonds = ItemStack::from_name("minecraft:diamond", 10).unwrap();
