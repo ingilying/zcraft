@@ -35,6 +35,7 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
             ..Default::default()
         },
         "minecraft:stone",
+        "default",
     )
     .await;
 }
@@ -55,8 +56,22 @@ async fn vanilla_minecraft_classes_decode_noise_overworld_chunks() {
             ..Default::default()
         },
         "minecraft:bedrock",
+        "default",
     )
     .await;
+}
+
+#[tokio::test]
+async fn vanilla_minecraft_classes_anti_xray_reveals_buried_ore() {
+    let mut cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        ..Default::default()
+    };
+    cfg.world_defaults.anti_xray.enabled = true;
+    cfg.world_defaults.anti_xray.mode = zcraft::server::AntiXrayMode::Hide;
+    run_vanilla_client_against(cfg, "minecraft:stone", "antixray").await;
 }
 
 #[tokio::test]
@@ -75,10 +90,14 @@ async fn vanilla_minecraft_classes_decode_anti_xray_obfuscated_chunks() {
     };
     cfg.world_defaults.anti_xray.enabled = true;
     cfg.world_defaults.anti_xray.mode = zcraft::server::AntiXrayMode::Obfuscate;
-    run_vanilla_client_against(cfg, "minecraft:bedrock").await;
+    run_vanilla_client_against(cfg, "minecraft:bedrock", "default").await;
 }
 
-async fn run_vanilla_client_against(cfg: ServerConfig, expected_floor: &'static str) {
+async fn run_vanilla_client_against(
+    cfg: ServerConfig,
+    expected_floor: &'static str,
+    scenario: &'static str,
+) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
     let mc_jar = paperweight.join("taskCache/codebook-minecraft.jar");
@@ -144,6 +163,7 @@ async fn run_vanilla_client_against(cfg: ServerConfig, expected_floor: &'static 
             .arg("VanillaBot")
             .arg(&vanilla_data_dir)
             .arg(expected_floor)
+            .arg(scenario)
             .output()
             .expect("failed to invoke java")
     })

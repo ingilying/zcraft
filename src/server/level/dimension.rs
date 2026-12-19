@@ -109,7 +109,8 @@ impl ServerLevel {
         }
     }
 
-    /// Sends `pkt` to every player of `dim_id` whose chunk view contains `pos`.
+    /// Sends `pkt` to every player of `dim_id` whose chunk view (plus one chunk of margin for
+    /// in-flight streaming) contains `pos`.
     pub fn broadcast_chunk_in_dimension(&self, dim_id: &str, pos: ChunkPos, pkt: OutboundPacket) {
         for (&id, tx) in &self.connections {
             let Some(entity) = self.entities.get(&id) else {
@@ -119,8 +120,9 @@ impl ServerLevel {
                 continue;
             }
             let in_view = entity.player.as_ref().is_none_or(|p| {
-                (p.current_chunk.x - pos.x).abs() <= p.view_distance
-                    && (p.current_chunk.z - pos.z).abs() <= p.view_distance
+                let radius = p.view_distance + 1;
+                (p.current_chunk.x - pos.x).abs() <= radius
+                    && (p.current_chunk.z - pos.z).abs() <= radius
             });
             if in_view {
                 let _ = tx.send(pkt.clone());

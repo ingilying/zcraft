@@ -109,6 +109,7 @@ public final class VanillaHeadlessClient {
         String playerName = args.length >= 3 ? args[2] : "VanillaBot";
         java.nio.file.Path dataDir = args.length >= 4 ? java.nio.file.Path.of(args[3]) : null;
         String expectedFloor = args.length >= 5 ? args[4] : "minecraft:stone";
+        String scenario = args.length >= 6 ? args[5] : "default";
 
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -120,7 +121,7 @@ public final class VanillaHeadlessClient {
         EventLoopGroupHolder eventLoop = EventLoopGroupHolder.remote(false);
         try {
             runStatusCheck(host, port, eventLoop);
-            runFullPlaySession(host, port, playerName, dataDir, expectedFloor, eventLoop);
+            runFullPlaySession(host, port, playerName, dataDir, expectedFloor, scenario, eventLoop);
             System.out.println("VANILLA_HEADLESS_OK");
         } finally {
             eventLoop.eventLoopGroup().shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
@@ -173,7 +174,145 @@ public final class VanillaHeadlessClient {
         System.out.println("[Status] OK: version=" + status.status().version().get().name() + " protocol=" + proto);
     }
 
-    private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, String expectedFloor, EventLoopGroupHolder eventLoop) throws Exception {
+
+    private static ClientboundBlockUpdatePacket awaitBlockUpdate(
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockUpdatePacket> queue,
+        BlockPos pos,
+        long timeoutMs
+    ) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        List<String> seen = new ArrayList<>();
+        while (true) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                throw new AssertionError("Timed out waiting for block update at " + pos + ", seen=" + seen);
+            }
+            ClientboundBlockUpdatePacket pkt = queue.poll(remaining, TimeUnit.MILLISECONDS);
+            if (pkt == null) {
+                continue;
+            }
+            if (pkt.getPos().equals(pos)) {
+                return pkt;
+            }
+            seen.add(pkt.getPos() + "=" + pkt.getBlockState());
+        }
+    }
+
+    private static ClientboundBlockChangedAckPacket awaitAck(
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockChangedAckPacket> queue,
+        int sequence,
+        long timeoutMs
+    ) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (true) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                throw new AssertionError("Timed out waiting for block changed ack seq=" + sequence);
+            }
+            ClientboundBlockChangedAckPacket pkt = queue.poll(remaining, TimeUnit.MILLISECONDS);
+            if (pkt != null && pkt.sequence() == sequence) {
+                return pkt;
+            }
+        }
+    }
+
+    private static String awaitChat(
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> queue,
+        String needle,
+        long timeoutMs
+    ) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        List<String> seen = new ArrayList<>();
+        while (true) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                throw new AssertionError("Timed out waiting for chat containing '" + needle + "', seen=" + seen);
+            }
+            ClientboundSystemChatPacket pkt = queue.poll(remaining, TimeUnit.MILLISECONDS);
+            if (pkt == null) {
+                continue;
+            }
+            String text = pkt.content().getString();
+            if (text.contains(needle)) {
+                return text;
+            }
+            seen.add(text);
+        }
+    }
+
+    /**
+     * Anti-Xray regression: a buried ore must be obfuscated in the chunk packet and revealed
+     * by a block update once the block covering it is broken.
+     */
+    private static void runAntiXrayScenario(
+        Connection conn,
+        PalettedContainerFactory palFactory,
+        List<ClientboundLevelChunkWithLightPacket> receivedChunks,
+        AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockUpdatePacket> blockUpdates,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockChangedAckPacket> blockAcks,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> chats
+    ) throws Exception {
+        BlockPos orePos = new BlockPos(80, -50, 0);
+        BlockPos coverPos = new BlockPos(80, -49, 0);
+
+        // 1. Bury a diamond ore in chunk (5, 0), outside the current view so no update leaks
+        conn.send(new ServerboundChatCommandPacket("setblock 80 -50 0 minecraft:diamond_ore"));
+        awaitChat(chats, "diamond_ore", 5000);
+
+        // 2. Teleport next to it and wait for the chunk batch
+        receivedChunks.clear();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> batchFut = new CompletableFuture<>();
+        activeBatchFinishedRef.set(batchFut);
+        conn.send(new ServerboundChatCommandPacket("tp 80.5 -48 0.5"));
+        awaitChat(chats, "Teleported", 5000);
+        batchFut.get(5, TimeUnit.SECONDS);
+        ClientboundLevelChunkWithLightPacket chunk = receivedChunks.stream()
+            .filter(c -> c.x() == 5 && c.z() == 0)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing chunk (5, 0), got " + receivedChunks.size() + " chunks"));
+
+        // 3. The chunk packet must carry the replacement block, not the ore
+        FriendlyByteBuf buf = chunk.chunkData().getReadBuffer();
+        LevelChunkSection section0 = new LevelChunkSection(palFactory);
+        section0.read(buf);
+        BlockState hidden = section0.getBlockState(0, 14, 0); // y = -50 -> section 0, local 14
+        String hiddenId = BuiltInRegistries.BLOCK.getKey(hidden.getBlock()).toString();
+        if (hiddenId.equals("minecraft:diamond_ore")) {
+            throw new AssertionError("Anti-Xray: buried ore was sent un-obfuscated in the chunk packet");
+        }
+        if (!hiddenId.equals("minecraft:deepslate")) {
+            throw new AssertionError("Expected deepslate replacement for buried ore, got " + hiddenId);
+        }
+        for (int i = 1; i < 24; i++) {
+            new LevelChunkSection(palFactory).read(buf);
+        }
+        if (buf.readableBytes() != 0) {
+            throw new AssertionError("Trailing bytes in chunk (5, 0) buffer: " + buf.readableBytes());
+        }
+
+        // 4. Breaking the stone cover reveals the hidden ore below
+        conn.send(new ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+            coverPos,
+            Direction.UP,
+            9
+        ));
+        ClientboundBlockUpdatePacket coverUpd = awaitBlockUpdate(blockUpdates, coverPos, 5000);
+        if (!coverUpd.getBlockState().isAir()) {
+            throw new AssertionError("Cover block was not broken: " + coverUpd.getBlockState());
+        }
+        ClientboundBlockUpdatePacket revealUpd = awaitBlockUpdate(blockUpdates, orePos, 5000);
+        String revealId = BuiltInRegistries.BLOCK.getKey(revealUpd.getBlockState().getBlock()).toString();
+        if (!revealId.equals("minecraft:diamond_ore")) {
+            throw new AssertionError("Expected revealed minecraft:diamond_ore, got " + revealId);
+        }
+        awaitAck(blockAcks, 9, 5000);
+        System.out.println("[Play/AntiXray] OK: chunk sent " + hiddenId + " at " + orePos
+            + ", revealed " + revealId + " after breaking " + coverPos);
+    }
+
+    private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, String expectedFloor, String scenario, EventLoopGroupHolder eventLoop) throws Exception {
         Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
 
         CompletableFuture<Void> loginFinishedFut = new CompletableFuture<>();
@@ -188,9 +327,9 @@ public final class VanillaHeadlessClient {
         CompletableFuture<ClientboundContainerSetContentPacket> inventoryFut = new CompletableFuture<>();
         CompletableFuture<ClientboundSetTimePacket> timeFut = new CompletableFuture<>();
         CompletableFuture<ClientboundPlayerInfoUpdatePacket> playerInfoFut = new CompletableFuture<>();
-        CompletableFuture<ClientboundBlockUpdatePacket> blockUpdateFut = new CompletableFuture<>();
-        CompletableFuture<ClientboundBlockChangedAckPacket> blockAckFut = new CompletableFuture<>();
-        CompletableFuture<ClientboundSystemChatPacket> commandReplyFut = new CompletableFuture<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockUpdatePacket> blockUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockChangedAckPacket> blockAcks = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> chats = new java.util.concurrent.LinkedBlockingQueue<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
             new AtomicReference<>(chunkBatchFinishedFut);
@@ -271,9 +410,9 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundContainerSetContentPacket p) inventoryFut.complete(p);
                         else if (pkt instanceof ClientboundSetTimePacket p) timeFut.complete(p);
                         else if (pkt instanceof ClientboundPlayerInfoUpdatePacket p) playerInfoFut.complete(p);
-                        else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdateFut.complete(p);
-                        else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAckFut.complete(p);
-                        else if (pkt instanceof ClientboundSystemChatPacket p) commandReplyFut.complete(p);
+                        else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdates.add(p);
+                        else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAcks.add(p);
+                        else if (pkt instanceof ClientboundSystemChatPacket p) chats.add(p);
                         else if (pkt instanceof ClientboundKeepAlivePacket p) conn.send(new ServerboundKeepAlivePacket(p.getId()));
                         else if (pkt instanceof ClientboundDisconnectPacket p) {
                             disconnectErr.complete(new RuntimeException("Server kicked in Play: " + p.reason().getString()));
@@ -482,20 +621,24 @@ public final class VanillaHeadlessClient {
             Direction.UP,
             7
         ));
-        ClientboundBlockUpdatePacket blkUpd = blockUpdateFut.get(5, TimeUnit.SECONDS);
-        ClientboundBlockChangedAckPacket blkAck = blockAckFut.get(5, TimeUnit.SECONDS);
+        ClientboundBlockUpdatePacket blkUpd = awaitBlockUpdate(blockUpdates, new BlockPos(0, -49, 0), 5000);
+        ClientboundBlockChangedAckPacket blkAck = awaitAck(blockAcks, 7, 5000);
         if (!blkUpd.getBlockState().isAir() || blkAck.sequence() != 7) {
             throw new AssertionError("Block break mismatch: state=" + blkUpd.getBlockState() + " seq=" + blkAck.sequence());
         }
         System.out.println("[Play/BlockBreak] OK: blockUpdate=" + blkUpd.getBlockState() + ", ackSeq=" + blkAck.sequence());
 
         conn.send(new ServerboundChatCommandPacket("tps"));
-        ClientboundSystemChatPacket reply = commandReplyFut.get(5, TimeUnit.SECONDS);
-        String replyText = reply.content().getString();
+        String replyText = awaitChat(chats, "TPS", 5000);
         if (!replyText.contains("TPS")) {
             throw new AssertionError("Expected /tps reply to contain TPS, got: " + replyText);
         }
         System.out.println("[Play/Command] OK: /tps -> " + replyText);
+
+        if (scenario.equals("antixray")) {
+            runAntiXrayScenario(conn, palFactory, receivedChunks, activeBatchFinishedRef, blockUpdates, blockAcks, chats);
+            return;
+        }
 
         // Cross-dimension transfer test: Overworld -> Nether via `/tp minecraft:the_nether 0 64 0`
         receivedChunks.clear();

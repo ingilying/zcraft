@@ -124,8 +124,21 @@ impl StructureTemplate {
         let mut palette_ids: Vec<Option<u32>> = Vec::new();
         if let Some(palette) = root.get_list("palette") {
             for entry in palette {
-                let mapped = if let NbtTag::Compound(c) = entry {
-                    match c.get_string("Name") {
+                let mapped = if let NbtTag::String(name) = entry {
+                    // MC 26.3 may encode default states as bare block ids
+                    if matches!(
+                        name.as_str(),
+                        "minecraft:structure_void"
+                            | "minecraft:jigsaw"
+                            | "minecraft:structure_block"
+                    ) {
+                        None
+                    } else {
+                        Some(regs.block_state_id(name).unwrap_or(0))
+                    }
+                } else if let NbtTag::Compound(c) = entry {
+                    // MC 26.3 templates use `id` (+ `properties`), older ones `Name`
+                    match c.get_string("id").or_else(|| c.get_string("Name")) {
                         Some(
                             "minecraft:structure_void"
                             | "minecraft:jigsaw"
@@ -203,7 +216,8 @@ impl StructureTemplate {
                 let name = regs
                     .block_name_from_state(blk.state_id)
                     .unwrap_or_else(|| "minecraft:air".to_owned());
-                entry.insert("Name", NbtTag::String(name));
+                // MC 26.3 structure palettes use `id` (+ optional `properties`)
+                entry.insert("id", NbtTag::String(name));
                 palette_tags.push(NbtTag::Compound(entry));
                 next
             });
@@ -722,6 +736,27 @@ mod tests {
             chunk_b
                 .block_entities()
                 .contains_key(&BlockPos::new(18, 65, 6))
+        );
+    }
+
+    #[test]
+    fn vanilla_template_palette_decodes_to_real_blocks() {
+        // MC 26.3 templates store palette entries as `{id, properties}` (or bare block ids),
+        // so a wrong key silently turns every block into air.
+        let path = Path::new(
+            "Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data/minecraft/structure/desert_well/well.nbt",
+        );
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(path).unwrap();
+        let template = StructureTemplate::from_nbt_bytes("minecraft:desert_well/well", &bytes)
+            .expect("vanilla template must parse");
+        let non_air = template.blocks.iter().filter(|b| b.state_id != 0).count();
+        assert!(
+            non_air > 0,
+            "vanilla template palette decoded to air only ({} blocks)",
+            template.blocks.len()
         );
     }
 

@@ -34,12 +34,15 @@ impl AnvilIdMapper for RegistryAnvilMapper {
             .block_name_from_state(state_id)
             .unwrap_or_else(|| format!("zcraft:state_{state_id}"));
         let mut entry = NbtCompound::new();
-        entry.insert("Name", NbtTag::String(name));
+        // MC 26.3 chunk palettes use `id` (+ optional `properties`); only default states are
+        // written, so no `properties` map is emitted.
+        entry.insert("id", NbtTag::String(name));
         entry
     }
 
     fn block_state_from_nbt(&self, entry: &NbtCompound) -> u32 {
-        let Some(name) = entry.get_string("Name") else {
+        // `id` is the MC 26.3 key, `Name` is accepted for older saves
+        let Some(name) = entry.get_string("id").or_else(|| entry.get_string("Name")) else {
             return 0;
         };
         if matches!(
@@ -209,13 +212,26 @@ pub fn chunk_from_nbt(
     Ok(chunk)
 }
 
+/// Default block state ID for a palette entry written as a plain string
+/// (MC 26.3 `BlockState.CODEC` encodes default states as bare block ids).
+fn state_id_from_name(name: &str) -> u32 {
+    if matches!(
+        name,
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    ) {
+        return 0;
+    }
+    GameRegistries::global().block_state_id(name).unwrap_or(0)
+}
+
 fn parse_block_states(bs: &NbtCompound, mapper: &dyn AnvilIdMapper) -> Result<PalettedContainer> {
     let palette_ids: Vec<u32> = match bs.get_list("palette") {
         Some(list) => list
             .iter()
-            .filter_map(|t| match t {
-                NbtTag::Compound(c) => Some(mapper.block_state_from_nbt(c)),
-                _ => None,
+            .map(|t| match t {
+                NbtTag::Compound(c) => mapper.block_state_from_nbt(c),
+                NbtTag::String(name) => state_id_from_name(name),
+                _ => 0,
             })
             .collect(),
         None => Vec::new(),

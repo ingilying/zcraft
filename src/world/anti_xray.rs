@@ -254,10 +254,11 @@ impl AntiXrayEngine {
             .unwrap_or(false)
     }
 
-    /// Whether a block state counts as a solid neighbour (unknown IDs and positions outside
-    /// the sampled region count as solid, so border blocks stay hidden).
+    /// Whether a block state counts as a solid neighbour. Positions outside the sampled region
+    /// and cells of chunks that are not loaded count as solid, so hidden blocks on chunk
+    /// borders stay hidden until their neighbour is actually known.
     fn is_solid_at(&self, region: &BlockRegion, x: i32, y: i32, z: i32) -> bool {
-        if !region.contains(x, y, z) {
+        if !region.contains(x, y, z) || !region.chunk_loaded(x, z) {
             return true;
         }
         let state = region.state(x, y, z);
@@ -458,6 +459,24 @@ mod tests {
             eng.obfuscate_section(section.blocks(), &region, 0, -48, 0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn border_ore_stays_hidden_when_neighbour_chunk_is_not_loaded() {
+        let eng = engine(AntiXrayConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let ore = state("minecraft:diamond_ore");
+        // Ore at local x = 0: its west neighbour lives in the unloaded chunk (-1, 0)
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.set_block(0, -50, 0, ore);
+        let region = BlockRegion::around(&chunk, 1, |_| None);
+        let section = &chunk.sections()[0];
+        let out = eng
+            .obfuscate_section(section.blocks(), &region, 0, -64, 0)
+            .expect("border ore must stay hidden");
+        assert_eq!(out.get(14 << 8), state("minecraft:deepslate"));
     }
 
     #[test]

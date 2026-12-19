@@ -178,8 +178,11 @@ impl ServerLevel {
             return;
         };
 
-        self.broadcast_in_dimension(
+        // Only players that have the chunk loaded need the update; this also keeps hidden
+        // Anti-Xray blocks from leaking to clients that never received the chunk.
+        self.broadcast_chunk_in_dimension(
             dim_id,
+            pos.chunk_pos(),
             OutboundPacket::new(
                 ids::PLAY_CB_BLOCK_UPDATE,
                 encode_block_update(pos, block_state_id as i32),

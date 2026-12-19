@@ -3,7 +3,7 @@
 //!
 //! Runs lock-free inside `ServerLevel`'s 20 TPS tick loop.
 
-use crate::core::{TICKS_PER_SECOND, Vec3};
+use crate::core::{BlockPos, GameRegistries, TICKS_PER_SECOND, Vec3};
 use crate::entity::{EntityId, GameMode, MobKind};
 use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
@@ -82,6 +82,13 @@ impl CommandTree {
         tree.add_literal(time, "query", true, permission::GAMEMASTER);
         let time_set = tree.add_literal(time, "set", false, permission::GAMEMASTER);
         tree.add_arg(time_set, "value", ArgParser::SingleWord, true);
+
+        // /setblock <x> <y> <z> <block>
+        let sb = tree.add_literal(0, "setblock", false, permission::GAMEMASTER);
+        let sb_x = tree.add_arg(sb, "x", ArgParser::Double, false);
+        let sb_y = tree.add_arg(sb_x, "y", ArgParser::Double, false);
+        let sb_z = tree.add_arg(sb_y, "z", ArgParser::Double, false);
+        tree.add_arg(sb_z, "block", ArgParser::SingleWord, true);
 
         // /summon <mob>
         let summon = tree.add_literal(0, "summon", false, permission::GAMEMASTER);
@@ -231,6 +238,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
         "time" => handle_time(level, entity_id, &parts[1..]),
         "summon" => handle_summon(level, entity_id, &parts[1..]),
+        "setblock" => handle_setblock(level, entity_id, &parts[1..]).await,
         "save-all" => {
             level.save_level_data();
             match level.save_all_dimensions().await {
@@ -477,6 +485,44 @@ fn handle_time(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     }
 }
 
+async fn handle_setblock(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+    if args.len() != 4 {
+        send_reply(level, entity_id, "Usage: /setblock <x> <y> <z> <block>");
+        return;
+    }
+    let (Ok(x), Ok(y), Ok(z)) = (
+        args[0].parse::<i32>(),
+        args[1].parse::<i32>(),
+        args[2].parse::<i32>(),
+    ) else {
+        send_reply(
+            level,
+            entity_id,
+            "Invalid coordinates. Usage: /setblock <x> <y> <z> <block>",
+        );
+        return;
+    };
+    let Some(state_id) = GameRegistries::global().block_state_id(args[3]) else {
+        send_reply(
+            level,
+            entity_id,
+            &format!(
+                "Unknown block '{}'. Usage: /setblock <x> <y> <z> <block>",
+                args[3]
+            ),
+        );
+        return;
+    };
+    let dim = level.entity_dimension(entity_id).to_owned();
+    let pos = BlockPos::new(x, y, z);
+    level.set_world_block_in(&dim, pos, state_id).await;
+    send_reply(
+        level,
+        entity_id,
+        &format!("Set block {} at ({x}, {y}, {z})", args[3]),
+    );
+}
+
 fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     let Some(&mob_str) = args.first() else {
         send_reply(level, entity_id, "Usage: /summon <pig|cow|sheep|zombie>");
@@ -513,15 +559,16 @@ mod tests {
         let tree = CommandTree::build_default();
         assert_eq!(tree.required_permission("tps"), permission::ALL);
         assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
+        assert_eq!(tree.required_permission("setblock"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("stop"), permission::ADMIN);
 
         let admin_bytes = tree.encode_commands_packet(permission::ADMIN);
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
-        assert!(node_count >= 10);
-        // Root node flags = 0x00, children count = 8 for admin
+        assert!(node_count >= 11);
+        // Root node flags = 0x00, children count = 9 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 8);
+        assert_eq!(r.read_varint().unwrap(), 9);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);

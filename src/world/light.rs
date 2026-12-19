@@ -5,7 +5,7 @@
 //! `from_level - max(1, neighbour_light_dampening)`, emitter cells start at their own emission,
 //! and shape-based face occlusion (`useShapeForLightOcclusion`) is intentionally ignored.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -157,6 +157,9 @@ pub struct BlockRegion {
     size_z: usize,
     states: Vec<u16>,
     light: Vec<u8>,
+    /// Chunks whose block states were actually copied in (the rest of the region is air
+    /// because the chunk is not loaded, not because it is empty).
+    loaded_chunks: HashSet<ChunkPos>,
 }
 
 impl BlockRegion {
@@ -179,6 +182,7 @@ impl BlockRegion {
             size_z,
             states: vec![0; len],
             light: vec![0; len],
+            loaded_chunks: HashSet::new(),
         }
     }
 
@@ -196,6 +200,11 @@ impl BlockRegion {
     /// Whether world position `(x, y, z)` lies inside this region.
     pub fn contains(&self, x: i32, y: i32, z: i32) -> bool {
         self.index_of(x, y, z).is_some()
+    }
+
+    /// Whether the chunk containing `(x, z)` was copied into this region.
+    pub fn chunk_loaded(&self, x: i32, z: i32) -> bool {
+        self.loaded_chunks.contains(&ChunkPos::new(x >> 4, z >> 4))
     }
 
     /// Block state at world position `(x, y, z)`; air (`0`) outside the region.
@@ -242,6 +251,7 @@ impl BlockRegion {
 
     /// Copies every section of `chunk` into this region (parts outside the region are skipped).
     pub fn copy_chunk(&mut self, chunk: &Chunk) {
+        self.loaded_chunks.insert(chunk.pos());
         let base_x = chunk.pos().x * 16 - self.min_x;
         let base_z = chunk.pos().z * 16 - self.min_z;
         if base_x < 0 || base_z < 0 {
