@@ -81,6 +81,7 @@ pub mod ids {
     pub const PLAY_CB_GAME_EVENT: i32 = 39;
     pub const PLAY_CB_KEEP_ALIVE: i32 = 45;
     pub const PLAY_CB_LEVEL_CHUNK_WITH_LIGHT: i32 = 46;
+    pub const PLAY_CB_LIGHT_UPDATE: i32 = 49;
     pub const PLAY_CB_LOGIN: i32 = 50;
     pub const PLAY_CB_PLAYER_INFO_REMOVE: i32 = 70;
     pub const PLAY_CB_PLAYER_INFO_UPDATE: i32 = 71;

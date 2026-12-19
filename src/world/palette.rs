@@ -161,6 +161,14 @@ impl PalettedContainer {
         }
     }
 
+    /// Returns the single stored value when the whole container holds one distinct value.
+    pub fn single_value(&self) -> Option<u32> {
+        match &self.inner {
+            PaletteStorage::Single(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, index: usize) -> u32 {
         debug_assert!(index < self.config.entry_count);
         match &self.inner {

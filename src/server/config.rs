@@ -34,34 +34,11 @@ pub enum GeneratorKind {
     Noise,
 }
 
-/// Paper-style Anti-Xray engine mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AntiXrayMode {
-    #[default]
-    Off,
-    Hide,
-    Obfuscate,
-}
-
 /// Paper-style Anti-Xray configuration (`io.papermc.paper.antixray`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AntiXrayConfig {
-    pub enabled: bool,
-    pub mode: AntiXrayMode,
-    pub max_y: i32,
-}
+pub use crate::world::anti_xray::AntiXrayConfig;
 
-impl Default for AntiXrayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            mode: AntiXrayMode::Hide,
-            max_y: 64,
-        }
-    }
-}
+/// Paper-style Anti-Xray engine mode.
+pub use crate::world::anti_xray::AntiXrayMode;
 
 /// Paper-style Entity Activation Range (EAR) distances in blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

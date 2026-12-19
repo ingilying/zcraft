@@ -1,0 +1,69 @@
+// Dumps per-`BlockState` light properties of the local Paper (Mojang-mapped) server jar into
+// `data/generated/block_light.json`, indexed by vanilla global `BlockState` ID (`Block.getId`).
+//
+// Usage (from the repo root, after `./gradlew :paper-server:...` produced the remapped jar):
+//   CP="Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar:$(find ~/.gradle/caches/modules-2 -name '*.jar' | tr '\n' ':')"
+//   javac -nowarn -cp "$CP" -d /tmp/blocklight tools/BlockLightDump.java
+//   java -cp "/tmp/blocklight:$CP" BlockLightDump data/generated/block_light.json
+//
+// Columns: `emission` = `BlockState.getLightEmission()` (0..15), `dampening` = `getLightDampening()`
+// (light opacity, 15 = fully opaque), `solid` = `canOcclude() && !useShapeForLightOcclusion()`
+// (approximates Paper Anti-Xray's `isRedstoneConductor` "solid neighbour" test).
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import net.minecraft.SharedConstants;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+
+public class BlockLightDump {
+    public static void main(String[] args) throws IOException {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+
+        int total = Block.BLOCK_STATE_REGISTRY.size();
+        int[] emission = new int[total];
+        int[] dampening = new int[total];
+        int[] solid = new int[total];
+
+        int maxId = -1;
+        for (Block block : BuiltInRegistries.BLOCK) {
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                int id = Block.getId(state);
+                maxId = Math.max(maxId, id);
+                emission[id] = state.getLightEmission();
+                dampening[id] = state.getLightDampening();
+                solid[id] = (state.canOcclude() && !state.useShapeForLightOcclusion()) ? 1 : 0;
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n  \"total_block_states\": ").append(total).append(",\n");
+        appendArray(sb, "emission", emission);
+        appendArray(sb, "dampening", dampening);
+        appendArray(sb, "solid", solid);
+        sb.setLength(sb.length() - 2); // drop the trailing ",\n"
+        sb.append("\n}\n");
+
+        Path out = Path.of(args.length > 0 ? args[0] : "data/generated/block_light.json");
+        Files.createDirectories(out.getParent());
+        Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
+        System.err.println("wrote " + out + " states=" + total + " max_id=" + maxId);
+    }
+
+    private static void appendArray(StringBuilder sb, String name, int[] values) {
+        sb.append("  \"").append(name).append("\": [");
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(values[i]);
+        }
+        sb.append("],\n");
+    }
+}

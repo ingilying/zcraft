@@ -21,7 +21,7 @@ use crate::core::{
     MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
 };
 use crate::world::{
-    ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER,
+    AntiXrayEngine, ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER,
     DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator, GameplayDataPack, LevelData,
     NetherChunkGenerator, NoiseChunkGenerator, OverworldDataPack, StructureRegistry,
     SuperflatGenerator, VoidGenerator, dimension_region_dir,
@@ -121,7 +121,7 @@ impl ZCraftServer {
                 .map_err(|e| io::Error::other(format!("failed to open region dir: {e}")))?,
             None => ChunkManager::in_memory(generator),
         };
-        let chunks = Arc::new(chunks);
+        let chunks = Arc::new(apply_anti_xray(chunks, &config, DIM_OVERWORLD));
 
         // Initialize Nether (`DIM-1/region`) and The End (`DIM1/region`) dimensions
         let nether_dim_type = dim_types.nether();
@@ -142,7 +142,7 @@ impl ZCraftServer {
             .map_err(|e| io::Error::other(format!("failed to open Nether region dir: {e}")))?,
             None => ChunkManager::in_memory(nether_gen),
         };
-        let nether_chunks = Arc::new(nether_chunks);
+        let nether_chunks = Arc::new(apply_anti_xray(nether_chunks, &config, DIM_THE_NETHER));
 
         let end_dim_type = dim_types.the_end();
         let end_settings = vanilla_data_dir
@@ -161,7 +161,7 @@ impl ZCraftServer {
             }
             None => ChunkManager::in_memory(end_gen),
         };
-        let end_chunks = Arc::new(end_chunks);
+        let end_chunks = Arc::new(apply_anti_xray(end_chunks, &config, DIM_THE_END));
 
         let next_entity_id = Arc::new(AtomicI32::new(1));
         let (mut level, level_handle) = ServerLevel::new(
@@ -329,4 +329,22 @@ impl ZCraftServer {
         info!("ZCraft server stopped");
         Ok(())
     }
+}
+
+/// Applies the resolved per-dimension Anti-Xray configuration to a `ChunkManager`.
+fn apply_anti_xray(chunks: ChunkManager, config: &ServerConfig, dimension: &str) -> ChunkManager {
+    let anti_xray = config.resolve_world(dimension).anti_xray;
+    if !anti_xray.enabled {
+        return chunks;
+    }
+    let engine = AntiXrayEngine::new(&anti_xray, dimension);
+    if engine.is_enabled() {
+        info!(
+            dimension,
+            mode = ?anti_xray.mode,
+            max_y = anti_xray.max_y,
+            "Anti-Xray enabled"
+        );
+    }
+    chunks.with_anti_xray(engine)
 }

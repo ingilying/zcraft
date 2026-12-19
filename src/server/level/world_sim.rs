@@ -8,7 +8,8 @@ use crate::entity::{EntityId, GameMode};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 use crate::world::noise::coord_hash;
 use crate::world::{
-    BlockEntity, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority, evaluate_redstone_power,
+    BlockEntity, BlockLightTable, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority,
+    evaluate_redstone_power,
 };
 
 use super::{OutboundPacket, ServerLevel};
@@ -159,7 +160,7 @@ impl ServerLevel {
             return;
         };
         let (lx, _, lz) = pos.section_local();
-        let changed = {
+        let previous = {
             let mut chunk = handle.write().await;
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
             if res.is_some() {
@@ -170,20 +171,54 @@ impl ServerLevel {
                     &self.gameplay_data.tags,
                 );
             }
-            res.is_some()
+            res
         };
 
-        if changed {
-            self.broadcast_in_dimension(
-                dim_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_BLOCK_UPDATE,
-                    encode_block_update(pos, block_state_id as i32),
-                ),
-            );
-            if dim_id == DIM_OVERWORLD {
-                self.schedule_neighbor_updates(pos, block_state_id).await;
+        let Some(previous_block) = previous else {
+            return;
+        };
+
+        self.broadcast_in_dimension(
+            dim_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_UPDATE,
+                encode_block_update(pos, block_state_id as i32),
+            ),
+        );
+
+        // Block light: re-propagate around the change and push updated sections.
+        if BlockLightTable::global().has_different_light_properties(previous_block, block_state_id)
+        {
+            for (chunk_pos, body) in chunks.relight_around(pos.chunk_pos()).await {
+                self.broadcast_chunk_in_dimension(
+                    dim_id,
+                    chunk_pos,
+                    OutboundPacket::new(ids::PLAY_CB_LIGHT_UPDATE, body),
+                );
             }
+        }
+
+        // Anti-Xray: reveal hidden blocks next to a newly opened position.
+        if let Some(engine) = chunks.anti_xray().cloned()
+            && engine.should_reveal(previous_block, block_state_id, pos)
+        {
+            for reveal in engine.reveal_positions(pos) {
+                let state = self.get_world_block_in(dim_id, reveal).await;
+                if engine.is_obfuscated(state) {
+                    self.broadcast_chunk_in_dimension(
+                        dim_id,
+                        reveal.chunk_pos(),
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_UPDATE,
+                            encode_block_update(reveal, state as i32),
+                        ),
+                    );
+                }
+            }
+        }
+
+        if dim_id == DIM_OVERWORLD {
+            self.schedule_neighbor_updates(pos, block_state_id).await;
         }
     }
 
@@ -314,5 +349,93 @@ fn sync_block_entity_for_block(
         _ => {
             chunk.remove_block_entity(pos);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::core::ChunkPos;
+    use crate::protocol::PacketReader;
+    use crate::server::tick::TickMetrics;
+    use crate::world::{AntiXrayConfig, AntiXrayEngine, ChunkManager, SuperflatGenerator};
+
+    #[tokio::test]
+    async fn block_change_pushes_light_update_and_reveals_hidden_ore() {
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let ore = regs.block_state_id("minecraft:diamond_ore").unwrap();
+        let torch = regs.block_state_id("minecraft:torch").unwrap();
+
+        let engine = AntiXrayEngine::new(
+            &AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            DIM_OVERWORLD,
+        );
+        let chunks = Arc::new(
+            ChunkManager::in_memory(Arc::new(SuperflatGenerator::default())).with_anti_xray(engine),
+        );
+        let (shutdown_tx, _) = watch::channel(false);
+        let (mut level, _handle) = ServerLevel::new(
+            Arc::clone(&chunks),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1)),
+            shutdown_tx,
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 4, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Torch above the floor and an ore buried inside the stone floor at (5, -50, 5)
+        let torch_pos = BlockPos::new(0, -48, 0);
+        let ore_pos = BlockPos::new(5, -50, 5);
+        let cover_pos = BlockPos::new(5, -49, 5);
+        level
+            .set_world_block_in(DIM_OVERWORLD, torch_pos, torch)
+            .await;
+        level.set_world_block_in(DIM_OVERWORLD, ore_pos, ore).await;
+        assert_eq!(
+            level.get_world_block_in(DIM_OVERWORLD, cover_pos).await,
+            stone
+        );
+
+        // Establish the client light baseline, then drop stale packets
+        chunks.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+        while rx.try_recv().is_ok() {}
+
+        // Removing the stone cover opens the buried ore and changes block light
+        level.set_world_block_in(DIM_OVERWORLD, cover_pos, 0).await;
+
+        let mut packets = Vec::new();
+        while let Ok(pkt) = rx.try_recv() {
+            packets.push(pkt);
+        }
+
+        let block_updates: Vec<(BlockPos, i32)> = packets
+            .iter()
+            .filter(|p| p.id == ids::PLAY_CB_BLOCK_UPDATE)
+            .map(|p| {
+                let mut r = PacketReader::new(&p.body);
+                (r.read_block_pos().unwrap(), r.read_varint().unwrap())
+            })
+            .collect();
+        assert!(block_updates.contains(&(cover_pos, 0)));
+        assert!(
+            block_updates.contains(&(ore_pos, ore as i32)),
+            "buried ore must be revealed: {block_updates:?}"
+        );
+        assert!(
+            packets.iter().any(|p| p.id == ids::PLAY_CB_LIGHT_UPDATE),
+            "block light changed, a light update must be sent"
+        );
     }
 }

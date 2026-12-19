@@ -1,6 +1,7 @@
 //! Chunks, paletted containers, heightmaps, lighting, Anvil storage, scheduled ticks,
 //! block entities, and async chunk management (`net.minecraft.world.level`).
 
+pub mod anti_xray;
 pub mod anvil;
 pub mod block_entity;
 pub mod chunk;
@@ -24,6 +25,7 @@ pub mod tags;
 pub mod ticks;
 pub mod worldgen_data;
 
+pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};
 pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 pub use block_entity::BlockEntity;
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
@@ -35,7 +37,7 @@ pub use dimension::{
 pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};
 pub use level_data::LevelData;
-pub use light::{ChunkLightData, DATA_LAYER_BYTES, DataLayer};
+pub use light::{BlockLightTable, BlockRegion, ChunkLightData, DATA_LAYER_BYTES, DataLayer};
 pub use loot_table::{LootEntry, LootPool, LootTable, LootTableRegistry};
 pub use manager::{ChunkHandle, ChunkManager, chunk_view_diff};
 pub use nether_end_gen::{EndChunkGenerator, NetherChunkGenerator};

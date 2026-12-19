@@ -11,10 +11,12 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 
 use crate::core::ChunkPos;
 
+use super::anti_xray::AntiXrayEngine;
 use super::anvil::RegionStorage;
 use super::chunk::Chunk;
 use super::error::{Result, WorldError};
 use super::generator::ChunkGenerator;
+use super::light::{BlockRegion, ChunkLightData};
 
 /// Shared handle to a loaded chunk protected by an async `RwLock`.
 pub type ChunkHandle = Arc<RwLock<Chunk>>;
@@ -113,6 +115,7 @@ pub struct ChunkManager {
     in_flight: Mutex<HashMap<ChunkPos, Vec<oneshot::Sender<Result<ChunkHandle>>>>>,
     generator: Arc<dyn ChunkGenerator>,
     io: Option<IoWorker>,
+    anti_xray: Option<Arc<AntiXrayEngine>>,
 }
 
 impl ChunkManager {
@@ -123,6 +126,7 @@ impl ChunkManager {
             in_flight: Mutex::new(HashMap::new()),
             generator,
             io: None,
+            anti_xray: None,
         }
     }
 
@@ -138,7 +142,36 @@ impl ChunkManager {
             in_flight: Mutex::new(HashMap::new()),
             generator,
             io: Some(io),
+            anti_xray: None,
         })
+    }
+
+    /// Enables Anti-Xray obfuscation of outgoing chunk packets for this manager's dimension.
+    pub fn with_anti_xray(mut self, engine: AntiXrayEngine) -> Self {
+        self.anti_xray = engine.is_enabled().then(|| Arc::new(engine));
+        self
+    }
+
+    /// Anti-Xray engine of this manager's dimension, if enabled.
+    pub fn anti_xray(&self) -> Option<&Arc<AntiXrayEngine>> {
+        self.anti_xray.as_ref()
+    }
+
+    /// Returns already-loaded chunk handles within `radius` chunks (Chebyshev) of `center`
+    /// (including `center`), sorted by position so locks are always taken in one global order.
+    async fn loaded_around(&self, center: ChunkPos, radius: i32) -> Vec<(ChunkPos, ChunkHandle)> {
+        let guard = self.chunks.read().await;
+        let mut out = Vec::new();
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                if let Some(handle) = guard.get(&pos) {
+                    out.push((pos, Arc::clone(handle)));
+                }
+            }
+        }
+        out.sort_by_key(|(p, _)| (p.x, p.z));
+        out
     }
 
     /// Generates all uncached chunks in `positions` in parallel across Rayon worker threads
@@ -239,7 +272,28 @@ impl ChunkManager {
             }
         }
 
+        if result.is_ok() {
+            self.invalidate_neighbours(pos).await;
+        }
+
         result
+    }
+
+    /// Drops cached chunk packets of the eight neighbours of `pos`; a freshly loaded chunk can
+    /// change their border block light and Anti-Xray exposure.
+    async fn invalidate_neighbours(&self, pos: ChunkPos) {
+        let mut neighbours: Vec<(ChunkPos, ChunkHandle)> = {
+            let guard = self.chunks.read().await;
+            (-1..=1)
+                .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz)))
+                .filter(|p| *p != pos)
+                .filter_map(|p| guard.get(&p).cloned().map(|h| (p, h)))
+                .collect()
+        };
+        neighbours.sort_by_key(|(p, _)| (p.x, p.z));
+        for (_, handle) in neighbours {
+            handle.write().await.invalidate_cached_packet();
+        }
     }
 
     async fn load_or_generate(&self, pos: ChunkPos) -> Result<Chunk> {
@@ -291,12 +345,113 @@ impl ChunkManager {
 
     /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Arc<[u8]>`).
     /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
+    ///
+    /// On a cache miss the packet is built with block light propagated across the 3x3 chunk
+    /// neighbourhood (loaded neighbours only) and, when Anti-Xray is enabled for this manager,
+    /// with obfuscated block sections.
     pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Arc<[u8]>> {
         let handle = self.get_or_load_chunk(pos).await?;
         if let Some(cached) = handle.read().await.get_cached_packet() {
             return Ok(cached);
         }
-        Ok(handle.write().await.cached_chunk_with_light_packet())
+
+        let (encoded, layers) = {
+            let loaded = self.loaded_around(pos, 1).await;
+            let mut guards = Vec::with_capacity(loaded.len());
+            for (_, handle) in &loaded {
+                guards.push(handle.read().await);
+            }
+            let center = loaded
+                .iter()
+                .position(|(p, _)| *p == pos)
+                .map(|i| &*guards[i])
+                .expect("center chunk must be loaded");
+
+            let mut region = BlockRegion::around(center, 1, |p| {
+                loaded
+                    .iter()
+                    .position(|(candidate, _)| *candidate == p)
+                    .map(|i| &*guards[i])
+            });
+            region.propagate_block_light();
+
+            let layers = region.extract_block_light(pos, center.min_y(), center.sections().len());
+            let light = ChunkLightData::compute(center, &layers);
+            let anti_xray = self.anti_xray.as_deref().map(|engine| (engine, &region));
+            (center.encode_chunk_packet(&light, anti_xray), layers)
+        };
+
+        let mut chunk = handle.write().await;
+        if let Some(cached) = chunk.get_cached_packet() {
+            return Ok(cached);
+        }
+        chunk.set_block_light(layers);
+        chunk.set_cached_packet(encoded.clone());
+        Ok(Arc::from(encoded))
+    }
+
+    /// Recomputes block light around `center` after a block change and returns
+    /// `ClientboundLightUpdatePacket` bodies for every loaded chunk whose block light changed.
+    pub async fn relight_around(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
+        let loaded = self.loaded_around(center, 2).await;
+        if loaded.is_empty() {
+            return Vec::new();
+        }
+
+        // Read phase: propagate light over the 5x5 neighbourhood in one pass.
+        let computed: Vec<(ChunkPos, Vec<super::light::DataLayer>)> = {
+            let mut guards = Vec::with_capacity(loaded.len());
+            for (_, handle) in &loaded {
+                guards.push(handle.read().await);
+            }
+            let Some(center_chunk) = loaded
+                .iter()
+                .position(|(p, _)| *p == center)
+                .map(|i| &*guards[i])
+            else {
+                return Vec::new();
+            };
+            let mut region = BlockRegion::around(center_chunk, 2, |p| {
+                loaded
+                    .iter()
+                    .position(|(candidate, _)| *candidate == p)
+                    .map(|i| &*guards[i])
+            });
+            region.propagate_block_light();
+
+            loaded
+                .iter()
+                .filter(|(p, _)| (p.x - center.x).abs() <= 1 && (p.z - center.z).abs() <= 1)
+                .map(|(p, _)| {
+                    let chunk = &*guards[loaded.iter().position(|(c, _)| c == p).unwrap()];
+                    (
+                        *p,
+                        region.extract_block_light(*p, chunk.min_y(), chunk.sections().len()),
+                    )
+                })
+                .collect()
+        };
+
+        // Write phase: store changed light and encode update packets (sorted lock order).
+        let mut updates = Vec::new();
+        for (pos, layers) in computed {
+            let Some((_, handle)) = loaded.iter().find(|(p, _)| *p == pos) else {
+                continue;
+            };
+            let mut chunk = handle.write().await;
+            match chunk.block_light() {
+                // Never sent / invalidated: just remember the light, clients have nothing to fix.
+                None => chunk.set_block_light(layers),
+                Some(previous) if previous == layers.as_slice() => {}
+                Some(_) => {
+                    let light = ChunkLightData::compute(&chunk, &layers);
+                    let body = light.encode_light_update_packet(pos);
+                    chunk.set_block_light(layers);
+                    updates.push((pos, body));
+                }
+            }
+        }
+        updates
     }
 
     pub fn shutdown(&self) {
@@ -446,5 +601,115 @@ mod tests {
         assert_eq!(unload1.len(), 3);
         assert!(load1.iter().all(|p| p.x == 2));
         assert!(unload1.iter().all(|p| p.x == -1));
+    }
+
+    fn state(name: &str) -> u32 {
+        crate::core::GameRegistries::global()
+            .block_state_id(name)
+            .unwrap_or_else(|| panic!("missing block {name}"))
+    }
+
+    /// Decodes a `ClientboundLevelChunkWithLightPacket` body and returns the block state at
+    /// chunk-local `(x, y, z)` (world `y`).
+    fn block_state_in_packet(body: &[u8], x: usize, y: i32, z: usize) -> u32 {
+        let mut r = crate::protocol::PacketReader::new(body);
+        r.read_i32().unwrap();
+        r.read_i32().unwrap();
+        let heightmaps = r.read_varint().unwrap();
+        for _ in 0..heightmaps {
+            r.read_varint().unwrap();
+            let words = r.read_varint().unwrap();
+            for _ in 0..words {
+                r.read_i64().unwrap();
+            }
+        }
+        let sections = r.read_byte_array(1 << 24).unwrap();
+        let mut sr = crate::protocol::PacketReader::new(&sections);
+        let sec_idx = ((y - crate::world::OVERWORLD_MIN_Y) / 16) as usize;
+        let local_y = ((y - crate::world::OVERWORLD_MIN_Y) % 16) as usize;
+        let mut section = None;
+        for idx in 0..=sec_idx {
+            let decoded = super::super::chunk::ChunkSection::read_network(&mut sr).unwrap();
+            if idx == sec_idx {
+                section = Some(decoded);
+            }
+        }
+        section.unwrap().get_block(x, local_y, z)
+    }
+
+    #[tokio::test]
+    async fn cached_chunk_packet_carries_neighbour_block_light() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let east = mgr.get_or_load_chunk(ChunkPos::new(1, 0)).await.unwrap();
+        east.write()
+            .await
+            .set_block(1, -48, 8, state("minecraft:torch"));
+
+        mgr.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+        let center = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+        let guard = center.read().await;
+        let layers = guard.block_light().expect("block light must be stored");
+        // Torch at world x=17; centre chunk x=15 is two blocks away -> 14 - 2
+        assert_eq!(layers[1].get(15, 0, 8), 12);
+    }
+
+    #[tokio::test]
+    async fn relight_around_reports_only_changed_chunks() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let pos = ChunkPos::new(2, -1);
+        // Encode once so the chunk has a known "client" light baseline
+        mgr.encode_chunk_cached(pos).await.unwrap();
+        let handle = mgr.get_or_load_chunk(pos).await.unwrap();
+        handle
+            .write()
+            .await
+            .set_block(8, -48, 8, state("minecraft:torch"));
+
+        let updates = mgr.relight_around(pos).await;
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, ChunkPos::new(2, -1));
+
+        // Nothing changed -> no packets, and stored light is kept
+        assert!(mgr.relight_around(pos).await.is_empty());
+
+        handle.write().await.set_block(8, -48, 8, 0);
+        let updates = mgr.relight_around(pos).await;
+        assert_eq!(updates.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn anti_xray_obfuscates_buried_ore_in_cached_chunk_packet() {
+        let ore = state("minecraft:diamond_ore");
+        let stone = state("minecraft:stone");
+
+        let build = |anti_xray: bool| async move {
+            let mut mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+            if anti_xray {
+                mgr = mgr.with_anti_xray(super::super::anti_xray::AntiXrayEngine::new(
+                    &super::super::anti_xray::AntiXrayConfig {
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    "minecraft:overworld",
+                ));
+            }
+            let handle = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+            {
+                let mut chunk = handle.write().await;
+                for y in -49..=-47 {
+                    for z in 7..10 {
+                        for x in 7..10 {
+                            chunk.set_block(x, y, z, stone);
+                        }
+                    }
+                }
+                chunk.set_block(8, -48, 8, ore);
+            }
+            let body = mgr.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+            block_state_in_packet(&body, 8, -48, 8)
+        };
+
+        assert_eq!(build(false).await, ore);
+        assert_eq!(build(true).await, state("minecraft:deepslate"));
     }
 }

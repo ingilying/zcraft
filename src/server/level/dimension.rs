@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::core::{GameRegistries, Identifier, Vec3};
+use crate::core::{ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::EntityId;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
@@ -99,6 +99,25 @@ impl ServerLevel {
                 .get(&id)
                 .is_some_and(|e| e.dimension == dim_id)
             {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    /// Sends `pkt` to every player of `dim_id` whose chunk view contains `pos`.
+    pub fn broadcast_chunk_in_dimension(&self, dim_id: &str, pos: ChunkPos, pkt: OutboundPacket) {
+        for (&id, tx) in &self.connections {
+            let Some(entity) = self.entities.get(&id) else {
+                continue;
+            };
+            if entity.dimension != dim_id {
+                continue;
+            }
+            let in_view = entity.player.as_ref().is_none_or(|p| {
+                (p.current_chunk.x - pos.x).abs() <= p.view_distance
+                    && (p.current_chunk.z - pos.z).abs() <= p.view_distance
+            });
+            if in_view {
                 let _ = tx.send(pkt.clone());
             }
         }

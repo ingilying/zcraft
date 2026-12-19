@@ -7,8 +7,9 @@ use std::sync::Arc;
 use crate::core::{BlockPos, ChunkPos};
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
+use super::anti_xray::AntiXrayEngine;
 use super::block_entity::BlockEntity;
-use super::light::ChunkLightData;
+use super::light::{BlockRegion, ChunkLightData, DataLayer};
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
 /// Default Overworld minimum Y coordinate (`-64`).
@@ -135,6 +136,15 @@ impl ChunkSection {
         self.biomes.write_network(w);
     }
 
+    /// Serializes this section matching MC 26.3 `LevelChunkSection.write` using an
+    /// alternative block state container (e.g. an Anti-Xray obfuscated copy).
+    pub fn write_network_with_blocks(&self, w: &mut PacketWriter, blocks: &PalettedContainer) {
+        w.write_i16(self.non_empty_block_count as i16);
+        w.write_i16(self.fluid_count as i16);
+        blocks.write_network(w);
+        self.biomes.write_network(w);
+    }
+
     /// Deserializes a section from MC 26.3 network format.
     pub fn read_network(r: &mut PacketReader<'_>) -> Result<Self> {
         let non_empty_block_count = r.read_i16()? as u16;
@@ -159,6 +169,8 @@ pub struct Chunk {
     block_entities: HashMap<BlockPos, BlockEntity>,
     dirty: bool,
     cached_packet: Option<Arc<[u8]>>,
+    /// Last propagated block light of this chunk (transient, not persisted).
+    block_light: Option<Vec<DataLayer>>,
 }
 
 impl PartialEq for Chunk {
@@ -183,6 +195,7 @@ impl Chunk {
             block_entities: HashMap::new(),
             dirty: false,
             cached_packet: None,
+            block_light: None,
         }
     }
 
@@ -194,6 +207,7 @@ impl Chunk {
             block_entities: HashMap::new(),
             dirty: false,
             cached_packet: None,
+            block_light: None,
         }
     }
 
@@ -233,7 +247,7 @@ impl Chunk {
     }
 
     pub fn sections_mut(&mut self) -> &mut [ChunkSection] {
-        self.cached_packet = None;
+        self.invalidate_cached_packet();
         &mut self.sections
     }
 
@@ -265,6 +279,8 @@ impl Chunk {
         let old = self.sections[sec_idx].set_block(local_x & 15, local_y, local_z & 15, state_id);
         if old != state_id {
             self.dirty = true;
+            // Keep `block_light`: it is the last light clients were given and is needed to
+            // decide whether a `ClientboundLightUpdatePacket` must be sent after re-propagation.
             self.cached_packet = None;
         }
         Some(old)
@@ -314,6 +330,28 @@ impl Chunk {
         self.cached_packet.as_ref().map(Arc::clone)
     }
 
+    /// Drops the cached encoded chunk packet (and its block light) so it is rebuilt on next send.
+    pub fn invalidate_cached_packet(&mut self) {
+        self.cached_packet = None;
+        self.block_light = None;
+    }
+
+    /// Stores an encoded chunk packet body as the shared cache entry.
+    pub fn set_cached_packet(&mut self, body: Vec<u8>) {
+        self.cached_packet = Some(Arc::from(body));
+    }
+
+    /// Last propagated per-section block light of this chunk, if known.
+    pub fn block_light(&self) -> Option<&[DataLayer]> {
+        self.block_light.as_deref()
+    }
+
+    /// Stores freshly propagated per-section block light and invalidates the packet cache.
+    pub fn set_block_light(&mut self, layers: Vec<DataLayer>) {
+        self.block_light = Some(layers);
+        self.cached_packet = None;
+    }
+
     /// Returns a cached zero-copy `Arc<[u8]>` of the encoded MC 26.3
     /// `ClientboundLevelChunkWithLightPacket` body, computing and caching it on first access.
     pub fn cached_chunk_with_light_packet(&mut self) -> Arc<[u8]> {
@@ -325,8 +363,23 @@ impl Chunk {
         encoded
     }
 
-    /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body.
+    /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body, computing block
+    /// light from this chunk alone (no neighbour light).
     pub fn encode_chunk_with_light_packet(&self) -> Vec<u8> {
+        let mut region = BlockRegion::around(self, 1, |_| None);
+        region.propagate_block_light();
+        let layers = region.extract_block_light(self.pos, self.min_y, self.sections().len());
+        let light = ChunkLightData::compute(self, &layers);
+        self.encode_chunk_packet(&light, None)
+    }
+
+    /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body with precomputed
+    /// light data and optional Anti-Xray obfuscation of the block sections.
+    pub fn encode_chunk_packet(
+        &self,
+        light: &ChunkLightData,
+        anti_xray: Option<(&AntiXrayEngine, &BlockRegion)>,
+    ) -> Vec<u8> {
         let mut w = PacketWriter::with_capacity(4096);
         w.write_i32(self.pos.x);
         w.write_i32(self.pos.z);
@@ -345,16 +398,28 @@ impl Chunk {
 
         // 2. Chunk section data byte array
         let mut sec_buf = PacketWriter::with_capacity(self.sections.len() * 32);
-        for section in &self.sections {
-            section.write_network(&mut sec_buf);
+        for (idx, section) in self.sections.iter().enumerate() {
+            let bottom_y = self.min_y + idx as i32 * 16;
+            let obfuscated = anti_xray.and_then(|(engine, region)| {
+                engine.obfuscate_section(
+                    section.blocks(),
+                    region,
+                    self.pos.x * 16,
+                    bottom_y,
+                    self.pos.z * 16,
+                )
+            });
+            match &obfuscated {
+                Some(blocks) => section.write_network_with_blocks(&mut sec_buf, blocks),
+                None => section.write_network(&mut sec_buf),
+            }
         }
         w.write_byte_array(sec_buf.as_slice());
 
         // 3. Block entities (empty for now)
         w.write_varint(0);
 
-        // 4. Light update data (direct skylight computed from heightmap)
-        let light = ChunkLightData::compute_skylight(self);
+        // 4. Light update data
         light.write_network(&mut w);
 
         w.into_bytes().to_vec()

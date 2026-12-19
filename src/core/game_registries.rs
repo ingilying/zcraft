@@ -205,6 +205,14 @@ impl GameRegistries {
         self.blocks.get_key_by_id(id).map(ToString::to_string)
     }
 
+    /// Returns `(first_state_id, state_count, default_state_id)` for a block name.
+    pub fn block_state_range(&self, name: &str) -> Option<(u32, u32, u32)> {
+        let block_idx = self.block_id(name)? as usize;
+        self.block_states
+            .get(block_idx)
+            .map(|r| (r.first_id, r.count, r.default_id))
+    }
+
     /// Returns the exact vanilla default `BlockState` global ID (`0..35723`) for a block name.
     pub fn block_state_id(&self, name: &str) -> Option<u32> {
         let block_idx = self.block_id(name)? as usize;
