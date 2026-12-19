@@ -1215,4 +1215,104 @@ mod tests {
         assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
         assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_PLAYER_POSITION);
     }
+
+    #[tokio::test]
+    async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
+        use crate::core::GameRegistries;
+        use crate::entity::ItemStack;
+        use crate::world::BlockEntity;
+
+        let unique = format!(
+            "zcraft_be_{}_{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let regs = GameRegistries::global();
+        let water = regs.block_id("minecraft:water").unwrap();
+        let chest = regs.block_id("minecraft:chest").unwrap();
+        let rs_block = regs.block_id("minecraft:redstone_block").unwrap();
+        let rs_wire = regs.block_id("minecraft:redstone_wire").unwrap();
+        let rs_lamp = regs.block_id("minecraft:redstone_lamp").unwrap();
+
+        let chest_pos = BlockPos::new(5, -48, 5);
+        let diamonds = ItemStack::from_name("minecraft:diamond", 10).unwrap();
+
+        {
+            let chunks = Arc::new(
+                ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
+                    .unwrap(),
+            );
+            let metrics = Arc::new(TickMetrics::default());
+            let next_id = Arc::new(AtomicI32::new(1));
+            let (shutdown_tx, _) = watch::channel(false);
+            let (mut level, _handle) =
+                ServerLevel::new(Arc::clone(&chunks), metrics, next_id, shutdown_tx);
+
+            // 1. Water flows down (5 ticks) then spreads horizontally (5 ticks)
+            level.set_world_block(BlockPos::new(0, -47, 0), water).await;
+            for _ in 0..5 {
+                level.tick().await;
+            }
+            assert_eq!(level.get_world_block(BlockPos::new(0, -48, 0)).await, water);
+            for _ in 0..5 {
+                level.tick().await;
+            }
+            assert_eq!(level.get_world_block(BlockPos::new(1, -48, 0)).await, water);
+            assert_eq!(
+                level.get_world_block(BlockPos::new(-1, -48, 0)).await,
+                water
+            );
+
+            // 2. Redstone circuit: source -> wire -> lamp
+            level
+                .set_world_block(BlockPos::new(10, -48, 0), rs_block)
+                .await;
+            level
+                .set_world_block(BlockPos::new(11, -48, 0), rs_wire)
+                .await;
+            level
+                .set_world_block(BlockPos::new(12, -48, 0), rs_lamp)
+                .await;
+            assert_eq!(level.redstone_power_at(BlockPos::new(11, -48, 0)).await, 15);
+            assert_eq!(level.redstone_power_at(BlockPos::new(12, -48, 0)).await, 14);
+
+            // 3. Chest block entity created automatically & persisted to .mca
+            level.set_world_block(chest_pos, chest).await;
+            let chunk_handle = chunks
+                .get_or_load_chunk(chest_pos.chunk_pos())
+                .await
+                .unwrap();
+            {
+                let mut guard = chunk_handle.write().await;
+                let mut be = BlockEntity::new_chest();
+                if let BlockEntity::Chest { items } = &mut be {
+                    items.insert(0, diamonds.clone());
+                }
+                guard.set_block_entity(chest_pos, be);
+            }
+            assert!(chunks.save_dirty_chunks().await.unwrap() >= 1);
+            chunks.shutdown();
+        }
+
+        // Reopen from disk and verify chest block entity + items survived
+        {
+            let chunks =
+                ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
+                    .unwrap();
+            let handle = chunks
+                .get_or_load_chunk(chest_pos.chunk_pos())
+                .await
+                .unwrap();
+            let guard = handle.read().await;
+            let be = guard.block_entities().get(&chest_pos).unwrap();
+            match be {
+                BlockEntity::Chest { items } => assert_eq!(items.get(&0), Some(&diamonds)),
+                other => panic!("expected chest block entity, got {other:?}"),
+            }
+            chunks.shutdown();
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

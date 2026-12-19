@@ -1,0 +1,200 @@
+//! Basic fluid spread (water/lava) and redstone signal evaluation
+//! (`net.minecraft.world.level.material` & `net.minecraft.world.level.redstone`).
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::core::{BlockPos, Direction, GameRegistries};
+
+/// Vanilla water flow tick delay (5 ticks = 0.25s).
+pub const WATER_TICK_DELAY: u64 = 5;
+
+/// Vanilla overworld lava flow tick delay (30 ticks = 1.5s).
+pub const LAVA_TICK_DELAY: u64 = 30;
+
+/// Maximum redstone wire signal strength.
+pub const MAX_REDSTONE_POWER: u8 = 15;
+
+/// Cached registry block IDs for fluid and redstone logic.
+#[derive(Debug, Clone, Copy)]
+pub struct SimulationBlocks {
+    pub water: u32,
+    pub lava: u32,
+    pub redstone_block: u32,
+    pub redstone_torch: u32,
+    pub lever: u32,
+    pub redstone_wire: u32,
+    pub redstone_lamp: u32,
+}
+
+impl SimulationBlocks {
+    pub fn load() -> Self {
+        let regs = GameRegistries::global();
+        Self {
+            water: regs.block_id("minecraft:water").unwrap_or(u32::MAX),
+            lava: regs.block_id("minecraft:lava").unwrap_or(u32::MAX),
+            redstone_block: regs
+                .block_id("minecraft:redstone_block")
+                .unwrap_or(u32::MAX),
+            redstone_torch: regs
+                .block_id("minecraft:redstone_torch")
+                .unwrap_or(u32::MAX),
+            lever: regs.block_id("minecraft:lever").unwrap_or(u32::MAX),
+            redstone_wire: regs.block_id("minecraft:redstone_wire").unwrap_or(u32::MAX),
+            redstone_lamp: regs.block_id("minecraft:redstone_lamp").unwrap_or(u32::MAX),
+        }
+    }
+
+    pub fn fluid_delay(&self, block_id: u32) -> Option<u64> {
+        if block_id == self.water {
+            Some(WATER_TICK_DELAY)
+        } else if block_id == self.lava {
+            Some(LAVA_TICK_DELAY)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_power_source(&self, block_id: u32) -> bool {
+        block_id == self.redstone_block || block_id == self.redstone_torch || block_id == self.lever
+    }
+
+    pub fn is_redstone_component(&self, block_id: u32) -> bool {
+        self.is_power_source(block_id)
+            || block_id == self.redstone_wire
+            || block_id == self.redstone_lamp
+    }
+}
+
+/// Computes target air positions that a fluid block at `origin` should spread into:
+/// flows downward first if open, otherwise spreads to all open horizontal neighbors.
+pub fn compute_fluid_spread<F>(origin: BlockPos, mut get_block: F) -> Vec<BlockPos>
+where
+    F: FnMut(BlockPos) -> u32,
+{
+    let below = origin.relative(Direction::Down);
+    if get_block(below) == 0 {
+        return vec![below];
+    }
+
+    let mut targets = Vec::with_capacity(4);
+    for dir in [
+        Direction::North,
+        Direction::South,
+        Direction::West,
+        Direction::East,
+    ] {
+        let next = origin.relative(dir);
+        if get_block(next) == 0 {
+            targets.push(next);
+        }
+    }
+    targets
+}
+
+/// Evaluates the redstone power level (`0..=15`) reaching `target` by BFS traversal over
+/// connected `redstone_wire` blocks and adjacent power sources.
+pub fn evaluate_redstone_power<F>(
+    blocks: &SimulationBlocks,
+    target: BlockPos,
+    mut get_block: F,
+) -> u8
+where
+    F: FnMut(BlockPos) -> u32,
+{
+    let mut visited: HashMap<BlockPos, u8> = HashMap::new();
+    let mut queue = VecDeque::new();
+    let mut max_power = 0u8;
+
+    // Seed with all 6 neighbors of `target` (plus `target` itself if it is wire/source)
+    let target_block = get_block(target);
+    if blocks.is_power_source(target_block) {
+        return MAX_REDSTONE_POWER;
+    }
+
+    visited.insert(target, 0);
+    queue.push_back((target, 0u8));
+
+    while let Some((pos, dist)) = queue.pop_front() {
+        if dist >= MAX_REDSTONE_POWER {
+            continue;
+        }
+        for dir in Direction::ALL {
+            let next = pos.relative(dir);
+            let next_dist = dist + 1;
+            if visited.get(&next).is_some_and(|&d| d <= next_dist) {
+                continue;
+            }
+            let bid = get_block(next);
+            if blocks.is_power_source(bid) {
+                // Direct neighbor of source gets 15; each wire hop decays by 1
+                let power = MAX_REDSTONE_POWER.saturating_sub(dist);
+                max_power = max_power.max(power);
+                visited.insert(next, next_dist);
+            } else if bid == blocks.redstone_wire {
+                visited.insert(next, next_dist);
+                queue.push_back((next, next_dist));
+            }
+        }
+    }
+
+    max_power
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redstone_signal_decays_over_wire_and_powers_lamp() {
+        let sim = SimulationBlocks::load();
+        let mut world = HashMap::new();
+        // Power source at (0, 0, 0), wire along x=1..=3, lamp at x=4
+        world.insert(BlockPos::new(0, 0, 0), sim.redstone_block);
+        world.insert(BlockPos::new(1, 0, 0), sim.redstone_wire);
+        world.insert(BlockPos::new(2, 0, 0), sim.redstone_wire);
+        world.insert(BlockPos::new(3, 0, 0), sim.redstone_wire);
+        world.insert(BlockPos::new(4, 0, 0), sim.redstone_lamp);
+
+        let get = |p: BlockPos| world.get(&p).copied().unwrap_or(0);
+        assert_eq!(
+            evaluate_redstone_power(&sim, BlockPos::new(1, 0, 0), get),
+            15
+        );
+        assert_eq!(
+            evaluate_redstone_power(&sim, BlockPos::new(3, 0, 0), get),
+            13
+        );
+        assert_eq!(
+            evaluate_redstone_power(&sim, BlockPos::new(4, 0, 0), get),
+            12
+        );
+
+        // Removing the power source drops power to 0
+        world.remove(&BlockPos::new(0, 0, 0));
+        assert_eq!(
+            evaluate_redstone_power(&sim, BlockPos::new(4, 0, 0), |p| {
+                world.get(&p).copied().unwrap_or(0)
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn fluid_flows_down_before_horizontal() {
+        let mut world = HashMap::new();
+        world.insert(BlockPos::new(0, 10, 0), 1); // fluid source
+
+        // Open below -> flows straight down only
+        let down = compute_fluid_spread(BlockPos::new(0, 10, 0), |p| {
+            world.get(&p).copied().unwrap_or(0)
+        });
+        assert_eq!(down, vec![BlockPos::new(0, 9, 0)]);
+
+        // Solid floor below -> spreads to all 4 horizontal neighbors
+        world.insert(BlockPos::new(0, 9, 0), 1);
+        let horiz = compute_fluid_spread(BlockPos::new(0, 10, 0), |p| {
+            world.get(&p).copied().unwrap_or(0)
+        });
+        assert_eq!(horiz.len(), 4);
+    }
+}

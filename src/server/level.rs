@@ -19,7 +19,9 @@ use crate::api::{
     EventBus, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerDeathEvent, PlayerDropItemEvent,
     PlayerJoinEvent, PlayerMoveEvent, PlayerQuitEvent, PlayerRespawnEvent,
 };
-use crate::core::{BlockPos, ChunkPos, Direction, Identifier, TICKS_PER_SECOND, Vec3};
+use crate::core::{
+    BlockPos, ChunkPos, Direction, GameRegistries, Identifier, TICKS_PER_SECOND, Vec3,
+};
 use crate::entity::{
     Entity, EntityId, EntityKind, GameMode, ItemStack, calculate_fall_damage, knockback_velocity,
 };
@@ -31,7 +33,10 @@ use crate::protocol::packets::{
     encode_rotate_head, encode_set_chunk_cache_center, encode_set_entity_motion, encode_set_health,
     encode_system_chat, encode_take_item_entity, ids,
 };
-use crate::world::{ChunkManager, chunk_view_diff};
+use crate::world::{
+    BlockEntity, ChunkManager, LevelTicks, SimulationBlocks, TickKind, TickPriority,
+    chunk_view_diff, evaluate_redstone_power,
+};
 
 use super::command::execute_command;
 use super::tick::TickMetrics;
@@ -145,7 +150,10 @@ pub struct ServerLevel {
     connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
     pub chunks: Arc<ChunkManager>,
     pub events: EventBus,
+    pub ticks: LevelTicks,
+    sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
+    pub current_tick: u64,
     pub day_time: i64,
     next_entity_id: Arc<AtomicI32>,
     next_teleport_id: i32,
@@ -167,7 +175,10 @@ impl ServerLevel {
             connections: HashMap::new(),
             chunks,
             events: EventBus::new(),
+            ticks: LevelTicks::new(),
+            sim_blocks: SimulationBlocks::load(),
             metrics,
+            current_tick: 0,
             day_time: 1000,
             next_entity_id,
             next_teleport_id: 2,
@@ -254,7 +265,10 @@ impl ServerLevel {
             self.process_action(action).await;
         }
 
+        self.current_tick += 1;
         self.day_time += 1;
+        self.process_scheduled_ticks().await;
+
         for entity in self.entities.values_mut() {
             if let Some(living) = &mut entity.living {
                 living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
@@ -1128,7 +1142,7 @@ impl ServerLevel {
         self.handle_player_move(entity_id, ev.respawn_pos, Some(0.0), Some(0.0), true);
     }
 
-    async fn get_world_block(&self, pos: BlockPos) -> u32 {
+    pub async fn get_world_block(&self, pos: BlockPos) -> u32 {
         let Ok(handle) = self.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return 0;
         };
@@ -1139,22 +1153,126 @@ impl ServerLevel {
             .get_block(usize::from(lx), pos.y, usize::from(lz))
     }
 
-    async fn set_world_block(&self, pos: BlockPos, block_state_id: u32) {
+    pub async fn set_world_block(&mut self, pos: BlockPos, block_state_id: u32) {
         let Ok(handle) = self.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return;
         };
         let (lx, _, lz) = pos.section_local();
-        if handle
-            .write()
-            .await
-            .set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id)
-            .is_some()
-        {
+        let changed = {
+            let mut chunk = handle.write().await;
+            let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
+            if res.is_some() {
+                sync_block_entity_for_block(&mut chunk, pos, block_state_id);
+            }
+            res.is_some()
+        };
+
+        if changed {
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_BLOCK_UPDATE,
                 encode_block_update(pos, block_state_id as i32),
             ));
+            self.schedule_neighbor_updates(pos, block_state_id).await;
         }
+    }
+
+    async fn schedule_neighbor_updates(&mut self, pos: BlockPos, block_state_id: u32) {
+        if let Some(delay) = self.sim_blocks.fluid_delay(block_state_id) {
+            self.ticks.schedule(
+                pos,
+                TickKind::Fluid,
+                self.current_tick,
+                delay,
+                TickPriority::Normal,
+            );
+        } else if block_state_id == 0 {
+            // Newly opened air: wake adjacent fluids so they can flow into `pos`
+            for dir in Direction::ALL {
+                let nb = pos.relative(dir);
+                let nb_id = self.get_world_block(nb).await;
+                if let Some(delay) = self.sim_blocks.fluid_delay(nb_id) {
+                    self.ticks.schedule(
+                        nb,
+                        TickKind::Fluid,
+                        self.current_tick,
+                        delay,
+                        TickPriority::Normal,
+                    );
+                }
+            }
+        }
+
+        if self.sim_blocks.is_redstone_component(block_state_id) || block_state_id == 0 {
+            self.ticks.schedule(
+                pos,
+                TickKind::Redstone,
+                self.current_tick,
+                1,
+                TickPriority::High,
+            );
+            for dir in Direction::ALL {
+                let nb = pos.relative(dir);
+                let nb_id = self.get_world_block(nb).await;
+                if self.sim_blocks.is_redstone_component(nb_id) {
+                    self.ticks.schedule(
+                        nb,
+                        TickKind::Redstone,
+                        self.current_tick,
+                        1,
+                        TickPriority::High,
+                    );
+                }
+            }
+        }
+    }
+
+    async fn process_scheduled_ticks(&mut self) {
+        let due = self.ticks.drain_due(self.current_tick, 256);
+        for tick in due {
+            match tick.kind {
+                TickKind::Fluid => {
+                    let cur_id = self.get_world_block(tick.pos).await;
+                    if self.sim_blocks.fluid_delay(cur_id).is_none() {
+                        continue;
+                    }
+                    let below = tick.pos.relative(Direction::Down);
+                    if self.get_world_block(below).await == 0 {
+                        self.set_world_block(below, cur_id).await;
+                    } else {
+                        for dir in [
+                            Direction::North,
+                            Direction::South,
+                            Direction::West,
+                            Direction::East,
+                        ] {
+                            let next = tick.pos.relative(dir);
+                            if self.get_world_block(next).await == 0 {
+                                self.set_world_block(next, cur_id).await;
+                            }
+                        }
+                    }
+                }
+                TickKind::Redstone | TickKind::Block => {}
+            }
+        }
+    }
+
+    /// Evaluates redstone signal strength (`0..=15`) at `pos` using the currently loaded chunks.
+    pub async fn redstone_power_at(&self, pos: BlockPos) -> u8 {
+        // Snapshot the 31x31x31 neighborhood around `pos` so pure BFS runs synchronously
+        let mut cache = HashMap::new();
+        for dx in -15..=15 {
+            for dz in -15..=15 {
+                let p = pos.offset(dx, 0, dz);
+                let b = self.get_world_block(p).await;
+                if b != 0 {
+                    cache.insert(p, b);
+                }
+            }
+        }
+        evaluate_redstone_power(&self.sim_blocks, pos, |p| {
+            cache.get(&p).copied().unwrap_or(0)
+        })
     }
 
     /// Tick-end diff sync: broadcasts updated transforms for all dirty entities once per tick.
@@ -1184,6 +1302,33 @@ impl ServerLevel {
             );
             self.broadcast_except(entity_id, sync_pkt);
             self.broadcast_except(entity_id, head_pkt);
+        }
+    }
+}
+
+/// Synchronizes block entities in `chunk` when a block at `pos` changes.
+fn sync_block_entity_for_block(
+    chunk: &mut crate::world::Chunk,
+    pos: BlockPos,
+    block_state_id: u32,
+) {
+    let regs = GameRegistries::global();
+    let Some(name) = regs.block_name(block_state_id) else {
+        chunk.remove_block_entity(pos);
+        return;
+    };
+    match name.as_str() {
+        "minecraft:chest" | "minecraft:trapped_chest" => {
+            chunk.set_block_entity(pos, BlockEntity::new_chest());
+        }
+        "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
+            chunk.set_block_entity(pos, BlockEntity::new_furnace());
+        }
+        n if n.ends_with("_sign") => {
+            chunk.set_block_entity(pos, BlockEntity::new_sign());
+        }
+        _ => {
+            chunk.remove_block_entity(pos);
         }
     }
 }

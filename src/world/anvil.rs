@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::core::{ChunkPos, GameRegistries, WORLD_VERSION};
 use crate::nbt::{NbtCompound, NbtTag};
 
+use super::block_entity::BlockEntity;
 use super::chunk::{Chunk, ChunkSection, OVERWORLD_SECTIONS};
 use super::error::{Result, WorldError};
 use super::palette::{PaletteConfig, PalettedContainer};
@@ -139,7 +140,12 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
     heightmaps.insert("MOTION_BLOCKING", NbtTag::LongArray(hm_longs));
     root.insert("Heightmaps", NbtTag::Compound(heightmaps));
 
-    root.insert("block_entities", NbtTag::List(Vec::new()));
+    let be_list: Vec<NbtTag> = chunk
+        .block_entities()
+        .iter()
+        .map(|(&pos, be)| NbtTag::Compound(be.to_nbt(pos)))
+        .collect();
+    root.insert("block_entities", NbtTag::List(be_list));
     root
 }
 
@@ -189,7 +195,18 @@ pub fn chunk_from_nbt(
         }
     }
 
-    Ok(Chunk::from_parts(ChunkPos::new(x, z), min_y, sections))
+    let mut chunk = Chunk::from_parts(ChunkPos::new(x, z), min_y, sections);
+    if let Some(be_list) = root.get_list("block_entities") {
+        for tag in be_list {
+            if let NbtTag::Compound(c) = tag
+                && let Some((pos, be)) = BlockEntity::from_nbt(c)
+            {
+                chunk.set_block_entity(pos, be);
+            }
+        }
+    }
+    chunk.mark_clean();
+    Ok(chunk)
 }
 
 fn parse_block_states(bs: &NbtCompound, mapper: &dyn AnvilIdMapper) -> Result<PalettedContainer> {

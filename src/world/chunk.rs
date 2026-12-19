@@ -1,9 +1,12 @@
 //! Chunk sections, heightmaps, and MC 26.3 chunk packet serialization
 //! (`net.minecraft.world.level.chunk.{LevelChunkSection, LevelChunk}`).
 
-use crate::core::ChunkPos;
+use std::collections::HashMap;
+
+use crate::core::{BlockPos, ChunkPos};
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
+use super::block_entity::BlockEntity;
 use super::light::ChunkLightData;
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
@@ -152,6 +155,7 @@ pub struct Chunk {
     pos: ChunkPos,
     min_y: i32,
     sections: Vec<ChunkSection>,
+    block_entities: HashMap<BlockPos, BlockEntity>,
     dirty: bool,
 }
 
@@ -163,6 +167,7 @@ impl Chunk {
             sections: (0..section_count)
                 .map(|_| ChunkSection::new_empty())
                 .collect(),
+            block_entities: HashMap::new(),
             dirty: false,
         }
     }
@@ -172,8 +177,26 @@ impl Chunk {
             pos,
             min_y,
             sections,
+            block_entities: HashMap::new(),
             dirty: false,
         }
+    }
+
+    pub fn block_entities(&self) -> &HashMap<BlockPos, BlockEntity> {
+        &self.block_entities
+    }
+
+    pub fn set_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) {
+        self.block_entities.insert(pos, entity);
+        self.dirty = true;
+    }
+
+    pub fn remove_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        let removed = self.block_entities.remove(&pos);
+        if removed.is_some() {
+            self.dirty = true;
+        }
+        removed
     }
 
     pub fn pos(&self) -> ChunkPos {
