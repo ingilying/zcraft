@@ -31,6 +31,8 @@ async fn main() {
     bench_chunk_gen_and_encode();
     bench_anvil_region_io();
     bench_server_level_tick_mspt(100, 30, 100).await;
+    bench_entity_activation_range(4, 2000, 5000, 100).await;
+    bench_entity_activation_range(64, 2000, 5000, 100).await;
     bench_concurrent_tcp_joins(100, 1).await;
 }
 
@@ -161,7 +163,7 @@ async fn bench_server_level_tick_mspt(num_players: usize, num_zombies: usize, ti
     }
 
     for z in 0..num_zombies {
-        level.spawn_mob(
+        let _ = level.spawn_mob(
             MobKind::Zombie,
             Vec3::new(
                 SPAWN_POS.x + (z as f64) * 0.5,
@@ -218,6 +220,106 @@ async fn bench_server_level_tick_mspt(num_players: usize, num_zombies: usize, ti
          Outbound packets queued: {total_outbound_pkts} ({:.0} pkts/tick)\n",
         total_outbound_pkts as f64 / ticks as f64
     );
+}
+
+/// Compares tick cost with Entity Activation Range disabled vs enabled for a world where most
+/// mobs / item drops sit far outside every player's activation range.
+async fn bench_entity_activation_range(
+    num_players: usize,
+    num_zombies: usize,
+    num_items: usize,
+    ticks: usize,
+) {
+    println!(
+        "[3b] Entity Activation Range ({num_players} players, {num_zombies} zombies + {num_items} items, {ticks} ticks):"
+    );
+    for (label, monsters, items) in [("EAR off", 4096_u32, 4096_u32), ("EAR on ", 32, 16)] {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown_tx, _) = watch::channel(false);
+        let (mut level, handle) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1000)),
+            shutdown_tx,
+        );
+        if let Some(dim) = level.dimensions.get_mut(zcraft::world::DIM_OVERWORLD) {
+            dim.entity_activation.monsters = monsters;
+            dim.entity_activation.animals = monsters;
+            dim.entity_activation.items = items;
+        }
+
+        let mut receivers = Vec::with_capacity(num_players);
+        for i in 0..num_players {
+            let (tx, rx) = mpsc::unbounded_channel();
+            receivers.push(rx);
+            handle.send(LevelAction::PlayerJoin {
+                entity_id: (i + 1) as i32,
+                uuid: Uuid::new_v4(),
+                name: format!("Bot{i}"),
+                properties: vec![],
+                view_distance: 2,
+                tx,
+            });
+        }
+        level.tick().await;
+        for i in 0..num_players {
+            if let Some(e) = level.entities.get_mut(&((i + 1) as i32))
+                && let Some(p) = e.player.as_mut()
+            {
+                p.game_mode = GameMode::Survival;
+            }
+            // Cluster players around the origin so only nearby entities activate
+            level
+                .entities
+                .get_mut(&((i + 1) as i32))
+                .unwrap()
+                .transform
+                .position = Vec3::new(((i % 8) as f64) * 2.0, SPAWN_POS.y, ((i / 8) as f64) * 2.0);
+        }
+
+        // Entities must live in loaded chunks (idle sweeps drop entities in unloaded chunks),
+        // so preload a 20x20 chunk area and spread entities over it: only a few land inside
+        // the default 32 block monster range.
+        let area: Vec<ChunkPos> = (-10..10)
+            .flat_map(|cx| (-10..10).map(move |cz| ChunkPos::new(cx, cz)))
+            .collect();
+        level.chunks.preload_chunks_parallel(&area).await;
+        let spread = |i: usize| -> Vec3 {
+            let x = ((i * 37) % 320) as f64 - 160.0;
+            let z = ((i * 91) % 320) as f64 - 160.0;
+            Vec3::new(x, SPAWN_POS.y, z)
+        };
+        for z in 0..num_zombies {
+            let _ = level.spawn_mob(MobKind::Zombie, spread(z));
+        }
+        let stack = zcraft::entity::ItemStack::from_name("minecraft:diamond", 1).unwrap();
+        for i in 0..num_items {
+            let _ = level.spawn_item_entity(stack.clone(), spread(i), 0);
+        }
+
+        let mut durations = Vec::with_capacity(ticks);
+        for _ in 0..ticks {
+            let t0 = Instant::now();
+            level.tick().await;
+            durations.push(t0.elapsed());
+            for rx in &mut receivers {
+                while rx.try_recv().is_ok() {}
+            }
+        }
+
+        let active = level.entities.values().filter(|e| e.active).count();
+        let inactive = level.entities.len() - active;
+        durations.sort();
+        let avg_ms =
+            durations.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / ticks as f64;
+        let p95_ms = durations[(ticks * 95) / 100].as_secs_f64() * 1000.0;
+        println!(
+            "    {label}: MSPT avg={avg_ms:.2} ms | p95={p95_ms:.2} ms | active={active} inactive={inactive}"
+        );
+    }
+    println!();
 }
 
 async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {

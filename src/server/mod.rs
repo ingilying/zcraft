@@ -178,6 +178,8 @@ impl ZCraftServer {
             is_flat: matches!(config.generator, GeneratorKind::Superflat),
             spawn_pos: SPAWN_POS,
             chunks: Arc::clone(&chunks),
+            entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
         });
         level.register_dimension(DimensionWorld {
             id: DIM_THE_NETHER.to_owned(),
@@ -187,6 +189,8 @@ impl ZCraftServer {
             is_flat: false,
             spawn_pos: NETHER_SPAWN_POS,
             chunks: nether_chunks,
+            entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
         });
         level.register_dimension(DimensionWorld {
             id: DIM_THE_END.to_owned(),
@@ -196,6 +200,8 @@ impl ZCraftServer {
             is_flat: false,
             spawn_pos: END_SPAWN_POS,
             chunks: end_chunks,
+            entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
         });
         if let Some(dir) = &vanilla_data_dir {
             let gameplay = GameplayDataPack::load_from_datapack(dir);

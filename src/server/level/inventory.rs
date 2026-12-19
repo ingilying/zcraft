@@ -9,6 +9,7 @@ use crate::protocol::packets::{
     encode_add_entity, encode_container_set_content, encode_container_set_slot,
     encode_remove_entities, encode_take_item_entity, ids,
 };
+use crate::world::DIM_OVERWORLD;
 
 use super::{ITEM_DESPAWN_AGE, OutboundPacket, PLAYER_DROP_PICKUP_DELAY, ServerLevel};
 
@@ -173,12 +174,16 @@ impl ServerLevel {
     }
 
     /// Spawns a dropped `ItemEntity` in the world and broadcasts `AddEntity` to all players.
+    /// Returns `None` when the target chunk already reached `max_entities_per_chunk`.
     pub fn spawn_item_entity(
         &mut self,
         stack: ItemStack,
         position: Vec3,
         pickup_delay_ticks: u16,
-    ) -> EntityId {
+    ) -> Option<EntityId> {
+        if !self.can_spawn_at(DIM_OVERWORLD, position) {
+            return None;
+        }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let item_entity = Entity::new_item(id, stack, position, pickup_delay_ticks);
         let add_pkt = OutboundPacket::new(
@@ -194,7 +199,7 @@ impl ServerLevel {
         );
         self.entities.insert(id, item_entity);
         self.broadcast(add_pkt);
-        id
+        Some(id)
     }
 
     /// Advances dropped item timers, despawns expired items, and performs proximity pickup.
@@ -210,6 +215,9 @@ impl ServerLevel {
             .collect();
 
         for entity in self.entities.values_mut() {
+            if !entity.active {
+                continue;
+            }
             let Some(item_data) = &mut entity.item else {
                 continue;
             };

@@ -493,12 +493,14 @@ fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     let Some(pos) = level.entities.get(&entity_id).map(|e| e.transform.position) else {
         return;
     };
-    let mob_id = level.spawn_mob(mob_kind, pos);
-    send_reply(
-        level,
-        entity_id,
-        &format!("Summoned {} (id={mob_id})", mob_kind.entity_type_name()),
-    );
+    match level.spawn_mob(mob_kind, pos) {
+        Some(mob_id) => send_reply(
+            level,
+            entity_id,
+            &format!("Summoned {} (id={mob_id})", mob_kind.entity_type_name()),
+        ),
+        None => send_reply(level, entity_id, "Chunk is full (entity cap reached)"),
+    }
 }
 
 #[cfg(test)]

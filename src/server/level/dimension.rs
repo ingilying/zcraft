@@ -15,6 +15,7 @@ use crate::world::{
 };
 
 use super::{OutboundPacket, SPAWN_POS, ServerLevel};
+use crate::server::config::EntityActivationConfig;
 
 /// Default Nether spawn point (inside the safe clearing at `(0, 64, 0)`).
 pub const NETHER_SPAWN_POS: Vec3 = Vec3::new(0.5, 64.0, 0.5);
@@ -34,6 +35,10 @@ pub struct DimensionWorld {
     pub is_flat: bool,
     pub spawn_pos: Vec3,
     pub chunks: Arc<ChunkManager>,
+    /// Entity Activation Range distances and per-chunk entity cap of this dimension.
+    pub entity_activation: EntityActivationConfig,
+    /// Seconds a chunk may stay outside every player's view before it is unloaded.
+    pub chunk_unload_delay_secs: u64,
 }
 
 impl ServerLevel {

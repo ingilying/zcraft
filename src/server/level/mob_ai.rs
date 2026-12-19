@@ -7,12 +7,17 @@ use crate::api::DamageKind;
 use crate::core::Vec3;
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, find_path};
 use crate::protocol::packets::{encode_add_entity, ids};
+use crate::world::DIM_OVERWORLD;
 
 use super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
     /// Spawns a passive or hostile mob and broadcasts `AddEntity` to all players.
-    pub fn spawn_mob(&mut self, mob_kind: MobKind, position: Vec3) -> EntityId {
+    /// Returns `None` when the target chunk already reached `max_entities_per_chunk`.
+    pub fn spawn_mob(&mut self, mob_kind: MobKind, position: Vec3) -> Option<EntityId> {
+        if !self.can_spawn_at(DIM_OVERWORLD, position) {
+            return None;
+        }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let mob = Entity::new_mob(id, mob_kind, position);
         let add_pkt = OutboundPacket::new(
@@ -21,11 +26,12 @@ impl ServerLevel {
         );
         self.entities.insert(id, mob);
         self.broadcast(add_pkt);
-        id
+        Some(id)
     }
 
     /// Ticks mob AI: hostile mobs acquire nearby survival players, pathfind via A*,
-    /// move along waypoints, and deal melee damage in range.
+    /// move along waypoints, and deal melee damage in range. Mobs outside their Entity
+    /// Activation Range are skipped entirely.
     pub(super) async fn tick_mobs(&mut self) {
         let survival_players: Vec<(EntityId, Vec3)> = self
             .entities
@@ -41,7 +47,7 @@ impl ServerLevel {
         let mob_ids: Vec<EntityId> = self
             .entities
             .values()
-            .filter(|e| e.kind == EntityKind::Mob)
+            .filter(|e| e.kind == EntityKind::Mob && e.active)
             .map(|e| e.id)
             .collect();
 

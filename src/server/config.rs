@@ -40,7 +40,7 @@ pub use crate::world::anti_xray::AntiXrayConfig;
 /// Paper-style Anti-Xray engine mode.
 pub use crate::world::anti_xray::AntiXrayMode;
 
-/// Paper-style Entity Activation Range (EAR) distances in blocks.
+/// Paper-style Entity Activation Range (EAR) distances in blocks and per-chunk entity cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EntityActivationConfig {
@@ -48,6 +48,9 @@ pub struct EntityActivationConfig {
     pub animals: u32,
     pub misc: u32,
     pub items: u32,
+    /// Maximum non-player entities per chunk; `0` disables the cap. New spawns are refused
+    /// once a chunk is full.
+    pub max_entities_per_chunk: u32,
 }
 
 impl Default for EntityActivationConfig {
@@ -57,6 +60,7 @@ impl Default for EntityActivationConfig {
             animals: 32,
             misc: 16,
             items: 16,
+            max_entities_per_chunk: 0,
         }
     }
 }

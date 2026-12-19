@@ -3,6 +3,7 @@
 //! Owns all entities, gameplay state, scheduled ticks, commands, and the synchronous `EventBus`
 //! lock-free inside the 20 TPS tick loop.
 
+mod activation;
 mod combat;
 mod dimension;
 mod inventory;
@@ -41,6 +42,7 @@ use crate::world::{
 
 use super::command::{CommandTree, execute_command, permission};
 use super::tick::TickMetrics;
+use crate::server::config::EntityActivationConfig;
 
 /// Default player spawn point above the superflat stone floor.
 pub const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
@@ -160,6 +162,10 @@ pub struct ServerLevel {
     pub ops: HashSet<String>,
     pub enforce_op: bool,
     pub ticks: LevelTicks,
+    /// Tick at which each chunk became unoccupied, per dimension (idle unload candidates).
+    pub(super) idle_chunks: HashMap<String, HashMap<ChunkPos, u64>>,
+    /// Player dimension + position at the last activation pass (drives incremental EAR).
+    pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
     pub current_tick: u64,
@@ -192,6 +198,8 @@ impl ServerLevel {
                 is_flat: true,
                 spawn_pos: SPAWN_POS,
                 chunks: Arc::clone(&chunks),
+                entity_activation: EntityActivationConfig::default(),
+                chunk_unload_delay_secs: 60,
             },
         );
         let level = Self {
@@ -205,6 +213,8 @@ impl ServerLevel {
             ops: HashSet::new(),
             enforce_op: false,
             ticks: LevelTicks::new(),
+            idle_chunks: HashMap::new(),
+            activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
             current_tick: 0,
@@ -378,9 +388,11 @@ impl ServerLevel {
             }
         }
 
+        self.update_entity_activation();
         self.tick_item_entities();
         self.tick_mobs().await;
         self.flush_dirty_transforms();
+        self.sweep_idle_chunks().await;
 
         let tick = self.metrics.tick_count.fetch_add(1, Ordering::Relaxed) + 1;
         let elapsed_ns = start.elapsed().as_nanos() as u64;

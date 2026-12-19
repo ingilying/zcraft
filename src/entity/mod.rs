@@ -140,6 +140,14 @@ pub struct Entity {
     pub mob: Option<MobData>,
     /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
     pub dirty_transform: bool,
+    /// Entity Activation Range state: `false` while no player is within this entity's
+    /// activation range, in which case its AI / item timers are skipped.
+    pub active: bool,
+    /// Tick until which the entity stays active after leaving its activation range
+    /// (wake-up immunity against flapping at the range boundary).
+    pub active_until_tick: u64,
+    /// Set on spawn; cleared once the Entity Activation Range state has been evaluated.
+    pub activation_dirty: bool,
 }
 
 impl Entity {
@@ -176,6 +184,9 @@ impl Entity {
             item: None,
             mob: None,
             dirty_transform: false,
+            active: true,
+            active_until_tick: 0,
+            activation_dirty: true,
         }
     }
 
@@ -206,6 +217,9 @@ impl Entity {
             }),
             mob: None,
             dirty_transform: false,
+            active: true,
+            active_until_tick: 0,
+            activation_dirty: true,
         }
     }
 
@@ -237,6 +251,9 @@ impl Entity {
             item: None,
             mob: Some(MobData::new(mob_kind)),
             dirty_transform: false,
+            active: true,
+            active_until_tick: 0,
+            activation_dirty: true,
         }
     }
 

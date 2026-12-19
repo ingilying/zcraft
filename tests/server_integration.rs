@@ -992,7 +992,9 @@ async fn server_level_item_entity_proximity_pickup() {
 
     // Spawn a 5x diamond drop right at player's feet with 0 pickup delay
     let diamonds = ItemStack::from_name("minecraft:diamond", 5).unwrap();
-    let item_id = level.spawn_item_entity(diamonds.clone(), SPAWN_POS, 0);
+    let item_id = level
+        .spawn_item_entity(diamonds.clone(), SPAWN_POS, 0)
+        .unwrap();
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_ADD_ENTITY);
 
     // Next tick picks up the item entity
@@ -1307,7 +1309,7 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
         .game_mode = GameMode::Survival;
 
     let zombie_start = Vec3::new(SPAWN_POS.x + 3.0, SPAWN_POS.y, SPAWN_POS.z);
-    let zombie_id = level.spawn_mob(MobKind::Zombie, zombie_start);
+    let zombie_id = level.spawn_mob(MobKind::Zombie, zombie_start).unwrap();
     assert_eq!(
         level.entities.get(&zombie_id).unwrap().entity_type_id,
         154 // exact MC 26.3 minecraft:zombie ID
@@ -1558,6 +1560,8 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
             NetherChunkGenerator::new(1, &nether_dim, &nether_settings),
         ))),
         dimension_type: nether_dim,
+        entity_activation: Default::default(),
+        chunk_unload_delay_secs: 60,
     });
     let end_dim = DimensionTypeDef::end_default();
     let end_settings = DimensionNoiseSettings::end_default();
@@ -1573,6 +1577,8 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
             &end_settings,
         )))),
         dimension_type: end_dim,
+        entity_activation: Default::default(),
+        chunk_unload_delay_secs: 60,
     });
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();

@@ -343,6 +343,35 @@ impl ChunkManager {
         self.chunks.read().await.len()
     }
 
+    /// Positions of every chunk currently held in the in-memory cache.
+    pub async fn loaded_positions(&self) -> Vec<ChunkPos> {
+        self.chunks.read().await.keys().copied().collect()
+    }
+
+    /// Drops `pos` from the in-memory cache, flushing it to `.mca` storage first when dirty.
+    /// Returns `false` when the chunk is not loaded or a load for it is still in flight.
+    pub async fn unload_chunk(&self, pos: ChunkPos) -> Result<bool> {
+        if self.in_flight.lock().await.contains_key(&pos) {
+            return Ok(false);
+        }
+        let Some(handle) = self.chunks.write().await.remove(&pos) else {
+            return Ok(false);
+        };
+        let snapshot = {
+            let mut chunk = handle.write().await;
+            if chunk.is_dirty() {
+                chunk.mark_clean();
+                Some(chunk.clone())
+            } else {
+                None
+            }
+        };
+        if let (Some(io), Some(chunk)) = (&self.io, snapshot) {
+            io.save(chunk).await?;
+        }
+        Ok(true)
+    }
+
     /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Arc<[u8]>`).
     /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
     ///
