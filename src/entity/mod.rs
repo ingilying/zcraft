@@ -1,11 +1,17 @@
-//! Unified entity model (`net.minecraft.world.entity.{Entity, LivingEntity, Player}`).
+//! Unified entity model (`net.minecraft.world.entity.{Entity, LivingEntity, Player, ItemEntity}`).
 //!
 //! Entities are owned directly by `ServerLevel` and ticked lock-free in the 20 TPS main loop.
+
+pub mod inventory;
+pub mod item;
 
 use uuid::Uuid;
 
 use crate::core::{Aabb, ChunkPos, GameRegistries, Vec3};
 use crate::protocol::packets::ProfileProperty;
+
+pub use inventory::{HOTBAR_START, Inventory, PLAYER_INVENTORY_SLOTS, click_type};
+pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};
 
 /// Unique runtime entity identifier within a world.
 pub type EntityId = i32;
@@ -91,16 +97,17 @@ pub struct PlayerData {
     pub name: String,
     pub properties: Vec<ProfileProperty>,
     pub game_mode: GameMode,
-    pub selected_slot: u8,
-    pub hotbar_blocks: [u32; 9],
+    pub inventory: Inventory,
     pub current_chunk: ChunkPos,
     pub view_distance: i32,
 }
 
-impl PlayerData {
-    pub fn held_block_state(&self) -> u32 {
-        self.hotbar_blocks[usize::from(self.selected_slot.min(8))]
-    }
+/// Dropped-item state attached to `ItemEntity` instances.
+#[derive(Debug, Clone)]
+pub struct ItemEntityData {
+    pub stack: ItemStack,
+    pub pickup_delay_ticks: u16,
+    pub age_ticks: u32,
 }
 
 /// Unified entity stored inside `ServerLevel`.
@@ -116,6 +123,7 @@ pub struct Entity {
     pub height: f64,
     pub living: Option<LivingStats>,
     pub player: Option<PlayerData>,
+    pub item: Option<ItemEntityData>,
     /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
     pub dirty_transform: bool,
 }
@@ -145,10 +153,38 @@ impl Entity {
                 name,
                 properties,
                 game_mode: GameMode::Creative,
-                selected_slot: 0,
-                hotbar_blocks: default_hotbar_blocks(),
+                inventory: Inventory::with_default_hotbar(),
                 current_chunk: spawn_pos.block_pos().chunk_pos(),
                 view_distance,
+            }),
+            item: None,
+            dirty_transform: false,
+        }
+    }
+
+    /// Creates a dropped `ItemEntity` (`0.25 x 0.25 x 0.25`) with `pickup_delay_ticks`.
+    pub fn new_item(
+        id: EntityId,
+        stack: ItemStack,
+        position: Vec3,
+        pickup_delay_ticks: u16,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        Self {
+            id,
+            uuid: Uuid::new_v4(),
+            entity_type_id: regs.item_entity_type_id(),
+            kind: EntityKind::Item,
+            transform: Transform::new(position, 0.0, 0.0, true),
+            velocity: Vec3::ZERO,
+            half_width: 0.125,
+            height: 0.25,
+            living: None,
+            player: None,
+            item: Some(ItemEntityData {
+                stack,
+                pickup_delay_ticks,
+                age_ticks: 0,
             }),
             dirty_transform: false,
         }
@@ -184,18 +220,6 @@ impl Entity {
         self.transform.on_ground = on_ground;
         self.dirty_transform = true;
     }
-}
-
-fn default_hotbar_blocks() -> [u32; 9] {
-    let regs = GameRegistries::global();
-    let stone = regs.block_id("minecraft:stone").unwrap_or(1);
-    let grass = regs.block_id("minecraft:grass_block").unwrap_or(stone);
-    let dirt = regs.block_id("minecraft:dirt").unwrap_or(stone);
-    let cobble = regs.block_id("minecraft:cobblestone").unwrap_or(stone);
-    let bedrock = regs.block_id("minecraft:bedrock").unwrap_or(stone);
-    [
-        stone, grass, dirt, cobble, bedrock, stone, grass, dirt, cobble,
-    ]
 }
 
 #[cfg(test)]

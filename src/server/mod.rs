@@ -10,6 +10,7 @@ pub mod tick;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicI32;
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -48,15 +49,22 @@ impl ZCraftServer {
         };
         let chunks = Arc::new(chunks);
 
+        let next_entity_id = Arc::new(AtomicI32::new(1));
         let (level, level_handle) = ServerLevel::new(
             Arc::clone(&chunks),
             Arc::clone(&metrics),
+            Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
 
-        let shared =
-            SharedServerState::new(config.clone(), chunks, level_handle, internal_shutdown_tx)
-                .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
+        let shared = SharedServerState::new(
+            config.clone(),
+            chunks,
+            level_handle,
+            next_entity_id,
+            internal_shutdown_tx,
+        )
+        .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
 
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
@@ -943,5 +951,153 @@ mod tests {
 
         let _ = tx.send(true);
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn end_to_end_inventory_creative_click_drop_and_pickup() {
+        use crate::entity::{HOTBAR_START, ItemStack, click_type};
+        use crate::protocol::packets::{ServerboundContainerClick, ServerboundSetCreativeModeSlot};
+
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            view_distance: 0,
+            online_mode: false,
+            ..Default::default()
+        };
+        let server = ZCraftServer::bind(cfg).await.unwrap();
+        let addr = server.local_addr();
+        let (tx, rx) = watch::channel(false);
+        let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+        let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+
+        // 1. Creative set slot 41 (hotbar slot 5) to 16x minecraft:dirt
+        let dirt = ItemStack::from_name("minecraft:dirt", 16).unwrap();
+        let creative_pkt = ServerboundSetCreativeModeSlot {
+            slot: (HOTBAR_START + 5) as i16,
+            stack: dirt.clone(),
+        };
+        alice_f
+            .write_packet(
+                &mut alice_s,
+                ids::PLAY_SB_SET_CREATIVE_MODE_SLOT,
+                &creative_pkt.encode(),
+            )
+            .await
+            .unwrap();
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_SLOT);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_varint().unwrap(), 0); // container_id
+        let _state_id = r.read_varint().unwrap();
+        assert_eq!(r.read_i16().unwrap(), (HOTBAR_START + 5) as i16);
+        assert_eq!(ItemStack::decode_network(&mut r).unwrap(), dirt);
+
+        // 2. Container click: swap slot 41 with hotbar slot 6
+        let click = ServerboundContainerClick {
+            container_id: 0,
+            state_id: 1,
+            slot: (HOTBAR_START + 5) as i16,
+            button: 6,
+            mode: click_type::SWAP,
+        };
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_CONTAINER_CLICK, &click.encode())
+            .await
+            .unwrap();
+        let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
+
+        // 3. Drop 1 item from selected hotbar slot 0 (stone: 64 -> 63) -> ContainerSetSlot + AddEntity(ItemEntity)
+        let drop_pkt = ServerboundPlayerAction {
+            action: ServerboundPlayerAction::DROP_ITEM,
+            pos: BlockPos::ZERO,
+            direction: Direction::Down,
+            sequence: 0,
+        };
+        alice_f
+            .write_packet(&mut alice_s, ids::PLAY_SB_PLAYER_ACTION, &drop_pkt.encode())
+            .await
+            .unwrap();
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_SLOT);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_varint().unwrap(), 0);
+        let _state = r.read_varint().unwrap();
+        assert_eq!(r.read_i16().unwrap(), HOTBAR_START as i16);
+        let remaining = ItemStack::decode_network(&mut r).unwrap();
+        assert_eq!(remaining.count, 63);
+
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_ADD_ENTITY);
+        let mut r = PacketReader::new(&body);
+        let _item_entity_id = r.read_varint().unwrap();
+        let _uuid = r.read_uuid().unwrap();
+        // Verify spawned entity type is minecraft:item (72)
+        assert_eq!(
+            r.read_varint().unwrap(),
+            crate::core::GameRegistries::global().item_entity_type_id() as i32
+        );
+
+        let _ = tx.send(true);
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_level_item_entity_proximity_pickup() {
+        use crate::entity::ItemStack;
+        use crate::server::level::SPAWN_POS;
+        use tokio::sync::mpsc;
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let metrics = Arc::new(TickMetrics::default());
+        let next_id = Arc::new(AtomicI32::new(10));
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+
+        let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::new_v4(),
+            name: "Collector".to_owned(),
+            properties: vec![],
+            view_distance: 0,
+            tx: out_tx,
+        });
+        level.tick().await;
+        // Drain join PlayerInfoUpdate
+        assert_eq!(
+            out_rx.try_recv().unwrap().id,
+            ids::PLAY_CB_PLAYER_INFO_UPDATE
+        );
+
+        // Spawn a 5x diamond drop right at player's feet with 0 pickup delay
+        let diamonds = ItemStack::from_name("minecraft:diamond", 5).unwrap();
+        let item_id = level.spawn_item_entity(diamonds.clone(), SPAWN_POS, 0);
+        assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_ADD_ENTITY);
+
+        // Next tick picks up the item entity
+        level.tick().await;
+        assert!(!level.entities.contains_key(&item_id));
+        assert_eq!(
+            out_rx.try_recv().unwrap().id,
+            ids::PLAY_CB_CONTAINER_SET_CONTENT
+        );
+        assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_TAKE_ITEM_ENTITY);
+        assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_REMOVE_ENTITIES);
+
+        // Verify diamonds are now in player's inventory (hotbar slot 5, first empty slot)
+        let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
+        assert_eq!(
+            *player.inventory.get(crate::entity::HOTBAR_START + 5),
+            diamonds
+        );
     }
 }

@@ -18,9 +18,10 @@ use crate::core::{ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, Vec3};
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
-    ServerStatusPayload, ServerboundHelloPacket, ServerboundKeyPacket, ServerboundMovePlayerPos,
-    ServerboundMovePlayerPosRot, ServerboundPlayerAction, ServerboundUseItemOn, StatusDescription,
-    StatusPlayers, StatusVersion, decode_chat_command, decode_chat_message, decode_keep_alive,
+    ServerStatusPayload, ServerboundContainerClick, ServerboundHelloPacket, ServerboundKeyPacket,
+    ServerboundMovePlayerPos, ServerboundMovePlayerPosRot, ServerboundPlayerAction,
+    ServerboundSetCreativeModeSlot, ServerboundUseItemOn, StatusDescription, StatusPlayers,
+    StatusVersion, decode_chat_command, decode_chat_message, decode_keep_alive,
     decode_ping_request, decode_set_carried_item, encode_brand_payload,
     encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
     encode_login_disconnect, encode_pong_response, encode_select_known_packs,
@@ -44,7 +45,7 @@ pub struct SharedServerState {
     pub chunks: Arc<ChunkManager>,
     pub level: LevelHandle,
     pub online_players: AtomicU32,
-    pub next_entity_id: AtomicI32,
+    pub next_entity_id: Arc<AtomicI32>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -53,6 +54,7 @@ impl SharedServerState {
         config: ServerConfig,
         chunks: Arc<ChunkManager>,
         level: LevelHandle,
+        next_entity_id: Arc<AtomicI32>,
         shutdown_tx: watch::Sender<bool>,
     ) -> Result<Self> {
         let keypair = ServerKeypair::generate()?;
@@ -64,7 +66,7 @@ impl SharedServerState {
             chunks,
             level,
             online_players: AtomicU32::new(0),
-            next_entity_id: AtomicI32::new(1),
+            next_entity_id,
             shutdown_tx,
         })
     }
@@ -597,16 +599,28 @@ fn dispatch_play_packet(
         }
         ids::PLAY_SB_PLAYER_ACTION => {
             let action = ServerboundPlayerAction::decode(body)?;
-            if matches!(
-                action.action,
+            match action.action {
                 ServerboundPlayerAction::START_DESTROY_BLOCK
-                    | ServerboundPlayerAction::STOP_DESTROY_BLOCK
-            ) {
-                level.send(LevelAction::PlayerBreakBlock {
-                    entity_id,
-                    pos: action.pos,
-                    sequence: action.sequence,
-                });
+                | ServerboundPlayerAction::STOP_DESTROY_BLOCK => {
+                    level.send(LevelAction::PlayerBreakBlock {
+                        entity_id,
+                        pos: action.pos,
+                        sequence: action.sequence,
+                    });
+                }
+                ServerboundPlayerAction::DROP_ITEM => {
+                    level.send(LevelAction::PlayerDropItem {
+                        entity_id,
+                        all: false,
+                    });
+                }
+                ServerboundPlayerAction::DROP_ALL_ITEMS => {
+                    level.send(LevelAction::PlayerDropItem {
+                        entity_id,
+                        all: true,
+                    });
+                }
+                _ => {}
             }
         }
         ids::PLAY_SB_USE_ITEM_ON => {
@@ -622,10 +636,27 @@ fn dispatch_play_packet(
             let slot = decode_set_carried_item(body)?;
             level.send(LevelAction::PlayerSelectSlot { entity_id, slot });
         }
+        ids::PLAY_SB_SET_CREATIVE_MODE_SLOT => {
+            let pkt = ServerboundSetCreativeModeSlot::decode(body)?;
+            level.send(LevelAction::PlayerSetCreativeSlot {
+                entity_id,
+                slot: pkt.slot,
+                stack: pkt.stack,
+            });
+        }
+        ids::PLAY_SB_CONTAINER_CLICK => {
+            let click = ServerboundContainerClick::decode(body)?;
+            level.send(LevelAction::PlayerContainerClick {
+                entity_id,
+                container_id: click.container_id,
+                slot: click.slot,
+                button: click.button,
+                mode: click.mode,
+            });
+        }
         ids::PLAY_SB_ACCEPT_TELEPORTATION
         | ids::PLAY_SB_CHUNK_BATCH_RECEIVED
-        | ids::PLAY_SB_MOVE_PLAYER_ROT
-        | ids::PLAY_SB_SET_CREATIVE_MODE_SLOT => {}
+        | ids::PLAY_SB_MOVE_PLAYER_ROT => {}
         other => {
             debug!(%peer, packet_id = other, "play packet received");
         }

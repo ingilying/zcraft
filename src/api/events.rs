@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use crate::core::{BlockPos, Vec3};
-use crate::entity::EntityId;
+use crate::entity::{EntityId, ItemStack};
 
 use super::bus::{Cancellable, Event};
 
@@ -143,6 +143,53 @@ impl Event for PlayerCommandPreprocessEvent {
 }
 
 impl Cancellable for PlayerCommandPreprocessEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired before a player drops an item into the world.
+#[derive(Debug, Clone)]
+pub struct PlayerDropItemEvent {
+    pub entity_id: EntityId,
+    pub stack: ItemStack,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerDropItemEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for PlayerDropItemEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired before a player picks up a dropped `ItemEntity`.
+#[derive(Debug, Clone)]
+pub struct EntityPickupItemEvent {
+    pub collector_id: EntityId,
+    pub item_entity_id: EntityId,
+    pub stack: ItemStack,
+    pub cancelled: bool,
+}
+
+impl Event for EntityPickupItemEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for EntityPickupItemEvent {
     fn cancelled(&self) -> bool {
         self.cancelled
     }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{BlockPos, ChunkPos, Direction, Identifier, Vec3};
+use crate::entity::ItemStack;
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::codec::{PacketReader, PacketWriter};
@@ -52,6 +53,7 @@ pub mod ids {
     pub const PLAY_SB_CHAT_COMMAND_SIGNED: i32 = 8;
     pub const PLAY_SB_CHAT: i32 = 9;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
+    pub const PLAY_SB_CONTAINER_CLICK: i32 = 18;
     pub const PLAY_SB_KEEP_ALIVE: i32 = 28;
     pub const PLAY_SB_MOVE_PLAYER_POS: i32 = 30;
     pub const PLAY_SB_MOVE_PLAYER_POS_ROT: i32 = 31;
@@ -66,6 +68,8 @@ pub mod ids {
     pub const PLAY_CB_BLOCK_UPDATE: i32 = 8;
     pub const PLAY_CB_CHUNK_BATCH_FINISHED: i32 = 11;
     pub const PLAY_CB_CHUNK_BATCH_START: i32 = 12;
+    pub const PLAY_CB_CONTAINER_SET_CONTENT: i32 = 18;
+    pub const PLAY_CB_CONTAINER_SET_SLOT: i32 = 20;
     pub const PLAY_CB_DISCONNECT: i32 = 32;
     pub const PLAY_CB_ENTITY_POSITION_SYNC: i32 = 35;
     pub const PLAY_CB_FORGET_LEVEL_CHUNK: i32 = 38;
@@ -81,6 +85,7 @@ pub mod ids {
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
     pub const PLAY_CB_SET_TIME: i32 = 115;
     pub const PLAY_CB_SYSTEM_CHAT: i32 = 124;
+    pub const PLAY_CB_TAKE_ITEM_ENTITY: i32 = 127;
 }
 
 // ============================================================================
@@ -692,6 +697,8 @@ impl ServerboundPlayerAction {
     pub const START_DESTROY_BLOCK: i32 = 0;
     pub const ABORT_DESTROY_BLOCK: i32 = 1;
     pub const STOP_DESTROY_BLOCK: i32 = 2;
+    pub const DROP_ALL_ITEMS: i32 = 3;
+    pub const DROP_ITEM: i32 = 4;
 
     pub fn decode(body: &[u8]) -> Result<Self> {
         let mut r = PacketReader::new(body);
@@ -828,4 +835,113 @@ pub fn encode_set_time(game_time: i64, day_time: i64, rate: f32) -> Vec<u8> {
     w.write_f32(0.0); // partialTick
     w.write_f32(rate);
     w.into_bytes().to_vec()
+}
+
+/// `ClientboundContainerSetContentPacket` (`id = 18`).
+pub fn encode_container_set_content(
+    container_id: i32,
+    state_id: i32,
+    slots: &[ItemStack],
+    carried: &ItemStack,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64 + slots.len() * 4);
+    w.write_varint(container_id);
+    w.write_varint(state_id);
+    w.write_varint(slots.len() as i32);
+    for stack in slots {
+        stack.encode_network(&mut w);
+    }
+    carried.encode_network(&mut w);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundContainerSetSlotPacket` (`id = 20`).
+pub fn encode_container_set_slot(
+    container_id: i32,
+    state_id: i32,
+    slot: i16,
+    stack: &ItemStack,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(24);
+    w.write_varint(container_id);
+    w.write_varint(state_id);
+    w.write_i16(slot);
+    stack.encode_network(&mut w);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundTakeItemEntityPacket` (`id = 127`).
+pub fn encode_take_item_entity(
+    item_entity_id: i32,
+    collector_entity_id: i32,
+    amount: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(15);
+    w.write_varint(item_entity_id);
+    w.write_varint(collector_entity_id);
+    w.write_varint(amount);
+    w.into_bytes().to_vec()
+}
+
+/// `ServerboundSetCreativeModeSlotPacket` (`id = 57`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerboundSetCreativeModeSlot {
+    pub slot: i16,
+    pub stack: ItemStack,
+}
+
+impl ServerboundSetCreativeModeSlot {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let slot = r.read_i16()?;
+        let stack = ItemStack::decode_network(&mut r)?;
+        Ok(Self { slot, stack })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(16);
+        w.write_i16(self.slot);
+        self.stack.encode_network(&mut w);
+        w.into_bytes().to_vec()
+    }
+}
+
+/// `ServerboundContainerClickPacket` (`id = 18`, header fields sufficient for server-authoritative inventory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerboundContainerClick {
+    pub container_id: i32,
+    pub state_id: i32,
+    pub slot: i16,
+    pub button: u8,
+    pub mode: u8,
+}
+
+impl ServerboundContainerClick {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let container_id = r.read_varint()?;
+        let state_id = r.read_varint()?;
+        let slot = r.read_i16()?;
+        let button = r.read_u8()?;
+        let mode = r.read_varint()? as u8;
+        Ok(Self {
+            container_id,
+            state_id,
+            slot,
+            button,
+            mode,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(16);
+        w.write_varint(self.container_id);
+        w.write_varint(self.state_id);
+        w.write_i16(self.slot);
+        w.write_u8(self.button);
+        w.write_varint(i32::from(self.mode));
+        w.write_varint(0); // 0 changedSlots
+        w.write_bool(false); // empty HashedStack carriedItem
+        w.into_bytes().to_vec()
+    }
 }
