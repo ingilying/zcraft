@@ -2,6 +2,7 @@
 //!
 //! Mirrors `net.minecraft.SharedConstants`, `net.minecraft.core`, and `net.minecraft.resources`.
 
+pub mod block_states;
 pub mod game_registries;
 pub mod identifier;
 pub mod math;
@@ -9,6 +10,7 @@ pub mod registry;
 
 pub use bitvec::order::Lsb0;
 pub use bitvec::vec::BitVec;
+pub use block_states::BlockStateTable;
 pub use game_registries::{
     GameRegistries, REGISTRIES_JSON, RegistryTagEntry, RuntimeSynchronizedData,
     SynchronizedRegistry, SynchronizedRegistryTags,

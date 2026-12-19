@@ -78,6 +78,8 @@ impl MobKind {
 pub struct MobData {
     pub mob_kind: MobKind,
     pub target_entity: Option<EntityId>,
+    /// UUID of the persisted target, resolved to a live `target_entity` after loading.
+    pub target_uuid: Option<uuid::Uuid>,
     pub path: Vec<BlockPos>,
     pub path_index: usize,
     pub repath_cooldown: u16,
@@ -89,6 +91,7 @@ impl MobData {
         Self {
             mob_kind,
             target_entity: None,
+            target_uuid: None,
             path: Vec::new(),
             path_index: 0,
             repath_cooldown: 0,

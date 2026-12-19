@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::core::{BlockPos, GameRegistries};
+use crate::core::BlockPos;
 use crate::entity::ItemStack;
 use crate::nbt::{NbtCompound, NbtTag};
 
@@ -163,26 +163,14 @@ impl BlockEntity {
 }
 
 fn item_slot_to_nbt(slot: u8, stack: &ItemStack) -> NbtCompound {
-    let mut c = NbtCompound::new();
-    let name = GameRegistries::global()
-        .items
-        .get_key_by_id(stack.item_id)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "minecraft:air".to_owned());
+    let mut c = stack.to_nbt();
     c.insert("Slot", NbtTag::Byte(slot as i8));
-    c.insert("id", NbtTag::String(name));
-    c.insert("count", NbtTag::Int(i32::from(stack.count)));
     c
 }
 
 fn item_slot_from_nbt(c: &NbtCompound) -> Option<(u8, ItemStack)> {
     let slot = c.get_byte("Slot")? as u8;
-    let name = c.get_string("id")?;
-    let count = c
-        .get_int("count")
-        .or_else(|| c.get_byte("Count").map(i32::from))?
-        .clamp(0, 64) as u8;
-    let stack = ItemStack::from_name(name, count)?;
+    let stack = ItemStack::from_nbt(c)?;
     Some((slot, stack))
 }
 

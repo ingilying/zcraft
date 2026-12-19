@@ -1,6 +1,7 @@
 //! Item stacks and lightweight data components (`net.minecraft.world.item.ItemStack`).
 
 use crate::core::GameRegistries;
+use crate::nbt::{NbtCompound, NbtTag};
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
 /// Default maximum stack size for standard Minecraft items.
@@ -11,6 +12,44 @@ pub const DEFAULT_MAX_STACK: u8 = 64;
 pub struct ItemComponents {
     pub damage: Option<i32>,
     pub custom_name: Option<String>,
+}
+
+impl ItemComponents {
+    /// Serializes the non-empty components to the vanilla `components` compound
+    /// (`minecraft:damage`, `minecraft:custom_name`); `None` when nothing is set.
+    pub fn to_nbt(&self) -> Option<NbtCompound> {
+        if self.damage.is_none() && self.custom_name.is_none() {
+            return None;
+        }
+        let mut tag = NbtCompound::new();
+        if let Some(damage) = self.damage {
+            tag.insert("minecraft:damage", NbtTag::Int(damage));
+        }
+        if let Some(name) = &self.custom_name {
+            // Vanilla encodes a plain text component as a bare string
+            tag.insert("minecraft:custom_name", NbtTag::String(name.clone()));
+        }
+        Some(tag)
+    }
+
+    /// Reads components from the vanilla `components` compound.
+    pub fn from_nbt(tag: &NbtCompound) -> Self {
+        let damage = tag.get_int("minecraft:damage");
+        let custom_name = tag
+            .get("minecraft:custom_name")
+            .and_then(|value| match value {
+                NbtTag::String(text) => Some(text.clone()),
+                NbtTag::Compound(compound) => compound
+                    .get_string("text")
+                    .map(ToOwned::to_owned)
+                    .or_else(|| compound.get_string("value").map(ToOwned::to_owned)),
+                _ => None,
+            });
+        Self {
+            damage,
+            custom_name,
+        }
+    }
 }
 
 /// An item stack (`net.minecraft.world.item.ItemStack`).
@@ -83,6 +122,36 @@ impl ItemStack {
             *self = Self::empty();
         }
         out
+    }
+
+    /// Serializes this stack to vanilla-shaped item NBT (`id`, `count`, optional `components`).
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut tag = NbtCompound::new();
+        let name = GameRegistries::global()
+            .items
+            .get_key_by_id(self.item_id)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "minecraft:air".to_owned());
+        tag.insert("id", NbtTag::String(name));
+        tag.insert("count", NbtTag::Int(i32::from(self.count)));
+        if let Some(components) = self.components.to_nbt() {
+            tag.insert("components", NbtTag::Compound(components));
+        }
+        tag
+    }
+
+    /// Restores a stack from vanilla-shaped item NBT (`count` or legacy `Count`).
+    pub fn from_nbt(tag: &NbtCompound) -> Option<Self> {
+        let name = tag.get_string("id")?;
+        let count = tag
+            .get_int("count")
+            .or_else(|| tag.get_byte("Count").map(i32::from))?
+            .clamp(0, 255) as u8;
+        let mut stack = ItemStack::from_name(name, count)?;
+        if let Some(components) = tag.get_compound("components") {
+            stack.components = ItemComponents::from_nbt(components);
+        }
+        Some(stack)
     }
 
     /// Resolves the corresponding block ID if this item is a placeable block item.

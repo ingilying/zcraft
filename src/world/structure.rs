@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier};
+use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, Identifier};
 use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_gzip_named_root};
 
+use super::anvil::{properties_from_nbt, properties_to_nbt};
 use super::block_entity::BlockEntity;
 use super::chunk::Chunk;
 use super::error::{Result, WorldError};
@@ -137,14 +138,30 @@ impl StructureTemplate {
                         Some(regs.block_state_id(name).unwrap_or(0))
                     }
                 } else if let NbtTag::Compound(c) = entry {
-                    // MC 26.3 templates use `id` (+ `properties`), older ones `Name`
-                    match c.get_string("id").or_else(|| c.get_string("Name")) {
+                    // MC 26.3 templates use `id` (+ `properties`) or the either-codec form
+                    // `{"": "minecraft:stone"}`; older ones use `Name`
+                    let c = c.get_compound("").unwrap_or(c);
+                    match c
+                        .get_string("id")
+                        .or_else(|| c.get_string("Name"))
+                        .or_else(|| c.get_string(""))
+                    {
                         Some(
                             "minecraft:structure_void"
                             | "minecraft:jigsaw"
                             | "minecraft:structure_block",
                         ) => None,
-                        Some(name) => Some(regs.block_state_id(name).unwrap_or(0)),
+                        Some(name) => {
+                            let properties = c
+                                .get_compound("properties")
+                                .map(properties_from_nbt)
+                                .unwrap_or_default();
+                            let state = BlockStateTable::global()
+                                .state_id(name, &properties)
+                                .or_else(|| regs.block_state_id(name))
+                                .unwrap_or(0);
+                            Some(state)
+                        }
                         None => Some(0),
                     }
                 } else {
@@ -216,8 +233,15 @@ impl StructureTemplate {
                 let name = regs
                     .block_name_from_state(blk.state_id)
                     .unwrap_or_else(|| "minecraft:air".to_owned());
-                // MC 26.3 structure palettes use `id` (+ optional `properties`)
+                // MC 26.3 structure palettes use `id` plus an optional `properties` map
                 entry.insert("id", NbtTag::String(name));
+                let properties = BlockStateTable::global().properties(blk.state_id);
+                if !properties.is_empty() {
+                    entry.insert(
+                        "properties",
+                        NbtTag::Compound(properties_to_nbt(&properties)),
+                    );
+                }
                 palette_tags.push(NbtTag::Compound(entry));
                 next
             });

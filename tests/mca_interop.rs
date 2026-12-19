@@ -10,13 +10,16 @@ use std::process::Command;
 use zcraft::core::{ChunkPos, GameRegistries};
 use zcraft::world::{ChunkGenerator, RegionStorage, SuperflatGenerator};
 
-/// Blocks placed / asserted by both directions: `(x, y, z, block id)` in world coordinates.
-const SPECS: [(i32, i32, i32, &str); 5] = [
-    (3, -48, 5, "minecraft:diamond_ore"),
-    (7, -30, 9, "minecraft:glowstone"),
-    (0, -64, 0, "minecraft:stone"),
-    (15, -49, 15, "minecraft:stone"),
-    (8, 100, 8, "minecraft:oak_planks"),
+/// Blocks placed / asserted by both directions: `(x, y, z, block id, properties)` in world
+/// coordinates. `properties` is `key=value;key=value` (empty for default states).
+const SPECS: [(i32, i32, i32, &str, &str); 6] = [
+    (3, -48, 5, "minecraft:diamond_ore", ""),
+    (7, -30, 9, "minecraft:glowstone", ""),
+    (0, -64, 0, "minecraft:stone", ""),
+    (15, -49, 15, "minecraft:stone", ""),
+    (8, 100, 8, "minecraft:oak_planks", ""),
+    // Non-default state: properties must survive both directions
+    (4, -48, 4, "minecraft:oak_log", "axis=x"),
 ];
 
 struct JavaInterop {
@@ -117,7 +120,13 @@ fn run_java(java: &JavaInterop, args: &[String]) -> String {
 fn spec_args() -> Vec<String> {
     SPECS
         .iter()
-        .map(|(x, y, z, id)| format!("{x},{y},{z},{id}"))
+        .map(|(x, y, z, id, props)| {
+            if props.is_empty() {
+                format!("{x},{y},{z},{id}")
+            } else {
+                format!("{x},{y},{z},{id};{props}")
+            }
+        })
         .collect()
 }
 
@@ -125,6 +134,21 @@ fn state(name: &str) -> u32 {
     GameRegistries::global()
         .block_state_id(name)
         .unwrap_or_else(|| panic!("missing block {name}"))
+}
+
+/// Expected state ID for a spec entry (default state plus its properties).
+fn spec_state(name: &str, props: &str) -> u32 {
+    let properties: Vec<(String, String)> = props
+        .split(';')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').expect("property must be key=value");
+            (k.to_owned(), v.to_owned())
+        })
+        .collect();
+    zcraft::core::BlockStateTable::global()
+        .state_id(name, &properties)
+        .unwrap_or_else(|| panic!("no state for {name} {props}"))
 }
 
 #[test]
@@ -137,8 +161,8 @@ fn vanilla_classes_read_zcraft_written_region() {
     {
         let mut storage = RegionStorage::open(&dir).unwrap();
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
-        for (x, y, z, id) in SPECS {
-            chunk.set_block(x as usize, y, z as usize, state(id));
+        for (x, y, z, id, props) in SPECS {
+            chunk.set_block(x as usize, y, z as usize, spec_state(id, props));
         }
         storage.save_chunk(&chunk).unwrap();
     }
@@ -185,13 +209,125 @@ fn zcraft_reads_vanilla_written_region() {
         .load_chunk(ChunkPos::ZERO)
         .unwrap()
         .expect("vanilla-written chunk must load");
-    for (x, y, z, id) in SPECS {
+    for (x, y, z, id, props) in SPECS {
         assert_eq!(
             chunk.get_block(x as usize, y, z as usize),
-            state(id),
+            spec_state(id, props),
             "block mismatch at ({x}, {y}, {z})"
         );
     }
+    // The non-default state must not have degraded to the block's default state
+    let log_default = state("minecraft:oak_log");
+    assert_ne!(spec_state("minecraft:oak_log", "axis=x"), log_default);
+    assert_eq!(
+        chunk.get_block(4, -48, 4),
+        spec_state("minecraft:oak_log", "axis=x")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&java.build_dir);
+}
+
+#[test]
+fn vanilla_classes_read_zcraft_entity_nbt() {
+    use zcraft::core::{BlockPos, Vec3};
+    use zcraft::entity::{Entity, ItemStack, MobKind};
+
+    let Some(java) = java_interop() else {
+        return;
+    };
+    let dir = temp_dir("zcraft_entities");
+
+    {
+        let mut storage = RegionStorage::open(&dir).unwrap();
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+
+        let mut pig = Entity::new_mob(1, MobKind::Pig, Vec3::new(1.5, -48.0, 2.5));
+        if let Some(mob) = pig.mob.as_mut() {
+            mob.path = vec![BlockPos::new(1, -48, 3), BlockPos::new(1, -48, 4)];
+            mob.path_index = 1;
+            mob.repath_cooldown = 7;
+            mob.target_uuid = Some(uuid::Uuid::new_v4());
+        }
+
+        let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
+        sword.components.damage = Some(7);
+        sword.components.custom_name = Some("Excalibur".to_owned());
+        let item = Entity::new_item(2, sword, Vec3::new(3.5, -48.0, 4.5), 10);
+
+        chunk.set_saved_entities(vec![pig.to_nbt(), item.to_nbt()]);
+        storage.save_chunk(&chunk).unwrap();
+    }
+
+    let args = vec![
+        "entities".to_owned(),
+        dir.join("r.0.0.mca").display().to_string(),
+        "0".to_owned(),
+        "0".to_owned(),
+    ];
+    let stdout = run_java(&java, &args);
+    assert!(
+        stdout.contains("ENTITIES_OK 2"),
+        "unexpected output: {stdout}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&java.build_dir);
+}
+
+#[test]
+fn zcraft_reads_vanilla_written_entities() {
+    use zcraft::core::Vec3;
+    use zcraft::entity::{Entity, MobKind};
+    use zcraft::nbt::NbtTag;
+    use zcraft::world::RegionFile;
+
+    let Some(java) = java_interop() else {
+        return;
+    };
+    let dir = temp_dir("vanilla_entities");
+
+    let args = vec![
+        "writeentities".to_owned(),
+        dir.join("r.0.0.mca").display().to_string(),
+        "0".to_owned(),
+        "0".to_owned(),
+        "minecraft:pig|1.5|-48.0|2.5||||".to_owned(),
+        "minecraft:item|3.5|-48.0|4.5|minecraft:diamond_sword|1|7|Excalibur".to_owned(),
+    ];
+    let stdout = run_java(&java, &args);
+    assert!(
+        stdout.contains("MCA_WRITE_OK"),
+        "unexpected output: {stdout}"
+    );
+
+    let mut region = RegionFile::open(dir.join("r.0.0.mca")).unwrap();
+    let root = region.read_chunk_nbt(0, 0).unwrap().unwrap();
+    let entities = root.get_list("entities").expect("entities list").to_vec();
+    assert_eq!(entities.len(), 2);
+
+    let NbtTag::Compound(pig_tag) = &entities[0] else {
+        panic!("entity 0 is not a compound");
+    };
+    let pig = Entity::from_nbt(1, pig_tag).expect("pig must load");
+    assert_eq!(pig.mob.as_ref().unwrap().mob_kind, MobKind::Pig);
+    assert_eq!(pig.transform.position, Vec3::new(1.5, -48.0, 2.5));
+    assert_eq!(pig.living.as_ref().unwrap().health, 8.0);
+
+    let NbtTag::Compound(item_tag) = &entities[1] else {
+        panic!("entity 1 is not a compound");
+    };
+    let item = Entity::from_nbt(2, item_tag).expect("item entity must load");
+    let stack = &item.item.as_ref().unwrap().stack;
+    assert_eq!(stack.count, 1);
+    assert_eq!(
+        stack.item_id,
+        GameRegistries::global()
+            .item_id("minecraft:diamond_sword")
+            .unwrap()
+    );
+    assert_eq!(stack.components.damage, Some(7));
+    assert_eq!(stack.components.custom_name.as_deref(), Some("Excalibur"));
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&java.build_dir);

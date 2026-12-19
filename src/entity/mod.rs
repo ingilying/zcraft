@@ -10,6 +10,7 @@ pub mod physics;
 use uuid::Uuid;
 
 use crate::core::{Aabb, ChunkPos, GameRegistries, Vec3};
+use crate::nbt::{NbtCompound, NbtTag};
 use crate::protocol::packets::ProfileProperty;
 
 pub use ai::{MobData, MobKind, find_path};
@@ -257,6 +258,159 @@ impl Entity {
         }
     }
 
+    /// Entity type identifier used in saved NBT (`id` tag).
+    pub fn type_name(&self) -> Option<&'static str> {
+        match self.kind {
+            EntityKind::Mob => self.mob.as_ref().map(|m| m.mob_kind.entity_type_name()),
+            EntityKind::Item => Some("minecraft:item"),
+            EntityKind::Player => None,
+        }
+    }
+
+    /// Serializes this entity to vanilla-style entity NBT (`id`, `Pos`, `Motion`, `Rotation`,
+    /// plus `Health` / `Item` / `PickupDelay` / `Age` where applicable). Players are not
+    /// persisted. Runtime-only state (AI path, activation) is reset on load.
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut tag = NbtCompound::new();
+        let Some(type_name) = self.type_name() else {
+            return tag;
+        };
+        tag.insert("id", NbtTag::String(type_name.to_owned()));
+        let p = self.transform.position;
+        let v = self.velocity;
+        tag.insert(
+            "Pos",
+            NbtTag::List(vec![
+                NbtTag::Double(p.x),
+                NbtTag::Double(p.y),
+                NbtTag::Double(p.z),
+            ]),
+        );
+        tag.insert(
+            "Motion",
+            NbtTag::List(vec![
+                NbtTag::Double(v.x),
+                NbtTag::Double(v.y),
+                NbtTag::Double(v.z),
+            ]),
+        );
+        tag.insert(
+            "Rotation",
+            NbtTag::List(vec![
+                NbtTag::Float(self.transform.yaw),
+                NbtTag::Float(self.transform.pitch),
+            ]),
+        );
+        tag.insert("UUID", NbtTag::IntArray(uuid_to_int_array(self.uuid)));
+        if let Some(living) = &self.living {
+            tag.insert("Health", NbtTag::Float(living.health));
+        }
+        if let Some(item) = &self.item {
+            tag.insert("Item", NbtTag::Compound(item.stack.to_nbt()));
+            tag.insert(
+                "PickupDelay",
+                NbtTag::Short(item.pickup_delay_ticks.min(i16::MAX as u16) as i16),
+            );
+            tag.insert(
+                "Age",
+                NbtTag::Short(item.age_ticks.min(i16::MAX as u32) as i16),
+            );
+        }
+        if let Some(mob) = &self.mob {
+            // ZCraft-specific AI state (vanilla re-derives paths on load)
+            if !mob.path.is_empty() {
+                let path: Vec<NbtTag> = mob
+                    .path
+                    .iter()
+                    .map(|p| NbtTag::IntArray(vec![p.x, p.y, p.z]))
+                    .collect();
+                tag.insert("ZCraftPath", NbtTag::List(path));
+                tag.insert("ZCraftPathIndex", NbtTag::Int(mob.path_index as i32));
+            }
+            tag.insert(
+                "ZCraftRepathCooldown",
+                NbtTag::Short(mob.repath_cooldown.min(i16::MAX as u16) as i16),
+            );
+            tag.insert(
+                "ZCraftAttackCooldown",
+                NbtTag::Short(mob.attack_cooldown.min(i16::MAX as u16) as i16),
+            );
+            // Set by `ServerLevel` from `target_entity` right before saving
+            if let Some(uuid) = mob.target_uuid {
+                tag.insert("ZCraftTarget", NbtTag::IntArray(uuid_to_int_array(uuid)));
+            }
+        }
+        tag
+    }
+
+    /// Restores an entity saved by [`Entity::to_nbt`]; `None` for unknown or player types.
+    pub fn from_nbt(id: EntityId, tag: &NbtCompound) -> Option<Self> {
+        let type_name = tag.get_string("id")?;
+        let pos = tag
+            .get_list("Pos")
+            .filter(|l| l.len() == 3)
+            .map(|l| Vec3::new(nbt_double(&l[0]), nbt_double(&l[1]), nbt_double(&l[2])))?;
+        let (yaw, pitch) = tag
+            .get_list("Rotation")
+            .filter(|l| l.len() == 2)
+            .map(|l| (nbt_float(&l[0]), nbt_float(&l[1])))
+            .unwrap_or((0.0, 0.0));
+
+        let mut entity = if type_name == "minecraft:item" {
+            let stack = ItemStack::from_nbt(tag.get_compound("Item")?)?;
+            let pickup_delay = tag.get_short("PickupDelay").unwrap_or(0).max(0) as u16;
+            let mut entity = Entity::new_item(id, stack, pos, pickup_delay);
+            if let Some(item) = entity.item.as_mut() {
+                item.age_ticks = u32::from(tag.get_short("Age").unwrap_or(0).max(0) as u16);
+            }
+            entity
+        } else {
+            let mob_kind = MobKind::from_name(type_name)?;
+            Entity::new_mob(id, mob_kind, pos)
+        };
+
+        if let Some(NbtTag::IntArray(values)) = tag.get("UUID")
+            && let Some(uuid) = uuid_from_int_array(values)
+        {
+            entity.uuid = uuid;
+        }
+        if let Some(mob) = entity.mob.as_mut() {
+            if let Some(NbtTag::List(path)) = tag.get("ZCraftPath") {
+                mob.path = path
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        NbtTag::IntArray(v) if v.len() == 3 => {
+                            Some(crate::core::BlockPos::new(v[0], v[1], v[2]))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                mob.path_index = tag.get_int("ZCraftPathIndex").unwrap_or(0).max(0) as usize;
+            }
+            mob.repath_cooldown = tag.get_short("ZCraftRepathCooldown").unwrap_or(0).max(0) as u16;
+            mob.attack_cooldown = tag.get_short("ZCraftAttackCooldown").unwrap_or(0).max(0) as u16;
+            if let Some(NbtTag::IntArray(values)) = tag.get("ZCraftTarget") {
+                mob.target_uuid = uuid_from_int_array(values);
+            }
+        }
+
+        entity.transform.yaw = yaw;
+        entity.transform.pitch = pitch;
+        entity.transform.on_ground = true;
+        if let Some(motion) = tag.get_list("Motion").filter(|l| l.len() == 3) {
+            entity.velocity = Vec3::new(
+                nbt_double(&motion[0]),
+                nbt_double(&motion[1]),
+                nbt_double(&motion[2]),
+            );
+        }
+        if let (Some(living), Some(NbtTag::Float(h))) = (entity.living.as_mut(), tag.get("Health"))
+        {
+            living.health = h.max(0.0).min(living.max_health);
+        }
+        Some(entity)
+    }
+
     /// Computes this entity's current world-space axis-aligned bounding box.
     pub fn bounding_box(&self) -> Aabb {
         let p = self.transform.position;
@@ -289,9 +443,91 @@ impl Entity {
     }
 }
 
+/// Vanilla `UUIDUtil.uuidToIntArray` layout.
+fn uuid_to_int_array(uuid: Uuid) -> Vec<i32> {
+    let (hi, lo) = uuid.as_u64_pair();
+    vec![(hi >> 32) as i32, hi as i32, (lo >> 32) as i32, lo as i32]
+}
+
+fn uuid_from_int_array(values: &[i32]) -> Option<Uuid> {
+    if values.len() != 4 {
+        return None;
+    }
+    let hi = ((values[0] as u32 as u64) << 32) | (values[1] as u32 as u64);
+    let lo = ((values[2] as u32 as u64) << 32) | (values[3] as u32 as u64);
+    Some(Uuid::from_u64_pair(hi, lo))
+}
+
+fn nbt_double(tag: &NbtTag) -> f64 {
+    match tag {
+        NbtTag::Double(v) => *v,
+        NbtTag::Float(v) => f64::from(*v),
+        _ => 0.0,
+    }
+}
+
+fn nbt_float(tag: &NbtTag) -> f32 {
+    match tag {
+        NbtTag::Float(v) => *v,
+        NbtTag::Double(v) => *v as f32,
+        _ => 0.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_nbt_roundtrips_position_ai_and_item_components() {
+        let mut pig = Entity::new_mob(1, MobKind::Pig, Vec3::new(1.5, -48.0, 2.5));
+        pig.transform.yaw = 90.0;
+        pig.velocity = Vec3::new(0.1, 0.0, -0.2);
+        if let Some(mob) = pig.mob.as_mut() {
+            mob.path = vec![
+                crate::core::BlockPos::new(1, -48, 3),
+                crate::core::BlockPos::new(1, -48, 4),
+            ];
+            mob.path_index = 1;
+            mob.repath_cooldown = 7;
+            mob.attack_cooldown = 3;
+            mob.target_uuid = Some(Uuid::new_v4());
+        }
+        if let Some(living) = pig.living.as_mut() {
+            living.health = 6.0;
+        }
+        let target_uuid = pig.mob.as_ref().unwrap().target_uuid;
+
+        let restored = Entity::from_nbt(1, &pig.to_nbt()).expect("pig must restore");
+        assert_eq!(restored.uuid, pig.uuid);
+        assert_eq!(restored.transform.position, pig.transform.position);
+        assert_eq!(restored.transform.yaw, 90.0);
+        assert_eq!(restored.velocity, pig.velocity);
+        assert_eq!(restored.living.as_ref().unwrap().health, 6.0);
+        let mob = restored.mob.as_ref().unwrap();
+        assert_eq!(mob.mob_kind, MobKind::Pig);
+        assert_eq!(mob.path, pig.mob.as_ref().unwrap().path);
+        assert_eq!(mob.path_index, 1);
+        assert_eq!(mob.repath_cooldown, 7);
+        assert_eq!(mob.attack_cooldown, 3);
+        assert_eq!(mob.target_uuid, target_uuid);
+        // Runtime target id is resolved by the level after loading
+        assert_eq!(mob.target_entity, None);
+
+        let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
+        sword.components.damage = Some(7);
+        sword.components.custom_name = Some("Excalibur".to_owned());
+        let item = Entity::new_item(2, sword, Vec3::new(3.5, -48.0, 4.5), 10);
+        let restored = Entity::from_nbt(2, &item.to_nbt()).expect("item entity must restore");
+        let data = restored.item.as_ref().unwrap();
+        assert_eq!(data.stack.count, 1);
+        assert_eq!(data.stack.components.damage, Some(7));
+        assert_eq!(
+            data.stack.components.custom_name.as_deref(),
+            Some("Excalibur")
+        );
+        assert_eq!(data.pickup_delay_ticks, 10);
+    }
 
     #[test]
     fn player_entity_bounding_box_and_dirty_flag() {

@@ -8,6 +8,7 @@ mod combat;
 mod dimension;
 mod inventory;
 mod mob_ai;
+mod player_data;
 mod world_sim;
 
 pub use dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
@@ -353,6 +354,7 @@ impl ServerLevel {
             }
         }
 
+        self.save_all_players();
         self.save_level_data();
         match self.save_all_dimensions().await {
             Ok(saved) if saved > 0 => debug!(saved, "saved dirty chunks across all dimensions"),
@@ -483,7 +485,7 @@ impl ServerLevel {
         view_distance: i32,
         tx: mpsc::UnboundedSender<OutboundPacket>,
     ) {
-        let entity = Entity::new_player(
+        let mut entity = Entity::new_player(
             entity_id,
             uuid,
             name.clone(),
@@ -491,6 +493,7 @@ impl ServerLevel {
             SPAWN_POS,
             view_distance,
         );
+        self.load_player(&mut entity);
 
         let _ = tx.send(OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
@@ -572,6 +575,7 @@ impl ServerLevel {
     }
 
     fn handle_player_leave(&mut self, entity_id: EntityId) {
+        self.save_player(entity_id);
         self.connections.remove(&entity_id);
         let Some(removed) = self.entities.remove(&entity_id) else {
             return;

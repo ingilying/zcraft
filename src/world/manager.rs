@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 
 use crate::core::ChunkPos;
+use crate::nbt::NbtCompound;
 
 use super::anti_xray::AntiXrayEngine;
 use super::anvil::RegionStorage;
@@ -346,6 +347,24 @@ impl ChunkManager {
     /// Positions of every chunk currently held in the in-memory cache.
     pub async fn loaded_positions(&self) -> Vec<ChunkPos> {
         self.chunks.read().await.keys().copied().collect()
+    }
+
+    /// Stores entity NBT with the chunk at `pos`, loading it first when necessary.
+    pub async fn store_entities(&self, pos: ChunkPos, entities: Vec<NbtCompound>) -> Result<()> {
+        let handle = self.get_or_load_chunk(pos).await?;
+        handle.write().await.set_saved_entities(entities);
+        Ok(())
+    }
+
+    /// Removes and returns the entity NBT stored with the chunk at `pos` (empty when none).
+    pub async fn take_entities(&self, pos: ChunkPos) -> Vec<NbtCompound> {
+        let Ok(handle) = self.get_or_load_chunk(pos).await else {
+            return Vec::new();
+        };
+        if handle.read().await.saved_entities().is_empty() {
+            return Vec::new();
+        }
+        handle.write().await.take_saved_entities()
     }
 
     /// Drops `pos` from the in-memory cache, flushing it to `.mca` storage first when dirty.

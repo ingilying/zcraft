@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos};
+use crate::nbt::NbtCompound;
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
 use super::anti_xray::AntiXrayEngine;
@@ -171,6 +172,8 @@ pub struct Chunk {
     cached_packet: Option<Arc<[u8]>>,
     /// Last propagated block light of this chunk (transient, not persisted).
     block_light: Option<Vec<DataLayer>>,
+    /// Entity NBT of entities unloaded together with this chunk (persisted as `entities`).
+    saved_entities: Vec<NbtCompound>,
 }
 
 impl PartialEq for Chunk {
@@ -196,6 +199,7 @@ impl Chunk {
             dirty: false,
             cached_packet: None,
             block_light: None,
+            saved_entities: Vec::new(),
         }
     }
 
@@ -208,6 +212,7 @@ impl Chunk {
             dirty: false,
             cached_packet: None,
             block_light: None,
+            saved_entities: Vec::new(),
         }
     }
 
@@ -328,6 +333,22 @@ impl Chunk {
     /// Returns the already-cached encoded chunk packet if valid (usable under a shared read lock).
     pub fn get_cached_packet(&self) -> Option<Arc<[u8]>> {
         self.cached_packet.as_ref().map(Arc::clone)
+    }
+
+    /// Entity NBT stored with this chunk while its entities are unloaded.
+    pub fn saved_entities(&self) -> &[NbtCompound] {
+        &self.saved_entities
+    }
+
+    /// Stores entity NBT to be persisted with this chunk (marks the chunk dirty).
+    pub fn set_saved_entities(&mut self, entities: Vec<NbtCompound>) {
+        self.saved_entities = entities;
+        self.dirty = true;
+    }
+
+    /// Removes and returns the entity NBT stored with this chunk.
+    pub fn take_saved_entities(&mut self) -> Vec<NbtCompound> {
+        std::mem::take(&mut self.saved_entities)
     }
 
     /// Drops the cached encoded chunk packet (and its block light) so it is rebuilt on next send.

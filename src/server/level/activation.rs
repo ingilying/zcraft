@@ -3,10 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::core::{ChunkPos, TICKS_PER_SECOND, Vec3};
 use crate::entity::{Entity, EntityId, EntityKind};
-use crate::protocol::packets::{encode_remove_entities, ids};
+use crate::nbt::NbtCompound;
+use crate::protocol::packets::{encode_add_entity, encode_remove_entities, ids};
 use crate::server::config::EntityActivationConfig;
 
 use super::{OutboundPacket, ServerLevel};
@@ -257,8 +259,11 @@ impl ServerLevel {
     }
 
     /// Unloads chunks that have been outside every player's view (+1 chunk margin) for at
-    /// least `chunk_unload_delay_secs`, flushing dirty chunks to disk first, and removes every
-    /// non-player entity left in a chunk that is no longer loaded.
+    /// least `chunk_unload_delay_secs`, flushing dirty chunks to disk first.
+    ///
+    /// Entities are unloaded together with their chunk: their NBT is stored in the chunk
+    /// (persisted as the Anvil `entities` list) and they are removed from the level until a
+    /// player comes back near that chunk, when they are restored.
     pub(super) async fn sweep_idle_chunks(&mut self) {
         if !self.current_tick.is_multiple_of(CHUNK_SWEEP_INTERVAL_TICKS) {
             return;
@@ -293,48 +298,112 @@ impl ServerLevel {
 
             let mut loaded: HashSet<ChunkPos> =
                 chunks.loaded_positions().await.into_iter().collect();
-            let idle = self.idle_chunks.entry(dim_id.clone()).or_default();
-            for pos in &loaded {
-                if occupied.contains(pos) {
-                    idle.remove(pos);
-                } else {
-                    idle.entry(*pos).or_insert(self.current_tick);
+
+            // 1. Make sure chunks near a player are loaded and restore their saved entities
+            for pos in &occupied {
+                let saved = chunks.take_entities(*pos).await;
+                loaded.insert(*pos);
+                for tag in saved {
+                    let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+                    let Some(entity) = Entity::from_nbt(id, &tag) else {
+                        continue;
+                    };
+                    let add_pkt = OutboundPacket::new(
+                        ids::PLAY_CB_ADD_ENTITY,
+                        encode_add_entity(
+                            id,
+                            entity.uuid,
+                            entity.entity_type_id as i32,
+                            entity.transform.position,
+                            entity.transform.yaw,
+                            entity.transform.pitch,
+                        ),
+                    );
+                    self.entities.insert(id, entity);
+                    self.broadcast_chunk_in_dimension(&dim_id, *pos, add_pkt);
                 }
             }
 
-            let due: Vec<ChunkPos> = idle
-                .iter()
-                .filter(|(_, since)| self.current_tick.saturating_sub(**since) >= delay_ticks)
-                .map(|(pos, _)| *pos)
-                .collect();
-            for pos in due {
-                if chunks.unload_chunk(pos).await.unwrap_or(false) {
-                    idle.remove(&pos);
-                    loaded.remove(&pos);
+            // Resolve persisted AI targets (UUID) back to live entity IDs
+            let by_uuid: HashMap<uuid::Uuid, EntityId> =
+                self.entities.values().map(|e| (e.uuid, e.id)).collect();
+            for entity in self.entities.values_mut() {
+                if let Some(mob) = entity.mob.as_mut()
+                    && let Some(uuid) = mob.target_uuid.take()
+                {
+                    mob.target_entity = by_uuid.get(&uuid).copied();
                 }
             }
-            idle.retain(|pos, _| loaded.contains(pos));
 
-            // Entities are not persisted with chunks: anything left in an unloaded chunk is
-            // dropped (and removed on clients) so memory does not grow with exploration.
-            let stale: Vec<EntityId> = self
-                .entities
-                .values()
-                .filter(|e| e.kind != EntityKind::Player && e.dimension == dim_id)
-                .filter(|e| !loaded.contains(&e.transform.position.block_pos().chunk_pos()))
-                .map(|e| e.id)
-                .collect();
-            if !stale.is_empty() {
-                for id in &stale {
+            // 2. Idle bookkeeping
+            let now = self.current_tick;
+            let due: Vec<ChunkPos> = {
+                let idle = self.idle_chunks.entry(dim_id.clone()).or_default();
+                for pos in &loaded {
+                    if occupied.contains(pos) {
+                        idle.remove(pos);
+                    } else {
+                        idle.entry(*pos).or_insert(now);
+                    }
+                }
+                idle.iter()
+                    .filter(|(_, since)| now.saturating_sub(**since) >= delay_ticks)
+                    .map(|(pos, _)| *pos)
+                    .collect()
+            };
+            let due_set: HashSet<ChunkPos> = due.iter().copied().collect();
+
+            // 3. Unload entities of chunks that are gone or about to be unloaded: their NBT goes
+            //    into the chunk, so nothing is lost and memory stays bounded
+            //    (AI targets are stored as UUIDs because runtime entity IDs are not stable)
+            let uuids: HashMap<EntityId, uuid::Uuid> =
+                self.entities.values().map(|e| (e.id, e.uuid)).collect();
+            for entity in self.entities.values_mut() {
+                if let Some(mob) = entity.mob.as_mut()
+                    && let Some(target) = mob.target_entity
+                {
+                    mob.target_uuid = uuids.get(&target).copied();
+                }
+            }
+            let mut to_store: HashMap<ChunkPos, Vec<NbtCompound>> = HashMap::new();
+            let mut unloaded: Vec<EntityId> = Vec::new();
+            for entity in self.entities.values() {
+                if entity.kind == EntityKind::Player || entity.dimension != dim_id {
+                    continue;
+                }
+                let chunk_pos = entity.transform.position.block_pos().chunk_pos();
+                if !loaded.contains(&chunk_pos) || due_set.contains(&chunk_pos) {
+                    to_store.entry(chunk_pos).or_default().push(entity.to_nbt());
+                    unloaded.push(entity.id);
+                }
+            }
+            for (chunk_pos, tags) in to_store {
+                let _ = chunks.store_entities(chunk_pos, tags).await;
+            }
+            if !unloaded.is_empty() {
+                for id in &unloaded {
                     self.entities.remove(id);
                 }
                 self.broadcast_in_dimension(
                     &dim_id,
                     OutboundPacket::new(
                         ids::PLAY_CB_REMOVE_ENTITIES,
-                        encode_remove_entities(&stale),
+                        encode_remove_entities(&unloaded),
                     ),
                 );
+            }
+
+            // 4. Unload the chunks themselves (dirty chunks, including stored entities, are saved)
+            for pos in due {
+                if chunks.unload_chunk(pos).await.unwrap_or(false) {
+                    loaded.remove(&pos);
+                    if let Some(idle) = self.idle_chunks.get_mut(&dim_id) {
+                        idle.remove(&pos);
+                    }
+                }
+            }
+            if let Some(idle) = self.idle_chunks.get_mut(&dim_id) {
+                idle.retain(|pos, _| loaded.contains(pos));
             }
         }
     }
@@ -501,20 +570,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn entities_in_unloaded_chunks_are_removed() {
-        let (mut level, mut rx) = level_with_ear(32, 16, 0);
+    async fn entities_are_unloaded_with_their_chunk_and_restored() {
+        let dir = std::env::temp_dir().join(format!(
+            "zcraft_entity_unload_{}_{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let chunks = Arc::new(
+            ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
+                .unwrap(),
+        );
+        let (shutdown_tx, _) = watch::channel(false);
+        let (mut level, _handle) = ServerLevel::new(
+            Arc::clone(&chunks),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1000)),
+            shutdown_tx,
+        );
         if let Some(dim) = level.dimensions.get_mut(DIM_OVERWORLD) {
             dim.chunk_unload_delay_secs = 1;
         }
-        let chunks = Arc::clone(&level.chunks);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 2, tx);
+
         // Chunk (20, 20) is far outside the player's view (2 + 1)
         chunks
             .get_or_load_chunk(ChunkPos::new(20, 20))
             .await
             .unwrap();
-        let mob = level
-            .spawn_mob(MobKind::Pig, Vec3::new(321.5, -48.0, 321.5))
-            .unwrap();
+        let mob_pos = Vec3::new(321.5, -48.0, 321.5);
+        let mob = level.spawn_mob(MobKind::Pig, mob_pos).unwrap();
         // Chunk (0, 0) around the player stays loaded
         chunks.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
         let near = level
@@ -527,6 +612,7 @@ mod tests {
         level.current_tick = 40;
         level.sweep_idle_chunks().await;
 
+        // Unloaded, not deleted: gone from the level and from clients, kept in the chunk NBT
         assert!(!level.entities.contains_key(&mob));
         assert!(level.entities.contains_key(&near));
         let removed: Vec<i32> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -540,6 +626,39 @@ mod tests {
             })
             .collect();
         assert!(removed.contains(&mob));
+        assert!(
+            !chunks
+                .loaded_positions()
+                .await
+                .contains(&ChunkPos::new(20, 20)),
+            "far chunk must be unloaded"
+        );
+
+        // Player walks over: the chunk loads again and the mob comes back
+        {
+            let player = level.entities.get_mut(&1).unwrap();
+            player.transform.position = mob_pos;
+            if let Some(p) = player.player.as_mut() {
+                p.current_chunk = ChunkPos::new(20, 20);
+            }
+        }
+        while rx.try_recv().is_ok() {}
+        level.current_tick = 60;
+        level.sweep_idle_chunks().await;
+
+        let restored: Vec<&Entity> = level
+            .entities
+            .values()
+            .filter(|e| e.kind == EntityKind::Mob && e.transform.position == mob_pos)
+            .collect();
+        assert_eq!(restored.len(), 1, "exactly one restored mob");
+        assert_eq!(restored[0].mob.as_ref().unwrap().mob_kind, MobKind::Pig);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(|p| p.id == ids::PLAY_CB_ADD_ENTITY),
+            "restored entity must be sent to the client"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -549,19 +668,17 @@ mod tests {
             dim.chunk_unload_delay_secs = 1;
         }
         let chunks = Arc::clone(&level.chunks);
+        let far = ChunkPos::new(20, 20);
         // Far away from the player at spawn (view distance 2 + 1 margin)
-        chunks
-            .get_or_load_chunk(ChunkPos::new(20, 20))
-            .await
-            .unwrap();
-        assert_eq!(chunks.loaded_chunk_count().await, 1);
+        chunks.get_or_load_chunk(far).await.unwrap();
+        assert!(chunks.loaded_positions().await.contains(&far));
 
         // Tick 20 -> chunk recorded as idle; tick 40 -> delay elapsed -> unloaded
         level.current_tick = 20;
         level.sweep_idle_chunks().await;
-        assert_eq!(chunks.loaded_chunk_count().await, 1);
+        assert!(chunks.loaded_positions().await.contains(&far));
         level.current_tick = 40;
         level.sweep_idle_chunks().await;
-        assert_eq!(chunks.loaded_chunk_count().await, 0);
+        assert!(!chunks.loaded_positions().await.contains(&far));
     }
 }

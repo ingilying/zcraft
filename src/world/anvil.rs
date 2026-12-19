@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::core::{ChunkPos, GameRegistries, WORLD_VERSION};
+use crate::core::{BlockStateTable, ChunkPos, GameRegistries, WORLD_VERSION};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::block_entity::BlockEntity;
@@ -34,15 +34,30 @@ impl AnvilIdMapper for RegistryAnvilMapper {
             .block_name_from_state(state_id)
             .unwrap_or_else(|| format!("zcraft:state_{state_id}"));
         let mut entry = NbtCompound::new();
-        // MC 26.3 chunk palettes use `id` (+ optional `properties`); only default states are
-        // written, so no `properties` map is emitted.
+        // MC 26.3 palettes use `id` plus an optional `properties` map for non-default states
         entry.insert("id", NbtTag::String(name));
+        let properties = BlockStateTable::global().properties(state_id);
+        if !properties.is_empty() {
+            entry.insert(
+                "properties",
+                NbtTag::Compound(properties_to_nbt(&properties)),
+            );
+        }
         entry
     }
 
     fn block_state_from_nbt(&self, entry: &NbtCompound) -> u32 {
-        // `id` is the MC 26.3 key, `Name` is accepted for older saves
-        let Some(name) = entry.get_string("id").or_else(|| entry.get_string("Name")) else {
+        // MC 26.3 `BlockState.CODEC` is an either-codec: default states are stored as
+        // `{"": "minecraft:stone"}`, non-default states as `{id, properties}`; `Name` is
+        // accepted for older saves.
+        if let Some(nested) = entry.get_compound("") {
+            return self.block_state_from_nbt(nested);
+        }
+        let Some(name) = entry
+            .get_string("id")
+            .or_else(|| entry.get_string("Name"))
+            .or_else(|| entry.get_string(""))
+        else {
             return 0;
         };
         if matches!(
@@ -50,6 +65,13 @@ impl AnvilIdMapper for RegistryAnvilMapper {
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
         ) {
             return 0;
+        }
+        let properties = entry
+            .get_compound("properties")
+            .map(properties_from_nbt)
+            .unwrap_or_default();
+        if let Some(id) = BlockStateTable::global().state_id(name, &properties) {
+            return id;
         }
         if let Some(id) = GameRegistries::global().block_state_id(name) {
             return id;
@@ -149,6 +171,14 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
         .map(|(&pos, be)| NbtTag::Compound(be.to_nbt(pos)))
         .collect();
     root.insert("block_entities", NbtTag::List(be_list));
+
+    let entity_list: Vec<NbtTag> = chunk
+        .saved_entities()
+        .iter()
+        .cloned()
+        .map(NbtTag::Compound)
+        .collect();
+    root.insert("entities", NbtTag::List(entity_list));
     root
 }
 
@@ -199,6 +229,17 @@ pub fn chunk_from_nbt(
     }
 
     let mut chunk = Chunk::from_parts(ChunkPos::new(x, z), min_y, sections);
+    if let Some(entity_list) = root.get_list("entities") {
+        let entities: Vec<NbtCompound> = entity_list
+            .iter()
+            .filter_map(|t| match t {
+                NbtTag::Compound(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        chunk.set_saved_entities(entities);
+        chunk.mark_clean();
+    }
     if let Some(be_list) = root.get_list("block_entities") {
         for tag in be_list {
             if let NbtTag::Compound(c) = tag
@@ -210,6 +251,25 @@ pub fn chunk_from_nbt(
     }
     chunk.mark_clean();
     Ok(chunk)
+}
+
+/// Serializes a block state property map into the Anvil `properties` compound.
+pub fn properties_to_nbt(properties: &[(String, String)]) -> NbtCompound {
+    let mut tag = NbtCompound::new();
+    for (key, value) in properties {
+        tag.insert(key.clone(), NbtTag::String(value.clone()));
+    }
+    tag
+}
+
+/// Reads a block state property map from an Anvil `properties` compound.
+pub fn properties_from_nbt(tag: &NbtCompound) -> Vec<(String, String)> {
+    tag.iter()
+        .filter_map(|(key, value)| match value {
+            NbtTag::String(v) => Some((key.to_owned(), v.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Default block state ID for a palette entry written as a plain string
@@ -356,6 +416,29 @@ mod tests {
         let dir = std::env::temp_dir().join(unique);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn non_default_block_states_roundtrip_with_properties() {
+        use crate::core::BlockStateTable;
+        use crate::world::generator::{ChunkGenerator, SuperflatGenerator};
+
+        let table = BlockStateTable::global();
+        let default = GameRegistries::global()
+            .block_state_id("minecraft:oak_log")
+            .unwrap();
+        let axis_x = table
+            .state_id("minecraft:oak_log", &[("axis".to_owned(), "x".to_owned())])
+            .expect("axis=x state exists");
+        assert_ne!(axis_x, default);
+
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.set_block(3, 10, 5, axis_x);
+        let nbt = chunk_to_nbt(&chunk, &RegistryAnvilMapper);
+        let back = chunk_from_nbt(&nbt, &RegistryAnvilMapper, OVERWORLD_SECTIONS).unwrap();
+        assert_eq!(back.get_block(3, 10, 5), axis_x);
+        // Default states stay property-free
+        assert_eq!(back.get_block(0, -64, 0), 1);
     }
 
     #[test]

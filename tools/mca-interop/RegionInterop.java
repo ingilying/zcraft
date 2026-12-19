@@ -10,12 +10,22 @@
 //       `block_states` / `biomes` with vanilla's palette codecs, asserting the given blocks.
 //       Prints `MCA_VERIFY_OK`.
 //
+//   RegionInterop entities <regionFile> <chunkX> <chunkZ>
+//       Reads every entity of the chunk's `entities` list the way vanilla's entity loader
+//       starts to: `EntityType.by(ValueInput)` plus the `Pos` / `Motion` / `Rotation` /
+//       `UUID` / `Health` codecs and the item stack fields. Prints `ENTITIES_OK <count>`.
+//
+//   RegionInterop writeentities <regionFile> <chunkX> <chunkZ> <spec>...
+//       Writes a chunk whose `entities` list holds vanilla-encoded entity tags built with
+//       `TagValueOutput`. Spec: `<entityId>|<x>|<y>|<z>|<itemId>|<count>|<damage>|<name>`
+//       (item fields empty for non-item entities). Prints `MCA_WRITE_OK`.
+//
 // Compile/run like tools/vanilla-client-test/VanillaHeadlessClient.java (same classpath).
 
 import com.mojang.serialization.Codec;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.nio.file.Path;
+import java.io.DataOutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -31,6 +41,23 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.entity.EntityType;
+import java.io.File;
+import java.util.stream.Stream;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.Vec2;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.UUIDUtil;
+import java.util.Optional;
+import java.util.UUID;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
@@ -46,16 +73,38 @@ import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 
 public final class RegionInterop {
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static BlockState withProperty(
+        BlockState state,
+        net.minecraft.world.level.block.state.properties.Property<?> property,
+        Comparable<?> value
+    ) {
+        return state.setValue((net.minecraft.world.level.block.state.properties.Property) property, (Comparable) value);
+    }
+
     private static final int MIN_Y = -64;
     private static final int HEIGHT = 384;
     private static final String BIOME = "minecraft:plains";
 
-    private record BlockSpec(int x, int y, int z, String blockId) {
+    private record BlockSpec(int x, int y, int z, String blockId, String[] properties) {
+        @SuppressWarnings("unchecked")
         BlockState state() {
             Block block = BuiltInRegistries.BLOCK.get(Identifier.parse(blockId))
                 .map(net.minecraft.core.Holder.Reference::value)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown block " + blockId));
-            return block.defaultBlockState();
+            BlockState state = block.defaultBlockState();
+            for (String pair : properties) {
+                String[] kv = pair.split("=", 2);
+                net.minecraft.world.level.block.state.properties.Property<?> property =
+                    block.getStateDefinition().getProperty(kv[0]);
+                if (property == null) {
+                    throw new IllegalArgumentException("Unknown property " + kv[0] + " on " + blockId);
+                }
+                Comparable<?> value = property.getValue(kv[1])
+                    .orElseThrow(() -> new IllegalArgumentException("Bad value " + pair + " on " + blockId));
+                state = withProperty(state, property, value);
+            }
+            return state;
         }
     }
 
@@ -69,13 +118,19 @@ public final class RegionInterop {
         ChunkPos pos = new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3]));
 
         List<BlockSpec> specs = new ArrayList<>();
-        for (int i = 4; i < args.length; i++) {
+        boolean blockMode = mode.equals("write") || mode.equals("verify");
+        for (int i = 4; i < args.length && blockMode; i++) {
             String[] parts = args[i].split(",", 4);
+            // `blockId` or `blockId;key=value;key=value`
+            String[] blockParts = parts[3].split(";");
+            String[] properties = new String[blockParts.length - 1];
+            System.arraycopy(blockParts, 1, properties, 0, properties.length);
             specs.add(new BlockSpec(
                 Integer.parseInt(parts[0]),
                 Integer.parseInt(parts[1]),
                 Integer.parseInt(parts[2]),
-                parts[3]
+                blockParts[0],
+                properties
             ));
         }
 
@@ -104,6 +159,12 @@ public final class RegionInterop {
             } else if (mode.equals("verify")) {
                 verifyChunk(region, pos, specs, factory, height);
                 System.out.println("MCA_VERIFY_OK");
+            } else if (mode.equals("entities")) {
+                int count = verifyEntities(region, pos);
+                System.out.println("ENTITIES_OK " + count);
+            } else if (mode.equals("writeentities")) {
+                writeEntities(region, pos, args, height);
+                System.out.println("MCA_WRITE_OK");
             } else {
                 throw new IllegalArgumentException("Unknown mode " + mode);
             }
@@ -179,6 +240,130 @@ public final class RegionInterop {
         }
     }
 
+    /** Validates the chunk's `entities` list with vanilla's entity-type + field codecs. */
+    private static int verifyEntities(RegionFile region, ChunkPos pos) throws Exception {
+        CompoundTag root;
+        try (DataInputStream in = region.getChunkDataInputStream(pos)) {
+            root = NbtIo.read(in, NbtAccounter.unlimitedHeap());
+        }
+        RegistryAccess registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        ListTag entities = root.getListOrEmpty("entities");
+        if (entities.isEmpty()) {
+            throw new AssertionError("Chunk " + pos + " has no entities");
+        }
+
+        for (int i = 0; i < entities.size(); i++) {
+            final int index = i;
+            CompoundTag tag = entities.getCompound(i).orElseThrow(
+                () -> new AssertionError("Entity " + index + " is not a compound")
+            );
+            ValueInput input = TagValueInput.create(ProblemReporter.DISCARDING, registries, tag);
+
+            EntityType<?> type = EntityType.by(input)
+                .orElseThrow(() -> new AssertionError("Entity " + index + " has an unresolvable id"));
+            Vec3 entityPos = input.read("Pos", Vec3.CODEC)
+                .orElseThrow(() -> new AssertionError("Entity " + index + " has no valid Pos"));
+            input.read("Motion", Vec3.CODEC)
+                .orElseThrow(() -> new AssertionError("Entity " + index + " has no valid Motion"));
+            input.read("Rotation", Vec2.CODEC)
+                .orElseThrow(() -> new AssertionError("Entity " + index + " has no valid Rotation"));
+            input.read("UUID", UUIDUtil.CODEC)
+                .orElseThrow(() -> new AssertionError("Entity " + index + " has no valid UUID"));
+            String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
+            if (!typeId.equals("minecraft:item")) {
+                input.read("Health", Codec.FLOAT)
+                    .orElseThrow(() -> new AssertionError("Entity " + index + " has no valid Health"));
+            } else {
+                CompoundTag item = tag.getCompound("Item")
+                    .orElseThrow(() -> new AssertionError("Item entity " + index + " has no Item tag"));
+                String itemId = item.getStringOr("id", "");
+                if (BuiltInRegistries.ITEM.get(Identifier.parse(itemId)).isEmpty()) {
+                    throw new AssertionError("Item entity " + index + " has unknown item id " + itemId);
+                }
+                if (item.getInt("count").isEmpty()) {
+                    throw new AssertionError("Item entity " + index + " has no count");
+                }
+                Optional<CompoundTag> components = item.getCompound("components");
+                if (components.isPresent()) {
+                    CompoundTag patch = components.get();
+                    patch.getInt("minecraft:damage").ifPresent(damage -> {
+                        if (damage < 0) {
+                            throw new AssertionError("Negative damage on entity " + index);
+                        }
+                    });
+                    Tag name = patch.get("minecraft:custom_name");
+                    if (name != null) {
+                        ComponentSerialization.CODEC
+                            .parse(registries.createSerializationContext(NbtOps.INSTANCE), name)
+                            .getOrThrow(msg -> new AssertionError("Bad custom_name: " + msg));
+                    }
+                }
+            }
+            System.out.println("  entity " + index + ": " + typeId + " at " + entityPos);
+        }
+        return entities.size();
+    }
+
+    /** Writes a chunk whose `entities` list holds vanilla-encoded entity tags. */
+    private static void writeEntities(RegionFile region, ChunkPos pos, String[] args, LevelHeightAccessor height) throws Exception {
+        RegistryAccess registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        ListTag entities = new ListTag();
+        for (int i = 4; i < args.length; i++) {
+            String[] parts = args[i].split("\\|", -1);
+            if (parts.length != 8) {
+                throw new IllegalArgumentException("Bad entity spec " + args[i]);
+            }
+            String entityId = parts[0];
+            TagValueOutput out = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, registries);
+            out.putString("id", entityId);
+            out.store("Pos", Vec3.CODEC, new Vec3(
+                Double.parseDouble(parts[1]),
+                Double.parseDouble(parts[2]),
+                Double.parseDouble(parts[3])
+            ));
+            out.store("Motion", Vec3.CODEC, Vec3.ZERO);
+            out.store("Rotation", Vec2.CODEC, new Vec2(0.0F, 0.0F));
+            out.store("UUID", UUIDUtil.CODEC, UUID.nameUUIDFromBytes(args[i].getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+
+            if (entityId.equals("minecraft:item")) {
+                ValueOutput item = out.child("Item");
+                item.putString("id", parts[4]);
+                item.putInt("count", Integer.parseInt(parts[5]));
+                if (!parts[6].isEmpty() || !parts[7].isEmpty()) {
+                    ValueOutput components = item.child("components");
+                    if (!parts[6].isEmpty()) {
+                        components.putInt("minecraft:damage", Integer.parseInt(parts[6]));
+                    }
+                    if (!parts[7].isEmpty()) {
+                        components.store(
+                            "minecraft:custom_name",
+                            ComponentSerialization.CODEC,
+                            Component.literal(parts[7])
+                        );
+                    }
+                }
+                out.putShort("PickupDelay", (short) 0);
+                out.putShort("Age", (short) 0);
+            } else {
+                out.store("Health", Codec.FLOAT, 8.0F);
+            }
+            entities.add(out.buildResult());
+        }
+
+        CompoundTag root = new CompoundTag();
+        NbtUtils.addCurrentDataVersion(root);
+        root.putInt("xPos", pos.x());
+        root.putInt("yPos", height.getMinSectionY());
+        root.putInt("zPos", pos.z());
+        root.putString("Status", "minecraft:full");
+        root.put("entities", entities);
+
+        try (DataOutputStream out = region.getChunkDataOutputStream(pos)) {
+            NbtIo.write(root, out);
+        }
+        region.flush();
+    }
+
     private static void verifyChunk(
         RegionFile region,
         ChunkPos pos,
@@ -234,11 +419,11 @@ public final class RegionInterop {
                 throw new AssertionError("Missing section for y=" + spec.y());
             }
             BlockState actual = blocks.get(spec.x() & 15, spec.y() & 15, spec.z() & 15);
-            String actualId = BuiltInRegistries.BLOCK.getKey(actual.getBlock()).toString();
-            if (!actualId.equals(spec.blockId())) {
+            BlockState expected = spec.state();
+            if (!actual.equals(expected)) {
                 throw new AssertionError(
                     "Block mismatch at " + spec.x() + "," + spec.y() + "," + spec.z()
-                        + ": expected " + spec.blockId() + ", got " + actualId
+                        + ": expected " + expected + ", got " + actual
                 );
             }
         }
