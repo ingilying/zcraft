@@ -1,6 +1,6 @@
 # Rust build artifacts
 /target
-Cargo.lock
+# Cargo.lock is committed: this is a binary crate and CI/release builds must be reproducible
 
 # Reference upstream Paper repository
 /Paper/
@@ -21,3 +21,5 @@ eula.txt
 *.swo
 .idea/
 .vscode/
+
+# Build-time generated code is produced under OUT_DIR; src/generated/ and assets/ are tracked.
