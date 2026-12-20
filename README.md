@@ -26,10 +26,6 @@ and the static registry / block state / light tables) lives under `assets/` (see
 - At startup the server builds its tag / recipe / loot / damage / structure / worldgen tables
   from those statics; `datapack_dir` in the config switches back to runtime datapack loading.
 
-## Migration Plan
-
-See [`docs/MIGRATION_PLAN.md`](docs/MIGRATION_PLAN.md).
-
 ## Quick Start
 
 ```bash
