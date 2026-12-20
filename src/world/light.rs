@@ -6,9 +6,6 @@
 //! and shape-based face occlusion (`useShapeForLightOcclusion`) is intentionally ignored.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::OnceLock;
-
-use serde::Deserialize;
 
 use crate::core::{BitSet, ChunkPos};
 use crate::protocol::PacketWriter;
@@ -18,53 +15,34 @@ use super::chunk::Chunk;
 /// Byte length of one 16x16x16 4-bit nibble array (`4096 / 2`).
 pub const DATA_LAYER_BYTES: usize = 2048;
 
-/// Embedded per-`BlockState` light properties extracted from the Paper 26.3 server jar
-/// (`tools/BlockLightDump.java`), indexed by vanilla global `BlockState` ID.
-const BLOCK_LIGHT_JSON: &str = include_str!("../../data/generated/block_light.json");
-
-#[derive(Debug, Deserialize)]
-struct RawBlockLight {
-    total_block_states: u32,
-    emission: Vec<u8>,
-    dampening: Vec<u8>,
-    solid: Vec<u8>,
+/// Build-time generated per-`BlockState` light tables (see `build.rs`).
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/block_light.rs"));
 }
 
-/// Frozen per-`BlockState` light properties of MC 26.3.
+/// Frozen per-`BlockState` light properties of MC 26.3 (generated at build time from
+/// `assets/generated/block_light.json`).
 #[derive(Debug)]
-pub struct BlockLightTable {
-    emission: Vec<u8>,
-    dampening: Vec<u8>,
-    solid: Vec<bool>,
-}
+pub struct BlockLightTable;
 
 impl BlockLightTable {
     /// Returns the process-wide frozen `BlockLightTable`.
     pub fn global() -> &'static Self {
-        static INSTANCE: OnceLock<BlockLightTable> = OnceLock::new();
-        INSTANCE.get_or_init(|| {
-            let raw: RawBlockLight = serde_json::from_str(BLOCK_LIGHT_JSON)
-                .expect("embedded block_light.json must be valid");
-            let len = raw.total_block_states as usize;
-            assert_eq!(raw.emission.len(), len, "emission table length mismatch");
-            assert_eq!(raw.dampening.len(), len, "dampening table length mismatch");
-            assert_eq!(raw.solid.len(), len, "solid table length mismatch");
-            Self {
-                emission: raw.emission,
-                dampening: raw.dampening,
-                solid: raw.solid.into_iter().map(|v| v != 0).collect(),
-            }
-        })
+        static INSTANCE: BlockLightTable = BlockLightTable;
+        &INSTANCE
     }
 
     /// Light emission (`0..=15`) of a block state; `0` for unknown IDs.
     pub fn emission(&self, state_id: u32) -> u8 {
-        self.emission.get(state_id as usize).copied().unwrap_or(0)
+        generated::EMISSION
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Light opacity (`0..=15`, `15` = fully opaque) of a block state; `15` for unknown IDs.
     pub fn dampening(&self, state_id: u32) -> u8 {
-        self.dampening
+        generated::DAMPENING
             .get(state_id as usize)
             .copied()
             .unwrap_or(15)
@@ -74,7 +52,11 @@ impl BlockLightTable {
     /// Whether a block state counts as a solid neighbour for Anti-Xray exposure checks
     /// (approximates Paper's `isRedstoneConductor`); `true` for unknown IDs.
     pub fn is_solid(&self, state_id: u32) -> bool {
-        self.solid.get(state_id as usize).copied().unwrap_or(true)
+        generated::SOLID
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(1)
+            != 0
     }
 
     /// Whether a block state changes block light when placed (`emission` or `dampening` differs).

@@ -43,8 +43,7 @@ async fn vanilla_minecraft_classes_headless_client_full_session() {
 #[tokio::test]
 async fn vanilla_minecraft_classes_decode_noise_overworld_chunks() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let vanilla_data = manifest_dir
-        .join("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
+    let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");
     run_vanilla_client_against(
         ServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -77,8 +76,7 @@ async fn vanilla_minecraft_classes_anti_xray_reveals_buried_ore() {
 #[tokio::test]
 async fn vanilla_minecraft_classes_decode_anti_xray_obfuscated_chunks() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let vanilla_data = manifest_dir
-        .join("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
+    let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");
     let mut cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         view_distance: 1,
@@ -152,7 +150,7 @@ async fn run_vanilla_client_against(
 
     // Execute Mojang-backed headless client in a blocking thread
     let run_cp = format!("{}{sep}{compile_cp}", build_dir.display());
-    let vanilla_data_dir = paperweight.join("mache/base/resources/data");
+    let vanilla_data_dir = manifest_dir.join("assets/vanilla/26.3/data");
     let output = tokio::task::spawn_blocking(move || {
         Command::new("java")
             .arg("-cp")

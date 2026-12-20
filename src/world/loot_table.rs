@@ -8,8 +8,30 @@ use std::path::Path;
 use crate::entity::ItemStack;
 use crate::world::noise::Xoroshiro128PlusPlus;
 
+/// Generated loot entry row (see `examples/asset_codegen.rs`).
+pub struct LootEntryStatic {
+    pub item_id: &'static str,
+    pub weight: u32,
+    pub min_count: u8,
+    pub max_count: u8,
+}
+
+pub struct LootPoolStatic {
+    pub min_rolls: u32,
+    pub max_rolls: u32,
+    pub chance: f64,
+    pub entries: &'static [LootEntryStatic],
+}
+
+pub struct LootTableStatic {
+    pub id: &'static str,
+    pub pools: &'static [LootPoolStatic],
+}
+
+include!("../generated/loot_tables.rs");
+
 /// A single item entry inside a loot pool.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LootEntry {
     pub item_id: String,
     pub weight: u32,
@@ -18,7 +40,7 @@ pub struct LootEntry {
 }
 
 /// A weighted pool rolled `min_rolls..=max_rolls` times with optional drop `chance`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LootPool {
     pub min_rolls: u32,
     pub max_rolls: u32,
@@ -28,7 +50,7 @@ pub struct LootPool {
 }
 
 /// Parsed vanilla loot table (`data/minecraft/loot_table/<path>.json`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LootTable {
     pub pools: Vec<LootPool>,
 }
@@ -251,7 +273,7 @@ fn parse_count_modifier(entry: &serde_json::Value) -> (u8, u8) {
 }
 
 /// Registry of parsed vanilla loot tables loaded from `<data_dir>/minecraft/loot_table/`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LootTableRegistry {
     tables: HashMap<String, LootTable>,
 }
@@ -263,6 +285,58 @@ impl LootTableRegistry {
 
     pub fn insert(&mut self, id: impl Into<String>, table: LootTable) {
         self.tables.insert(id.into(), table);
+    }
+
+    /// Builds the registry from compile-time generated vanilla loot tables.
+    pub fn embedded() -> Self {
+        let tables = LOOT_TABLES
+            .iter()
+            .map(|t| {
+                let pools: Vec<LootPool> = t
+                    .pools
+                    .iter()
+                    .map(|p| {
+                        let entries: Vec<LootEntry> = p
+                            .entries
+                            .iter()
+                            .map(|e| LootEntry {
+                                item_id: e.item_id.to_owned(),
+                                weight: e.weight,
+                                min_count: e.min_count,
+                                max_count: e.max_count,
+                            })
+                            .collect();
+                        let total_weight = entries.iter().map(|e| e.weight).sum();
+                        LootPool {
+                            min_rolls: p.min_rolls,
+                            max_rolls: p.max_rolls,
+                            chance: p.chance,
+                            entries,
+                            total_weight,
+                        }
+                    })
+                    .collect();
+                (t.id.to_owned(), LootTable { pools })
+            })
+            .collect();
+        Self { tables }
+    }
+
+    /// Keeps only `minecraft:chests/...` tables (the subset structure chests use).
+    pub fn chests_only(&self) -> Self {
+        Self {
+            tables: self
+                .tables
+                .iter()
+                .filter(|(k, _)| k.starts_with("minecraft:chests/"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        }
+    }
+
+    /// Iterates `(id, table)` for every loaded loot table.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &LootTable)> {
+        self.tables.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Loads only chest loot tables (`loot_table/chests/`).
@@ -391,12 +465,13 @@ mod tests {
 
     #[test]
     fn loads_real_vanilla_chest_block_and_entity_loot_tables_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let reg = LootTableRegistry::load_all_from_datapack(data_dir);
+        assert_eq!(
+            reg,
+            LootTableRegistry::embedded(),
+            "generated loot tables must match datapack"
+        );
         assert!(
             reg.len() >= 500,
             "expected >=500 loot tables, got {}",

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Extracts static Minecraft 26.3 / Protocol 777 data from the local Paper source tree.
 
-Outputs JSON files under `data/generated/`:
+Outputs JSON files under `assets/generated/`:
   - version.json: Minecraft version, protocol version, world data version, pack versions
   - packets.json: Exact sequential packet IDs for all 5 protocol states (serverbound & clientbound)
   - registries.json: Entity types (exact registration order), blocks, items, and biomes
@@ -30,7 +30,7 @@ PAPER_SERVER_JAR = (
 PAPER_API_KEYS = (
     ROOT / "Paper/paper-api/src/generated/java/io/papermc/paper/registry/keys"
 )
-OUT_DIR = ROOT / "data/generated"
+OUT_DIR = ROOT / "assets/generated"
 
 # Matches `RegistryDataLoader.SYNCHRONIZED_REGISTRIES` in MC 26.3.
 SYNCHRONIZED_REGISTRIES = [

@@ -1,13 +1,13 @@
 // Dumps the block state property table of the local Paper (Mojang-mapped) server jar into
-// `data/generated/block_states.json`, indexed by vanilla global `BlockState` ID (`Block.getId`).
+// `assets/generated/block_states.json`, indexed by vanilla global `BlockState` ID (`Block.getId`).
 //
 // Only states that differ from their block's default state are stored; default states are
-// resolved from `data/generated/registries.json`.
+// resolved from `assets/generated/registries.json`.
 //
 // Usage (from the repo root, after `./gradlew :paper-server:...` produced the remapped jar):
 //   CP="Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar:$(find ~/.gradle/caches/modules-2 -name '*.jar' | tr '\n' ':')"
 //   javac -nowarn -cp "$CP" -d /tmp/blockstates tools/BlockStateDump.java
-//   java -cp "/tmp/blockstates:$CP" BlockStateDump data/generated/block_states.json
+//   java -cp "/tmp/blockstates:$CP" BlockStateDump assets/generated/block_states.json
 //
 // Output shape:
 //   { "total_block_states": N,
@@ -90,7 +90,7 @@ public class BlockStateDump {
         }
 
         sb.append("\n  ]\n}\n");
-        Path out = Path.of(args.length > 0 ? args[0] : "data/generated/block_states.json");
+        Path out = Path.of(args.length > 0 ? args[0] : "assets/generated/block_states.json");
         Files.createDirectories(out.getParent());
         Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
         System.err.println("wrote " + out + " blocks=" + blocks + " non_default_states=" + states);

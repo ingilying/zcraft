@@ -281,9 +281,7 @@ mod tests {
 
     #[test]
     fn loads_nether_and_end_noise_settings_from_vanilla_datapack_if_present() {
-        let data_dir = std::path::Path::new(
-            "Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data",
-        );
+        let data_dir = std::path::Path::new("assets/vanilla/26.3/data");
         if !data_dir.exists() {
             return;
         }

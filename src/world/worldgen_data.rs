@@ -15,7 +15,7 @@ use super::dimension::{DimensionTypeDef, DimensionTypeRegistry};
 use super::noise::OctaveNoise;
 
 /// Parsed vanilla `worldgen/noise/<name>.json` parameters.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoiseParams {
     pub first_octave: i32,
     pub amplitudes: Vec<f64>,
@@ -49,7 +49,7 @@ impl NoiseParams {
 }
 
 /// Data-driven ore generation rule parsed from `placed_feature/ore_*.json` + `feature/ore_*.json`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OreRule {
     pub id: String,
     pub stone_ore_state: u32,
@@ -61,7 +61,7 @@ pub struct OreRule {
 }
 
 /// Data-driven tree shape parsed from `worldgen/feature/{oak,birch,spruce}.json`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TreeRule {
     pub trunk_state: u32,
     pub foliage_state: u32,
@@ -71,7 +71,7 @@ pub struct TreeRule {
 }
 
 /// Data-driven biome climate entry parsed from `worldgen/biome/*.json`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BiomeRule {
     pub id: String,
     pub biome_id: u32,
@@ -82,8 +82,43 @@ pub struct BiomeRule {
     pub filler_block_state: u32,
 }
 
+/// Generated worldgen rows (see `examples/asset_codegen.rs`).
+pub struct NoiseStatic {
+    pub first_octave: i32,
+    pub amplitudes: &'static [f64],
+}
+
+pub struct OreStatic {
+    pub id: &'static str,
+    pub stone_ore_state: u32,
+    pub deepslate_ore_state: u32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub density_per_1024: u64,
+}
+
+pub struct TreeStatic {
+    pub trunk_state: u32,
+    pub foliage_state: u32,
+    pub base_height: i32,
+    pub height_rand: u32,
+    pub canopy_radius: i32,
+}
+
+pub struct BiomeStatic {
+    pub id: &'static str,
+    pub biome_id: u32,
+    pub temperature: f32,
+    pub has_precipitation: bool,
+    pub tree_density_chance: Option<u64>,
+    pub top_block_state: u32,
+    pub filler_block_state: u32,
+}
+
+include!("../generated/worldgen.rs");
+
 /// Complete data-driven Overworld worldgen bundle loaded from Mojang's `data/minecraft/`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OverworldDataPack {
     pub dimension: DimensionTypeDef,
     pub sea_level: i32,
@@ -102,6 +137,60 @@ pub struct OverworldDataPack {
 }
 
 impl OverworldDataPack {
+    /// Builds the Overworld pack from compile-time generated vanilla worldgen tables.
+    pub fn embedded() -> Self {
+        let noise = |n: &NoiseStatic| NoiseParams {
+            first_octave: n.first_octave,
+            amplitudes: n.amplitudes.to_vec(),
+        };
+        Self {
+            dimension: super::dimension::DimensionTypeRegistry::embedded().overworld(),
+            sea_level: OVERWORLD_SEA_LEVEL,
+            default_block: OVERWORLD_DEFAULT_BLOCK,
+            default_fluid: OVERWORLD_DEFAULT_FLUID,
+            continentalness: noise(&OVERWORLD_NOISE_CONTINENTALNESS),
+            erosion: noise(&OVERWORLD_NOISE_EROSION),
+            ridge: noise(&OVERWORLD_NOISE_RIDGE),
+            temperature: noise(&OVERWORLD_NOISE_TEMPERATURE),
+            vegetation: noise(&OVERWORLD_NOISE_VEGETATION),
+            cave_entrance: noise(&OVERWORLD_NOISE_CAVE_ENTRANCE),
+            ores: OVERWORLD_ORES
+                .iter()
+                .map(|o| OreRule {
+                    id: o.id.to_owned(),
+                    stone_ore_state: o.stone_ore_state,
+                    deepslate_ore_state: o.deepslate_ore_state,
+                    min_y: o.min_y,
+                    max_y: o.max_y,
+                    density_per_1024: o.density_per_1024,
+                })
+                .collect(),
+            trees: OVERWORLD_TREES
+                .iter()
+                .map(|t| TreeRule {
+                    trunk_state: t.trunk_state,
+                    foliage_state: t.foliage_state,
+                    base_height: t.base_height,
+                    height_rand: t.height_rand,
+                    canopy_radius: t.canopy_radius,
+                })
+                .collect(),
+            biomes: OVERWORLD_BIOMES
+                .iter()
+                .map(|b| BiomeRule {
+                    id: b.id.to_owned(),
+                    biome_id: b.biome_id,
+                    temperature: b.temperature,
+                    has_precipitation: b.has_precipitation,
+                    tree_density_chance: b.tree_density_chance,
+                    top_block_state: b.top_block_state,
+                    filler_block_state: b.filler_block_state,
+                })
+                .collect(),
+            loaded_from_datapack: true,
+        }
+    }
+
     /// Loads Overworld dimension, noise, biome, ore, and tree rules directly from `<data_dir>/minecraft/`.
     pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
         let data_dir = data_dir.as_ref();
@@ -606,12 +695,13 @@ mod tests {
 
     #[test]
     fn loads_real_vanilla_worldgen_noise_ores_trees_and_biomes_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let pack = OverworldDataPack::load_from_datapack(data_dir);
+        assert_eq!(
+            pack,
+            OverworldDataPack::embedded(),
+            "generated worldgen pack must match datapack"
+        );
         assert!(pack.loaded_from_datapack);
         assert_eq!(pack.dimension.min_y, -64);
         assert_eq!(pack.dimension.height, 384);

@@ -12,8 +12,8 @@ pub use bitvec::order::Lsb0;
 pub use bitvec::vec::BitVec;
 pub use block_states::BlockStateTable;
 pub use game_registries::{
-    GameRegistries, REGISTRIES_JSON, RegistryTagEntry, RuntimeSynchronizedData,
-    SynchronizedRegistry, SynchronizedRegistryTags,
+    GameRegistries, RegistryTagEntry, RuntimeSynchronizedData, SynchronizedRegistry,
+    SynchronizedRegistryTags,
 };
 pub use identifier::{Identifier, IdentifierError};
 pub use math::{Aabb, Axis, BlockPos, ChunkPos, Direction, SectionPos, Vec3};

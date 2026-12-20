@@ -1,7 +1,7 @@
 //! Protocol 777 (Minecraft 26.3) packet definitions for Handshake, Status, Login,
 //! Configuration, and minimal Play.
 //!
-//! Packet IDs match `data/generated/packets.json` extracted from Paper 26.3.
+//! Packet IDs match `assets/generated/packets.json` extracted from Paper 26.3.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -49,7 +49,7 @@ pub mod ids {
     pub const CONFIG_CB_UPDATE_TAGS: i32 = 14;
     pub const CONFIG_CB_SELECT_KNOWN_PACKS: i32 = 15;
 
-    // Play (verified from data/generated/packets.json)
+    // Play (verified from assets/generated/packets.json)
     pub const PLAY_SB_ACCEPT_TELEPORTATION: i32 = 0;
     pub const PLAY_SB_ATTACK: i32 = 1;
     pub const PLAY_SB_CHAT_COMMAND: i32 = 7;

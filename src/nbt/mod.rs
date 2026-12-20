@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn parses_real_paper_structure_nbt_if_present() {
         let path = std::path::Path::new(
-            "Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data/minecraft/structure/pillager_outpost/watchtower.nbt",
+            "assets/vanilla/26.3/data/minecraft/structure/pillager_outpost/watchtower.nbt",
         );
         if !path.exists() {
             return;

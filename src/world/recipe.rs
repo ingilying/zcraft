@@ -8,8 +8,55 @@ use crate::entity::ItemStack;
 
 use super::tags::TagRegistry;
 
+/// Compile-time generated ingredient (see `examples/asset_codegen.rs`).
+pub enum IngredientStatic {
+    Item(&'static str),
+    Tag(&'static str),
+    AnyOf(&'static [IngredientStatic]),
+}
+
+impl IngredientStatic {
+    fn build(&self) -> Ingredient {
+        match self {
+            Self::Item(id) => Ingredient::Item((*id).to_owned()),
+            Self::Tag(tag) => Ingredient::Tag((*tag).to_owned()),
+            Self::AnyOf(items) => {
+                Ingredient::AnyOf(items.iter().map(IngredientStatic::build).collect())
+            }
+        }
+    }
+}
+
+pub struct ShapedRecipeStatic {
+    pub id: &'static str,
+    pub width: usize,
+    pub height: usize,
+    pub pattern: &'static [Option<IngredientStatic>],
+    pub result_item: &'static str,
+    pub result_count: u8,
+}
+
+pub struct ShapelessRecipeStatic {
+    pub id: &'static str,
+    pub ingredients: &'static [IngredientStatic],
+    pub result_item: &'static str,
+    pub result_count: u8,
+}
+
+pub struct SmeltingRecipeStatic {
+    pub id: &'static str,
+    pub recipe_type: &'static str,
+    pub ingredient: IngredientStatic,
+    pub result_item: &'static str,
+    pub result_count: u8,
+    pub cooking_time: u32,
+    pub experience: f32,
+}
+
+include!("../generated/recipes.rs");
+
 /// A single ingredient matcher (exact item ID, `#item_tag`, or union of alternatives).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ingredient {
     Item(String),
     Tag(String),
@@ -57,7 +104,7 @@ impl Ingredient {
 }
 
 /// Shaped crafting recipe (`minecraft:crafting_shaped`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShapedRecipe {
     pub id: String,
     pub width: usize,
@@ -68,7 +115,7 @@ pub struct ShapedRecipe {
 }
 
 /// Shapeless crafting recipe (`minecraft:crafting_shapeless`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShapelessRecipe {
     pub id: String,
     pub ingredients: Vec<Ingredient>,
@@ -77,7 +124,7 @@ pub struct ShapelessRecipe {
 }
 
 /// Furnace / Blast Furnace / Smoker / Campfire cooking recipe.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SmeltingRecipe {
     pub id: String,
     pub recipe_type: String,
@@ -89,7 +136,7 @@ pub struct SmeltingRecipe {
 }
 
 /// Registry of all vanilla crafting & smelting recipes loaded from `data/minecraft/recipe/`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeRegistry {
     shaped: Vec<ShapedRecipe>,
     shapeless: Vec<ShapelessRecipe>,
@@ -99,6 +146,61 @@ pub struct RecipeRegistry {
 impl RecipeRegistry {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Builds the registry from compile-time generated vanilla recipe tables.
+    pub fn embedded() -> Self {
+        Self {
+            shaped: SHAPED_RECIPES
+                .iter()
+                .map(|r| ShapedRecipe {
+                    id: r.id.to_owned(),
+                    width: r.width,
+                    height: r.height,
+                    pattern: r
+                        .pattern
+                        .iter()
+                        .map(|p| p.as_ref().map(|i| i.build()))
+                        .collect(),
+                    result_item: r.result_item.to_owned(),
+                    result_count: r.result_count,
+                })
+                .collect(),
+            shapeless: SHAPELESS_RECIPES
+                .iter()
+                .map(|r| ShapelessRecipe {
+                    id: r.id.to_owned(),
+                    ingredients: r.ingredients.iter().map(IngredientStatic::build).collect(),
+                    result_item: r.result_item.to_owned(),
+                    result_count: r.result_count,
+                })
+                .collect(),
+            smelting: SMELTING_RECIPES
+                .iter()
+                .map(|r| SmeltingRecipe {
+                    id: r.id.to_owned(),
+                    recipe_type: r.recipe_type.to_owned(),
+                    ingredient: r.ingredient.build(),
+                    result_item: r.result_item.to_owned(),
+                    result_count: r.result_count,
+                    cooking_time: r.cooking_time,
+                    experience: r.experience,
+                })
+                .collect(),
+        }
+    }
+
+    /// All loaded shaped recipes.
+    pub fn shaped_recipes(&self) -> &[ShapedRecipe] {
+        &self.shaped
+    }
+
+    pub fn shapeless_recipes(&self) -> &[ShapelessRecipe] {
+        &self.shapeless
+    }
+
+    pub fn smelting_recipes(&self) -> &[SmeltingRecipe] {
+        &self.smelting
     }
 
     /// Loads all shaped, shapeless, and cooking recipes from `<data_dir>/minecraft/recipe/`.
@@ -408,13 +510,14 @@ mod tests {
 
     #[test]
     fn loads_and_matches_real_vanilla_recipes_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let tags = TagRegistry::load_from_datapack(data_dir);
         let recipes = RecipeRegistry::load_from_datapack(data_dir);
+        assert_eq!(
+            recipes,
+            RecipeRegistry::embedded(),
+            "generated recipes must match datapack"
+        );
         assert!(
             recipes.total_count() >= 1000,
             "expected >=1000 vanilla recipes, got {}",

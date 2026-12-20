@@ -75,8 +75,33 @@ pub struct StructureChest {
     pub loot_table: Option<String>,
 }
 
+/// Generated structure template row. Blocks are packed as `(x, y, z, state_id)` tuples.
+pub struct StructureTemplateStatic {
+    pub id: &'static str,
+    pub size: [i32; 3],
+    pub blocks: &'static [(i16, i16, i16, u16)],
+    pub chests: &'static [StructureChestStatic],
+}
+
+pub struct StructureChestStatic {
+    pub pos: [i32; 3],
+    pub loot_table: Option<&'static str>,
+}
+
+pub struct StructureRuleStatic {
+    pub id: &'static str,
+    pub templates: &'static [&'static str],
+    pub biomes: &'static [&'static str],
+    pub spacing: i32,
+    pub separation: i32,
+    pub salt: i64,
+    pub y_offset: i32,
+}
+
+include!("../generated/structures.rs");
+
 /// Reusable 3D structure blueprint parsed from a vanilla `.nbt` structure file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StructureTemplate {
     pub id: String,
     pub size: [i32; 3],
@@ -411,6 +436,62 @@ impl StructureRegistry {
 
     pub fn loot_tables(&self) -> &LootTableRegistry {
         &self.loot_tables
+    }
+
+    /// Builds the registry from compile-time generated vanilla structure tables.
+    pub fn embedded() -> Self {
+        let templates: HashMap<String, StructureTemplate> = STRUCTURE_TEMPLATES
+            .iter()
+            .map(|t| {
+                (
+                    t.id.to_owned(),
+                    StructureTemplate {
+                        id: t.id.to_owned(),
+                        size: t.size,
+                        blocks: t
+                            .blocks
+                            .iter()
+                            .map(|&(x, y, z, state_id)| StructureBlock {
+                                x: i32::from(x),
+                                y: i32::from(y),
+                                z: i32::from(z),
+                                state_id: u32::from(state_id),
+                            })
+                            .collect(),
+                        chests: t
+                            .chests
+                            .iter()
+                            .map(|c| StructureChest {
+                                pos: c.pos,
+                                loot_table: c.loot_table.map(ToOwned::to_owned),
+                            })
+                            .collect(),
+                    },
+                )
+            })
+            .collect();
+        let rules = STRUCTURE_RULES
+            .iter()
+            .map(|r| StructureRule {
+                id: r.id.to_owned(),
+                templates: r.templates.iter().map(|t| (*t).to_owned()).collect(),
+                biomes: r.biomes.iter().map(|b| (*b).to_owned()).collect(),
+                spacing: r.spacing,
+                separation: r.separation,
+                salt: r.salt,
+                y_offset: r.y_offset,
+            })
+            .collect();
+        Self {
+            templates,
+            rules,
+            loot_tables: LootTableRegistry::embedded().chests_only(),
+        }
+    }
+
+    /// Iterates `(id, template)` for every loaded template.
+    pub fn templates(&self) -> &HashMap<String, StructureTemplate> {
+        &self.templates
     }
 
     /// Resolves `<data_dir>/<namespace>/structure/<path>.nbt` for a template identifier.
@@ -767,12 +848,7 @@ mod tests {
     fn vanilla_template_palette_decodes_to_real_blocks() {
         // MC 26.3 templates store palette entries as `{id, properties}` (or bare block ids),
         // so a wrong key silently turns every block into air.
-        let path = Path::new(
-            "Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data/minecraft/structure/desert_well/well.nbt",
-        );
-        if !path.exists() {
-            return;
-        }
+        let path = Path::new("assets/vanilla/26.3/data/minecraft/structure/desert_well/well.nbt");
         let bytes = std::fs::read(path).unwrap();
         let template = StructureTemplate::from_nbt_bytes("minecraft:desert_well/well", &bytes)
             .expect("vanilla template must parse");
@@ -786,12 +862,24 @@ mod tests {
 
     #[test]
     fn loads_all_vanilla_structure_sets_and_templates_from_datapack_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let registry = StructureRegistry::load_from_vanilla_datapack(data_dir);
+        let embedded = StructureRegistry::embedded();
+        assert_eq!(
+            embedded.rules(),
+            registry.rules(),
+            "generated structure rules must match datapack"
+        );
+        assert_eq!(
+            embedded.templates(),
+            registry.templates(),
+            "generated structure templates must match datapack"
+        );
+        assert_eq!(
+            embedded.loot_tables().len(),
+            registry.loot_tables().len(),
+            "generated chest loot tables must match datapack"
+        );
         assert!(
             registry.rules().len() >= 5,
             "expected >=5 vanilla surface structure rules, got {}",

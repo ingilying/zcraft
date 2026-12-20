@@ -61,7 +61,7 @@ pub struct PacketManifest {
 }
 
 impl PacketManifest {
-    /// Parses the generated `data/generated/packets.json` manifest.
+    /// Parses the generated `assets/generated/packets.json` manifest.
     pub fn from_json_str(json: &str) -> std::result::Result<Self, serde_json::Error> {
         serde_json::from_str(json)
     }
@@ -95,7 +95,7 @@ impl PacketManifest {
 }
 
 /// Embedded Protocol 777 packet manifest extracted from Paper 26.3.
-pub const PACKETS_JSON: &str = include_str!("../../data/generated/packets.json");
+pub const PACKETS_JSON: &str = include_str!("../../assets/generated/packets.json");
 
 #[cfg(test)]
 mod tests {

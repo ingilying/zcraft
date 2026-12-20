@@ -4,8 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+/// Generated flattened tag tables (see `examples/asset_codegen.rs`).
+pub struct TagTableStatic {
+    pub name: &'static str,
+    pub members: &'static [&'static str],
+}
+
+include!("../generated/tags.rs");
+
 /// Recursive resolved tag lookup tables for blocks, items, entity types, and damage types.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagRegistry {
     block_tags: HashMap<String, HashSet<String>>,
     item_tags: HashMap<String, HashSet<String>>,
@@ -16,6 +24,28 @@ pub struct TagRegistry {
 impl TagRegistry {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Builds the registry from compile-time generated vanilla tag tables (no file I/O, no
+    /// nested-tag resolution at runtime).
+    pub fn embedded() -> Self {
+        fn category(tables: &[TagTableStatic]) -> HashMap<String, HashSet<String>> {
+            tables
+                .iter()
+                .map(|t| {
+                    (
+                        t.name.to_owned(),
+                        t.members.iter().map(|m| (*m).to_owned()).collect(),
+                    )
+                })
+                .collect()
+        }
+        Self {
+            block_tags: category(BLOCK_TAGS),
+            item_tags: category(ITEM_TAGS),
+            entity_tags: category(ENTITY_TAGS),
+            damage_tags: category(DAMAGE_TAGS),
+        }
     }
 
     /// Loads and recursively resolves all `block`, `item`, `entity_type`, and `damage_type` tags
@@ -75,6 +105,23 @@ impl TagRegistry {
 
     pub fn damage_tag_count(&self) -> usize {
         self.damage_tags.len()
+    }
+
+    /// All block tags (`#minecraft:...` -> member block IDs).
+    pub fn block_tags(&self) -> &HashMap<String, HashSet<String>> {
+        &self.block_tags
+    }
+
+    pub fn item_tags(&self) -> &HashMap<String, HashSet<String>> {
+        &self.item_tags
+    }
+
+    pub fn entity_tags(&self) -> &HashMap<String, HashSet<String>> {
+        &self.entity_tags
+    }
+
+    pub fn damage_tags(&self) -> &HashMap<String, HashSet<String>> {
+        &self.damage_tags
     }
 
     pub fn is_empty(&self) -> bool {
@@ -173,11 +220,7 @@ mod tests {
 
     #[test]
     fn loads_real_vanilla_tags_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let tags = TagRegistry::load_from_datapack(data_dir);
         assert!(tags.block_tag_count() > 50);
         assert!(tags.item_tag_count() > 50);
@@ -185,5 +228,20 @@ mod tests {
         assert!(tags.has_item_tag("#minecraft:oak_logs", "minecraft:oak_log"));
         assert!(tags.has_block_tag("minecraft:mineable/pickaxe", "minecraft:stone"));
         assert!(tags.has_damage_tag("minecraft:is_fall", "minecraft:fall"));
+    }
+
+    #[test]
+    fn embedded_tags_match_vanilla_datapack() {
+        let tags = TagRegistry::embedded();
+        assert!(tags.block_tag_count() > 50);
+        assert!(tags.item_tag_count() > 50);
+        assert!(tags.has_item_tag("#minecraft:planks", "minecraft:oak_planks"));
+        assert!(tags.has_item_tag("#minecraft:oak_logs", "minecraft:oak_log"));
+        assert!(tags.has_block_tag("minecraft:mineable/pickaxe", "minecraft:stone"));
+        assert!(tags.has_damage_tag("minecraft:is_fall", "minecraft:fall"));
+        assert_eq!(
+            tags,
+            TagRegistry::load_from_datapack("assets/vanilla/26.3/data")
+        );
     }
 }

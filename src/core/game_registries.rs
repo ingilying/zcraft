@@ -1,46 +1,17 @@
-//! Embedded static Minecraft 26.3 registries extracted from Paper/Mojang (`data/generated/registries.json`).
+//! Static Minecraft 26.3 registries extracted from Paper/Mojang
+//! (`assets/generated/registries.json`, turned into Rust statics by `build.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use serde::Deserialize;
-
 use super::identifier::Identifier;
 use super::registry::Registry;
 
-/// Raw embedded `data/generated/registries.json` extracted from MC 26.3.
-pub const REGISTRIES_JSON: &str = include_str!("../../data/generated/registries.json");
-
-#[derive(Debug, Deserialize)]
-struct RawRegistries {
-    total_block_states: u32,
-    entity_types: Vec<String>,
-    blocks: Vec<String>,
-    block_states: Vec<[u32; 3]>,
-    items: Vec<String>,
-    biomes: Vec<String>,
-    synchronized_registries: Vec<RawSynchronizedRegistry>,
-    synchronized_tags: Vec<RawSynchronizedRegistryTags>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawSynchronizedRegistry {
-    registry: String,
-    entries: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawSynchronizedRegistryTags {
-    registry: String,
-    tags: Vec<RawTagEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawTagEntry {
-    id: String,
-    entries: Vec<i32>,
+/// Build-time generated registry tables (see `build.rs`).
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/registries.rs"));
 }
 
 /// A vanilla synchronized datapack registry sent during the Configuration phase.
@@ -96,53 +67,45 @@ impl GameRegistries {
     }
 
     fn load_embedded() -> Self {
-        let raw: RawRegistries =
-            serde_json::from_str(REGISTRIES_JSON).expect("embedded registries.json must be valid");
-
-        let entity_types = build_registry("minecraft:entity_type", &raw.entity_types);
-        let blocks = build_registry("minecraft:block", &raw.blocks);
-        let items = build_registry("minecraft:item", &raw.items);
-        let biomes = build_registry("minecraft:worldgen/biome", &raw.biomes);
+        let entity_types = build_registry("minecraft:entity_type", generated::ENTITY_TYPES);
+        let blocks = build_registry("minecraft:block", generated::BLOCKS);
+        let items = build_registry("minecraft:item", generated::ITEMS);
+        let biomes = build_registry("minecraft:worldgen/biome", generated::BIOMES);
 
         assert_eq!(
-            raw.blocks.len(),
-            raw.block_states.len(),
-            "block_states must align 1:1 with blocks"
+            generated::BLOCKS.len(),
+            generated::BLOCK_STATE_RANGES.len(),
+            "block state ranges must align 1:1 with blocks"
         );
-        let block_states = raw
-            .block_states
-            .into_iter()
-            .map(|[first_id, count, default_id]| BlockStateRange {
+        let block_states = generated::BLOCK_STATE_RANGES
+            .iter()
+            .map(|&(first_id, count, default_id)| BlockStateRange {
                 first_id,
                 count,
                 default_id,
             })
             .collect();
 
-        let synchronized_registries = raw
-            .synchronized_registries
-            .into_iter()
-            .map(|r| SynchronizedRegistry {
-                registry: Identifier::parse(&r.registry).expect("valid registry identifier"),
-                entries: r
-                    .entries
+        let synchronized_registries = generated::SYNCHRONIZED_REGISTRIES
+            .iter()
+            .map(|(registry, entries)| SynchronizedRegistry {
+                registry: Identifier::parse(registry).expect("valid registry identifier"),
+                entries: entries
                     .iter()
                     .map(|e| Identifier::parse(e).expect("valid entry identifier"))
                     .collect(),
             })
             .collect();
 
-        let synchronized_tags = raw
-            .synchronized_tags
-            .into_iter()
-            .map(|rt| SynchronizedRegistryTags {
-                registry: Identifier::parse(&rt.registry).expect("valid tag registry identifier"),
-                tags: rt
-                    .tags
-                    .into_iter()
-                    .map(|t| RegistryTagEntry {
-                        id: Identifier::parse(&t.id).expect("valid tag identifier"),
-                        entries: t.entries,
+        let synchronized_tags = generated::SYNCHRONIZED_TAGS
+            .iter()
+            .map(|(registry, tags)| SynchronizedRegistryTags {
+                registry: Identifier::parse(registry).expect("valid tag registry identifier"),
+                tags: tags
+                    .iter()
+                    .map(|(id, entries)| RegistryTagEntry {
+                        id: Identifier::parse(id).expect("valid tag identifier"),
+                        entries: entries.to_vec(),
                     })
                     .collect(),
             })
@@ -161,7 +124,7 @@ impl GameRegistries {
             items,
             biomes,
             block_states,
-            total_block_states: raw.total_block_states,
+            total_block_states: generated::TOTAL_BLOCK_STATES,
             synchronized_registries,
             synchronized_tags,
             player_entity_type_id,
@@ -516,7 +479,7 @@ fn resolve_tag_ids(
     ids
 }
 
-fn build_registry(name: &str, keys: &[String]) -> Registry<()> {
+fn build_registry(name: &str, keys: &[&str]) -> Registry<()> {
     let mut reg = Registry::new(Identifier::parse(name).expect("valid registry name"));
     for key in keys {
         let ident = Identifier::parse(key).expect("valid vanilla identifier");

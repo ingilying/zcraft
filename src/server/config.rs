@@ -100,7 +100,7 @@ impl Default for GlobalServerConfig {
             world_dir: Some(PathBuf::from("world")),
             datapack_dir: None,
             vanilla_cache_dir: PathBuf::from(".zcraft/vanilla"),
-            auto_download_vanilla_data: true,
+            auto_download_vanilla_data: false,
             enforce_op: false,
             ops: Vec::new(),
         }

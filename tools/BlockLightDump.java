@@ -1,10 +1,10 @@
 // Dumps per-`BlockState` light properties of the local Paper (Mojang-mapped) server jar into
-// `data/generated/block_light.json`, indexed by vanilla global `BlockState` ID (`Block.getId`).
+// `assets/generated/block_light.json`, indexed by vanilla global `BlockState` ID (`Block.getId`).
 //
 // Usage (from the repo root, after `./gradlew :paper-server:...` produced the remapped jar):
 //   CP="Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar:$(find ~/.gradle/caches/modules-2 -name '*.jar' | tr '\n' ':')"
 //   javac -nowarn -cp "$CP" -d /tmp/blocklight tools/BlockLightDump.java
-//   java -cp "/tmp/blocklight:$CP" BlockLightDump data/generated/block_light.json
+//   java -cp "/tmp/blocklight:$CP" BlockLightDump assets/generated/block_light.json
 //
 // Columns: `emission` = `BlockState.getLightEmission()` (0..15), `dampening` = `getLightDampening()`
 // (light opacity, 15 = fully opaque), `solid` = `canOcclude() && !useShapeForLightOcclusion()`
@@ -50,7 +50,7 @@ public class BlockLightDump {
         sb.setLength(sb.length() - 2); // drop the trailing ",\n"
         sb.append("\n}\n");
 
-        Path out = Path.of(args.length > 0 ? args[0] : "data/generated/block_light.json");
+        Path out = Path.of(args.length > 0 ? args[0] : "assets/generated/block_light.json");
         Files.createDirectories(out.getParent());
         Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
         System.err.println("wrote " + out + " states=" + total + " max_id=" + maxId);

@@ -4,179 +4,57 @@
 //! Used to persist and restore non-default block states (facing, lit, waterlogged, ...) in
 //! Anvil chunk palettes and structure templates, which store `{id, properties}`.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-use serde::Deserialize;
-
-/// Embedded `data/generated/block_states.json` (only states differing from their block's
-/// default state are listed; defaults come from `registries.json`).
-const BLOCK_STATES_JSON: &str = include_str!("../../data/generated/block_states.json");
-
-#[derive(Debug, Deserialize)]
-struct RawTable {
-    total_block_states: u32,
-    blocks: Vec<RawBlock>,
+/// Build-time generated block state property tables (see `build.rs`).
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/block_states.rs"));
 }
 
-#[derive(Debug, Deserialize)]
-struct RawBlock {
-    name: String,
-    default: u32,
-    #[serde(default)]
-    default_properties: String,
-    #[serde(default)]
-    states: Vec<(u32, String)>,
-}
-
-/// Interned property key / value strings.
-#[derive(Debug, Default)]
-struct Interner {
-    values: Vec<String>,
-    map: HashMap<String, u16>,
-}
-
-impl Interner {
-    fn intern(&mut self, value: &str) -> u16 {
-        if let Some(&id) = self.map.get(value) {
-            return id;
-        }
-        let id = self.values.len() as u16;
-        self.values.push(value.to_owned());
-        self.map.insert(value.to_owned(), id);
-        id
-    }
-
-    fn get(&self, id: u16) -> &str {
-        self.values
-            .get(id as usize)
-            .map(String::as_str)
-            .unwrap_or("")
-    }
-}
-
-/// Frozen block state property table.
+/// Frozen block state property table of MC 26.3 (generated at build time from
+/// `assets/generated/block_states.json`).
 #[derive(Debug)]
-pub struct BlockStateTable {
-    interner: Interner,
-    /// Interned `(key, value)` pairs per state ID (empty for states without properties).
-    props_by_id: Vec<Vec<(u16, u16)>>,
-    /// Canonical `name|k=v,k=v` -> state ID for every known state.
-    by_key: HashMap<String, u32>,
-    /// Interned default property map per block name.
-    defaults: HashMap<String, Vec<(u16, u16)>>,
-}
-
-fn parse_properties(encoded: &str) -> Vec<(String, String)> {
-    encoded
-        .split(',')
-        .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            Some((key.to_owned(), value.to_owned()))
-        })
-        .collect()
-}
-
-fn canonical_key(name: &str, properties: &[(String, String)]) -> String {
-    let mut sorted: Vec<&(String, String)> = properties.iter().collect();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut key = String::with_capacity(name.len() + 32);
-    key.push_str(name);
-    key.push('|');
-    for (i, (k, v)) in sorted.iter().enumerate() {
-        if i > 0 {
-            key.push(',');
-        }
-        key.push_str(k);
-        key.push('=');
-        key.push_str(v);
-    }
-    key
-}
+pub struct BlockStateTable;
 
 impl BlockStateTable {
     /// Returns the process-wide frozen `BlockStateTable`.
     pub fn global() -> &'static Self {
-        static INSTANCE: OnceLock<BlockStateTable> = OnceLock::new();
-        INSTANCE.get_or_init(Self::load_embedded)
-    }
-
-    fn load_embedded() -> Self {
-        let raw: RawTable = serde_json::from_str(BLOCK_STATES_JSON)
-            .expect("embedded block_states.json must be valid");
-        let total = raw.total_block_states as usize;
-
-        let mut interner = Interner::default();
-        let mut props_by_id: Vec<Vec<(u16, u16)>> = vec![Vec::new(); total];
-        let mut by_key: HashMap<String, u32> = HashMap::new();
-        let mut defaults: HashMap<String, Vec<(u16, u16)>> = HashMap::new();
-
-        for block in &raw.blocks {
-            let default_props = parse_properties(&block.default_properties);
-            let interned_default: Vec<(u16, u16)> = default_props
-                .iter()
-                .map(|(k, v)| (interner.intern(k), interner.intern(v)))
-                .collect();
-            by_key.insert(canonical_key(&block.name, &default_props), block.default);
-            if let Some(slot) = props_by_id.get_mut(block.default as usize) {
-                *slot = interned_default.clone();
-            }
-            defaults.insert(block.name.clone(), interned_default);
-
-            for (state_id, encoded) in &block.states {
-                let props = parse_properties(encoded);
-                let interned: Vec<(u16, u16)> = props
-                    .iter()
-                    .map(|(k, v)| (interner.intern(k), interner.intern(v)))
-                    .collect();
-                by_key.insert(canonical_key(&block.name, &props), *state_id);
-                if let Some(slot) = props_by_id.get_mut(*state_id as usize) {
-                    *slot = interned;
-                }
-            }
-        }
-
-        Self {
-            interner,
-            props_by_id,
-            by_key,
-            defaults,
-        }
+        static INSTANCE: BlockStateTable = BlockStateTable;
+        &INSTANCE
     }
 
     /// Full property map of a state (`key -> value`, sorted by key); empty for states without
     /// properties or unknown IDs.
     pub fn properties(&self, state_id: u32) -> Vec<(String, String)> {
-        self.props_by_id
-            .get(state_id as usize)
-            .map(|props| {
-                let mut out: Vec<(String, String)> = props
-                    .iter()
-                    .map(|&(k, v)| {
-                        (
-                            self.interner.get(k).to_owned(),
-                            self.interner.get(v).to_owned(),
-                        )
-                    })
-                    .collect();
-                out.sort_by(|a, b| a.0.cmp(&b.0));
-                out
+        let Some(props) = generated::PROPS_BY_ID.get(state_id as usize) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, String)> = props
+            .iter()
+            .map(|&(k, v)| {
+                (
+                    generated::PROP_KEYS[k as usize].to_owned(),
+                    generated::PROP_VALUES[v as usize].to_owned(),
+                )
             })
-            .unwrap_or_default()
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// Resolves the state ID of `name` with `properties` applied on top of the block's default
     /// state (unknown property keys are ignored, like vanilla's `NbtUtils.readBlockState`).
     /// Returns `None` for unknown blocks or impossible property combinations.
     pub fn state_id(&self, name: &str, properties: &[(String, String)]) -> Option<u32> {
-        let default_props = self.defaults.get(name)?;
+        let index = generated::BLOCK_DEFAULTS
+            .binary_search_by(|(block, _)| (*block).cmp(name))
+            .ok()?;
+        let default_props = generated::BLOCK_DEFAULTS[index].1;
+
         let mut merged: Vec<(String, String)> = default_props
             .iter()
             .map(|&(k, v)| {
                 (
-                    self.interner.get(k).to_owned(),
-                    self.interner.get(v).to_owned(),
+                    generated::PROP_KEYS[k as usize].to_owned(),
+                    generated::PROP_VALUES[v as usize].to_owned(),
                 )
             })
             .collect();
@@ -185,7 +63,24 @@ impl BlockStateTable {
                 slot.1 = value.clone();
             }
         }
-        self.by_key.get(&canonical_key(name, &merged)).copied()
+        merged.sort();
+
+        let mut key = String::with_capacity(name.len() + 32);
+        key.push_str(name);
+        key.push('|');
+        for (i, (k, v)) in merged.iter().enumerate() {
+            if i > 0 {
+                key.push(',');
+            }
+            key.push_str(k);
+            key.push('=');
+            key.push_str(v);
+        }
+
+        generated::STATE_BY_KEY
+            .binary_search_by(|(candidate, _)| (*candidate).cmp(key.as_str()))
+            .ok()
+            .map(|i| generated::STATE_BY_KEY[i].1)
     }
 }
 

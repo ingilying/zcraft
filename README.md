@@ -14,6 +14,18 @@ Single-crate layout under `src/`:
 - `src/server.rs` — Async server runtime, tick loop, connection management, commands, and config.
 - `src/api.rs` — Native Rust plugin, event, and command API.
 
+## Vanilla Assets
+
+Vanilla Minecraft 26.3 data (tags, recipes, loot tables, structure templates, worldgen rules,
+and the static registry / block state / light tables) lives under `assets/` (see
+[`assets/NOTICE.md`](assets/NOTICE.md)) so the server runs without downloading the game.
+
+- `assets/generated/*.json` are turned into Rust statics at build time by `build.rs`.
+- `assets/vanilla/26.3/data` is turned into Rust statics under `src/generated/` by
+  `cargo run --release --example asset_codegen` (re-run after changing anything under `assets/`).
+- At startup the server builds its tag / recipe / loot / damage / structure / worldgen tables
+  from those statics; `datapack_dir` in the config switches back to runtime datapack loading.
+
 ## Migration Plan
 
 See [`docs/MIGRATION_PLAN.md`](docs/MIGRATION_PLAN.md).

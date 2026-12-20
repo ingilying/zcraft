@@ -8,8 +8,22 @@ use serde::Deserialize;
 
 use super::tags::TagRegistry;
 
+/// Generated damage type row (see `examples/asset_codegen.rs`).
+pub struct DamageTypeStatic {
+    pub id: &'static str,
+    pub message_id: &'static str,
+    pub exhaustion: f32,
+    pub scaling: &'static str,
+    pub bypasses_armor: bool,
+    pub is_fire: bool,
+    pub is_fall: bool,
+    pub is_projectile: bool,
+}
+
+include!("../generated/damage_types.rs");
+
 /// Parsed vanilla `data/minecraft/damage_type/<id>.json` + tag flags.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DamageTypeDef {
     pub id: String,
     pub message_id: String,
@@ -31,7 +45,7 @@ struct RawDamageType {
 }
 
 /// Registry of all vanilla damage types loaded from `<data_dir>/minecraft/damage_type/`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DamageTypeRegistry {
     types: HashMap<String, DamageTypeDef>,
 }
@@ -39,6 +53,34 @@ pub struct DamageTypeRegistry {
 impl DamageTypeRegistry {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Builds the registry from compile-time generated vanilla damage type tables.
+    pub fn embedded() -> Self {
+        let types = DAMAGE_TYPES
+            .iter()
+            .map(|d| {
+                (
+                    d.id.to_owned(),
+                    DamageTypeDef {
+                        id: d.id.to_owned(),
+                        message_id: d.message_id.to_owned(),
+                        exhaustion: d.exhaustion,
+                        scaling: d.scaling.to_owned(),
+                        bypasses_armor: d.bypasses_armor,
+                        is_fire: d.is_fire,
+                        is_fall: d.is_fall,
+                        is_projectile: d.is_projectile,
+                    },
+                )
+            })
+            .collect();
+        Self { types }
+    }
+
+    /// Iterates `(id, def)` for every loaded damage type.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &DamageTypeDef)> {
+        self.types.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     pub fn load_from_datapack(data_dir: impl AsRef<Path>, tags: &TagRegistry) -> Self {
@@ -96,13 +138,10 @@ mod tests {
 
     #[test]
     fn loads_real_vanilla_damage_types_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let tags = TagRegistry::load_from_datapack(data_dir);
         let reg = DamageTypeRegistry::load_from_datapack(data_dir, &tags);
+        assert_eq!(reg, DamageTypeRegistry::embedded());
         assert!(
             reg.len() >= 40,
             "expected >=40 damage types, got {}",

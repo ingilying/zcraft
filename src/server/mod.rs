@@ -81,11 +81,11 @@ impl ZCraftServer {
 
         let overworld_pack = match &vanilla_data_dir {
             Some(dir) => OverworldDataPack::load_from_datapack(dir),
-            None => OverworldDataPack::default_fallback(),
+            None => OverworldDataPack::embedded(),
         };
         let dim_types = match &vanilla_data_dir {
             Some(dir) => DimensionTypeRegistry::load_from_datapack(dir),
-            None => DimensionTypeRegistry::default(),
+            None => DimensionTypeRegistry::embedded(),
         };
         let sea_level = overworld_pack.sea_level;
 
@@ -107,7 +107,7 @@ impl ZCraftServer {
                         );
                         Arc::new(reg)
                     }
-                    None => Arc::new(StructureRegistry::empty()),
+                    None => Arc::new(StructureRegistry::embedded()),
                 };
                 Arc::new(NoiseChunkGenerator::from_datapack(
                     config.seed,
@@ -125,10 +125,12 @@ impl ZCraftServer {
 
         // Initialize Nether (`DIM-1/region`) and The End (`DIM1/region`) dimensions
         let nether_dim_type = dim_types.nether();
-        let nether_settings = vanilla_data_dir
-            .as_ref()
-            .and_then(|d| DimensionNoiseSettings::load_from_datapack(d, "nether"))
-            .unwrap_or_else(DimensionNoiseSettings::nether_default);
+        let nether_settings = match &vanilla_data_dir {
+            Some(d) => DimensionNoiseSettings::load_from_datapack(d, "nether")
+                .unwrap_or_else(DimensionNoiseSettings::nether_default),
+            None => DimensionNoiseSettings::embedded("nether")
+                .unwrap_or_else(DimensionNoiseSettings::nether_default),
+        };
         let nether_gen: Arc<dyn ChunkGenerator> = Arc::new(NetherChunkGenerator::new(
             config.seed,
             &nether_dim_type,
@@ -145,10 +147,12 @@ impl ZCraftServer {
         let nether_chunks = Arc::new(apply_anti_xray(nether_chunks, &config, DIM_THE_NETHER));
 
         let end_dim_type = dim_types.the_end();
-        let end_settings = vanilla_data_dir
-            .as_ref()
-            .and_then(|d| DimensionNoiseSettings::load_from_datapack(d, "end"))
-            .unwrap_or_else(DimensionNoiseSettings::end_default);
+        let end_settings = match &vanilla_data_dir {
+            Some(d) => DimensionNoiseSettings::load_from_datapack(d, "end")
+                .unwrap_or_else(DimensionNoiseSettings::end_default),
+            None => DimensionNoiseSettings::embedded("end")
+                .unwrap_or_else(DimensionNoiseSettings::end_default),
+        };
         let end_gen: Arc<dyn ChunkGenerator> = Arc::new(EndChunkGenerator::new(
             config.seed,
             &end_dim_type,
@@ -203,18 +207,24 @@ impl ZCraftServer {
             entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
         });
-        if let Some(dir) = &vanilla_data_dir {
-            let gameplay = GameplayDataPack::load_from_datapack(dir);
-            info!(
-                recipes = gameplay.recipes.total_count(),
-                loot_tables = gameplay.loot_tables.len(),
-                damage_types = gameplay.damage_types.len(),
-                block_tags = gameplay.tags.block_tag_count(),
-                item_tags = gameplay.tags.item_tag_count(),
-                "loaded data-driven vanilla gameplay tables"
-            );
-            level.set_gameplay_data(Arc::new(gameplay));
-        }
+        let gameplay = match &vanilla_data_dir {
+            Some(dir) => GameplayDataPack::load_from_datapack(dir),
+            None => GameplayDataPack::embedded(),
+        };
+        info!(
+            recipes = gameplay.recipes.total_count(),
+            loot_tables = gameplay.loot_tables.len(),
+            damage_types = gameplay.damage_types.len(),
+            block_tags = gameplay.tags.block_tag_count(),
+            item_tags = gameplay.tags.item_tag_count(),
+            source = if vanilla_data_dir.is_some() {
+                "datapack"
+            } else {
+                "embedded"
+            },
+            "loaded data-driven vanilla gameplay tables"
+        );
+        level.set_gameplay_data(Arc::new(gameplay));
         level.enforce_op = config.enforce_op;
         for op in &config.ops {
             level.add_op(op.clone());

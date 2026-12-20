@@ -73,6 +73,17 @@ impl GameplayDataPack {
         Self::default()
     }
 
+    /// Builds every gameplay table from the compile-time generated vanilla assets.
+    pub fn embedded() -> Self {
+        let tags = TagRegistry::embedded();
+        Self {
+            recipes: RecipeRegistry::embedded(),
+            loot_tables: LootTableRegistry::embedded(),
+            damage_types: DamageTypeRegistry::embedded(),
+            tags,
+        }
+    }
+
     pub fn load_from_datapack(data_dir: impl AsRef<std::path::Path>) -> Self {
         let data_dir = data_dir.as_ref();
         let tags = TagRegistry::load_from_datapack(data_dir);

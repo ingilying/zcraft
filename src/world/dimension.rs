@@ -44,6 +44,30 @@ pub fn dimension_region_dir(world_dir: &Path, dim_id: &str) -> PathBuf {
     }
 }
 
+/// Generated dimension type / noise settings rows (see `examples/asset_codegen.rs`).
+pub struct DimensionTypeStatic {
+    pub id: &'static str,
+    pub min_y: i32,
+    pub height: i32,
+    pub logical_height: i32,
+    pub has_skylight: bool,
+    pub has_ceiling: bool,
+    pub coordinate_scale: f64,
+    pub ambient_light: f32,
+    pub default_clock: Option<&'static str>,
+}
+
+pub struct DimensionNoiseSettingsStatic {
+    pub name: &'static str,
+    pub sea_level: i32,
+    pub default_block: &'static str,
+    pub default_fluid: &'static str,
+    pub min_y: i32,
+    pub height: i32,
+}
+
+include!("../generated/dimension.rs");
+
 /// Basic noise-settings parameters parsed from `worldgen/noise_settings/<name>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DimensionNoiseSettings {
@@ -73,6 +97,20 @@ impl DimensionNoiseSettings {
             min_y: 0,
             height: 128,
         }
+    }
+
+    /// Compile-time generated vanilla noise settings (`"nether"` / `"end"` / `"overworld"`).
+    pub fn embedded(name: &str) -> Option<Self> {
+        DIMENSION_NOISE_SETTINGS
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| Self {
+                sea_level: s.sea_level,
+                default_block: s.default_block.to_owned(),
+                default_fluid: s.default_fluid.to_owned(),
+                min_y: s.min_y,
+                height: s.height,
+            })
     }
 
     pub fn load_from_datapack(data_dir: impl AsRef<Path>, name: &str) -> Option<Self> {
@@ -203,12 +241,36 @@ impl DimensionTypeDef {
 }
 
 /// Collection of `DimensionTypeDef`s loaded from `<data_dir>/minecraft/dimension_type/`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DimensionTypeRegistry {
     dims: HashMap<String, DimensionTypeDef>,
 }
 
 impl DimensionTypeRegistry {
+    /// Builds the registry from compile-time generated vanilla dimension types.
+    pub fn embedded() -> Self {
+        let dims = DIMENSION_TYPES
+            .iter()
+            .map(|d| {
+                (
+                    d.id.to_owned(),
+                    DimensionTypeDef {
+                        id: d.id.to_owned(),
+                        min_y: d.min_y,
+                        height: d.height,
+                        logical_height: d.logical_height,
+                        has_skylight: d.has_skylight,
+                        has_ceiling: d.has_ceiling,
+                        coordinate_scale: d.coordinate_scale,
+                        ambient_light: d.ambient_light,
+                        default_clock: d.default_clock.map(ToOwned::to_owned),
+                    },
+                )
+            })
+            .collect();
+        Self { dims }
+    }
+
     pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
         let dir = data_dir.as_ref().join("minecraft/dimension_type");
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -235,6 +297,11 @@ impl DimensionTypeRegistry {
 
     pub fn get(&self, id: &str) -> Option<&DimensionTypeDef> {
         self.dims.get(id)
+    }
+
+    /// Iterates `(id, def)` for every loaded dimension type.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &DimensionTypeDef)> {
+        self.dims.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     pub fn overworld(&self) -> DimensionTypeDef {
@@ -273,12 +340,15 @@ mod tests {
 
     #[test]
     fn loads_real_vanilla_dimension_types_if_present() {
-        let data_dir =
-            Path::new("Paper/paper-server/.gradle/caches/paperweight/mache/base/resources/data");
-        if !data_dir.exists() {
-            return;
-        }
+        let data_dir = Path::new("assets/vanilla/26.3/data");
         let reg = DimensionTypeRegistry::load_from_datapack(data_dir);
+        assert_eq!(reg, DimensionTypeRegistry::embedded());
+        for name in ["overworld", "nether", "end"] {
+            assert_eq!(
+                DimensionNoiseSettings::embedded(name),
+                DimensionNoiseSettings::load_from_datapack(data_dir, name)
+            );
+        }
         assert!(reg.len() >= 3);
 
         let overworld = reg.get("minecraft:overworld").unwrap();
