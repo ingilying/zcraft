@@ -45,8 +45,8 @@ pub use level::{
 };
 pub use tick::TickMetrics;
 pub use vanilla_assets::{
-    VanillaAssetsError, download_official_server_jar, ensure_vanilla_data,
-    extract_data_from_server_jar,
+    VanillaAssetsError, download_official_server_jar, ensure_embedded_worldgen_dir,
+    ensure_vanilla_data, extract_data_from_server_jar,
 };
 
 /// Top-level async ZCraft server instance backed by independent 20 TPS `DimensionActor`s.
@@ -97,10 +97,23 @@ impl ZCraftServer {
         };
         let sea_level = overworld_pack.sea_level;
 
-        let local_datapack_dir = vanilla_data_dir.clone().or_else(|| {
-            let bundled = Path::new("assets/vanilla/26.3/data");
-            bundled.is_dir().then(|| PathBuf::from(bundled))
-        });
+        let mut embedded_worldgen_fallback = false;
+        let local_datapack_dir = vanilla_data_dir
+            .clone()
+            .or_else(|| {
+                let bundled = Path::new("assets/vanilla/26.3/data");
+                bundled.is_dir().then(|| PathBuf::from(bundled))
+            })
+            .or_else(|| match ensure_embedded_worldgen_dir() {
+                Ok(dir) => {
+                    embedded_worldgen_fallback = true;
+                    Some(dir)
+                }
+                Err(e) => {
+                    warn!(error = %e, "failed to extract embedded vanilla worldgen bundle");
+                    None
+                }
+            });
 
         let overworld_dim_type = dim_types.overworld();
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
@@ -108,7 +121,7 @@ impl ZCraftServer {
             GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
             GeneratorKind::Noise => {
                 let structures = match &local_datapack_dir {
-                    Some(dir) => {
+                    Some(dir) if !embedded_worldgen_fallback => {
                         let reg = StructureRegistry::load_from_vanilla_datapack(dir);
                         info!(
                             datapack = %dir.display(),
@@ -121,7 +134,7 @@ impl ZCraftServer {
                         );
                         Arc::new(reg)
                     }
-                    None => Arc::new(StructureRegistry::embedded()),
+                    _ => Arc::new(StructureRegistry::embedded()),
                 };
                 let mut noise_gen =
                     NoiseChunkGenerator::from_datapack(config.seed, overworld_pack, structures);

@@ -40,6 +40,10 @@ fn main() {
         &assets.join("registries.json"),
         &format!("{out_dir}/biome_parameters.rs"),
     );
+    gen_embedded_worldgen_pack(
+        Path::new("assets/vanilla/26.3/data"),
+        &format!("{out_dir}/embedded_worldgen.zlib"),
+    );
 }
 
 fn read_json(path: &Path) -> Value {
@@ -549,4 +553,73 @@ fn gen_biome_parameters(path: &Path, registries_path: &Path, out_path: &str) {
     out.push_str("];\n");
 
     std::fs::write(out_path, out).expect("write biome_parameters.rs");
+}
+
+/// Packs the vanilla MC 26.3 worldgen JSON directories needed by `VanillaOverworldPipeline`,
+/// `JigsawPack`, and `BiomeSpawnTable` into a single Zlib-compressed archive embedded into
+/// standalone release binaries (~250 KiB compressed).
+fn gen_embedded_worldgen_pack(data_dir: &Path, out_path: &str) {
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    const SUBDIRS: &[&str] = &[
+        "minecraft/worldgen/biome",
+        "minecraft/worldgen/density_function",
+        "minecraft/worldgen/material_condition",
+        "minecraft/worldgen/material_rule",
+        "minecraft/worldgen/noise",
+        "minecraft/worldgen/noise_settings",
+        "minecraft/worldgen/processor_list",
+        "minecraft/worldgen/structure",
+        "minecraft/worldgen/template_pool",
+    ];
+
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for sub in SUBDIRS {
+        let dir = data_dir.join(sub);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        if dir.is_dir() {
+            collect_json_files(data_dir, &dir, &mut files);
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&(files.len() as u32).to_le_bytes())
+        .expect("write file count");
+    for (rel, full) in &files {
+        let content = std::fs::read(full)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+        encoder
+            .write_all(&(rel.len() as u32).to_le_bytes())
+            .expect("write path len");
+        encoder.write_all(rel.as_bytes()).expect("write path");
+        encoder
+            .write_all(&(content.len() as u32).to_le_bytes())
+            .expect("write content len");
+        encoder.write_all(&content).expect("write content");
+    }
+    let compressed = encoder.finish().expect("finish zlib stream");
+    std::fs::write(out_path, compressed).expect("write embedded_worldgen.zlib");
+}
+
+fn collect_json_files(root: &Path, dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_json_files(root, &path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let normalized = rel.to_string_lossy().replace('\\', "/");
+            out.push((normalized, path));
+        }
+    }
 }

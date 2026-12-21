@@ -332,7 +332,10 @@ impl JigsawPack {
             .data_dir
             .join("minecraft/structure")
             .join(format!("{rel}.nbt"));
-        let tpl = Arc::new(StructureTemplate::from_file(&key, &path).ok()?);
+        let raw_tpl = StructureTemplate::from_file(&key, &path)
+            .ok()
+            .or_else(|| super::structure::StructureRegistry::embedded_template(&key))?;
+        let tpl = Arc::new(raw_tpl);
         if let Ok(mut guard) = self.templates.write() {
             guard.insert(key, Arc::clone(&tpl));
         }

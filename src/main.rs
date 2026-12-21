@@ -1,13 +1,25 @@
 use std::path::PathBuf;
 
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
+use zcraft::core::{MC_VERSION, PROTOCOL_VERSION, TICKS_PER_SECOND};
 use zcraft::server::{ZCraftConfig, ZCraftServer};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    if wants_version() {
+        println!(
+            "zcraft {} (Minecraft {}, protocol {})",
+            env!("CARGO_PKG_VERSION"),
+            MC_VERSION,
+            PROTOCOL_VERSION
+        );
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -20,7 +32,9 @@ async fn main() -> std::io::Result<()> {
     })?;
     let runtime_cfg = layered.to_server_config();
     info!(
+        version = env!("CARGO_PKG_VERSION"),
         config = %config_path.display(),
+        bind_addr = %runtime_cfg.bind_addr,
         generator = ?runtime_cfg.generator,
         seed = runtime_cfg.seed,
         world_dir = ?runtime_cfg.world_dir,
@@ -28,15 +42,57 @@ async fn main() -> std::io::Result<()> {
     );
 
     let server = ZCraftServer::bind(runtime_cfg).await?;
+    let metrics = server.metrics();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+    let ctrl_c_tx = shutdown_tx.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = shutdown_tx.send(true);
+            let _ = ctrl_c_tx.send(true);
+        }
+    });
+
+    // Lightweight interactive stdin console (`stop`, `tps`, `help`); exits cleanly on EOF.
+    let console_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let cmd = line.trim().trim_start_matches('/').to_ascii_lowercase();
+            match cmd.as_str() {
+                "" => {}
+                "stop" | "quit" | "exit" => {
+                    info!("console requested server shutdown");
+                    let _ = console_tx.send(true);
+                    break;
+                }
+                "tps" => {
+                    info!(
+                        tps = TICKS_PER_SECOND,
+                        mspt = format!("{:.2}ms", metrics.last_mspt()),
+                        ticks = metrics.ticks(),
+                        "server tick metrics"
+                    );
+                }
+                "help" => {
+                    info!("console commands: help, tps, stop");
+                }
+                other => {
+                    info!(
+                        command = other,
+                        "unknown console command (available: help, tps, stop; in-game commands require OP in zcraft.toml)"
+                    );
+                }
+            }
         }
     });
 
     server.run(shutdown_rx).await
+}
+
+fn wants_version() -> bool {
+    std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
 }
 
 fn parse_config_path() -> PathBuf {
@@ -44,6 +100,11 @@ fn parse_config_path() -> PathBuf {
     while let Some(arg) = args.next() {
         if arg == "--config"
             && let Some(path) = args.next()
+        {
+            return PathBuf::from(path);
+        }
+        if let Some(path) = arg.strip_prefix("--config=")
+            && !path.is_empty()
         {
             return PathBuf::from(path);
         }

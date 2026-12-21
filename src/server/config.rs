@@ -91,7 +91,7 @@ pub struct GlobalServerConfig {
 impl Default for GlobalServerConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "127.0.0.1:25565".parse().unwrap(),
+            bind_addr: "0.0.0.0:25565".parse().unwrap(),
             motd: "ZCraft Rust Server (MC 26.3)".to_owned(),
             max_players: 100,
             compression_threshold: Some(256),
@@ -123,9 +123,9 @@ pub struct WorldDefaultsConfig {
 impl Default for WorldDefaultsConfig {
     fn default() -> Self {
         Self {
-            view_distance: 4,
-            simulation_distance: 4,
-            generator: GeneratorKind::Superflat,
+            view_distance: 6,
+            simulation_distance: 6,
+            generator: GeneratorKind::Noise,
             seed: 0,
             chunk_unload_delay_secs: 60,
             anti_xray: AntiXrayConfig::default(),
@@ -295,7 +295,7 @@ impl ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "127.0.0.1:25565".parse().unwrap(),
+            bind_addr: "0.0.0.0:25565".parse().unwrap(),
             motd: "ZCraft Rust Server (MC 26.3)".to_owned(),
             max_players: 100,
             view_distance: 4,

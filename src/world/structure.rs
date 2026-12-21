@@ -579,6 +579,46 @@ impl StructureRegistry {
         &self.loot_tables
     }
 
+    /// Looks up a single compile-time embedded structure template by resource ID.
+    pub fn embedded_template(id: &str) -> Option<StructureTemplate> {
+        let t = STRUCTURE_TEMPLATES.iter().find(|t| t.id == id)?;
+        Some(StructureTemplate {
+            id: t.id.to_owned(),
+            size: t.size,
+            blocks: t
+                .blocks
+                .iter()
+                .map(|&(x, y, z, state_id)| StructureBlock {
+                    x: i32::from(x),
+                    y: i32::from(y),
+                    z: i32::from(z),
+                    state_id: u32::from(state_id),
+                })
+                .collect(),
+            chests: t
+                .chests
+                .iter()
+                .map(|c| StructureChest {
+                    pos: c.pos,
+                    loot_table: c.loot_table.map(ToOwned::to_owned),
+                })
+                .collect(),
+            jigsaws: t
+                .jigsaws
+                .iter()
+                .map(|j| JigsawConnector {
+                    pos: j.pos,
+                    front: j.front,
+                    name: j.name.to_owned(),
+                    target: j.target.to_owned(),
+                    pool: j.pool.to_owned(),
+                    final_state: j.final_state,
+                    joint: j.joint.to_owned(),
+                })
+                .collect(),
+        })
+    }
+
     /// Builds the registry from compile-time generated vanilla structure tables.
     pub fn embedded() -> Self {
         let templates: HashMap<String, StructureTemplate> = STRUCTURE_TEMPLATES

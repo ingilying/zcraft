@@ -268,6 +268,79 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
+/// Zlib-compressed bundle of vanilla MC 26.3 worldgen JSON files emitted by `build.rs`.
+const EMBEDDED_WORLDGEN_ZLIB: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_worldgen.zlib"));
+
+/// Materializes the compile-time embedded vanilla worldgen JSON bundle into a deterministic
+/// temporary directory so standalone release binaries run the full MC 26.3 3D `DensityFunction`
+/// terrain, Jigsaw structures, and 67-biome natural spawner outside the source repository.
+pub fn ensure_embedded_worldgen_dir() -> io::Result<PathBuf> {
+    use flate2::read::ZlibDecoder;
+
+    let base_dir = std::env::temp_dir().join(format!(
+        "zcraft-worldgen-{}-{}",
+        crate::core::MC_VERSION,
+        crate::core::WORLD_VERSION
+    ));
+    let marker = base_dir.join(".ready");
+    if marker.is_file() {
+        return Ok(base_dir);
+    }
+
+    fs::create_dir_all(&base_dir)?;
+    let mut decoder = ZlibDecoder::new(EMBEDDED_WORLDGEN_ZLIB);
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw)?;
+
+    let mut pos = 0usize;
+    let read_u32 = |buf: &[u8], idx: &mut usize| -> io::Result<usize> {
+        let end = *idx + 4;
+        if end > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated embedded worldgen archive",
+            ));
+        }
+        let val = u32::from_le_bytes(buf[*idx..end].try_into().unwrap()) as usize;
+        *idx = end;
+        Ok(val)
+    };
+
+    let count = read_u32(&raw, &mut pos)?;
+    for _ in 0..count {
+        let path_len = read_u32(&raw, &mut pos)?;
+        if pos + path_len > raw.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated embedded worldgen path",
+            ));
+        }
+        let rel = std::str::from_utf8(&raw[pos..pos + path_len])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        pos += path_len;
+
+        let content_len = read_u32(&raw, &mut pos)?;
+        if pos + content_len > raw.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated embedded worldgen file",
+            ));
+        }
+        let content = &raw[pos..pos + content_len];
+        pos += content_len;
+
+        let out_path = base_dir.join(rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&out_path, content)?;
+    }
+
+    fs::write(&marker, b"ok")?;
+    Ok(base_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

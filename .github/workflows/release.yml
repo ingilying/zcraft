@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p dist
           ARCHIVE="zcraft-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
-          tar -czf "dist/${ARCHIVE}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "${GITHUB_WORKSPACE}" README.md
+          tar -czf "dist/${ARCHIVE}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}" -C "${GITHUB_WORKSPACE}" README.md LICENSE assets/NOTICE.md
           (cd dist && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
       - name: Package artifact (Windows)
         if: runner.os == 'Windows'
@@ -53,7 +53,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $archive = "zcraft-$($env:GITHUB_REF_NAME)-${{ matrix.target }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}", "README.md" -DestinationPath "dist/$archive"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}", "README.md", "LICENSE", "assets/NOTICE.md" -DestinationPath "dist/$archive"
           $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLower()
           "$hash  $archive" | Out-File -Encoding ascii "dist/$archive.sha256"
       - uses: actions/upload-artifact@v4
