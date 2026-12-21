@@ -116,13 +116,13 @@ impl ServerLevel {
                 old_pos.z + new_vel.z,
             );
 
-            // Block collision.
+            // Block collision (synchronous lookup via loaded chunk cache).
             let block_pos = BlockPos::new(
                 new_pos.x.floor() as i32,
                 new_pos.y.floor() as i32,
                 new_pos.z.floor() as i32,
             );
-            let block_state = self.get_world_block_in(&dim, block_pos).await;
+            let block_state = self.get_world_block_sync(&dim, block_pos);
             let hit_block = GameplayTables::global().block_destroy_speed(block_state) >= 0.0
                 && block_state != 0
                 && GameplayTables::global().block_destroy_speed(block_state) > 0.0;

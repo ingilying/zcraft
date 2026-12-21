@@ -53,22 +53,26 @@ import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEventPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchFinishedPacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchStartPacket;
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenSignEditorPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
@@ -681,6 +685,10 @@ public final class VanillaHeadlessClient {
         java.util.concurrent.LinkedBlockingQueue<ClientboundExplodePacket> explodes = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundLevelParticlesPacket> particles = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundLightUpdatePacket> lightUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBundlePacket> bundles = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundMoveEntityPacket> moveEntities = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundEntityPositionSyncPacket> posSyncs = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundRemoveEntitiesPacket> removeEntities = new java.util.concurrent.LinkedBlockingQueue<>();
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
@@ -777,6 +785,10 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundExplodePacket p) explodes.add(p);
                         else if (pkt instanceof ClientboundLevelParticlesPacket p) particles.add(p);
                         else if (pkt instanceof ClientboundLightUpdatePacket p) lightUpdates.add(p);
+                        else if (pkt instanceof ClientboundBundlePacket p) bundles.add(p);
+                        else if (pkt instanceof ClientboundMoveEntityPacket p) moveEntities.add(p);
+                        else if (pkt instanceof ClientboundEntityPositionSyncPacket p) posSyncs.add(p);
+                        else if (pkt instanceof ClientboundRemoveEntitiesPacket p) removeEntities.add(p);
                         else if (pkt instanceof ClientboundPlayerAbilitiesPacket p) abilitiesFut.complete(p);
                         else if (pkt instanceof ClientboundBlockEventPacket) { /* decoded by vanilla StreamCodec */ }
                         else if (pkt instanceof ClientboundKeepAlivePacket p) conn.send(new ServerboundKeepAlivePacket(p.getId()));
@@ -1044,6 +1056,43 @@ public final class VanillaHeadlessClient {
                 disconnectErr
             );
             conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 6 test complete"));
+            return;
+        }
+
+        if (scenario.equals("phase7")) {
+            long deadline = System.currentTimeMillis() + 10_000L;
+            boolean sawBundle = false;
+            boolean sawMovePos = false;
+            boolean sawMovePosRot = false;
+            boolean sawPosSync = false;
+            boolean sawRemove = false;
+            while (System.currentTimeMillis() < deadline
+                && !(sawBundle && sawMovePos && sawMovePosRot && sawPosSync && sawRemove)) {
+                if (disconnectErr.isDone()) {
+                    throw new AssertionError("Packet decode error during phase7", disconnectErr.get());
+                }
+                if (bundles.poll() != null) sawBundle = true;
+                ClientboundMoveEntityPacket mv = moveEntities.poll();
+                if (mv instanceof ClientboundMoveEntityPacket.Pos) sawMovePos = true;
+                if (mv instanceof ClientboundMoveEntityPacket.PosRot) sawMovePosRot = true;
+                if (posSyncs.poll() != null) sawPosSync = true;
+                if (removeEntities.poll() != null) sawRemove = true;
+                Thread.sleep(20);
+            }
+            if (!(sawBundle && sawMovePos && sawMovePosRot && sawPosSync && sawRemove)) {
+                throw new AssertionError(
+                    "Phase 7 interop missing packets: bundle=" + sawBundle
+                        + " movePos=" + sawMovePos
+                        + " movePosRot=" + sawMovePosRot
+                        + " posSync=" + sawPosSync
+                        + " remove=" + sawRemove
+                );
+            }
+            if (disconnectErr.isDone()) {
+                throw new AssertionError("Unexpected disconnect in phase7", disconnectErr.get());
+            }
+            System.out.println("[Phase7/Interop] OK: vanilla 26.3 decoded Bundle, MoveEntity.Pos, MoveEntity.PosRot, EntityPositionSync, RemoveEntities with 0 errors");
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 7 test complete"));
             return;
         }
 

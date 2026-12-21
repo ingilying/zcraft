@@ -174,7 +174,11 @@ impl ServerLevel {
         let mut affected_chunks: HashSet<ChunkPos> = HashSet::new();
         let mut total_destroyed = 0usize;
 
-        if break_blocks {
+        let mut chunk_cache = self
+            .dimensions
+            .get(dim_id)
+            .map(|dim| crate::world::TickChunkCache::new(std::sync::Arc::clone(&dim.chunks)));
+        if break_blocks && let Some(cache) = chunk_cache.as_mut() {
             let r_i = radius.ceil() as i32;
             let r_sq = f64::from(radius * radius);
             let cpos = center.block_pos();
@@ -186,15 +190,11 @@ impl ServerLevel {
                             continue;
                         }
                         let bp = cpos.offset(dx, dy, dz);
-                        let state = self.get_world_block_in(dim_id, bp).await;
+                        let state = cache.get_block(bp);
                         if state == 0 || is_blast_resistant(state) {
                             continue;
                         }
-                        if let Some(dim) = self.dimensions.get(dim_id)
-                            && let Ok(handle) = dim.chunks.get_or_load_chunk(bp.chunk_pos()).await
-                        {
-                            let mut chunk = handle.write().await;
-                            chunk.set_block((bp.x & 15) as usize, bp.y, (bp.z & 15) as usize, 0);
+                        if cache.set_block(bp, 0).is_some() {
                             affected_chunks.insert(bp.chunk_pos());
                         }
                         let sec_key = (bp.x >> 4, bp.y >> 4, bp.z >> 4);
@@ -348,7 +348,7 @@ impl ServerLevel {
             // 1. Undead daylight burning (Zombie / Skeleton in Overworld open sky during daytime)
             if mob_kind.burns_in_daylight() && dim_id == DIM_OVERWORLD && is_daytime {
                 let bp = mob_pos.block_pos();
-                let sky_light = self.get_sky_light_in(&dim_id, bp).await;
+                let sky_light = self.get_sky_light_sync(&dim_id, bp);
                 if sky_light == 15 {
                     if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
                         mob.fire_ticks = 160;
@@ -360,7 +360,7 @@ impl ServerLevel {
                             vec![(DATA_SHARED_FLAGS, EntityDataValue::Byte(FLAG_ON_FIRE))],
                         ));
                     }
-                    if self.current_tick.is_multiple_of(20) {
+                    if (self.current_tick + mob_id as u64).is_multiple_of(20) {
                         fire_damage.push(mob_id);
                     }
                 }
@@ -370,7 +370,7 @@ impl ServerLevel {
 
             // Enderman water-avoidance teleport (triggers in water even when idle/not aggroed)
             if mob_kind == MobKind::Enderman {
-                let feet_state = self.get_world_block_in(&dim_id, mob_pos.block_pos()).await;
+                let feet_state = self.get_world_block_sync(&dim_id, mob_pos.block_pos());
                 if GameRegistries::global()
                     .block_name_from_state(feet_state)
                     .is_some_and(|n| n == "minecraft:water")
@@ -391,7 +391,7 @@ impl ServerLevel {
                     (mob_pos.y - 0.1).floor() as i32,
                     mob_pos.z.floor() as i32,
                 );
-                let below_state = self.get_world_block_in(&dim_id, below_bp).await;
+                let below_state = self.get_world_block_sync(&dim_id, below_bp);
                 if !crate::world::BlockLightTable::global().is_solid(below_state) {
                     let fallen = Vec3::new(mob_pos.x, mob_pos.y - 0.4, mob_pos.z);
                     if let Some(e) = self.entities.get_mut(&mob_id) {
@@ -660,7 +660,7 @@ impl ServerLevel {
                     mob.target_entity = Some(target_id);
                     mob.path = path;
                     mob.path_index = 0;
-                    mob.repath_cooldown = 10;
+                    mob.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
                 }
             }
 
@@ -742,7 +742,33 @@ impl ServerLevel {
         }
     }
 
+    /// Synchronously reads cached sky light at `pos` in `dim_id` (0 if unloaded or skylight-less).
+    pub(super) fn get_sky_light_sync(&self, dim_id: &str, pos: BlockPos) -> u8 {
+        let Some(dim) = self.dimensions.get(dim_id) else {
+            return 0;
+        };
+        let Some(handle) = dim.chunks.get_loaded_sync(pos.chunk_pos()) else {
+            return 0;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        if !chunk.has_skylight() {
+            return 0;
+        }
+        if pos.y < chunk.min_y() || pos.y >= chunk.max_y() {
+            return 15;
+        }
+        let sec_idx = ((pos.y - chunk.min_y()) >> 4) as usize;
+        let ly = ((pos.y - chunk.min_y()) & 15) as usize;
+        let lx = (pos.x & 15) as usize;
+        let lz = (pos.z & 15) as usize;
+        chunk
+            .sky_light()
+            .and_then(|l| l.get(sec_idx))
+            .map_or(15, |layer| layer.get(lx, ly, lz))
+    }
+
     /// Reads the cached sky light level at `pos` in `dim_id` (0 for skylight-less dimensions).
+    #[allow(dead_code)]
     pub(super) async fn get_sky_light_in(&self, dim_id: &str, pos: BlockPos) -> u8 {
         let Some(dim) = self.dimensions.get(dim_id) else {
             return 0;
@@ -750,7 +776,7 @@ impl ServerLevel {
         let Ok(handle) = dim.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return 0;
         };
-        let chunk = handle.read().await;
+        let chunk = handle.read().expect("chunk lock poisoned");
         if !chunk.has_skylight() {
             return 0;
         }

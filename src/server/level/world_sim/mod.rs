@@ -19,16 +19,30 @@ impl ServerLevel {
         self.get_world_block_in(DIM_OVERWORLD, pos).await
     }
 
+    pub fn get_world_block_sync(&self, dim_id: &str, pos: BlockPos) -> u32 {
+        let chunks = self.chunks_for_dimension(dim_id);
+        let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle.read().expect("chunk lock poisoned").get_block(
+            usize::from(lx),
+            pos.y,
+            usize::from(lz),
+        )
+    }
+
     pub async fn get_world_block_in(&self, dim_id: &str, pos: BlockPos) -> u32 {
         let chunks = self.chunks_for_dimension(dim_id);
         let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
             return 0;
         };
         let (lx, _, lz) = pos.section_local();
-        handle
-            .read()
-            .await
-            .get_block(usize::from(lx), pos.y, usize::from(lz))
+        handle.read().expect("chunk lock poisoned").get_block(
+            usize::from(lx),
+            pos.y,
+            usize::from(lz),
+        )
     }
 
     pub async fn set_world_block(&mut self, pos: BlockPos, block_state_id: u32) {
@@ -64,7 +78,7 @@ impl ServerLevel {
         };
         let (lx, _, lz) = pos.section_local();
         let previous = {
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().expect("chunk lock poisoned");
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
             if res.is_some() {
                 sync_block_entity_for_block(

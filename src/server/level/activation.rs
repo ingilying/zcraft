@@ -279,35 +279,57 @@ impl ServerLevel {
                 continue;
             };
             let delay_ticks = delay_secs.saturating_mul(u64::from(TICKS_PER_SECOND));
+            let now = self.current_tick;
 
-            let mut occupied: HashSet<ChunkPos> = HashSet::new();
-            for player in self
+            // Sync player tickets and expire temporary tickets (e.g. Portal TTL) in TicketManager.
+            let active_players: Vec<(EntityId, ChunkPos, i32)> = self
                 .entities
                 .values()
                 .filter(|e| e.dimension == dim_id)
-                .filter_map(|e| e.player.as_ref())
-            {
-                let radius = player.view_distance + CHUNK_KEEP_MARGIN;
-                for cx in (player.current_chunk.x - radius)..=(player.current_chunk.x + radius) {
-                    for cz in (player.current_chunk.z - radius)..=(player.current_chunk.z + radius)
-                    {
-                        occupied.insert(ChunkPos::new(cx, cz));
-                    }
+                .filter_map(|e| {
+                    e.player
+                        .as_ref()
+                        .map(|p| (e.id, p.current_chunk, p.view_distance))
+                })
+                .collect();
+            let active_player_ids: HashSet<EntityId> =
+                active_players.iter().map(|(id, _, _)| *id).collect();
+
+            let occupied: HashSet<ChunkPos> = if let Some(dim) = self.dimensions.get_mut(&dim_id) {
+                dim.runtime.tickets.retain_players(&active_player_ids);
+                for &(pid, center, view_dist) in &active_players {
+                    let load_radius = view_dist + CHUNK_KEEP_MARGIN;
+                    let sim_radius = view_dist.min(10);
+                    dim.runtime
+                        .tickets
+                        .upsert_player_ticket(pid, center, load_radius, sim_radius);
                 }
+                dim.runtime.tickets.tick_expirations(now);
+                dim.runtime.tickets.active_chunks()
+            } else {
+                HashSet::new()
+            };
+
+            // Batch-load any missing ticketed chunks via the Rayon generation/lighting pipeline.
+            if !occupied.is_empty() {
+                let positions: Vec<ChunkPos> = occupied.iter().copied().collect();
+                chunks.ensure_tickets_loaded(&positions).await;
             }
 
             let mut loaded: HashSet<ChunkPos> =
-                chunks.loaded_positions().await.into_iter().collect();
+                chunks.loaded_positions_sync().into_iter().collect();
 
-            // 1. Make sure chunks near a player are loaded and restore their saved entities
+            // 1. Restore saved entities in active ticketed chunks (synchronous fast path)
+            let mut restored_any = false;
             for pos in &occupied {
-                let saved = chunks.take_entities(*pos).await;
+                let saved = chunks.take_entities_if_loaded_sync(*pos);
                 loaded.insert(*pos);
                 for tag in saved {
                     let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                     let Some(entity) = Entity::from_nbt(id, &tag) else {
                         continue;
                     };
+                    restored_any = true;
                     let add_pkt = OutboundPacket::new(
                         ids::PLAY_CB_ADD_ENTITY,
                         encode_add_entity(
@@ -324,32 +346,24 @@ impl ServerLevel {
                 }
             }
 
-            // Resolve persisted AI targets (UUID) back to live entity IDs
-            let by_uuid: HashMap<uuid::Uuid, EntityId> =
-                self.entities.values().map(|e| (e.uuid, e.id)).collect();
-            for entity in self.entities.values_mut() {
-                if let Some(mob) = entity.mob.as_mut()
-                    && let Some(uuid) = mob.target_uuid.take()
-                {
-                    mob.target_entity = by_uuid.get(&uuid).copied();
+            // Resolve persisted AI targets (UUID) back to live entity IDs only when entities were restored
+            if restored_any {
+                let by_uuid: HashMap<uuid::Uuid, EntityId> =
+                    self.entities.values().map(|e| (e.uuid, e.id)).collect();
+                for entity in self.entities.values_mut() {
+                    if let Some(mob) = entity.mob.as_mut()
+                        && let Some(uuid) = mob.target_uuid.take()
+                    {
+                        mob.target_entity = by_uuid.get(&uuid).copied();
+                    }
                 }
             }
 
-            // 2. Idle bookkeeping
-            let now = self.current_tick;
+            // 2. Drain unload candidates from TicketManager
             let due: Vec<ChunkPos> = if let Some(dim) = self.dimensions.get_mut(&dim_id) {
-                let idle = &mut dim.runtime.idle_chunks;
-                for pos in &loaded {
-                    if occupied.contains(pos) {
-                        idle.remove(pos);
-                    } else {
-                        idle.entry(*pos).or_insert(now);
-                    }
-                }
-                idle.iter()
-                    .filter(|(_, since)| now.saturating_sub(**since) >= delay_ticks)
-                    .map(|(pos, _)| *pos)
-                    .collect()
+                dim.runtime
+                    .tickets
+                    .drain_unload_candidates(&loaded, now, delay_ticks)
             } else {
                 Vec::new()
             };
@@ -357,16 +371,6 @@ impl ServerLevel {
 
             // 3. Unload entities of chunks that are gone or about to be unloaded: their NBT goes
             //    into the chunk, so nothing is lost and memory stays bounded
-            //    (AI targets are stored as UUIDs because runtime entity IDs are not stable)
-            let uuids: HashMap<EntityId, uuid::Uuid> =
-                self.entities.values().map(|e| (e.id, e.uuid)).collect();
-            for entity in self.entities.values_mut() {
-                if let Some(mob) = entity.mob.as_mut()
-                    && let Some(target) = mob.target_entity
-                {
-                    mob.target_uuid = uuids.get(&target).copied();
-                }
-            }
             let mut to_store: HashMap<ChunkPos, Vec<NbtCompound>> = HashMap::new();
             let mut unloaded: Vec<EntityId> = Vec::new();
             for entity in self.entities.values() {
@@ -375,8 +379,22 @@ impl ServerLevel {
                 }
                 let chunk_pos = entity.transform.position.block_pos().chunk_pos();
                 if !loaded.contains(&chunk_pos) || due_set.contains(&chunk_pos) {
-                    to_store.entry(chunk_pos).or_default().push(entity.to_nbt());
                     unloaded.push(entity.id);
+                }
+            }
+            if !unloaded.is_empty() {
+                let uuids: HashMap<EntityId, uuid::Uuid> =
+                    self.entities.values().map(|e| (e.id, e.uuid)).collect();
+                for &id in &unloaded {
+                    if let Some(entity) = self.entities.get_mut(&id) {
+                        if let Some(mob) = entity.mob.as_mut()
+                            && let Some(target) = mob.target_entity
+                        {
+                            mob.target_uuid = uuids.get(&target).copied();
+                        }
+                        let chunk_pos = entity.transform.position.block_pos().chunk_pos();
+                        to_store.entry(chunk_pos).or_default().push(entity.to_nbt());
+                    }
                 }
             }
             for (chunk_pos, tags) in to_store {
@@ -400,14 +418,9 @@ impl ServerLevel {
                 if chunks.unload_chunk(pos).await.unwrap_or(false) {
                     loaded.remove(&pos);
                     if let Some(dim) = self.dimensions.get_mut(&dim_id) {
-                        dim.runtime.idle_chunks.remove(&pos);
+                        dim.runtime.tickets.mark_unloaded(pos);
                     }
                 }
-            }
-            if let Some(dim) = self.dimensions.get_mut(&dim_id) {
-                dim.runtime
-                    .idle_chunks
-                    .retain(|pos, _| loaded.contains(pos));
             }
         }
     }

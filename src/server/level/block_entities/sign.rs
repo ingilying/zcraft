@@ -22,7 +22,7 @@ impl ServerLevel {
             return;
         };
         let tag = {
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().expect("chunk lock poisoned");
             if let Some(BlockEntity::Sign {
                 front_lines,
                 back_lines,

@@ -120,14 +120,7 @@ pub async fn handle_connection(
                     let (skin_parts, main_hand) =
                         handle_configuration(&mut stream, &mut framer, peer, &shared).await?;
                     handle_play(
-                        &mut stream,
-                        &mut framer,
-                        peer,
-                        &shared,
-                        &player,
-                        skin_parts,
-                        main_hand,
-                        shutdown,
+                        stream, framer, peer, &shared, &player, skin_parts, main_hand, shutdown,
                     )
                     .await
                 }
@@ -446,8 +439,8 @@ async fn handle_configuration(
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_play(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
+    mut stream: TcpStream,
+    mut framer: PacketFramer,
     peer: SocketAddr,
     shared: &SharedServerState,
     player: &AuthenticatedPlayer,
@@ -463,7 +456,15 @@ async fn handle_play(
     let play_res = async {
         let spawn_chunk = SPAWN_POS.block_pos().chunk_pos();
         let radius = shared.config.view_distance.clamp(0, 16);
-        send_initial_play_state(stream, framer, shared, entity_id, spawn_chunk, radius).await?;
+        send_initial_play_state(
+            &mut stream,
+            &mut framer,
+            shared,
+            entity_id,
+            spawn_chunk,
+            radius,
+        )
+        .await?;
 
         shared.level.send(LevelAction::PlayerJoin {
             entity_id,
@@ -611,43 +612,95 @@ async fn send_initial_play_state(
     Ok(())
 }
 
+/// Maximum packets coalesced into a single batched wire write.
+const MAX_WRITE_BATCH_PACKETS: usize = 64;
+
+/// Maximum wire bytes buffered before flushing a coalesced write batch.
+const MAX_WRITE_BATCH_BYTES: usize = 256 * 1024;
+
 async fn run_play_loop(
-    stream: &mut TcpStream,
-    framer: &mut PacketFramer,
+    stream: TcpStream,
+    framer: PacketFramer,
     peer: SocketAddr,
     level: &LevelHandle,
     entity_id: i32,
     mut out_rx: mpsc::UnboundedReceiver<OutboundPacket>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
-    let mut keepalive_timer = interval(Duration::from_secs(15));
-    keepalive_timer.tick().await; // consume immediate first tick
+    let (mut read_half, mut write_half) = stream.into_split();
+    let (mut pkt_reader, mut pkt_writer) = framer.into_split();
+    let mut writer_shutdown = shutdown.clone();
 
-    loop {
-        tokio::select! {
-            pkt = framer.read_packet(stream) => {
-                let (pkt_id, body) = pkt?;
-                dispatch_play_packet(peer, level, entity_id, pkt_id, &body)?;
-            }
-            Some(out_pkt) = out_rx.recv() => {
-                framer.write_packet(stream, out_pkt.id, &out_pkt.body).await?;
-            }
-            _ = keepalive_timer.tick() => {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64;
-                framer
-                    .write_packet(stream, ids::PLAY_CB_KEEP_ALIVE, &encode_keep_alive(ts))
-                    .await?;
-            }
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return Ok(());
+    let mut writer_task = tokio::spawn(async move {
+        let mut keepalive_timer = interval(Duration::from_secs(15));
+        keepalive_timer.tick().await; // consume immediate first tick
+
+        loop {
+            tokio::select! {
+                maybe_pkt = out_rx.recv() => {
+                    let Some(first) = maybe_pkt else {
+                        return Ok(());
+                    };
+                    pkt_writer.encode_into_wire(first.id, &first.body)?;
+                    let mut count = 1usize;
+                    while count < MAX_WRITE_BATCH_PACKETS
+                        && pkt_writer.wire_len() < MAX_WRITE_BATCH_BYTES
+                    {
+                        match out_rx.try_recv() {
+                            Ok(pkt) => {
+                                pkt_writer.encode_into_wire(pkt.id, &pkt.body)?;
+                                count += 1;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    pkt_writer.flush_wire(&mut write_half).await?;
+                }
+                _ = keepalive_timer.tick() => {
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as i64;
+                    pkt_writer
+                        .write_packet(&mut write_half, ids::PLAY_CB_KEEP_ALIVE, &encode_keep_alive(ts))
+                        .await?;
+                }
+                changed = writer_shutdown.changed() => {
+                    if changed.is_err() || *writer_shutdown.borrow() {
+                        return Ok(());
+                    }
                 }
             }
         }
-    }
+    });
+
+    let read_res: Result<()> = loop {
+        tokio::select! {
+            pkt = pkt_reader.read_packet(&mut read_half) => {
+                let (pkt_id, body) = match pkt {
+                    Ok(v) => v,
+                    Err(e) => break Err(e),
+                };
+                if let Err(e) = dispatch_play_packet(peer, level, entity_id, pkt_id, &body) {
+                    break Err(e);
+                }
+            }
+            writer_res = &mut writer_task => {
+                break match writer_res {
+                    Ok(res) => res,
+                    Err(_) => Ok(()),
+                };
+            }
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break Ok(());
+                }
+            }
+        }
+    };
+
+    writer_task.abort();
+    read_res
 }
 
 fn dispatch_play_packet(

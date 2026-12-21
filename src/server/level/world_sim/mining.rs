@@ -276,7 +276,7 @@ impl ServerLevel {
         }) {
             let chunks = self.chunks_for_dimension(dim);
             if let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await {
-                let chunk = handle.read().await;
+                let chunk = handle.read().expect("chunk lock poisoned");
                 chunk.block_entity(pos).cloned()
             } else {
                 None

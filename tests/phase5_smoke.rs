@@ -278,7 +278,12 @@ async fn chest_shared_and_furnace_smelts() {
         .get_or_load_chunk(chest_pos.chunk_pos())
         .await
         .unwrap();
-    let be = chunk.read().await.block_entity(chest_pos).cloned().unwrap();
+    let be = chunk
+        .read()
+        .unwrap()
+        .block_entity(chest_pos)
+        .cloned()
+        .unwrap();
     match be {
         BlockEntity::Chest { items } => assert_eq!(items.get(&0), Some(&diamonds)),
         _ => panic!("chest block entity expected"),
@@ -354,7 +359,7 @@ async fn chest_shared_and_furnace_smelts() {
         .unwrap();
     let be = chunk
         .read()
-        .await
+        .unwrap()
         .block_entity(furnace_pos)
         .cloned()
         .unwrap();
@@ -726,7 +731,7 @@ async fn placement_states_redstone_repeater_and_hopper() {
             .get_or_load_chunk(chest_pos.chunk_pos())
             .await
             .unwrap();
-        let mut guard = chunk.write().await;
+        let mut guard = chunk.write().unwrap();
         if let Some(BlockEntity::Chest { items }) = guard.block_entity_mut(chest_pos) {
             items.insert(0, ItemStack::from_name("minecraft:raw_iron", 2).unwrap());
             items.insert(1, ItemStack::from_name("minecraft:coal", 1).unwrap());
@@ -742,7 +747,7 @@ async fn placement_states_redstone_repeater_and_hopper() {
         .unwrap();
     let be = chunk
         .read()
-        .await
+        .unwrap()
         .block_entity(furnace_pos)
         .cloned()
         .unwrap();
@@ -1048,7 +1053,7 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
             .get_or_load_chunk(top_chest.chunk_pos())
             .await
             .unwrap();
-        let mut guard = chunk.write().await;
+        let mut guard = chunk.write().unwrap();
         if let Some(BlockEntity::Chest { items }) = guard.block_entity_mut(top_chest) {
             // Put coal FIRST (slot 0) and raw_iron SECOND (slot 1) — coal must not clog furnace slot 0!
             items.insert(0, ItemStack::from_name("minecraft:coal", 1).unwrap());
@@ -1064,7 +1069,7 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
             .get_or_load_chunk(bot_furnace.chunk_pos())
             .await
             .unwrap();
-        let guard = chunk.read().await;
+        let guard = chunk.read().unwrap();
         if let Some(BlockEntity::Furnace {
             burn_time, items, ..
         }) = guard.block_entity(bot_furnace)

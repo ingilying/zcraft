@@ -17,17 +17,24 @@ mod net;
 mod player_data;
 mod player_state;
 mod projectiles;
+mod region;
 mod spawner;
+mod tracker;
 mod world_sim;
 
 pub use coordinator::{
-    CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage, DimensionSummary,
-    ServerCoordinator,
+    CoordinatorEvent, CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage,
+    DimensionSummary, LevelRouter, ServerCoordinator,
 };
 pub use dimension::{
     DimensionRuntime, DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
 };
 pub use net::PacketBroadcaster;
+pub use region::{
+    DEFAULT_REGION_MERGE_DISTANCE, RegionEntitySnapshot, RegionPartitioner, RegionScheduler,
+    RegionTickDelta, RegionWorkItem, TickRegion,
+};
+pub use tracker::{SpatialEntityTracker, TrackedEntity, TrackerSyncDiff, wrap_in_bundles};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,6 +42,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval};
 use tracing::{debug, warn};
@@ -48,8 +56,8 @@ use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
 use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity,
-    encode_chunk_batch_finished, encode_entity_position_sync, encode_forget_level_chunk,
-    encode_player_info_add, encode_player_info_remove, encode_remove_entities, encode_rotate_head,
+    encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add,
+    encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
 use crate::world::{
@@ -74,15 +82,28 @@ pub const ITEM_DESPAWN_AGE: u32 = 6000;
 pub const ENTITY_TRACKING_RANGE_SQ: f64 = 64.0 * 64.0;
 
 /// An encoded packet queued for asynchronous delivery to a player's TCP connection.
+///
+/// Backed by `bytes::Bytes` so cloning a packet across hundreds of observers is a zero-copy
+/// atomic refcount increment rather than duplicating the payload buffer.
 #[derive(Debug, Clone)]
 pub struct OutboundPacket {
     pub id: i32,
-    pub body: Vec<u8>,
+    pub body: Bytes,
 }
 
 impl OutboundPacket {
-    pub fn new(id: i32, body: Vec<u8>) -> Self {
-        Self { id, body }
+    pub fn new(id: i32, body: impl Into<Bytes>) -> Self {
+        Self {
+            id,
+            body: body.into(),
+        }
+    }
+
+    pub fn empty(id: i32) -> Self {
+        Self {
+            id,
+            body: Bytes::new(),
+        }
     }
 }
 
@@ -221,15 +242,67 @@ pub enum LevelAction {
     },
 }
 
-/// Cloneable handle used by async network tasks to submit `LevelAction`s to `ServerLevel`.
+impl LevelAction {
+    /// Returns the acting player's `EntityId` for direct `LevelRouter` dispatch.
+    pub fn entity_id(&self) -> EntityId {
+        match *self {
+            Self::PlayerJoin { entity_id, .. }
+            | Self::PlayerLeave { entity_id }
+            | Self::PlayerMove { entity_id, .. }
+            | Self::PlayerSelectSlot { entity_id, .. }
+            | Self::PlayerSetCreativeSlot { entity_id, .. }
+            | Self::PlayerContainerClick { entity_id, .. }
+            | Self::PlayerDropItem { entity_id, .. }
+            | Self::PlayerBreakBlock { entity_id, .. }
+            | Self::PlayerPlaceBlock { entity_id, .. }
+            | Self::PlayerUseItem { entity_id, .. }
+            | Self::PlayerClientInfo { entity_id, .. }
+            | Self::PlayerInput { entity_id, .. }
+            | Self::PlayerCommandState { entity_id, .. }
+            | Self::PlayerPunch { entity_id }
+            | Self::PlayerAbilities { entity_id, .. }
+            | Self::PlayerContainerClose { entity_id, .. }
+            | Self::PlayerPlaceRecipe { entity_id, .. }
+            | Self::PlayerSignUpdate { entity_id, .. }
+            | Self::PlayerContainerButtonClick { entity_id, .. }
+            | Self::PlayerInteract { entity_id, .. }
+            | Self::PlayerSwapHands { entity_id }
+            | Self::PlayerReleaseUse { entity_id }
+            | Self::PlayerChat { entity_id, .. }
+            | Self::PlayerCommand { entity_id, .. }
+            | Self::PlayerRespawn { entity_id } => entity_id,
+            Self::PlayerAttack { attacker_id, .. } => attacker_id,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum LevelHandleInner {
+    Single(mpsc::UnboundedSender<LevelAction>),
+    Multi(LevelRouter),
+}
+
+/// Cloneable handle used by async network tasks to submit `LevelAction`s to either a
+/// single `ServerLevel` (tests) or a multi-dimension `LevelRouter` (production).
 #[derive(Clone)]
 pub struct LevelHandle {
-    tx: mpsc::UnboundedSender<LevelAction>,
+    inner: LevelHandleInner,
 }
 
 impl LevelHandle {
+    pub fn from_router(router: LevelRouter) -> Self {
+        Self {
+            inner: LevelHandleInner::Multi(router),
+        }
+    }
+
     pub fn send(&self, action: LevelAction) {
-        let _ = self.tx.send(action);
+        match &self.inner {
+            LevelHandleInner::Single(tx) => {
+                let _ = tx.send(action);
+            }
+            LevelHandleInner::Multi(router) => router.send(action),
+        }
     }
 }
 
@@ -258,6 +331,7 @@ pub struct ServerLevel {
     pub(super) next_entity_id: Arc<AtomicI32>,
     next_teleport_id: i32,
     shutdown_tx: watch::Sender<bool>,
+    pub(super) coordinator_tx: Option<mpsc::UnboundedSender<CoordinatorEvent>>,
     action_rx: mpsc::UnboundedReceiver<LevelAction>,
     pending_actions: Vec<LevelAction>,
 }
@@ -309,10 +383,16 @@ impl ServerLevel {
             next_entity_id,
             next_teleport_id: 2,
             shutdown_tx,
+            coordinator_tx: None,
             action_rx,
             pending_actions: Vec::new(),
         };
-        (level, LevelHandle { tx })
+        (
+            level,
+            LevelHandle {
+                inner: LevelHandleInner::Single(tx),
+            },
+        )
     }
 
     pub fn events_mut(&mut self) -> &mut EventBus {
@@ -329,6 +409,22 @@ impl ServerLevel {
 
     pub fn add_op(&mut self, player_name: impl Into<String>) {
         self.ops.insert(player_name.into().to_ascii_lowercase());
+    }
+
+    /// Partitions active chunks and entities of `dim_id` into disjoint `TickRegion`s
+    /// using Union-Find over `TicketManager::entity_ticking_chunks()`.
+    pub fn partition_regions(&mut self, dim_id: &str) -> Vec<TickRegion> {
+        let active_chunks = self
+            .dimensions
+            .get_mut(dim_id)
+            .map(|d| d.runtime.tickets.entity_ticking_chunks())
+            .unwrap_or_default();
+        RegionPartitioner::partition(
+            &active_chunks,
+            &self.entities,
+            dim_id,
+            DEFAULT_REGION_MERGE_DISTANCE,
+        )
     }
 
     /// Applies loaded `LevelData` (world seed, time, spawn) and optional `level.dat` path.
@@ -666,106 +762,35 @@ impl ServerLevel {
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
             encode_player_info_add(uuid, &name, &properties, true),
         );
-        let newcomer_spawn = OutboundPacket::new(
-            ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(
-                entity_id,
-                uuid,
-                entity.entity_type_id as i32,
-                entity.transform.position,
-                entity.transform.yaw,
-                entity.transform.pitch,
-            ),
-        );
 
+        // Exchange global tab-list entries (`PlayerInfoUpdate`) with all online players.
         for existing in self.entities.values() {
-            let same_dim = existing.dimension == entity.dimension;
             if let Some(p) = &existing.player {
                 let _ = tx.send(OutboundPacket::new(
                     ids::PLAY_CB_PLAYER_INFO_UPDATE,
                     encode_player_info_add(existing.uuid, &p.name, &p.properties, true),
                 ));
-            }
-            if same_dim {
-                let _ = tx.send(OutboundPacket::new(
-                    ids::PLAY_CB_ADD_ENTITY,
-                    encode_add_entity(
-                        existing.id,
-                        existing.uuid,
-                        existing.entity_type_id as i32,
-                        existing.transform.position,
-                        existing.transform.yaw,
-                        existing.transform.pitch,
-                    ),
-                ));
-                if let Some(item) = &existing.item
-                    && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                        existing.id,
-                        &[(
-                            crate::protocol::entity_data::DATA_ITEM,
-                            crate::protocol::entity_data::EntityDataValue::ItemStack(
-                                item.stack.clone(),
-                            ),
-                        )],
-                    )
-                {
-                    let _ = tx.send(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
-                }
-                if let Some(p) = &existing.player {
-                    if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                        existing.id,
-                        &[
-                            (
-                                crate::protocol::entity_data::DATA_SHARED_FLAGS,
-                                crate::protocol::entity_data::EntityDataValue::Byte(
-                                    crate::protocol::entity_data::shared_flags(
-                                        false,
-                                        p.sneaking,
-                                        p.sprinting,
-                                    ),
-                                ),
-                            ),
-                            (
-                                crate::protocol::entity_data::DATA_POSE,
-                                crate::protocol::entity_data::EntityDataValue::Pose(
-                                    crate::protocol::entity_data::player_pose(p.sneaking),
-                                ),
-                            ),
-                            (
-                                crate::protocol::entity_data::DATA_SKIN_PARTS,
-                                crate::protocol::entity_data::EntityDataValue::Byte(p.skin_parts),
-                            ),
-                            (
-                                crate::protocol::entity_data::DATA_MAIN_HAND,
-                                crate::protocol::entity_data::EntityDataValue::HumanoidArm(
-                                    p.main_hand,
-                                ),
-                            ),
-                        ],
-                    ) {
-                        let _ = tx.send(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
-                    }
-                    let slots = self.player_equipment(existing.id);
-                    let _ = tx.send(OutboundPacket::new(
-                        ids::PLAY_CB_SET_EQUIPMENT,
-                        crate::protocol::entity_data::encode_set_equipment(existing.id, &slots),
-                    ));
-                }
-            }
-
-            if let Some(other_tx) = self.net.get(existing.id) {
-                if existing.player.is_some() {
+                if let Some(other_tx) = self.net.get(existing.id) {
                     let _ = other_tx.send(newcomer_info.clone());
-                    if same_dim {
-                        let _ = other_tx.send(newcomer_spawn.clone());
-                    }
                 }
             }
         }
 
+        let join_dim = entity.dimension.clone();
         self.entities.insert(entity_id, entity);
-        self.net.insert(entity_id, tx);
-        self.broadcast_player_equipment_to_others(entity_id);
+        self.net.insert(entity_id, tx.clone());
+        if let Some(coord_tx) = &self.coordinator_tx {
+            let _ = coord_tx.send(CoordinatorEvent::PlayerJoinedGlobal {
+                entity_id,
+                uuid,
+                name: name.clone(),
+                properties,
+                dim_id: join_dim.clone(),
+                tx,
+            });
+        }
+        // Synchronize spatial visibility within tracking range (emits bundled AddEntity/Data/Equipment).
+        self.sync_dimension_tracker(&join_dim);
 
         // Send initial Play state packets required by vanilla clients:
         // Brigadier command tree, 46-slot inventory contents, and world time.
@@ -806,15 +831,32 @@ impl ServerLevel {
         let Some(removed) = self.entities.remove(&entity_id) else {
             return;
         };
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_REMOVE_ENTITIES,
-            encode_remove_entities(&[entity_id]),
-        ));
+        let observers = self
+            .dimensions
+            .get_mut(&removed.dimension)
+            .map(|d| d.runtime.tracker.remove_entity(entity_id))
+            .unwrap_or_default();
+        if !observers.is_empty() {
+            self.net.send_to_many(
+                observers,
+                OutboundPacket::new(
+                    ids::PLAY_CB_REMOVE_ENTITIES,
+                    encode_remove_entities(&[entity_id]),
+                ),
+            );
+        }
         if let Some(player) = removed.player {
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_PLAYER_INFO_REMOVE,
                 encode_player_info_remove(&[removed.uuid]),
             ));
+            if let Some(coord_tx) = &self.coordinator_tx {
+                let _ = coord_tx.send(CoordinatorEvent::PlayerLeftGlobal {
+                    entity_id,
+                    uuid: removed.uuid,
+                    from_dim: removed.dimension,
+                });
+            }
             let mut ev = PlayerQuitEvent {
                 entity_id,
                 uuid: removed.uuid,
@@ -963,7 +1005,15 @@ impl ServerLevel {
         self.events.dispatch(&mut ev);
 
         if !ev.cancelled {
-            self.broadcast_system_chat(&format!("<{}> {}", ev.player_name, ev.message));
+            let formatted = format!("<{}> {}", ev.player_name, ev.message);
+            self.broadcast_system_chat(&formatted);
+            if let Some(coord_tx) = &self.coordinator_tx {
+                let from_dim = self.entity_dimension(entity_id).to_owned();
+                let _ = coord_tx.send(CoordinatorEvent::GlobalSystemChat {
+                    from_dim,
+                    message: formatted,
+                });
+            }
         }
     }
 
@@ -980,46 +1030,150 @@ impl ServerLevel {
         }
     }
 
-    /// Tick-end diff sync: broadcasts updated transforms only to players in the same dimension
-    /// within `ENTITY_TRACKING_RANGE`.
-    fn flush_dirty_transforms(&mut self) {
-        let mut updates = Vec::new();
-        for entity in self.entities.values_mut() {
-            if entity.dirty_transform {
-                entity.dirty_transform = false;
-                updates.push((entity.id, entity.dimension.clone(), entity.transform));
+    /// Builds the atomic spawn packet bundle (`AddEntity` + initial metadata/equipment + `RotateHead`)
+    /// wrapped in MC 26.3 `BundleDelimiter` frames for an entity entering a player's view.
+    fn build_entity_spawn_bundle(&self, target_id: EntityId) -> Vec<OutboundPacket> {
+        let Some(target) = self.entities.get(&target_id) else {
+            return Vec::new();
+        };
+        let mut pkts = Vec::with_capacity(4);
+        pkts.push(OutboundPacket::new(
+            ids::PLAY_CB_ADD_ENTITY,
+            encode_add_entity(
+                target.id,
+                target.uuid,
+                target.entity_type_id as i32,
+                target.transform.position,
+                target.transform.yaw,
+                target.transform.pitch,
+            ),
+        ));
+        if let Some(item) = &target.item
+            && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                target.id,
+                &[(
+                    crate::protocol::entity_data::DATA_ITEM,
+                    crate::protocol::entity_data::EntityDataValue::ItemStack(item.stack.clone()),
+                )],
+            )
+        {
+            pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+        }
+        if let Some(p) = &target.player {
+            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                target.id,
+                &[
+                    (
+                        crate::protocol::entity_data::DATA_SHARED_FLAGS,
+                        crate::protocol::entity_data::EntityDataValue::Byte(
+                            crate::protocol::entity_data::shared_flags(
+                                false,
+                                p.sneaking,
+                                p.sprinting,
+                            ),
+                        ),
+                    ),
+                    (
+                        crate::protocol::entity_data::DATA_POSE,
+                        crate::protocol::entity_data::EntityDataValue::Pose(
+                            crate::protocol::entity_data::player_pose(p.sneaking),
+                        ),
+                    ),
+                    (
+                        crate::protocol::entity_data::DATA_SKIN_PARTS,
+                        crate::protocol::entity_data::EntityDataValue::Byte(p.skin_parts),
+                    ),
+                    (
+                        crate::protocol::entity_data::DATA_MAIN_HAND,
+                        crate::protocol::entity_data::EntityDataValue::HumanoidArm(p.main_hand),
+                    ),
+                ],
+            ) {
+                pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+            }
+            let slots = self.player_equipment(target.id);
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                crate::protocol::entity_data::encode_set_equipment(target.id, &slots),
+            ));
+        }
+        pkts.push(OutboundPacket::new(
+            ids::PLAY_CB_ROTATE_HEAD,
+            encode_rotate_head(target.id, target.transform.yaw),
+        ));
+        wrap_in_bundles(pkts)
+    }
+
+    /// Reconciles `SpatialEntityTracker` for `dim_id`, sending bundled `AddEntity` sequences
+    /// to new observers and `RemoveEntities` to players who moved out of range.
+    pub(super) fn sync_dimension_tracker(&mut self, dim_id: &str) {
+        let diff = {
+            let Some(dim) = self.dimensions.get_mut(dim_id) else {
+                return;
+            };
+            dim.runtime.tracker.sync_dimension(&self.entities, dim_id)
+        };
+
+        // Group newly-entered targets by target_id so the spawn bundle is encoded once per target.
+        if !diff.entered.is_empty() {
+            let mut by_target: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+            for (observer, target) in diff.entered {
+                by_target.entry(target).or_default().push(observer);
+            }
+            for (target_id, observers) in by_target {
+                let bundle = self.build_entity_spawn_bundle(target_id);
+                if !bundle.is_empty() {
+                    self.net.send_slice_to_many(observers, &bundle);
+                }
             }
         }
 
-        for (entity_id, dim_id, transform) in updates {
-            let sync_pkt = OutboundPacket::new(
-                ids::PLAY_CB_ENTITY_POSITION_SYNC,
-                encode_entity_position_sync(
-                    entity_id,
-                    transform.position,
-                    transform.yaw,
-                    transform.pitch,
-                    transform.on_ground,
-                ),
-            );
-            let head_pkt = OutboundPacket::new(
-                ids::PLAY_CB_ROTATE_HEAD,
-                encode_rotate_head(entity_id, transform.yaw),
-            );
-            self.broadcast_within_range_in_dimension(
-                &dim_id,
-                transform.position,
-                entity_id,
-                ENTITY_TRACKING_RANGE_SQ,
-                sync_pkt,
-            );
-            self.broadcast_within_range_in_dimension(
-                &dim_id,
-                transform.position,
-                entity_id,
-                ENTITY_TRACKING_RANGE_SQ,
-                head_pkt,
-            );
+        // Group removals by observer so each player gets one compact `RemoveEntities` packet.
+        if !diff.left.is_empty() {
+            let mut by_observer: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+            for (observer, target) in diff.left {
+                by_observer.entry(observer).or_default().push(target);
+            }
+            for (observer, targets) in by_observer {
+                self.net.send_to(
+                    observer,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_REMOVE_ENTITIES,
+                        encode_remove_entities(&targets),
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Tick-end diff sync: reconciles spatial visibility buckets and broadcasts minimal
+    /// MC 26.3 delta movement packets (`MoveEntityPos`/`PosRot`/`Rot` or `EntityPositionSync`)
+    /// exclusively to each entity's local `observers`.
+    fn flush_dirty_transforms(&mut self) {
+        let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();
+        for dim_id in &dim_ids {
+            self.sync_dimension_tracker(dim_id);
+        }
+
+        let mut dirty_ids: Vec<(EntityId, String)> = Vec::new();
+        for entity in self.entities.values_mut() {
+            if entity.dirty_transform {
+                entity.dirty_transform = false;
+                dirty_ids.push((entity.id, entity.dimension.clone()));
+            }
+        }
+
+        for (entity_id, dim_id) in dirty_ids {
+            let Some(entity) = self.entities.get(&entity_id) else {
+                continue;
+            };
+            let update = self
+                .dimensions
+                .get_mut(&dim_id)
+                .and_then(|dim| dim.runtime.tracker.encode_transform_update(entity));
+            if let Some((observers, pkts)) = update {
+                self.net.send_slice_to_many(observers, &pkts);
+            }
         }
     }
 }
@@ -1048,13 +1202,13 @@ pub fn spawn_chunk_view_stream(
         }
 
         if !to_load.is_empty() {
-            let _ = tx.send(OutboundPacket::new(ids::PLAY_CB_CHUNK_BATCH_START, vec![]));
+            let _ = tx.send(OutboundPacket::empty(ids::PLAY_CB_CHUNK_BATCH_START));
             let mut sent = 0;
             for pos in to_load {
                 if let Ok(body) = chunks.encode_chunk_cached(pos).await {
                     let _ = tx.send(OutboundPacket::new(
                         ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT,
-                        body.to_vec(),
+                        body,
                     ));
                     sent += 1;
                 }

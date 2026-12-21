@@ -373,7 +373,7 @@ async fn nether_end_anvil_roundtrip_preserves_16_sections_and_no_skylight() {
     let cpos = ChunkPos::new(0, 0);
     {
         let h = mgr.get_or_load_chunk(cpos).await.unwrap();
-        let mut c = h.write().await;
+        let mut c = h.write().unwrap();
         c.set_block(
             2,
             65,
@@ -395,7 +395,7 @@ async fn nether_end_anvil_roundtrip_preserves_16_sections_and_no_skylight() {
     )
     .unwrap();
     let reloaded = mgr2.get_or_load_chunk(cpos).await.unwrap();
-    let guard = reloaded.read().await;
+    let guard = reloaded.read().unwrap();
     assert_eq!(
         guard.sections().len(),
         16,

@@ -540,6 +540,11 @@ fn is_phase5_additive(id: i32) -> bool {
             | ids::PLAY_CB_BOSS_EVENT
             | ids::PLAY_CB_ADD_ENTITY
             | ids::PLAY_CB_ENTITY_POSITION_SYNC
+            | ids::PLAY_CB_BUNDLE_DELIMITER
+            | ids::PLAY_CB_ROTATE_HEAD
+            | ids::PLAY_CB_MOVE_ENTITY_POS
+            | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
+            | ids::PLAY_CB_MOVE_ENTITY_ROT
     )
 }
 
@@ -612,8 +617,8 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob self
     let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Alice info
-    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
-    assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity
+    let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_ADD_ENTITY).await;
+    assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity (bundled)
     drain_join_init_packets(&mut bob_s, &mut bob_f).await;
 
     let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_PLAYER_INFO_UPDATE).await;
@@ -621,7 +626,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_ADD_ENTITY).await;
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Bob entity
 
-    // 3. Alice moves within chunk (0, 0) -> Bob receives EntityPositionSync + RotateHead
+    // 3. Alice moves within chunk (0, 0) -> Bob receives compact MC 26.3 MoveEntityPos (54)
     let mv = ServerboundMovePlayerPos {
         position: Vec3::new(3.5, -48.0, 2.5),
         flags: 1,
@@ -630,10 +635,8 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
         .write_packet(&mut alice_s, ids::PLAY_SB_MOVE_PLAYER_POS, &mv.encode())
         .await
         .unwrap();
-    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
-    assert_eq!(id, ids::PLAY_CB_ENTITY_POSITION_SYNC);
-    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
-    assert_eq!(id, ids::PLAY_CB_ROTATE_HEAD);
+    let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_MOVE_ENTITY_POS).await;
+    assert_eq!(id, ids::PLAY_CB_MOVE_ENTITY_POS);
 
     // 4. Alice selects hotbar slot 1 (grass_block = 9) and places on top of (0, -49, 0) -> (0, -48, 0)
     alice_f
@@ -1287,7 +1290,7 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
             .await
             .unwrap();
         {
-            let mut guard = chunk_handle.write().await;
+            let mut guard = chunk_handle.write().unwrap();
             let mut be = BlockEntity::new_chest();
             if let BlockEntity::Chest { items } = &mut be {
                 items.insert(0, diamonds.clone());
@@ -1307,7 +1310,7 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
             .get_or_load_chunk(chest_pos.chunk_pos())
             .await
             .unwrap();
-        let guard = handle.read().await;
+        let guard = handle.read().unwrap();
         let be = guard.block_entities().get(&chest_pos).unwrap();
         match be {
             BlockEntity::Chest { items } => assert_eq!(items.get(&0), Some(&diamonds)),
@@ -1525,6 +1528,8 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
             let text = decode_system_chat(&body).unwrap().0;
             assert!(text.contains("minecraft:the_nether"), "got: {text}");
             saw_reply = true;
+        }
+        if saw_respawn && saw_nether_chunk && saw_reply {
             break;
         }
     }
@@ -1561,6 +1566,7 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
         .unwrap();
 
     let mut saw_end_respawn = false;
+    let mut saw_end_reply = false;
     for _ in 0..20 {
         let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
         if id == ids::PLAY_CB_RESPAWN {
@@ -1571,6 +1577,9 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
             assert_eq!(dim_type_id, 2);
             saw_end_respawn = true;
         } else if id == ids::PLAY_CB_SYSTEM_CHAT {
+            saw_end_reply = true;
+        }
+        if saw_end_respawn && saw_end_reply {
             break;
         }
     }

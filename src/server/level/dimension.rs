@@ -1,7 +1,7 @@
 //! Multi-dimension world registry, cross-dimension `ClientboundRespawnPacket` teleportation,
 //! and Nether/End portal triggers for `ServerLevel`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
@@ -13,9 +13,10 @@ use crate::protocol::packets::{
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
-    TickKind, TickPriority, chunk_view_diff,
+    TickKind, TickPriority, TicketKind, TicketManager, chunk_view_diff,
 };
 
+use super::tracker::SpatialEntityTracker;
 use super::{OutboundPacket, SPAWN_POS, ServerLevel};
 use crate::server::config::EntityActivationConfig;
 
@@ -33,12 +34,14 @@ pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
 pub struct DimensionRuntime {
     /// Scheduled fluid, redstone, and block ticks for this dimension.
     pub ticks: LevelTicks,
-    /// Tick at which each chunk became unoccupied (idle unload candidates).
-    pub idle_chunks: HashMap<ChunkPos, u64>,
+    /// Moonrise-style chunk ticket manager driving load levels and idle chunk unloading.
+    pub tickets: TicketManager,
     /// Loaded furnaces/blast furnaces/smokers currently ticking in this dimension.
     pub active_furnaces: HashSet<BlockPos>,
     /// Partitioned entity IDs currently residing in this dimension.
     pub entity_ids: HashSet<EntityId>,
+    /// Spatial chunk-bucketed entity tracker and MC 26.3 delta movement encoder.
+    pub tracker: SpatialEntityTracker,
 }
 
 /// Per-dimension runtime state owned by `ServerLevel`.
@@ -90,8 +93,8 @@ impl ServerLevel {
         self.chunks_for_dimension(dim)
     }
 
-    /// Saves dirty chunks across every registered dimension.
-    pub async fn save_all_dimensions(&self) -> crate::world::Result<usize> {
+    /// Saves dirty chunks in this `ServerLevel`'s locally owned dimensions only.
+    pub async fn save_local_dimensions(&self) -> crate::world::Result<usize> {
         let mut total = 0;
         let mut saved_overworld = false;
         for (id, dim) in &self.dimensions {
@@ -100,10 +103,31 @@ impl ServerLevel {
             }
             total += dim.chunks.save_dirty_chunks().await?;
         }
-        if !saved_overworld {
+        if !saved_overworld && self.dimensions.is_empty() {
             total += self.chunks.save_dirty_chunks().await?;
         }
         Ok(total)
+    }
+
+    /// Saves dirty chunks across every registered dimension (fanning out via `ServerCoordinator`
+    /// in multi-dimension Actor mode so `/save-all` flushes all 3 dimensions concurrently without deadlock).
+    pub async fn save_all_dimensions(&self) -> crate::world::Result<usize> {
+        let local = self.save_local_dimensions().await?;
+        if let Some(coord_tx) = &self.coordinator_tx {
+            let exclude_dim = self.dimensions.keys().next().cloned().unwrap_or_default();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if coord_tx
+                .send(super::CoordinatorEvent::SaveAll {
+                    exclude_dim,
+                    reply: tx,
+                })
+                .is_ok()
+                && let Ok(remote) = rx.await
+            {
+                return Ok(local + remote);
+            }
+        }
+        Ok(local)
     }
 
     /// Shuts down background region I/O threads for every registered dimension.
@@ -211,6 +235,19 @@ impl ServerLevel {
             )
         })
         else {
+            // Multi-dimension Actor mode: delegate cross-dimension transfer to ServerCoordinator.
+            if let Some(coord_tx) = &self.coordinator_tx {
+                let from_dim = self.entity_dimension(entity_id).to_owned();
+                if from_dim != target_dim {
+                    let _ = coord_tx.send(super::CoordinatorEvent::RequestTransfer {
+                        entity_id,
+                        from_dim,
+                        target_dim: target_dim.to_owned(),
+                        target_pos,
+                    });
+                    return true;
+                }
+            }
             return false;
         };
 
@@ -315,17 +352,28 @@ impl ServerLevel {
         );
 
         let (to_load, _) = chunk_view_diff(None, dest_chunk, view_distance.clamp(0, 16));
+        if let Some(dim) = self.dimensions.get_mut(target_dim) {
+            // Keep portal arrival area loaded for 15 seconds (300 ticks) even if player leaves.
+            dim.runtime.tickets.add_ticket(
+                TicketKind::Portal,
+                dest_chunk,
+                2,
+                1,
+                Some(300),
+                self.current_tick,
+            );
+        }
         if !to_load.is_empty() {
             self.send_to(
                 entity_id,
-                OutboundPacket::new(ids::PLAY_CB_CHUNK_BATCH_START, vec![]),
+                OutboundPacket::empty(ids::PLAY_CB_CHUNK_BATCH_START),
             );
             let mut sent = 0;
             for pos in to_load {
                 if let Ok(body) = target_chunks.encode_chunk_cached(pos).await {
                     self.send_to(
                         entity_id,
-                        OutboundPacket::new(ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, body.to_vec()),
+                        OutboundPacket::new(ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, body),
                     );
                     sent += 1;
                 }
@@ -428,9 +476,11 @@ impl ServerLevel {
             return;
         };
 
+        let has_dim =
+            |target: &str| self.dimensions.contains_key(target) || self.coordinator_tx.is_some();
         match block_name.as_str() {
             "minecraft:nether_portal" => {
-                if cur_dim == DIM_OVERWORLD && self.dimensions.contains_key(DIM_THE_NETHER) {
+                if cur_dim == DIM_OVERWORLD && has_dim(DIM_THE_NETHER) {
                     let scale = self
                         .dimensions
                         .get(DIM_THE_NETHER)
@@ -440,7 +490,7 @@ impl ServerLevel {
                     let dest = Vec3::new(pos.x / scale, pos.y.clamp(33.0, 118.0), pos.z / scale);
                     self.transfer_player_dimension(entity_id, DIM_THE_NETHER, Some(dest))
                         .await;
-                } else if cur_dim == DIM_THE_NETHER && self.dimensions.contains_key(DIM_OVERWORLD) {
+                } else if cur_dim == DIM_THE_NETHER && has_dim(DIM_OVERWORLD) {
                     let scale = self
                         .dimensions
                         .get(DIM_THE_NETHER)
@@ -453,10 +503,10 @@ impl ServerLevel {
                 }
             }
             "minecraft:end_portal" => {
-                if cur_dim == DIM_OVERWORLD && self.dimensions.contains_key(DIM_THE_END) {
+                if cur_dim == DIM_OVERWORLD && has_dim(DIM_THE_END) {
                     self.transfer_player_dimension(entity_id, DIM_THE_END, Some(END_SPAWN_POS))
                         .await;
-                } else if cur_dim == DIM_THE_END && self.dimensions.contains_key(DIM_OVERWORLD) {
+                } else if cur_dim == DIM_THE_END && has_dim(DIM_OVERWORLD) {
                     self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(SPAWN_POS))
                         .await;
                 }

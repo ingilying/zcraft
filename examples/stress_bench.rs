@@ -17,11 +17,15 @@ use zcraft::protocol::packets::{
     encode_select_known_packs, ids,
 };
 use zcraft::protocol::{PacketFramer, PacketReader};
-use zcraft::server::level::SPAWN_POS;
+use zcraft::server::level::{
+    DEFAULT_REGION_MERGE_DISTANCE, DimensionRuntime, DimensionWorld, END_SPAWN_POS,
+    NETHER_SPAWN_POS, RegionPartitioner, RegionScheduler, SPAWN_POS, ServerCoordinator,
+};
 use zcraft::server::{LevelAction, ServerConfig, ServerLevel, TickMetrics, ZCraftServer};
 use zcraft::world::{
-    ChunkGenerator, ChunkManager, RegionCompression, RegionFile, RegistryAnvilMapper,
-    SuperflatGenerator, chunk_to_nbt,
+    ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef,
+    RegionCompression, RegionFile, RegistryAnvilMapper, SuperflatGenerator, VoidGenerator,
+    chunk_to_nbt,
 };
 
 #[tokio::main]
@@ -34,6 +38,9 @@ async fn main() {
     bench_entity_activation_range(4, 2000, 5000, 100).await;
     bench_entity_activation_range(64, 2000, 5000, 100).await;
     bench_concurrent_tcp_joins(100, 1).await;
+    bench_phase7_500_players_5000_entities(500, 5000, 100).await;
+    bench_phase7_region_and_dimension_scaling().await;
+    bench_phase7_500_tcp_bots_broadcast(500, 0).await;
 }
 
 fn bench_chunk_gen_and_encode() {
@@ -421,6 +428,360 @@ async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
     println!(
         "[4] Concurrent TCP Joins ({num_bots} bots, view_distance={view_distance}, {expected_chunks} chunks/bot, Zlib enabled):\n    \
          Total: {elapsed_ms:.2} ms ({:.2} ms/bot, {:.0} joins/sec)\n",
+        elapsed_ms / num_bots as f64,
+        num_bots as f64 / (elapsed_ms / 1000.0)
+    );
+}
+
+fn current_rss_mib() -> f64 {
+    let pid = std::process::id().to_string();
+    if let Ok(output) = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        && let Ok(text) = String::from_utf8(output.stdout)
+        && let Ok(kb) = text.trim().parse::<u64>()
+    {
+        return kb as f64 / 1024.0;
+    }
+    0.0
+}
+
+async fn bench_phase7_500_players_5000_entities(
+    num_players: usize,
+    num_entities: usize,
+    ticks: usize,
+) {
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let (shutdown_tx, _) = watch::channel(false);
+    let (mut level, handle) = ServerLevel::new(
+        chunks,
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(10_000)),
+        shutdown_tx,
+    );
+    level.natural_spawning_enabled = false;
+
+    // Disperse 500 players across 20 spatial clusters (25 players per cluster, 160 blocks apart)
+    let mut receivers = Vec::with_capacity(num_players);
+    let mut cluster_chunks = Vec::new();
+    for c in 0..20i32 {
+        let cx = (c % 5) * 10;
+        let cz = (c / 5) * 10;
+        for dx in -3..=3 {
+            for dz in -3..=3 {
+                cluster_chunks.push(ChunkPos::new(cx + dx, cz + dz));
+            }
+        }
+    }
+    level.chunks.ensure_tickets_loaded(&cluster_chunks).await;
+
+    for i in 0..num_players {
+        let (tx, rx) = mpsc::unbounded_channel();
+        receivers.push(rx);
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: (i + 1) as i32,
+            uuid: Uuid::new_v4(),
+            name: format!("P7Bot{i}"),
+            properties: vec![],
+            view_distance: 2,
+            tx,
+        });
+    }
+    level.tick().await;
+
+    let mut player_origins = Vec::with_capacity(num_players);
+    for i in 0..num_players {
+        let cluster = (i % 20) as i32;
+        let local = (i / 20) as i32;
+        let base_x = f64::from((cluster % 5) * 160 + (local % 5) * 3) + 0.5;
+        let base_z = f64::from((cluster / 5) * 160 + (local / 5) * 3) + 0.5;
+        let pos = Vec3::new(base_x, SPAWN_POS.y, base_z);
+        player_origins.push(pos);
+        if let Some(e) = level.entities.get_mut(&((i + 1) as i32)) {
+            e.transform.position = pos;
+            if let Some(p) = e.player.as_mut() {
+                p.current_chunk = pos.block_pos().chunk_pos();
+            }
+        }
+    }
+
+    // Spawn 5,000 entities (2,500 mobs + 2,500 dropped items) distributed across the 20 clusters
+    let num_mobs = num_entities / 2;
+    let num_items = num_entities - num_mobs;
+    for m in 0..num_mobs {
+        let cluster = (m % 20) as i32;
+        let base_x = f64::from((cluster % 5) * 160) + ((m % 16) as f64) - 8.0;
+        let base_z = f64::from((cluster / 5) * 160) + (((m / 16) % 16) as f64) - 8.0;
+        let _ = level.spawn_mob(MobKind::Zombie, Vec3::new(base_x, SPAWN_POS.y, base_z));
+    }
+    let stack = zcraft::entity::ItemStack::from_name("minecraft:diamond", 1).unwrap();
+    for it in 0..num_items {
+        let cluster = (it % 20) as i32;
+        let base_x = f64::from((cluster % 5) * 160) + ((it % 16) as f64) + 12.0;
+        let base_z = f64::from((cluster / 5) * 160) + (((it / 16) % 16) as f64) + 12.0;
+        let _ = level.spawn_item_entity(stack.clone(), Vec3::new(base_x, SPAWN_POS.y, base_z), 0);
+    }
+
+    // Warmup tick & drain initial spawn bundles
+    level.tick().await;
+    for rx in &mut receivers {
+        while rx.try_recv().is_ok() {}
+    }
+
+    let mut durations = Vec::with_capacity(ticks);
+    let mut total_bytes = 0usize;
+    let mut total_pkts = 0usize;
+
+    for t in 0..ticks {
+        let dx = (t as f64 * 0.1).sin() * 0.3;
+        let dz = (t as f64 * 0.1).cos() * 0.3;
+        for (i, origin) in player_origins.iter().enumerate() {
+            handle.send(LevelAction::PlayerMove {
+                entity_id: (i + 1) as i32,
+                position: Vec3::new(origin.x + dx, origin.y, origin.z + dz),
+                yaw: Some((t as f32) * 2.0),
+                pitch: Some(0.0),
+                on_ground: true,
+            });
+        }
+
+        let t0 = Instant::now();
+        level.tick().await;
+        durations.push(t0.elapsed());
+
+        for rx in &mut receivers {
+            while let Ok(pkt) = rx.try_recv() {
+                total_pkts += 1;
+                total_bytes += pkt.body.len();
+            }
+        }
+    }
+
+    durations.sort();
+    let avg_ms = durations.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / ticks as f64;
+    let p95_ms = durations[(ticks * 95) / 100].as_secs_f64() * 1000.0;
+    let p99_ms = durations[(ticks * 99) / 100].as_secs_f64() * 1000.0;
+    let max_ms = durations.last().unwrap().as_secs_f64() * 1000.0;
+    let rss_mib = current_rss_mib();
+
+    println!(
+        "[5] Phase 7: {num_players} Players + {num_entities} Active Entities ({ticks} ticks):\n    \
+         MSPT avg={avg_ms:.2} ms | p95={p95_ms:.2} ms | p99={p99_ms:.2} ms | max={max_ms:.2} ms (target P99 < 30.00 ms)\n    \
+         Outbound: {:.0} pkts/tick ({:.1} KiB/tick) | Process RSS: {rss_mib:.1} MiB (target < 512 MiB)\n",
+        total_pkts as f64 / ticks as f64,
+        (total_bytes as f64 / ticks as f64) / 1024.0
+    );
+}
+
+async fn bench_phase7_region_and_dimension_scaling() {
+    // Part A: 4 dispersed clusters in one dimension (serial vs Rayon RegionScheduler)
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let centers = [
+        Vec3::new(0.5, -48.0, 0.5),
+        Vec3::new(512.5, -48.0, 0.5),
+        Vec3::new(0.5, -48.0, 512.5),
+        Vec3::new(512.5, -48.0, 512.5),
+    ];
+    let mut entities = std::collections::HashMap::new();
+    let mut active_chunks = Vec::new();
+    let mut eid = 1;
+    for (idx, &center) in centers.iter().enumerate() {
+        let cpos = center.block_pos().chunk_pos();
+        chunks.get_or_load_chunk(cpos).await.unwrap();
+        active_chunks.push(cpos);
+        entities.insert(
+            eid,
+            zcraft::entity::Entity::new_player(
+                eid,
+                Uuid::new_v4(),
+                format!("RegP{idx}"),
+                Vec::new(),
+                center,
+                4,
+            ),
+        );
+        eid += 1;
+        for m in 0..500 {
+            entities.insert(
+                eid,
+                zcraft::entity::Entity::new_mob(
+                    eid,
+                    MobKind::Zombie,
+                    Vec3::new(
+                        center.x + 4.0 + f64::from(m % 10),
+                        center.y,
+                        center.z + f64::from((m / 10) % 10),
+                    ),
+                ),
+            );
+            eid += 1;
+        }
+    }
+
+    let regions = RegionPartitioner::partition(
+        &active_chunks,
+        &entities,
+        DIM_OVERWORLD,
+        DEFAULT_REGION_MERGE_DISTANCE,
+    );
+    let work = RegionScheduler::prepare(&regions, &entities, &chunks);
+
+    let iters = 100;
+    let t_ser = Instant::now();
+    for _ in 0..iters {
+        let _ = RegionScheduler::execute_serial(&work);
+    }
+    let ser_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+
+    let t_par = Instant::now();
+    for _ in 0..iters {
+        let _ = RegionScheduler::execute_parallel(&work);
+    }
+    let par_ms = t_par.elapsed().as_secs_f64() * 1000.0;
+
+    // Part B: 3 parallel DimensionActors running concurrently
+    let (shutdown_tx, _) = watch::channel(false);
+    let mut coord = ServerCoordinator::new(shutdown_tx);
+    let next_id = Arc::new(AtomicI32::new(1));
+    let mk = |id: &str, spawn: Vec3| DimensionWorld {
+        id: id.to_owned(),
+        dimension_type: DimensionTypeDef::overworld_default(),
+        dimension_type_id: 0,
+        sea_level: 63,
+        is_flat: true,
+        spawn_pos: spawn,
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(VoidGenerator))),
+        entity_activation: zcraft::server::config::EntityActivationConfig::default(),
+        chunk_unload_delay_secs: 60,
+        runtime: DimensionRuntime::default(),
+    };
+    let ow = coord.spawn_dimension(
+        mk(DIM_OVERWORLD, SPAWN_POS),
+        Arc::new(TickMetrics::default()),
+        Arc::clone(&next_id),
+    );
+    let nether = coord.spawn_dimension(
+        mk(DIM_THE_NETHER, NETHER_SPAWN_POS),
+        Arc::new(TickMetrics::default()),
+        Arc::clone(&next_id),
+    );
+    let end = coord.spawn_dimension(
+        mk(DIM_THE_END, END_SPAWN_POS),
+        Arc::new(TickMetrics::default()),
+        Arc::clone(&next_id),
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let ow_ticks = ow.summary().await.unwrap().ticks_executed;
+    let nether_ticks = nether.summary().await.unwrap().ticks_executed;
+    let end_ticks = end.summary().await.unwrap().ticks_executed;
+    coord.shutdown().await;
+
+    println!(
+        "[6] Phase 7: Regionized Parallel Scaling ({} regions, 2000 mobs x {iters} iters) & 3 DimensionActors:\n    \
+         RegionScheduler: serial={ser_ms:.2} ms vs parallel={par_ms:.2} ms (speedup={:.2}x)\n    \
+         3-Dimension Parallel Actors (250ms window): overworld={ow_ticks} ticks, nether={nether_ticks} ticks, end={end_ticks} ticks\n",
+        regions.len(),
+        ser_ms / par_ms.max(0.001)
+    );
+}
+
+async fn bench_phase7_500_tcp_bots_broadcast(num_bots: usize, view_distance: i32) {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance,
+        online_mode: false,
+        max_players: (num_bots + 10) as u32,
+        ..Default::default()
+    };
+    let server = ZCraftServer::bind(cfg).await.unwrap();
+    let addr = server.local_addr();
+    let (tx, rx) = watch::channel(false);
+    let server_task = tokio::spawn(async move { server.run(rx).await.unwrap() });
+
+    let expected_chunks = ((view_distance * 2 + 1) * (view_distance * 2 + 1)) as usize;
+    let t0 = Instant::now();
+
+    let mut tasks = Vec::with_capacity(num_bots);
+    for i in 0..num_bots {
+        tasks.push(tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let mut framer = PacketFramer::new();
+            let hs = ClientIntentionPacket {
+                protocol_version: PROTOCOL_VERSION,
+                host_name: "localhost".to_owned(),
+                port: addr.port(),
+                intent: ClientIntent::Login,
+            };
+            framer
+                .write_packet(&mut stream, ids::HS_SB_INTENTION, &hs.encode())
+                .await
+                .unwrap();
+            let hello = ServerboundHelloPacket {
+                name: format!("TcpBot{i}"),
+                profile_id: Uuid::new_v4(),
+            };
+            framer
+                .write_packet(&mut stream, ids::LOGIN_SB_HELLO, &hello.encode())
+                .await
+                .unwrap();
+            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::LOGIN_CB_COMPRESSION);
+            let threshold = PacketReader::new(&body).read_varint().unwrap() as usize;
+            framer.set_compression(Some(threshold));
+            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+            assert_eq!(id, ids::LOGIN_CB_FINISHED);
+            framer
+                .write_packet(&mut stream, ids::LOGIN_SB_ACKNOWLEDGED, &[])
+                .await
+                .unwrap();
+            let _ = framer.read_packet(&mut stream).await.unwrap();
+            let _ = framer.read_packet(&mut stream).await.unwrap();
+            let _ = framer.read_packet(&mut stream).await.unwrap();
+            let packs = [KnownPack {
+                namespace: "minecraft".to_owned(),
+                id: "core".to_owned(),
+                version: MC_VERSION.to_owned(),
+            }];
+            framer
+                .write_packet(
+                    &mut stream,
+                    ids::CONFIG_SB_SELECT_KNOWN_PACKS,
+                    &encode_select_known_packs(&packs),
+                )
+                .await
+                .unwrap();
+            loop {
+                let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+                if id == ids::CONFIG_CB_FINISH {
+                    break;
+                }
+            }
+            framer
+                .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
+                .await
+                .unwrap();
+            for _ in 0..(6 + expected_chunks + 1) {
+                let _ = framer.read_packet(&mut stream).await.unwrap();
+            }
+        }));
+    }
+
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let rss_mib = current_rss_mib();
+
+    let _ = tx.send(true);
+    server_task.await.unwrap();
+
+    println!(
+        "[7] Phase 7: {num_bots} Concurrent TCP Bots Login + Zlib Compression:\n    \
+         Total: {elapsed_ms:.2} ms ({:.2} ms/bot, {:.0} joins/sec) | Peak RSS: {rss_mib:.1} MiB\n",
         elapsed_ms / num_bots as f64,
         num_bots as f64 / (elapsed_ms / 1000.0)
     );

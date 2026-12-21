@@ -27,7 +27,7 @@ impl ServerLevel {
                 let Ok(handle) = chunks.get_or_load_chunk(pos).await else {
                     continue;
                 };
-                let chunk = handle.read().await;
+                let chunk = handle.read().expect("chunk lock poisoned");
                 for (be_pos, be) in chunk.block_entities() {
                     if matches!(be, BlockEntity::Hopper { .. }) {
                         hoppers.push(*be_pos);

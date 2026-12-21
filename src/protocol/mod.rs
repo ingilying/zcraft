@@ -17,11 +17,11 @@ use crate::core::{Identifier, Registry};
 
 pub use codec::{PacketReader, PacketWriter, varint_len};
 pub use crypto::{
-    Aes128Cfb8Cipher, ServerKeypair, generate_verify_token, minecraft_server_hash,
-    offline_player_uuid,
+    Aes128Cfb8Cipher, Aes128Cfb8Decryptor, Aes128Cfb8Encryptor, ServerKeypair,
+    generate_verify_token, minecraft_server_hash, offline_player_uuid,
 };
 pub use error::{ProtocolError, Result};
-pub use frame::PacketFramer;
+pub use frame::{PacketFramer, PacketReaderHalf, PacketWriterHalf};
 
 /// Connection protocol phases (`net.minecraft.network.ConnectionProtocol`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

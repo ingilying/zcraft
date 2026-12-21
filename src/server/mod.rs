@@ -36,9 +36,12 @@ pub use config::{
 };
 pub use connection::SharedServerState;
 pub use level::{
-    CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage, DimensionRuntime,
-    DimensionSummary, DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, NETHER_SPAWN_POS,
-    OutboundPacket, PacketBroadcaster, SPAWN_POS, ServerCoordinator, ServerLevel,
+    CoordinatorEvent, CrossDimensionTransfer, DEFAULT_REGION_MERGE_DISTANCE, DimensionActor,
+    DimensionHandle, DimensionMessage, DimensionRuntime, DimensionSummary, DimensionWorld,
+    END_SPAWN_POS, LevelAction, LevelHandle, LevelRouter, NETHER_SPAWN_POS, OutboundPacket,
+    PacketBroadcaster, RegionEntitySnapshot, RegionPartitioner, RegionScheduler, RegionTickDelta,
+    RegionWorkItem, SPAWN_POS, ServerCoordinator, ServerLevel, SpatialEntityTracker, TickRegion,
+    TrackedEntity, TrackerSyncDiff, wrap_in_bundles,
 };
 pub use tick::TickMetrics;
 pub use vanilla_assets::{
@@ -46,12 +49,15 @@ pub use vanilla_assets::{
     extract_data_from_server_jar,
 };
 
-/// Top-level async ZCraft server instance.
+/// Top-level async ZCraft server instance backed by independent 20 TPS `DimensionActor`s.
 pub struct ZCraftServer {
     listener: TcpListener,
     local_addr: SocketAddr,
     shared: Arc<SharedServerState>,
-    level: ServerLevel,
+    overworld_actor: DimensionActor,
+    overworld_handle: DimensionHandle,
+    secondary_actors: Vec<(DimensionActor, DimensionHandle)>,
+    coordinator: ServerCoordinator,
     metrics: Arc<TickMetrics>,
     internal_shutdown_rx: watch::Receiver<bool>,
 }
@@ -187,52 +193,10 @@ impl ZCraftServer {
         let end_chunks = Arc::new(apply_anti_xray(end_chunks, &config, DIM_THE_END));
 
         let next_entity_id = Arc::new(AtomicI32::new(1));
-        let (mut level, level_handle) = ServerLevel::new(
-            Arc::clone(&chunks),
-            Arc::clone(&metrics),
-            Arc::clone(&next_entity_id),
-            internal_shutdown_tx.clone(),
-        );
-        level.register_dimension(DimensionWorld {
-            id: DIM_OVERWORLD.to_owned(),
-            dimension_type: dim_types.overworld(),
-            dimension_type_id: synchronized_data.dimension_type_id(DIM_OVERWORLD),
-            sea_level,
-            is_flat: matches!(config.generator, GeneratorKind::Superflat),
-            spawn_pos: SPAWN_POS,
-            chunks: Arc::clone(&chunks),
-            entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
-        });
-        level.register_dimension(DimensionWorld {
-            id: DIM_THE_NETHER.to_owned(),
-            dimension_type: nether_dim_type,
-            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_NETHER),
-            sea_level: nether_settings.sea_level,
-            is_flat: false,
-            spawn_pos: NETHER_SPAWN_POS,
-            chunks: nether_chunks,
-            entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
-        });
-        level.register_dimension(DimensionWorld {
-            id: DIM_THE_END.to_owned(),
-            dimension_type: end_dim_type,
-            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_END),
-            sea_level: end_settings.sea_level,
-            is_flat: false,
-            spawn_pos: END_SPAWN_POS,
-            chunks: end_chunks,
-            entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
-        });
-        let gameplay = match &vanilla_data_dir {
+        let gameplay = Arc::new(match &vanilla_data_dir {
             Some(dir) => GameplayDataPack::load_from_datapack(dir),
             None => GameplayDataPack::embedded(),
-        };
+        });
         info!(
             recipes = gameplay.recipes.total_count(),
             loot_tables = gameplay.loot_tables.len(),
@@ -246,41 +210,124 @@ impl ZCraftServer {
             },
             "loaded data-driven vanilla gameplay tables"
         );
-        level.set_gameplay_data(Arc::new(gameplay));
-        if let Some(dir) = &local_datapack_dir {
-            let spawn_table = BiomeSpawnTable::load_from_datapack(dir);
-            if !spawn_table.by_biome.is_empty() {
-                level.set_spawn_table(Arc::new(spawn_table));
-            }
-        }
-        level.enforce_op = config.enforce_op;
-        for op in &config.ops {
-            level.add_op(op.clone());
-        }
+        let spawn_table = local_datapack_dir
+            .as_ref()
+            .map(|p| BiomeSpawnTable::load_from_datapack(p.as_path()))
+            .filter(|t| !t.by_biome.is_empty())
+            .map(Arc::new);
 
-        if let Some(level_dat_path) = config.level_dat_path() {
-            let level_name = config
-                .world_dir
-                .as_ref()
-                .and_then(|d| d.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("world")
-                .to_owned();
-            let defaults = LevelData {
-                level_name,
-                seed: config.seed,
-                ..Default::default()
+        let (loaded_level_data, level_dat_path) =
+            if let Some(level_dat_path) = config.level_dat_path() {
+                let level_name = config
+                    .world_dir
+                    .as_ref()
+                    .and_then(|d| d.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("world")
+                    .to_owned();
+                let defaults = LevelData {
+                    level_name,
+                    seed: config.seed,
+                    ..Default::default()
+                };
+                let loaded = LevelData::load_or_create(&level_dat_path, defaults)
+                    .map_err(|e| io::Error::other(format!("failed to load level.dat: {e}")))?;
+                (loaded, Some(level_dat_path))
+            } else {
+                let defaults = LevelData {
+                    seed: config.seed,
+                    ..Default::default()
+                };
+                (defaults, None)
             };
-            let loaded = LevelData::load_or_create(&level_dat_path, defaults)
-                .map_err(|e| io::Error::other(format!("failed to load level.dat: {e}")))?;
-            level.apply_level_data(loaded, Some(level_dat_path));
-        } else {
-            let defaults = LevelData {
-                seed: config.seed,
-                ..Default::default()
-            };
-            level.apply_level_data(defaults, None);
-        }
+
+        let configure_actor = |actor: &mut DimensionActor, save_level_dat: bool| {
+            let lvl = actor.level_mut();
+            lvl.set_gameplay_data(Arc::clone(&gameplay));
+            if let Some(table) = &spawn_table {
+                lvl.set_spawn_table(Arc::clone(table));
+            }
+            lvl.enforce_op = config.enforce_op;
+            for op in &config.ops {
+                lvl.add_op(op.clone());
+            }
+            lvl.apply_level_data(
+                loaded_level_data.clone(),
+                if save_level_dat {
+                    level_dat_path.clone()
+                } else {
+                    None
+                },
+            );
+        };
+
+        let overworld_world = DimensionWorld {
+            id: DIM_OVERWORLD.to_owned(),
+            dimension_type: dim_types.overworld(),
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_OVERWORLD),
+            sea_level,
+            is_flat: matches!(config.generator, GeneratorKind::Superflat),
+            spawn_pos: SPAWN_POS,
+            chunks: Arc::clone(&chunks),
+            entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
+        };
+        let nether_world = DimensionWorld {
+            id: DIM_THE_NETHER.to_owned(),
+            dimension_type: nether_dim_type,
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_NETHER),
+            sea_level: nether_settings.sea_level,
+            is_flat: false,
+            spawn_pos: NETHER_SPAWN_POS,
+            chunks: nether_chunks,
+            entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
+        };
+        let end_world = DimensionWorld {
+            id: DIM_THE_END.to_owned(),
+            dimension_type: end_dim_type,
+            dimension_type_id: synchronized_data.dimension_type_id(DIM_THE_END),
+            sea_level: end_settings.sea_level,
+            is_flat: false,
+            spawn_pos: END_SPAWN_POS,
+            chunks: end_chunks,
+            entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
+            chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
+        };
+
+        let (mut overworld_actor, overworld_handle) = DimensionActor::new(
+            overworld_world,
+            Arc::clone(&metrics),
+            Arc::clone(&next_entity_id),
+            internal_shutdown_tx.clone(),
+        );
+        configure_actor(&mut overworld_actor, true);
+
+        let (mut nether_actor, nether_handle) = DimensionActor::new(
+            nether_world,
+            Arc::new(TickMetrics::default()),
+            Arc::clone(&next_entity_id),
+            internal_shutdown_tx.clone(),
+        );
+        configure_actor(&mut nether_actor, false);
+
+        let (mut end_actor, end_handle) = DimensionActor::new(
+            end_world,
+            Arc::new(TickMetrics::default()),
+            Arc::clone(&next_entity_id),
+            internal_shutdown_tx.clone(),
+        );
+        configure_actor(&mut end_actor, false);
+
+        let router = LevelRouter::new(overworld_handle.clone());
+        router.register_dimension(nether_handle.clone());
+        router.register_dimension(end_handle.clone());
+        let level_handle = LevelHandle::from_router(router.clone());
+
+        let coordinator = ServerCoordinator::new(internal_shutdown_tx.clone()).with_router(router);
 
         let shared = SharedServerState::new(
             config.clone(),
@@ -299,7 +346,10 @@ impl ZCraftServer {
             listener,
             local_addr,
             shared: Arc::new(shared),
-            level,
+            overworld_actor,
+            overworld_handle,
+            secondary_actors: vec![(nether_actor, nether_handle), (end_actor, end_handle)],
+            coordinator,
             metrics,
             internal_shutdown_rx,
         })
@@ -313,12 +363,12 @@ impl ZCraftServer {
         Arc::clone(&self.metrics)
     }
 
-    /// Mutable access to the server's synchronous `EventBus` for registering listeners before `run`.
+    /// Mutable access to the Overworld actor's synchronous `EventBus` for registering listeners before `run`.
     pub fn events_mut(&mut self) -> &mut crate::api::EventBus {
-        self.level.events_mut()
+        self.overworld_actor.level_mut().events_mut()
     }
 
-    /// Runs the accept loop and `ServerLevel` 20 TPS tick loop until shutdown or `/stop`.
+    /// Runs the accept loop and parallel 20 TPS `DimensionActor` tasks until shutdown or `/stop`.
     pub async fn run(mut self, mut external_shutdown: watch::Receiver<bool>) -> io::Result<()> {
         info!(
             addr = %self.local_addr,
@@ -327,11 +377,17 @@ impl ZCraftServer {
             world_version = WORLD_VERSION,
             tps = TICKS_PER_SECOND,
             online_mode = self.shared.config.online_mode,
-            "ZCraft server listening"
+            dimensions = 1 + self.secondary_actors.len(),
+            "ZCraft server listening (multi-dimension parallel actors)"
         );
 
         let shutdown_rx = self.internal_shutdown_rx.clone();
-        let level_handle = tokio::spawn(self.level.run(shutdown_rx.clone()));
+        self.coordinator
+            .register_and_spawn_actor(self.overworld_actor, self.overworld_handle);
+        for (actor, handle) in self.secondary_actors {
+            self.coordinator.register_and_spawn_actor(actor, handle);
+        }
+        let coordinator_task = tokio::spawn(self.coordinator.run_event_loop(shutdown_rx.clone()));
 
         loop {
             tokio::select! {
@@ -363,13 +419,7 @@ impl ZCraftServer {
             }
         }
 
-        let _ = level_handle.await;
-        match self.shared.chunks.save_dirty_chunks().await {
-            Ok(saved) if saved > 0 => info!(saved, "saved dirty chunks on shutdown"),
-            Ok(_) => {}
-            Err(e) => warn!(error = %e, "failed to save dirty chunks on shutdown"),
-        }
-        self.shared.chunks.shutdown();
+        let _ = coordinator_task.await;
         info!("ZCraft server stopped");
         Ok(())
     }

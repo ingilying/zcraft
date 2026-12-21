@@ -58,17 +58,15 @@ pub fn generate_verify_token() -> [u8; 4] {
     token
 }
 
-/// Stateful AES-128-CFB8 stream cipher pair (key == initial IV per Minecraft protocol).
-pub struct Aes128Cfb8Cipher {
+/// Independent AES-128-CFB8 stream encryptor half (used by `PacketWriterHalf`).
+pub struct Aes128Cfb8Encryptor {
     enc: Aes128Cfb8Enc,
-    dec: Aes128Cfb8Dec,
 }
 
-impl Aes128Cfb8Cipher {
+impl Aes128Cfb8Encryptor {
     pub fn new(shared_secret: &[u8; 16]) -> Self {
         Self {
             enc: Aes128Cfb8Enc::new(shared_secret.into(), shared_secret.into()),
-            dec: Aes128Cfb8Dec::new(shared_secret.into(), shared_secret.into()),
         }
     }
 
@@ -77,11 +75,52 @@ impl Aes128Cfb8Cipher {
             self.enc.encrypt_block_mut(byte.into());
         }
     }
+}
+
+/// Independent AES-128-CFB8 stream decryptor half (used by `PacketReaderHalf`).
+pub struct Aes128Cfb8Decryptor {
+    dec: Aes128Cfb8Dec,
+}
+
+impl Aes128Cfb8Decryptor {
+    pub fn new(shared_secret: &[u8; 16]) -> Self {
+        Self {
+            dec: Aes128Cfb8Dec::new(shared_secret.into(), shared_secret.into()),
+        }
+    }
 
     pub fn decrypt_in_place(&mut self, data: &mut [u8]) {
         for byte in data.chunks_mut(1) {
             self.dec.decrypt_block_mut(byte.into());
         }
+    }
+}
+
+/// Stateful AES-128-CFB8 stream cipher pair (key == initial IV per Minecraft protocol).
+pub struct Aes128Cfb8Cipher {
+    enc: Aes128Cfb8Encryptor,
+    dec: Aes128Cfb8Decryptor,
+}
+
+impl Aes128Cfb8Cipher {
+    pub fn new(shared_secret: &[u8; 16]) -> Self {
+        Self {
+            enc: Aes128Cfb8Encryptor::new(shared_secret),
+            dec: Aes128Cfb8Decryptor::new(shared_secret),
+        }
+    }
+
+    /// Splits this cipher into independent decryptor and encryptor halves, preserving stream state.
+    pub fn into_split(self) -> (Aes128Cfb8Decryptor, Aes128Cfb8Encryptor) {
+        (self.dec, self.enc)
+    }
+
+    pub fn encrypt_in_place(&mut self, data: &mut [u8]) {
+        self.enc.encrypt_in_place(data);
+    }
+
+    pub fn decrypt_in_place(&mut self, data: &mut [u8]) {
+        self.dec.decrypt_in_place(data);
     }
 }
 

@@ -97,6 +97,7 @@ pub mod ids {
     pub const PLAY_CB_DISCONNECT: i32 = 32;
     pub const PLAY_CB_ENTITY_EVENT: i32 = 34;
     pub const PLAY_CB_ENTITY_POSITION_SYNC: i32 = 35;
+    pub const PLAY_CB_BUNDLE_DELIMITER: i32 = 0;
     pub const PLAY_CB_EXPLODE: i32 = 36;
     pub const PLAY_CB_FORGET_LEVEL_CHUNK: i32 = 38;
     pub const PLAY_CB_GAME_EVENT: i32 = 39;
@@ -107,6 +108,9 @@ pub mod ids {
     pub const PLAY_CB_LEVEL_EVENT: i32 = 47;
     pub const PLAY_CB_LEVEL_PARTICLES: i32 = 48;
     pub const PLAY_CB_LOGIN: i32 = 50;
+    pub const PLAY_CB_MOVE_ENTITY_POS: i32 = 54;
+    pub const PLAY_CB_MOVE_ENTITY_POS_ROT: i32 = 55;
+    pub const PLAY_CB_MOVE_ENTITY_ROT: i32 = 57;
     pub const PLAY_CB_OPEN_SCREEN: i32 = 60;
     pub const PLAY_CB_OPEN_SIGN_EDITOR: i32 = 61;
     pub const PLAY_CB_PLAYER_ABILITIES: i32 = 65;
@@ -1761,4 +1765,168 @@ pub fn encode_section_blocks_update(
         w.write_varlong(packed);
     }
     w.into_bytes().to_vec()
+}
+
+// ============================================================================
+// MC 26.3 VecDelta & ClientboundMoveEntityPacket / BundleDelimiter
+// ============================================================================
+
+/// Fixed-point coordinate delta encoder matching MC 26.3 `VecDeltaCodec` (`1/4096` block step).
+pub struct VecDeltaCodec;
+
+impl VecDeltaCodec {
+    /// Fixed-point scale factor (`4096.0` ticks per block).
+    pub const SCALE: f64 = 4096.0;
+
+    #[inline]
+    pub fn encode_coord(v: f64) -> i64 {
+        (v * Self::SCALE).round() as i64
+    }
+
+    #[inline]
+    pub fn decode_coord(q: i64) -> f64 {
+        q as f64 / Self::SCALE
+    }
+
+    /// Computes `(dx, dy, dz)` as `i16` deltas from `base` to `next`, returning `None`
+    /// if any axis exceeds `[-32768, 32767]` (~8 blocks) and requires a full `EntityPositionSync`.
+    #[inline]
+    pub fn try_delta(base: Vec3, next: Vec3) -> Option<(i16, i16, i16)> {
+        let dx = Self::encode_coord(next.x) - Self::encode_coord(base.x);
+        let dy = Self::encode_coord(next.y) - Self::encode_coord(base.y);
+        let dz = Self::encode_coord(next.z) - Self::encode_coord(base.z);
+        let dx = i16::try_from(dx).ok()?;
+        let dy = i16::try_from(dy).ok()?;
+        let dz = i16::try_from(dz).ok()?;
+        Some((dx, dy, dz))
+    }
+
+    /// Applies a quantized `i16` delta back onto `base`, matching client-side accumulation.
+    #[inline]
+    pub fn apply_delta(base: Vec3, dx: i16, dy: i16, dz: i16) -> Vec3 {
+        Vec3::new(
+            Self::decode_coord(Self::encode_coord(base.x) + i64::from(dx)),
+            Self::decode_coord(Self::encode_coord(base.y) + i64::from(dy)),
+            Self::decode_coord(Self::encode_coord(base.z) + i64::from(dz)),
+        )
+    }
+}
+
+/// Packs a degree angle into MC's signed 1/256th-turn byte (`Mth.packDegrees`).
+#[inline]
+pub fn pack_angle_byte(degrees: f32) -> i8 {
+    (degrees * 256.0 / 360.0).floor() as i32 as i8
+}
+
+/// `ClientboundBundleDelimiterPacket` (`id = 0`, empty body).
+#[inline]
+pub fn encode_bundle_delimiter() -> Vec<u8> {
+    Vec::new()
+}
+
+/// `ClientboundMoveEntityPacket.Pos` (`id = 54`, MC 26.3 wire layout):
+/// `entity_id: VarInt`, `properties: VarInt((on_ground ? 1 : 0) | (step_count << 1))`,
+/// `VecDelta.Linear(xa: i16, ya: i16, za: i16)`.
+pub fn encode_move_entity_pos(
+    entity_id: i32,
+    dx: i16,
+    dy: i16,
+    dz: i16,
+    on_ground: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(14);
+    w.write_varint(entity_id);
+    w.write_varint(if on_ground { 1 } else { 0 }); // step_count = 0 (VecDelta.Linear)
+    w.write_i16(dx);
+    w.write_i16(dy);
+    w.write_i16(dz);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundMoveEntityPacket.PosRot` (`id = 55`, MC 26.3 wire layout):
+/// `entity_id: VarInt`, `properties: VarInt((on_ground ? 1 : 0) | (step_count << 1))`,
+/// `VecDelta.Linear(xa: i16, ya: i16, za: i16)`, `y_rot: i8`, `x_rot: i8`.
+pub fn encode_move_entity_pos_rot(
+    entity_id: i32,
+    dx: i16,
+    dy: i16,
+    dz: i16,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(16);
+    w.write_varint(entity_id);
+    w.write_varint(if on_ground { 1 } else { 0 }); // step_count = 0 (VecDelta.Linear)
+    w.write_i16(dx);
+    w.write_i16(dy);
+    w.write_i16(dz);
+    w.write_u8(pack_angle_byte(yaw) as u8);
+    w.write_u8(pack_angle_byte(pitch) as u8);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundMoveEntityPacket.Rot` (`id = 57`, MC 26.3 wire layout):
+/// `entity_id: VarInt`, `on_ground: bool` (BEFORE rotations!), `y_rot: i8`, `x_rot: i8`.
+pub fn encode_move_entity_rot(entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(10);
+    w.write_varint(entity_id);
+    w.write_bool(on_ground);
+    w.write_u8(pack_angle_byte(yaw) as u8);
+    w.write_u8(pack_angle_byte(pitch) as u8);
+    w.into_bytes().to_vec()
+}
+
+#[cfg(test)]
+mod move_entity_tests {
+    use super::*;
+
+    #[test]
+    fn vec_delta_codec_handles_8_block_boundary() {
+        let base = Vec3::new(10.0, 64.0, -5.0);
+        // 7.99 blocks fits in i16
+        let near = Vec3::new(17.99, 64.0, -5.0);
+        let (dx, dy, dz) = VecDeltaCodec::try_delta(base, near).expect("7.99 blocks fits");
+        assert_eq!((dy, dz), (0, 0));
+        let reconstructed = VecDeltaCodec::apply_delta(base, dx, dy, dz);
+        assert!((reconstructed.x - near.x).abs() < 1.0 / 4096.0);
+
+        // 8.01 blocks overflows i16 -> None (caller falls back to EntityPositionSync)
+        let far = Vec3::new(18.01, 64.0, -5.0);
+        assert!(VecDeltaCodec::try_delta(base, far).is_none());
+    }
+
+    #[test]
+    fn move_entity_packets_match_mc_26_3_wire_layout() {
+        // Pos (54): entity_id, properties(VarInt), xa(i16), ya(i16), za(i16)
+        let pos_bytes = encode_move_entity_pos(7, 100, -50, 25, true);
+        let mut r = PacketReader::new(&pos_bytes);
+        assert_eq!(r.read_varint().unwrap(), 7);
+        assert_eq!(r.read_varint().unwrap(), 1); // on_ground=true, step_count=0
+        assert_eq!(r.read_i16().unwrap(), 100);
+        assert_eq!(r.read_i16().unwrap(), -50);
+        assert_eq!(r.read_i16().unwrap(), 25);
+        assert_eq!(r.remaining(), 0);
+
+        // PosRot (55): entity_id, properties(VarInt), xa, ya, za, yRot, xRot
+        let pos_rot_bytes = encode_move_entity_pos_rot(9, 10, 20, 30, 90.0, -45.0, false);
+        let mut r = PacketReader::new(&pos_rot_bytes);
+        assert_eq!(r.read_varint().unwrap(), 9);
+        assert_eq!(r.read_varint().unwrap(), 0);
+        assert_eq!(r.read_i16().unwrap(), 10);
+        assert_eq!(r.read_i16().unwrap(), 20);
+        assert_eq!(r.read_i16().unwrap(), 30);
+        assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(90.0));
+        assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(-45.0));
+        assert_eq!(r.remaining(), 0);
+
+        // Rot (57): entity_id, on_ground(bool), yRot, xRot
+        let rot_bytes = encode_move_entity_rot(11, 180.0, 30.0, true);
+        let mut r = PacketReader::new(&rot_bytes);
+        assert_eq!(r.read_varint().unwrap(), 11);
+        assert!(r.read_bool().unwrap());
+        assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(180.0));
+        assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(30.0));
+        assert_eq!(r.remaining(), 0);
+    }
 }

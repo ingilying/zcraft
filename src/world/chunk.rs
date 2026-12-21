@@ -2,7 +2,8 @@
 //! (`net.minecraft.world.level.chunk.{LevelChunkSection, LevelChunk}`).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+
+use bytes::Bytes;
 
 use crate::core::{BlockPos, ChunkPos};
 use crate::nbt::{NbtCompound, NbtTag};
@@ -170,7 +171,7 @@ pub struct Chunk {
     sections: Vec<ChunkSection>,
     block_entities: HashMap<BlockPos, BlockEntity>,
     dirty: bool,
-    cached_packet: Option<Arc<[u8]>>,
+    cached_packet: Option<Bytes>,
     /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).
     has_skylight: bool,
     /// Last propagated block light of this chunk (persisted in Anvil `BlockLight`).
@@ -360,8 +361,8 @@ impl Chunk {
     }
 
     /// Returns the already-cached encoded chunk packet if valid (usable under a shared read lock).
-    pub fn get_cached_packet(&self) -> Option<Arc<[u8]>> {
-        self.cached_packet.as_ref().map(Arc::clone)
+    pub fn get_cached_packet(&self) -> Option<Bytes> {
+        self.cached_packet.clone()
     }
 
     /// Entity NBT stored with this chunk while its entities are unloaded.
@@ -420,9 +421,9 @@ impl Chunk {
         self.sky_light = None;
     }
 
-    /// Stores an encoded chunk packet body as the shared cache entry.
-    pub fn set_cached_packet(&mut self, body: Vec<u8>) {
-        self.cached_packet = Some(Arc::from(body));
+    /// Stores an encoded chunk packet body as the shared zero-copy cache entry.
+    pub fn set_cached_packet(&mut self, body: impl Into<Bytes>) {
+        self.cached_packet = Some(body.into());
     }
 
     /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).
@@ -463,14 +464,14 @@ impl Chunk {
         self.cached_packet = None;
     }
 
-    /// Returns a cached zero-copy `Arc<[u8]>` of the encoded MC 26.3
+    /// Returns a cached zero-copy `Bytes` of the encoded MC 26.3
     /// `ClientboundLevelChunkWithLightPacket` body, computing and caching it on first access.
-    pub fn cached_chunk_with_light_packet(&mut self) -> Arc<[u8]> {
+    pub fn cached_chunk_with_light_packet(&mut self) -> Bytes {
         if let Some(cached) = &self.cached_packet {
-            return Arc::clone(cached);
+            return cached.clone();
         }
-        let encoded: Arc<[u8]> = self.encode_chunk_with_light_packet().into();
-        self.cached_packet = Some(Arc::clone(&encoded));
+        let encoded = Bytes::from(self.encode_chunk_with_light_packet());
+        self.cached_packet = Some(encoded.clone());
         encoded
     }
 

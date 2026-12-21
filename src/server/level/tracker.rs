@@ -1,0 +1,543 @@
+//! Spatial chunk-bucketed entity tracker (`SpatialEntityTracker`), MC 26.3 delta movement
+//! encoding (`VecDeltaCodec`), and `BundleDelimiter` batching.
+//!
+//! Replaces O(E * P) full-dimension broadcasts with O(k) local chunk-bucket queries and
+//! automatically emits `AddEntity` (bundled with metadata/equipment) / `RemoveEntities`
+//! as players and entities enter or leave tracking range.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::core::{ChunkPos, Vec3};
+use crate::entity::{Entity, EntityId, EntityKind};
+use crate::protocol::packets::{
+    VecDeltaCodec, encode_entity_position_sync, encode_move_entity_pos, encode_move_entity_pos_rot,
+    encode_move_entity_rot, encode_rotate_head, ids, pack_angle_byte,
+};
+
+use super::OutboundPacket;
+
+/// Default tracking range in chunks (`4` chunks = `64` blocks).
+pub const DEFAULT_TRACKING_RANGE_CHUNKS: i32 = 4;
+
+/// Maximum sub-packets allowed inside a single vanilla MC 26.3 bundle (`ClientboundBundlePacket`).
+pub const MAX_BUNDLE_SUBPACKETS: usize = 4096;
+
+/// Force a full `EntityPositionSync` every 400 ticks (20s) to prevent floating-point drift.
+pub const FULL_SYNC_INTERVAL_TICKS: u16 = 400;
+
+/// Per-entity tracking state and last-synced quantized transform.
+#[derive(Debug, Clone)]
+pub struct TrackedEntity {
+    pub id: EntityId,
+    pub is_player: bool,
+    pub chunk: ChunkPos,
+    pub position: Vec3,
+    /// Last position at which visibility buckets were evaluated (avoids rescanning on sub-block jitters).
+    pub last_vis_pos: Vec3,
+    pub tracking_range_chunks: i32,
+    pub tracking_range_sq: f64,
+    /// Online players currently observing this entity.
+    pub observers: HashSet<EntityId>,
+    /// Last position synced to `observers` (quantized base for `VecDeltaCodec`).
+    pub synced_base: Vec3,
+    pub synced_yaw: i8,
+    pub synced_pitch: i8,
+    pub synced_head_yaw: i8,
+    pub synced_on_ground: bool,
+    pub ticks_since_full_sync: u16,
+}
+
+impl TrackedEntity {
+    fn new(entity: &Entity, tracking_range_chunks: i32) -> Self {
+        let pos = entity.transform.position;
+        let range_blocks = f64::from(tracking_range_chunks.max(1) * 16);
+        let yaw = pack_angle_byte(entity.transform.yaw);
+        let pitch = pack_angle_byte(entity.transform.pitch);
+        Self {
+            id: entity.id,
+            is_player: entity.kind == EntityKind::Player,
+            chunk: pos.block_pos().chunk_pos(),
+            position: pos,
+            last_vis_pos: pos,
+            tracking_range_chunks: tracking_range_chunks.max(1),
+            tracking_range_sq: range_blocks * range_blocks,
+            observers: HashSet::new(),
+            synced_base: pos,
+            synced_yaw: yaw,
+            synced_pitch: pitch,
+            synced_head_yaw: yaw,
+            synced_on_ground: entity.transform.on_ground,
+            ticks_since_full_sync: 0,
+        }
+    }
+}
+
+/// Visibility changes computed by `SpatialEntityTracker::sync_dimension`.
+#[derive(Debug, Default)]
+pub struct TrackerSyncDiff {
+    /// `(observer_player_id, target_entity_id)` pairs that newly entered view range.
+    pub entered: Vec<(EntityId, EntityId)>,
+    /// `(observer_player_id, target_entity_id)` pairs that left view range (or despawned).
+    pub left: Vec<(EntityId, EntityId)>,
+}
+
+/// Wraps a sequence of entity spawn/init packets in `[BundleDelimiter, ..., BundleDelimiter]`
+/// pairs, automatically chunking if the list exceeds MC 26.3's 4096-packet bundle limit.
+pub fn wrap_in_bundles(packets: Vec<OutboundPacket>) -> Vec<OutboundPacket> {
+    if packets.len() <= 1 {
+        return packets;
+    }
+    let mut out =
+        Vec::with_capacity(packets.len() + 2 * (packets.len() / MAX_BUNDLE_SUBPACKETS + 1));
+    for chunk in packets.chunks(MAX_BUNDLE_SUBPACKETS) {
+        out.push(OutboundPacket::empty(ids::PLAY_CB_BUNDLE_DELIMITER));
+        out.extend(chunk.iter().cloned());
+        out.push(OutboundPacket::empty(ids::PLAY_CB_BUNDLE_DELIMITER));
+    }
+    out
+}
+
+/// Spatial chunk-bucketed entity tracker for a single dimension.
+#[derive(Debug, Default)]
+pub struct SpatialEntityTracker {
+    by_chunk: HashMap<ChunkPos, Vec<EntityId>>,
+    player_chunks: HashMap<ChunkPos, Vec<EntityId>>,
+    tracked: HashMap<EntityId, TrackedEntity>,
+    /// Reverse index: `player_id -> set of entity_ids currently observed by that player`.
+    observing: HashMap<EntityId, HashSet<EntityId>>,
+}
+
+impl SpatialEntityTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn tracked_count(&self) -> usize {
+        self.tracked.len()
+    }
+
+    pub fn observers_of(&self, entity_id: EntityId) -> Option<&HashSet<EntityId>> {
+        self.tracked.get(&entity_id).map(|t| &t.observers)
+    }
+
+    /// Removes `entity_id` from the tracker immediately and returns its former observers.
+    pub fn remove_entity(&mut self, entity_id: EntityId) -> Vec<EntityId> {
+        let Some(removed) = self.tracked.remove(&entity_id) else {
+            return Vec::new();
+        };
+        remove_from_bucket(&mut self.by_chunk, removed.chunk, entity_id);
+        for &obs in &removed.observers {
+            if let Some(set) = self.observing.get_mut(&obs) {
+                set.remove(&entity_id);
+            }
+        }
+        if removed.is_player {
+            remove_from_bucket(&mut self.player_chunks, removed.chunk, entity_id);
+            if let Some(watched) = self.observing.remove(&entity_id) {
+                for target_id in watched {
+                    if let Some(other) = self.tracked.get_mut(&target_id) {
+                        other.observers.remove(&entity_id);
+                    }
+                }
+            }
+        }
+        removed.observers.into_iter().collect()
+    }
+
+    /// Reconciles tracker buckets and observer sets with `entities` in `dim_id`.
+    ///
+    /// Only entities that are new, removed, or moved are re-evaluated against local chunk buckets.
+    pub fn sync_dimension(
+        &mut self,
+        entities: &HashMap<EntityId, Entity>,
+        dim_id: &str,
+    ) -> TrackerSyncDiff {
+        let mut diff = TrackerSyncDiff::default();
+
+        // 1. Detect entities removed from this dimension
+        let removed_ids: Vec<EntityId> = self
+            .tracked
+            .keys()
+            .copied()
+            .filter(|id| entities.get(id).is_none_or(|e| e.dimension != dim_id))
+            .collect();
+        for id in removed_ids {
+            let former_observers = self.remove_entity(id);
+            for obs in former_observers {
+                if entities
+                    .get(&obs)
+                    .is_some_and(|e| e.dimension == dim_id && e.kind == EntityKind::Player)
+                {
+                    diff.left.push((obs, id));
+                }
+            }
+        }
+
+        // 2. Insert new entities and update moved entities' buckets
+        let mut dirty_entities: Vec<EntityId> = Vec::new();
+        let mut dirty_players: Vec<EntityId> = Vec::new();
+
+        for entity in entities.values() {
+            if entity.dimension != dim_id {
+                continue;
+            }
+            let pos = entity.transform.position;
+            let chunk = pos.block_pos().chunk_pos();
+            let is_player = entity.kind == EntityKind::Player;
+
+            if let Some(entry) = self.tracked.get_mut(&entity.id) {
+                if entry.position != pos {
+                    let old_chunk = entry.chunk;
+                    entry.position = pos;
+                    let chunk_changed = old_chunk != chunk;
+                    if chunk_changed {
+                        remove_from_bucket(&mut self.by_chunk, old_chunk, entity.id);
+                        self.by_chunk.entry(chunk).or_default().push(entity.id);
+                        if is_player {
+                            remove_from_bucket(&mut self.player_chunks, old_chunk, entity.id);
+                            self.player_chunks.entry(chunk).or_default().push(entity.id);
+                        }
+                        entry.chunk = chunk;
+                    }
+                    // Only re-evaluate visibility buckets on chunk crossing or >= 1.0 block displacement
+                    if chunk_changed || entry.last_vis_pos.distance_squared(pos) >= 1.0 {
+                        entry.last_vis_pos = pos;
+                        dirty_entities.push(entity.id);
+                        if is_player {
+                            dirty_players.push(entity.id);
+                        }
+                    }
+                }
+            } else {
+                let entry = TrackedEntity::new(entity, DEFAULT_TRACKING_RANGE_CHUNKS);
+                self.by_chunk.entry(chunk).or_default().push(entity.id);
+                if is_player {
+                    self.player_chunks.entry(chunk).or_default().push(entity.id);
+                    dirty_players.push(entity.id);
+                }
+                self.tracked.insert(entity.id, entry);
+                dirty_entities.push(entity.id);
+            }
+        }
+
+        // 3. Recompute observers for every new or moved entity (local player_chunks scan)
+        for target_id in dirty_entities {
+            let Some((target_chunk, target_pos, radius, range_sq)) =
+                self.tracked.get(&target_id).map(|t| {
+                    (
+                        t.chunk,
+                        t.position,
+                        t.tracking_range_chunks,
+                        t.tracking_range_sq,
+                    )
+                })
+            else {
+                continue;
+            };
+
+            let mut desired: HashSet<EntityId> = HashSet::new();
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let cpos = ChunkPos::new(target_chunk.x + dx, target_chunk.z + dz);
+                    if let Some(players) = self.player_chunks.get(&cpos) {
+                        for &pid in players {
+                            if pid == target_id {
+                                continue;
+                            }
+                            if let Some(p) = self.tracked.get(&pid)
+                                && p.position.distance_squared(target_pos) <= range_sq
+                            {
+                                desired.insert(pid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(target) = self.tracked.get_mut(&target_id) {
+                for &pid in &desired {
+                    if target.observers.insert(pid) {
+                        self.observing.entry(pid).or_default().insert(target_id);
+                        diff.entered.push((pid, target_id));
+                    }
+                }
+                let stale: Vec<EntityId> = target
+                    .observers
+                    .iter()
+                    .copied()
+                    .filter(|pid| !desired.contains(pid))
+                    .collect();
+                for pid in stale {
+                    target.observers.remove(&pid);
+                    if let Some(set) = self.observing.get_mut(&pid) {
+                        set.remove(&target_id);
+                    }
+                    diff.left.push((pid, target_id));
+                }
+            }
+        }
+
+        // 4. For every new or moved player, check nearby stationary entities in local buckets
+        //    and prune only entities in this player's own `observing` set (O(local), never O(E)).
+        for player_id in dirty_players {
+            let Some((p_chunk, p_pos)) =
+                self.tracked.get(&player_id).map(|t| (t.chunk, t.position))
+            else {
+                continue;
+            };
+            let search_radius = DEFAULT_TRACKING_RANGE_CHUNKS + 1;
+            let mut nearby_candidates: Vec<EntityId> = Vec::new();
+            for dz in -search_radius..=search_radius {
+                for dx in -search_radius..=search_radius {
+                    let cpos = ChunkPos::new(p_chunk.x + dx, p_chunk.z + dz);
+                    if let Some(bucket) = self.by_chunk.get(&cpos) {
+                        for &eid in bucket {
+                            if eid != player_id {
+                                nearby_candidates.push(eid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for eid in nearby_candidates {
+                if let Some(target) = self.tracked.get_mut(&eid) {
+                    let in_range =
+                        target.position.distance_squared(p_pos) <= target.tracking_range_sq;
+                    if in_range {
+                        if target.observers.insert(player_id) {
+                            self.observing.entry(player_id).or_default().insert(eid);
+                            diff.entered.push((player_id, eid));
+                        }
+                    } else if target.observers.remove(&player_id) {
+                        if let Some(set) = self.observing.get_mut(&player_id) {
+                            set.remove(&eid);
+                        }
+                        diff.left.push((player_id, eid));
+                    }
+                }
+            }
+
+            // O(local) prune of any previously observed entity that fell out of range (e.g. teleport).
+            let far_left: Vec<EntityId> = self
+                .observing
+                .get(&player_id)
+                .map(|watched| {
+                    watched
+                        .iter()
+                        .copied()
+                        .filter(|eid| {
+                            self.tracked.get(eid).is_none_or(|t| {
+                                t.position.distance_squared(p_pos) > t.tracking_range_sq
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for eid in far_left {
+                if let Some(set) = self.observing.get_mut(&player_id) {
+                    set.remove(&eid);
+                }
+                if let Some(target) = self.tracked.get_mut(&eid)
+                    && target.observers.remove(&player_id)
+                {
+                    diff.left.push((player_id, eid));
+                }
+            }
+        }
+
+        diff
+    }
+
+    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty `entity` and returns
+    /// `(observers, packets)` for zero-copy delivery.
+    pub fn encode_transform_update(
+        &mut self,
+        entity: &Entity,
+    ) -> Option<(Vec<EntityId>, Vec<OutboundPacket>)> {
+        let tracked = self.tracked.get_mut(&entity.id)?;
+        tracked.ticks_since_full_sync = tracked.ticks_since_full_sync.saturating_add(1);
+
+        if tracked.observers.is_empty() {
+            // Keep baseline synchronized even with 0 observers so future entrants are accurate.
+            tracked.synced_base = entity.transform.position;
+            let yaw_b = pack_angle_byte(entity.transform.yaw);
+            let pitch_b = pack_angle_byte(entity.transform.pitch);
+            tracked.synced_yaw = yaw_b;
+            tracked.synced_pitch = pitch_b;
+            tracked.synced_head_yaw = yaw_b;
+            tracked.synced_on_ground = entity.transform.on_ground;
+            tracked.ticks_since_full_sync = 0;
+            return None;
+        }
+
+        let pos = entity.transform.position;
+        let yaw = entity.transform.yaw;
+        let pitch = entity.transform.pitch;
+        let on_ground = entity.transform.on_ground;
+        let yaw_b = pack_angle_byte(yaw);
+        let pitch_b = pack_angle_byte(pitch);
+
+        let delta = VecDeltaCodec::try_delta(tracked.synced_base, pos);
+        let force_full =
+            delta.is_none() || tracked.ticks_since_full_sync >= FULL_SYNC_INTERVAL_TICKS;
+
+        let mut pkts = Vec::with_capacity(2);
+        if force_full {
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_ENTITY_POSITION_SYNC,
+                encode_entity_position_sync(entity.id, pos, yaw, pitch, on_ground),
+            ));
+            tracked.synced_base = pos;
+            tracked.synced_yaw = yaw_b;
+            tracked.synced_pitch = pitch_b;
+            tracked.synced_on_ground = on_ground;
+            tracked.ticks_since_full_sync = 0;
+        } else if let Some((dx, dy, dz)) = delta {
+            let pos_changed = dx != 0 || dy != 0 || dz != 0;
+            let rot_changed = yaw_b != tracked.synced_yaw || pitch_b != tracked.synced_pitch;
+            let ground_changed = on_ground != tracked.synced_on_ground;
+
+            if pos_changed && rot_changed {
+                pkts.push(OutboundPacket::new(
+                    ids::PLAY_CB_MOVE_ENTITY_POS_ROT,
+                    encode_move_entity_pos_rot(entity.id, dx, dy, dz, yaw, pitch, on_ground),
+                ));
+                tracked.synced_base = VecDeltaCodec::apply_delta(tracked.synced_base, dx, dy, dz);
+                tracked.synced_yaw = yaw_b;
+                tracked.synced_pitch = pitch_b;
+                tracked.synced_on_ground = on_ground;
+            } else if pos_changed {
+                pkts.push(OutboundPacket::new(
+                    ids::PLAY_CB_MOVE_ENTITY_POS,
+                    encode_move_entity_pos(entity.id, dx, dy, dz, on_ground),
+                ));
+                tracked.synced_base = VecDeltaCodec::apply_delta(tracked.synced_base, dx, dy, dz);
+                tracked.synced_on_ground = on_ground;
+            } else if rot_changed || ground_changed {
+                pkts.push(OutboundPacket::new(
+                    ids::PLAY_CB_MOVE_ENTITY_ROT,
+                    encode_move_entity_rot(entity.id, yaw, pitch, on_ground),
+                ));
+                tracked.synced_yaw = yaw_b;
+                tracked.synced_pitch = pitch_b;
+                tracked.synced_on_ground = on_ground;
+            }
+        }
+
+        if yaw_b != tracked.synced_head_yaw || force_full {
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_ROTATE_HEAD,
+                encode_rotate_head(entity.id, yaw),
+            ));
+            tracked.synced_head_yaw = yaw_b;
+        }
+
+        if pkts.is_empty() {
+            return None;
+        }
+
+        let observers: Vec<EntityId> = tracked.observers.iter().copied().collect();
+        Some((observers, pkts))
+    }
+}
+
+fn remove_from_bucket(map: &mut HashMap<ChunkPos, Vec<EntityId>>, chunk: ChunkPos, id: EntityId) {
+    if let Some(bucket) = map.get_mut(&chunk) {
+        if let Some(pos) = bucket.iter().position(|&x| x == id) {
+            bucket.swap_remove(pos);
+        }
+        if bucket.is_empty() {
+            map.remove(&chunk);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn player_at(id: EntityId, x: f64, z: f64) -> Entity {
+        Entity::new_player(
+            id,
+            Uuid::new_v4(),
+            format!("P{id}"),
+            Vec::new(),
+            Vec3::new(x, 64.0, z),
+            8,
+        )
+    }
+
+    #[test]
+    fn tracker_emits_enter_and_leave_across_64_block_boundary() {
+        let mut tracker = SpatialEntityTracker::new();
+        let mut entities = HashMap::new();
+        entities.insert(1, player_at(1, 0.0, 0.0));
+        entities.insert(2, player_at(2, 100.0, 0.0));
+
+        // 100 blocks apart -> no observers
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.entered.is_empty());
+        assert!(diff.left.is_empty());
+
+        // Move player 2 within 50 blocks -> mutual visibility
+        entities.get_mut(&2).unwrap().transform.position = Vec3::new(50.0, 64.0, 0.0);
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.entered.contains(&(1, 2)));
+        assert!(diff.entered.contains(&(2, 1)));
+        assert!(diff.left.is_empty());
+
+        // Move player 2 back beyond 64 blocks -> mutual removal
+        entities.get_mut(&2).unwrap().transform.position = Vec3::new(80.0, 64.0, 0.0);
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.entered.is_empty());
+        assert!(diff.left.contains(&(1, 2)));
+        assert!(diff.left.contains(&(2, 1)));
+    }
+
+    #[test]
+    fn delta_encoding_chooses_compact_packets_and_falls_back_above_8_blocks() {
+        let mut tracker = SpatialEntityTracker::new();
+        let mut entities = HashMap::new();
+        entities.insert(1, player_at(1, 0.0, 0.0));
+        entities.insert(2, player_at(2, 10.0, 0.0));
+        tracker.sync_dimension(&entities, "minecraft:overworld");
+
+        // Small step -> MoveEntityPos (54)
+        entities.get_mut(&2).unwrap().transform.position = Vec3::new(11.5, 64.0, 0.0);
+        let (obs, pkts) = tracker
+            .encode_transform_update(entities.get(&2).unwrap())
+            .unwrap();
+        assert_eq!(obs, vec![1]);
+        assert_eq!(pkts[0].id, ids::PLAY_CB_MOVE_ENTITY_POS);
+
+        // Rotation only -> MoveEntityRot (57) + RotateHead (85)
+        entities.get_mut(&2).unwrap().transform.yaw = 90.0;
+        let (_, pkts) = tracker
+            .encode_transform_update(entities.get(&2).unwrap())
+            .unwrap();
+        assert_eq!(pkts[0].id, ids::PLAY_CB_MOVE_ENTITY_ROT);
+        assert_eq!(pkts[1].id, ids::PLAY_CB_ROTATE_HEAD);
+
+        // Teleport > 8 blocks -> EntityPositionSync (35)
+        entities.get_mut(&2).unwrap().transform.position = Vec3::new(30.0, 64.0, 0.0);
+        let (_, pkts) = tracker
+            .encode_transform_update(entities.get(&2).unwrap())
+            .unwrap();
+        assert_eq!(pkts[0].id, ids::PLAY_CB_ENTITY_POSITION_SYNC);
+    }
+
+    #[test]
+    fn wrap_in_bundles_splits_at_4096_limit() {
+        let pkts: Vec<OutboundPacket> = (0..5000).map(OutboundPacket::empty).collect();
+        let bundled = wrap_in_bundles(pkts);
+        // Two bundles: [delim, 4096, delim] + [delim, 904, delim] = 5004 packets
+        assert_eq!(bundled.len(), 5004);
+        assert_eq!(bundled[0].id, ids::PLAY_CB_BUNDLE_DELIMITER);
+        assert_eq!(bundled[4097].id, ids::PLAY_CB_BUNDLE_DELIMITER);
+        assert_eq!(bundled[4098].id, ids::PLAY_CB_BUNDLE_DELIMITER);
+        assert_eq!(bundled[5003].id, ids::PLAY_CB_BUNDLE_DELIMITER);
+    }
+}

@@ -26,14 +26,14 @@ impl ServerLevel {
     async fn read_block_entity(&self, dim: &str, pos: BlockPos) -> Option<BlockEntity> {
         let chunks = self.chunks_for_dimension(dim);
         let handle = chunks.get_or_load_chunk(pos.chunk_pos()).await.ok()?;
-        let chunk = handle.read().await;
+        let chunk = handle.read().expect("chunk lock poisoned");
         chunk.block_entity(pos).cloned()
     }
 
     async fn write_block_entity(&self, dim: &str, pos: BlockPos, be: BlockEntity) {
         let chunks = self.chunks_for_dimension(dim);
         if let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await {
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().expect("chunk lock poisoned");
             chunk.set_block_entity(pos, be);
         }
     }

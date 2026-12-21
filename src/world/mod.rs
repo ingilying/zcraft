@@ -28,6 +28,8 @@ pub mod redstone;
 pub mod region;
 pub mod spawner;
 pub mod structure;
+pub mod tick_cache;
+pub mod ticket;
 pub mod ticks;
 pub mod worldgen_data;
 
@@ -72,6 +74,8 @@ pub use structure::{
     StructureBlock, StructureChest, StructureRegistry, StructureRotation, StructureRule,
     StructureTemplate,
 };
+pub use tick_cache::TickChunkCache;
+pub use ticket::{ChunkLoadLevel, ChunkTicket, TicketKind, TicketManager};
 pub use ticks::{LevelTicks, ScheduledTick, TickKind, TickPriority};
 pub use worldgen_data::{BiomeRule, NoiseParams, OreRule, OverworldDataPack, TreeRule};
 

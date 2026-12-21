@@ -181,7 +181,7 @@ impl ServerLevel {
                     mut active_structs,
                     ref_anchors,
                 ) = {
-                    let chunk = handle.read().await;
+                    let chunk = handle.read().expect("chunk lock poisoned");
                     let min_y = chunk.min_y();
                     let max_y = chunk.max_y();
                     let light_table = crate::world::BlockLightTable::global();
@@ -251,8 +251,8 @@ impl ServerLevel {
                     if active_structs.contains(&struct_id) {
                         continue;
                     }
-                    if let Some(anchor_handle) = chunks.get_loaded(anchor_pos).await {
-                        let anchor_chunk = anchor_handle.read().await;
+                    if let Some(anchor_handle) = chunks.get_loaded_sync(anchor_pos) {
+                        let anchor_chunk = anchor_handle.read().expect("chunk lock poisoned");
                         if anchor_chunk
                             .structure_starts()
                             .get(&struct_id)

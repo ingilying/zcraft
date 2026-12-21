@@ -41,9 +41,47 @@ impl PacketBroadcaster {
         }
     }
 
+    pub fn send_slice_to(&self, entity_id: EntityId, pkts: &[OutboundPacket]) {
+        if let Some(tx) = self.connections.get(&entity_id) {
+            for pkt in pkts {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    pub fn send_to_many(&self, targets: impl IntoIterator<Item = EntityId>, pkt: OutboundPacket) {
+        for entity_id in targets {
+            if let Some(tx) = self.connections.get(&entity_id) {
+                let _ = tx.send(pkt.clone());
+            }
+        }
+    }
+
+    pub fn send_slice_to_many(
+        &self,
+        targets: impl IntoIterator<Item = EntityId>,
+        pkts: &[OutboundPacket],
+    ) {
+        for entity_id in targets {
+            if let Some(tx) = self.connections.get(&entity_id) {
+                for pkt in pkts {
+                    let _ = tx.send(pkt.clone());
+                }
+            }
+        }
+    }
+
     pub fn broadcast(&self, pkt: OutboundPacket) {
         for tx in self.connections.values() {
             let _ = tx.send(pkt.clone());
+        }
+    }
+
+    pub fn broadcast_slice(&self, pkts: &[OutboundPacket]) {
+        for tx in self.connections.values() {
+            for pkt in pkts {
+                let _ = tx.send(pkt.clone());
+            }
         }
     }
 
@@ -124,6 +162,34 @@ impl PacketBroadcaster {
             {
                 let _ = tx.send(pkt.clone());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_shares_zero_copy_bytes_buffer_across_100_receivers() {
+        let mut broadcaster = PacketBroadcaster::new();
+        let mut receivers = Vec::with_capacity(100);
+        for id in 1..=100 {
+            let (tx, rx) = mpsc::unbounded_channel();
+            broadcaster.insert(id, tx);
+            receivers.push(rx);
+        }
+
+        let payload = vec![0xABu8; 4096];
+        let pkt = OutboundPacket::new(42, payload);
+        let expected_ptr = pkt.body.as_ptr();
+        broadcaster.broadcast(pkt);
+
+        for rx in &mut receivers {
+            let received = rx.try_recv().expect("receiver must get broadcast packet");
+            assert_eq!(received.id, 42);
+            assert_eq!(received.body.len(), 4096);
+            assert_eq!(received.body.as_ptr(), expected_ptr);
         }
     }
 }

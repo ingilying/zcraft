@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use bytes::Bytes;
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::core::ChunkPos;
 use crate::nbt::NbtCompound;
@@ -19,7 +20,11 @@ use super::error::{Result, WorldError};
 use super::generator::ChunkGenerator;
 use super::light::{BlockRegion, ChunkLightData};
 
-/// Shared handle to a loaded chunk protected by an async `RwLock`.
+/// Shared handle to a loaded chunk protected by a low-overhead synchronous `std::sync::RwLock`.
+///
+/// Chunk reads and writes are purely in-memory nanosecond operations and never cross `.await`
+/// points, allowing synchronous per-tick caches (`TickChunkCache`) and Rayon region workers to
+/// access block state data without Tokio async lock overhead.
 pub type ChunkHandle = Arc<RwLock<Chunk>>;
 
 enum IoCommand {
@@ -165,8 +170,37 @@ impl ChunkManager {
     }
 
     /// Returns a handle to `pos` if already loaded in memory (without triggering disk/gen I/O).
+    pub fn get_loaded_sync(&self, pos: ChunkPos) -> Option<ChunkHandle> {
+        self.chunks
+            .read()
+            .expect("chunks lock poisoned")
+            .get(&pos)
+            .cloned()
+    }
+
+    /// Returns a snapshot of all currently loaded chunk handles for synchronous tick caching.
+    pub fn snapshot_loaded_handles(&self) -> HashMap<ChunkPos, ChunkHandle> {
+        self.chunks.read().expect("chunks lock poisoned").clone()
+    }
+
+    /// Synchronous count of chunks currently held in memory.
+    pub fn loaded_chunk_count_sync(&self) -> usize {
+        self.chunks.read().expect("chunks lock poisoned").len()
+    }
+
+    /// Synchronous list of positions currently held in the in-memory cache.
+    pub fn loaded_positions_sync(&self) -> Vec<ChunkPos> {
+        self.chunks
+            .read()
+            .expect("chunks lock poisoned")
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    /// Returns a handle to `pos` if already loaded in memory (without triggering disk/gen I/O).
     pub async fn get_loaded(&self, pos: ChunkPos) -> Option<ChunkHandle> {
-        self.chunks.read().await.get(&pos).cloned()
+        self.get_loaded_sync(pos)
     }
 
     /// Anti-Xray engine of this manager's dimension, if enabled.
@@ -176,8 +210,8 @@ impl ChunkManager {
 
     /// Returns already-loaded chunk handles within `radius` chunks (Chebyshev) of `center`
     /// (including `center`), sorted by position so locks are always taken in one global order.
-    async fn loaded_around(&self, center: ChunkPos, radius: i32) -> Vec<(ChunkPos, ChunkHandle)> {
-        let guard = self.chunks.read().await;
+    fn loaded_around_sync(&self, center: ChunkPos, radius: i32) -> Vec<(ChunkPos, ChunkHandle)> {
+        let guard = self.chunks.read().expect("chunks lock poisoned");
         let mut out = Vec::new();
         for dz in -radius..=radius {
             for dx in -radius..=radius {
@@ -195,7 +229,7 @@ impl ChunkManager {
     /// without blocking the Tokio runtime, inserting them into the chunk cache.
     pub async fn preload_chunks_parallel(&self, positions: &[ChunkPos]) -> usize {
         let missing: Vec<ChunkPos> = {
-            let guard = self.chunks.read().await;
+            let guard = self.chunks.read().expect("chunks lock poisoned");
             positions
                 .iter()
                 .copied()
@@ -217,7 +251,7 @@ impl ChunkManager {
         .unwrap_or_default();
 
         let count = generated.len();
-        let mut guard = self.chunks.write().await;
+        let mut guard = self.chunks.write().expect("chunks lock poisoned");
         for (pos, chunk) in generated {
             guard
                 .entry(pos)
@@ -226,12 +260,89 @@ impl ChunkManager {
         count
     }
 
+    /// Ensures all `positions` are loaded in memory using a two-stage pipeline:
+    /// 1. Checks disk storage (`IoWorker`) for uncached chunks.
+    /// 2. Generates all remaining new chunks and computes their initial block/sky light
+    ///    in parallel on the Rayon thread pool without blocking Tokio workers.
+    ///
+    /// Returns the number of newly loaded or generated chunks.
+    pub async fn ensure_tickets_loaded(&self, positions: &[ChunkPos]) -> usize {
+        let missing: Vec<ChunkPos> = {
+            let guard = self.chunks.read().expect("chunks lock poisoned");
+            positions
+                .iter()
+                .copied()
+                .filter(|p| !guard.contains_key(p))
+                .collect()
+        };
+        if missing.is_empty() {
+            return 0;
+        }
+
+        let mut loaded_from_disk: Vec<(ChunkPos, Chunk)> = Vec::new();
+        let mut to_generate: Vec<ChunkPos> = Vec::new();
+
+        if let Some(io) = &self.io {
+            for pos in missing {
+                match io.load(pos).await {
+                    Ok(Some(chunk)) => loaded_from_disk.push((pos, chunk)),
+                    _ => to_generate.push(pos),
+                }
+            }
+        } else {
+            to_generate = missing;
+        }
+
+        let generated: Vec<(ChunkPos, Chunk)> = if to_generate.is_empty() {
+            Vec::new()
+        } else {
+            let generator = Arc::clone(&self.generator);
+            tokio::task::spawn_blocking(move || {
+                use rayon::prelude::*;
+                to_generate
+                    .into_par_iter()
+                    .map(|pos| {
+                        let mut chunk = generator.generate_chunk(pos);
+                        let mut region = BlockRegion::around(&chunk, 1, |_| None);
+                        region.propagate_block_light();
+                        let block_layers =
+                            region.extract_block_light(pos, chunk.min_y(), chunk.sections().len());
+                        chunk.set_block_light(block_layers);
+                        if chunk.has_skylight() {
+                            region.propagate_sky_light();
+                            let sky_layers = region.extract_sky_light(
+                                pos,
+                                chunk.min_y(),
+                                chunk.sections().len(),
+                            );
+                            chunk.set_sky_light(sky_layers);
+                        }
+                        (pos, chunk)
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
+        };
+
+        let total = loaded_from_disk.len() + generated.len();
+        if total > 0 {
+            let mut guard = self.chunks.write().expect("chunks lock poisoned");
+            for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
+                guard
+                    .entry(pos)
+                    .or_insert_with(|| Arc::new(RwLock::new(chunk)));
+            }
+        }
+        total
+    }
+
     /// Returns a loaded chunk immediately if cached, or loads it from disk / generates it
     /// asynchronously without blocking the caller's executor. Concurrent requests for the
     /// same `ChunkPos` are deduplicated into a single load/generation task.
     pub async fn get_or_load_chunk(&self, pos: ChunkPos) -> Result<ChunkHandle> {
         // 1. Fast path: already cached
-        if let Some(handle) = self.chunks.read().await.get(&pos).cloned() {
+        if let Some(handle) = self.get_loaded_sync(pos) {
             return Ok(handle);
         }
 
@@ -239,7 +350,7 @@ impl ChunkManager {
         let waiter_rx = {
             let mut inflight = self.in_flight.lock().await;
             // Re-check cache under lock to avoid race with just-finished load
-            if let Some(handle) = self.chunks.read().await.get(&pos).cloned() {
+            if let Some(handle) = self.get_loaded_sync(pos) {
                 return Ok(handle);
             }
             if let Some(waiters) = inflight.get_mut(&pos) {
@@ -267,7 +378,10 @@ impl ChunkManager {
         let result = match loaded {
             Ok(chunk) => {
                 let handle = Arc::new(RwLock::new(chunk));
-                self.chunks.write().await.insert(pos, Arc::clone(&handle));
+                self.chunks
+                    .write()
+                    .expect("chunks lock poisoned")
+                    .insert(pos, Arc::clone(&handle));
                 Ok(handle)
             }
             Err(e) => Err(e),
@@ -290,7 +404,7 @@ impl ChunkManager {
         }
 
         if result.is_ok() {
-            self.invalidate_neighbours(pos).await;
+            self.invalidate_neighbours(pos);
         }
 
         result
@@ -298,9 +412,9 @@ impl ChunkManager {
 
     /// Drops cached chunk packets of the eight neighbours of `pos`; a freshly loaded chunk can
     /// change their border block light and Anti-Xray exposure.
-    async fn invalidate_neighbours(&self, pos: ChunkPos) {
+    fn invalidate_neighbours(&self, pos: ChunkPos) {
         let mut neighbours: Vec<(ChunkPos, ChunkHandle)> = {
-            let guard = self.chunks.read().await;
+            let guard = self.chunks.read().expect("chunks lock poisoned");
             (-1..=1)
                 .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz)))
                 .filter(|p| *p != pos)
@@ -309,7 +423,10 @@ impl ChunkManager {
         };
         neighbours.sort_by_key(|(p, _)| (p.x, p.z));
         for (_, handle) in neighbours {
-            handle.write().await.invalidate_cached_packet();
+            handle
+                .write()
+                .expect("chunk lock poisoned")
+                .invalidate_cached_packet();
         }
     }
 
@@ -337,12 +454,18 @@ impl ChunkManager {
             return Ok(0);
         };
 
-        let handles: Vec<ChunkHandle> = self.chunks.read().await.values().cloned().collect();
+        let handles: Vec<ChunkHandle> = self
+            .chunks
+            .read()
+            .expect("chunks lock poisoned")
+            .values()
+            .cloned()
+            .collect();
         let mut saved = 0usize;
 
         for handle in handles {
             let snapshot = {
-                let mut guard = handle.write().await;
+                let mut guard = handle.write().expect("chunk lock poisoned");
                 if !guard.is_dirty() {
                     continue;
                 }
@@ -357,19 +480,41 @@ impl ChunkManager {
     }
 
     pub async fn loaded_chunk_count(&self) -> usize {
-        self.chunks.read().await.len()
+        self.loaded_chunk_count_sync()
     }
 
     /// Positions of every chunk currently held in the in-memory cache.
     pub async fn loaded_positions(&self) -> Vec<ChunkPos> {
-        self.chunks.read().await.keys().copied().collect()
+        self.loaded_positions_sync()
     }
 
     /// Stores entity NBT with the chunk at `pos`, loading it first when necessary.
     pub async fn store_entities(&self, pos: ChunkPos, entities: Vec<NbtCompound>) -> Result<()> {
         let handle = self.get_or_load_chunk(pos).await?;
-        handle.write().await.set_saved_entities(entities);
+        handle
+            .write()
+            .expect("chunk lock poisoned")
+            .set_saved_entities(entities);
         Ok(())
+    }
+
+    /// Synchronously removes and returns saved entity NBT for an already-loaded chunk (zero async overhead).
+    pub fn take_entities_if_loaded_sync(&self, pos: ChunkPos) -> Vec<NbtCompound> {
+        let Some(handle) = self.get_loaded_sync(pos) else {
+            return Vec::new();
+        };
+        if handle
+            .read()
+            .expect("chunk lock poisoned")
+            .saved_entities()
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        handle
+            .write()
+            .expect("chunk lock poisoned")
+            .take_saved_entities()
     }
 
     /// Removes and returns the entity NBT stored with the chunk at `pos` (empty when none).
@@ -377,10 +522,18 @@ impl ChunkManager {
         let Ok(handle) = self.get_or_load_chunk(pos).await else {
             return Vec::new();
         };
-        if handle.read().await.saved_entities().is_empty() {
+        if handle
+            .read()
+            .expect("chunk lock poisoned")
+            .saved_entities()
+            .is_empty()
+        {
             return Vec::new();
         }
-        handle.write().await.take_saved_entities()
+        handle
+            .write()
+            .expect("chunk lock poisoned")
+            .take_saved_entities()
     }
 
     /// Drops `pos` from the in-memory cache, flushing it to `.mca` storage first when dirty.
@@ -389,11 +542,16 @@ impl ChunkManager {
         if self.in_flight.lock().await.contains_key(&pos) {
             return Ok(false);
         }
-        let Some(handle) = self.chunks.write().await.remove(&pos) else {
+        let Some(handle) = self
+            .chunks
+            .write()
+            .expect("chunks lock poisoned")
+            .remove(&pos)
+        else {
             return Ok(false);
         };
         let snapshot = {
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().expect("chunk lock poisoned");
             if chunk.is_dirty() {
                 chunk.mark_clean();
                 Some(chunk.clone())
@@ -407,23 +565,27 @@ impl ChunkManager {
         Ok(true)
     }
 
-    /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Arc<[u8]>`).
+    /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Bytes`).
     /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
     ///
     /// On a cache miss the packet is built with block light propagated across the 3x3 chunk
     /// neighbourhood (loaded neighbours only) and, when Anti-Xray is enabled for this manager,
     /// with obfuscated block sections.
-    pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Arc<[u8]>> {
+    pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Bytes> {
         let handle = self.get_or_load_chunk(pos).await?;
-        if let Some(cached) = handle.read().await.get_cached_packet() {
+        if let Some(cached) = handle
+            .read()
+            .expect("chunk lock poisoned")
+            .get_cached_packet()
+        {
             return Ok(cached);
         }
 
         let (encoded, block_layers, sky_layers) = {
-            let loaded = self.loaded_around(pos, 1).await;
+            let loaded = self.loaded_around_sync(pos, 1);
             let mut guards = Vec::with_capacity(loaded.len());
             for (_, handle) in &loaded {
-                guards.push(handle.read().await);
+                guards.push(handle.read().expect("chunk lock poisoned"));
             }
             let center = loaded
                 .iter()
@@ -456,7 +618,7 @@ impl ChunkManager {
             )
         };
 
-        let mut chunk = handle.write().await;
+        let mut chunk = handle.write().expect("chunk lock poisoned");
         if let Some(cached) = chunk.get_cached_packet() {
             return Ok(cached);
         }
@@ -464,14 +626,15 @@ impl ChunkManager {
         if let Some(sky) = sky_layers {
             chunk.set_sky_light(sky);
         }
+        let encoded = Bytes::from(encoded);
         chunk.set_cached_packet(encoded.clone());
-        Ok(Arc::from(encoded))
+        Ok(encoded)
     }
 
     /// Recomputes block light and sky light around `center` after a block change and returns
     /// `ClientboundLightUpdatePacket` bodies for every loaded chunk whose light changed.
-    pub async fn relight_around(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
-        let loaded = self.loaded_around(center, 2).await;
+    pub fn relight_around_sync(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
+        let loaded = self.loaded_around_sync(center, 2);
         if loaded.is_empty() {
             return Vec::new();
         }
@@ -485,7 +648,7 @@ impl ChunkManager {
         let computed: Vec<ChunkLightEntry> = {
             let mut guards = Vec::with_capacity(loaded.len());
             for (_, handle) in &loaded {
-                guards.push(handle.read().await);
+                guards.push(handle.read().expect("chunk lock poisoned"));
             }
             let Some(center_chunk) = loaded
                 .iter()
@@ -529,7 +692,7 @@ impl ChunkManager {
             let Some((_, handle)) = loaded.iter().find(|(p, _)| *p == pos) else {
                 continue;
             };
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().expect("chunk lock poisoned");
             let never_sent = chunk.block_light().is_none()
                 && (!chunk.has_skylight() || chunk.sky_light().is_none());
             if never_sent {
@@ -553,6 +716,11 @@ impl ChunkManager {
             }
         }
         updates
+    }
+
+    /// Async wrapper around `relight_around_sync`.
+    pub async fn relight_around(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
+        self.relight_around_sync(center)
     }
 
     pub fn shutdown(&self) {
@@ -671,7 +839,7 @@ mod tests {
                 ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
                     .unwrap();
             let handle = mgr.get_or_load_chunk(pos).await.unwrap();
-            handle.write().await.set_block(4, 20, 7, 14); // cobblestone
+            handle.write().unwrap().set_block(4, 20, 7, 14); // cobblestone
             assert_eq!(mgr.save_dirty_chunks().await.unwrap(), 1);
             assert_eq!(mgr.save_dirty_chunks().await.unwrap(), 0);
             mgr.shutdown();
@@ -682,7 +850,7 @@ mod tests {
                 ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
                     .unwrap();
             let handle = mgr.get_or_load_chunk(pos).await.unwrap();
-            assert_eq!(handle.read().await.get_block(4, 20, 7), 14);
+            assert_eq!(handle.read().unwrap().get_block(4, 20, 7), 14);
             mgr.shutdown();
         }
 
@@ -743,12 +911,12 @@ mod tests {
         let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
         let east = mgr.get_or_load_chunk(ChunkPos::new(1, 0)).await.unwrap();
         east.write()
-            .await
+            .unwrap()
             .set_block(1, -48, 8, state("minecraft:torch"));
 
         mgr.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
         let center = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
-        let guard = center.read().await;
+        let guard = center.read().unwrap();
         let layers = guard.block_light().expect("block light must be stored");
         // Torch at world x=17; centre chunk x=15 is two blocks away -> 14 - 2
         assert_eq!(layers[1].get(15, 0, 8), 12);
@@ -763,7 +931,7 @@ mod tests {
         let handle = mgr.get_or_load_chunk(pos).await.unwrap();
         handle
             .write()
-            .await
+            .unwrap()
             .set_block(8, -48, 8, state("minecraft:torch"));
 
         let updates = mgr.relight_around(pos).await;
@@ -773,7 +941,7 @@ mod tests {
         // Nothing changed -> no packets, and stored light is kept
         assert!(mgr.relight_around(pos).await.is_empty());
 
-        handle.write().await.set_block(8, -48, 8, 0);
+        handle.write().unwrap().set_block(8, -48, 8, 0);
         let updates = mgr.relight_around(pos).await;
         assert_eq!(updates.len(), 1);
     }
@@ -786,7 +954,7 @@ mod tests {
         let handle = mgr.get_or_load_chunk(pos).await.unwrap();
         // Build a sealed 7x4x7 stone room above the superflat floor (floor at y=-49, interior y=-48..-46, roof y=-45)
         {
-            let mut chunk = handle.write().await;
+            let mut chunk = handle.write().unwrap();
             for y in -48..=-45 {
                 for z in 5..=11 {
                     for x in 5..=11 {
@@ -801,29 +969,29 @@ mod tests {
         // Encode baseline so client knows the sealed room is dark inside
         mgr.encode_chunk_cached(pos).await.unwrap();
         {
-            let guard = handle.read().await;
+            let guard = handle.read().unwrap();
             let sky = guard.sky_light().expect("sky light stored");
             // Section 1 covers y = -48..-33 -> local_y = 0 is y = -48
             assert_eq!(sky[1].get(8, 0, 8), 0);
         }
 
         // Open a 1-block skylight at (8, -45, 8)
-        handle.write().await.set_block(8, -45, 8, 0);
+        handle.write().unwrap().set_block(8, -45, 8, 0);
         let updates = mgr.relight_around(pos).await;
         assert_eq!(updates.len(), 1);
         {
-            let guard = handle.read().await;
+            let guard = handle.read().unwrap();
             let sky = guard.sky_light().expect("sky light updated");
             assert_eq!(sky[1].get(8, 0, 8), 15);
             assert!(sky[1].get(7, 0, 8) >= 13);
         }
 
         // Seal the skylight back
-        handle.write().await.set_block(8, -45, 8, stone);
+        handle.write().unwrap().set_block(8, -45, 8, stone);
         let updates = mgr.relight_around(pos).await;
         assert_eq!(updates.len(), 1);
         {
-            let guard = handle.read().await;
+            let guard = handle.read().unwrap();
             let sky = guard.sky_light().expect("sky light re-darkened");
             assert_eq!(sky[1].get(8, 0, 8), 0);
         }
@@ -847,7 +1015,7 @@ mod tests {
             }
             let handle = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
             {
-                let mut chunk = handle.write().await;
+                let mut chunk = handle.write().unwrap();
                 for y in -49..=-47 {
                     for z in 7..10 {
                         for x in 7..10 {
