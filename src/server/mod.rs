@@ -36,8 +36,9 @@ pub use config::{
 };
 pub use connection::SharedServerState;
 pub use level::{
-    DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, NETHER_SPAWN_POS, OutboundPacket,
-    SPAWN_POS, ServerLevel,
+    CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage, DimensionRuntime,
+    DimensionSummary, DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, NETHER_SPAWN_POS,
+    OutboundPacket, PacketBroadcaster, SPAWN_POS, ServerCoordinator, ServerLevel,
 };
 pub use tick::TickMetrics;
 pub use vanilla_assets::{
@@ -202,6 +203,7 @@ impl ZCraftServer {
             chunks: Arc::clone(&chunks),
             entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
         });
         level.register_dimension(DimensionWorld {
             id: DIM_THE_NETHER.to_owned(),
@@ -213,6 +215,7 @@ impl ZCraftServer {
             chunks: nether_chunks,
             entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
         });
         level.register_dimension(DimensionWorld {
             id: DIM_THE_END.to_owned(),
@@ -224,6 +227,7 @@ impl ZCraftServer {
             chunks: end_chunks,
             entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
+            runtime: DimensionRuntime::default(),
         });
         let gameplay = match &vanilla_data_dir {
             Some(dir) => GameplayDataPack::load_from_datapack(dir),

@@ -1,9 +1,10 @@
 //! Multi-dimension world registry, cross-dimension `ClientboundRespawnPacket` teleportation,
 //! and Nether/End portal triggers for `ServerLevel`.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::core::{ChunkPos, GameRegistries, Identifier, Vec3};
+use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::EntityId;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
@@ -11,7 +12,8 @@ use crate::protocol::packets::{
     encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
 };
 use crate::world::{
-    ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, chunk_view_diff,
+    ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
+    TickKind, TickPriority, chunk_view_diff,
 };
 
 use super::{OutboundPacket, SPAWN_POS, ServerLevel};
@@ -26,6 +28,19 @@ pub const END_SPAWN_POS: Vec3 = Vec3::new(0.5, 65.0, 0.5);
 /// Cooldown ticks after a portal transfer to prevent immediate bounce-back (4 seconds).
 pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
 
+/// Mutable per-dimension simulation state owned directly by a `DimensionWorld`.
+#[derive(Debug, Default)]
+pub struct DimensionRuntime {
+    /// Scheduled fluid, redstone, and block ticks for this dimension.
+    pub ticks: LevelTicks,
+    /// Tick at which each chunk became unoccupied (idle unload candidates).
+    pub idle_chunks: HashMap<ChunkPos, u64>,
+    /// Loaded furnaces/blast furnaces/smokers currently ticking in this dimension.
+    pub active_furnaces: HashSet<BlockPos>,
+    /// Partitioned entity IDs currently residing in this dimension.
+    pub entity_ids: HashSet<EntityId>,
+}
+
 /// Per-dimension runtime state owned by `ServerLevel`.
 pub struct DimensionWorld {
     pub id: String,
@@ -39,6 +54,8 @@ pub struct DimensionWorld {
     pub entity_activation: EntityActivationConfig,
     /// Seconds a chunk may stay outside every player's view before it is unloaded.
     pub chunk_unload_delay_secs: u64,
+    /// Per-dimension mutable simulation runtime (scheduled ticks, idle chunks, active furnaces, entity index).
+    pub runtime: DimensionRuntime,
 }
 
 impl ServerLevel {
@@ -98,36 +115,14 @@ impl ServerLevel {
     }
 
     pub fn broadcast_in_dimension(&self, dim_id: &str, pkt: OutboundPacket) {
-        for (&id, tx) in &self.connections {
-            if self
-                .entities
-                .get(&id)
-                .is_some_and(|e| e.dimension == dim_id)
-            {
-                let _ = tx.send(pkt.clone());
-            }
-        }
+        self.net.broadcast_in_dimension(&self.entities, dim_id, pkt);
     }
 
     /// Sends `pkt` to every player of `dim_id` whose chunk view (plus one chunk of margin for
     /// in-flight streaming) contains `pos`.
     pub fn broadcast_chunk_in_dimension(&self, dim_id: &str, pos: ChunkPos, pkt: OutboundPacket) {
-        for (&id, tx) in &self.connections {
-            let Some(entity) = self.entities.get(&id) else {
-                continue;
-            };
-            if entity.dimension != dim_id {
-                continue;
-            }
-            let in_view = entity.player.as_ref().is_none_or(|p| {
-                let radius = p.view_distance + 1;
-                (p.current_chunk.x - pos.x).abs() <= radius
-                    && (p.current_chunk.z - pos.z).abs() <= radius
-            });
-            if in_view {
-                let _ = tx.send(pkt.clone());
-            }
-        }
+        self.net
+            .broadcast_chunk_in_dimension(&self.entities, dim_id, pos, pkt);
     }
 
     pub fn broadcast_within_range_in_dimension(
@@ -138,17 +133,58 @@ impl ServerLevel {
         range_sq: f64,
         pkt: OutboundPacket,
     ) {
-        for (&id, tx) in &self.connections {
-            if id == excluded {
-                continue;
-            }
-            if let Some(other) = self.entities.get(&id)
-                && other.dimension == dim_id
-                && other.transform.position.distance_squared(origin) <= range_sq
-            {
-                let _ = tx.send(pkt.clone());
+        self.net.broadcast_within_range_in_dimension(
+            &self.entities,
+            dim_id,
+            origin,
+            excluded,
+            range_sq,
+            pkt,
+        );
+    }
+
+    pub(super) fn schedule_dim_tick(
+        &mut self,
+        dim_id: &str,
+        pos: BlockPos,
+        kind: TickKind,
+        delay: u64,
+        priority: TickPriority,
+    ) {
+        if let Some(dim) = self.dimensions.get_mut(dim_id) {
+            dim.runtime
+                .ticks
+                .schedule(pos, kind, self.current_tick, delay, priority);
+        }
+    }
+
+    pub(super) fn mark_furnace_active(&mut self, dim_id: &str, pos: BlockPos) {
+        if let Some(dim) = self.dimensions.get_mut(dim_id) {
+            dim.runtime.active_furnaces.insert(pos);
+        }
+    }
+
+    pub(super) fn unmark_furnace_active(&mut self, dim_id: &str, pos: BlockPos) {
+        if let Some(dim) = self.dimensions.get_mut(dim_id) {
+            dim.runtime.active_furnaces.remove(&pos);
+        }
+    }
+
+    /// Reconciles per-dimension `runtime.entity_ids` partitions with `self.entities`.
+    pub fn sync_dimension_entity_partitions(&mut self) {
+        for dim in self.dimensions.values_mut() {
+            dim.runtime.entity_ids.clear();
+        }
+        for (&id, entity) in &self.entities {
+            if let Some(dim) = self.dimensions.get_mut(&entity.dimension) {
+                dim.runtime.entity_ids.insert(id);
             }
         }
+    }
+
+    /// Returns the partitioned entity ID set for `dim_id`, if registered.
+    pub fn dimension_entity_ids(&self, dim_id: &str) -> Option<&HashSet<EntityId>> {
+        self.dimensions.get(dim_id).map(|d| &d.runtime.entity_ids)
     }
 
     /// Transfers a player to `target_dim` at `target_pos` (or the dimension's default spawn),
@@ -210,7 +246,7 @@ impl ServerLevel {
                     continue;
                 }
                 old_dim_entity_ids.push(other.id);
-                if let Some(other_tx) = self.connections.get(&other.id) {
+                if let Some(other_tx) = self.net.get(other.id) {
                     let _ = other_tx.send(remove_self.clone());
                 }
             }
@@ -354,7 +390,7 @@ impl ServerLevel {
                         other.transform.pitch,
                     ),
                 ));
-                if let Some(other_tx) = self.connections.get(&other.id) {
+                if let Some(other_tx) = self.net.get(other.id) {
                     let _ = other_tx.send(spawn_self.clone());
                 }
             }

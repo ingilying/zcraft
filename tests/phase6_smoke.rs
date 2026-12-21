@@ -16,7 +16,7 @@ use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind};
 use zcraft::protocol::packets::ids;
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
-    DimensionWorld, END_SPAWN_POS, LevelAction, OutboundPacket, ServerLevel,
+    DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction, OutboundPacket, ServerLevel,
 };
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{
@@ -293,6 +293,7 @@ async fn end_dragon_fight_crystals_boss_bar_and_exit_portal_activation() {
         chunks: Arc::new(ChunkManager::in_memory(end_gen)),
         entity_activation: EntityActivationConfig::default(),
         chunk_unload_delay_secs: 60,
+        runtime: DimensionRuntime::default(),
     });
 
     let mut rx = join(&mut level, &handle, 1, "DragonSlayer").await;

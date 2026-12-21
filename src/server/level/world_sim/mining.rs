@@ -1,0 +1,542 @@
+#![allow(
+    clippy::collapsible_if,
+    clippy::manual_is_multiple_of,
+    clippy::if_same_then_else
+)]
+//! Survival & creative block mining progress, tool durability, drops, and break events.
+
+use crate::api::BlockBreakEvent;
+use crate::core::{BlockPos, GameRegistries, Vec3};
+use crate::entity::{EntityId, GameMode};
+use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
+use crate::world::BlockEntity;
+use crate::world::noise::coord_hash;
+
+use super::super::{OutboundPacket, ServerLevel};
+
+impl ServerLevel {
+    pub(in crate::server::level) async fn handle_break_block(
+        &mut self,
+        entity_id: EntityId,
+        action: i32,
+        pos: BlockPos,
+        sequence: i32,
+    ) {
+        use crate::entity::mining::{MiningSession, calc_destroy_progress, session_progress};
+        let dim = self.entity_dimension(entity_id).to_owned();
+        let previous_block = self.get_world_block_in(&dim, pos).await;
+        let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = match self
+            .entities
+            .get(&entity_id)
+        {
+            Some(entity) => {
+                let Some(player) = entity.player.as_ref() else {
+                    return;
+                };
+                (
+                    player.game_mode,
+                    entity.transform.on_ground,
+                    entity.transform.position,
+                    player.inventory.held_item().clone(),
+                    player.sneaking,
+                    crate::entity::effect_amplifier(&player.effects, "minecraft:haste")
+                        .unwrap_or(-1)
+                        + 1,
+                    crate::entity::effect_amplifier(&player.effects, "minecraft:mining_fatigue")
+                        .unwrap_or(-1)
+                        + 1,
+                )
+            }
+            None => return,
+        };
+        let _ = sneaking;
+
+        match action {
+            crate::protocol::packets::ServerboundPlayerAction::START_DESTROY_BLOCK => {
+                // START_DESTROY_BLOCK
+                if previous_block == 0 {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
+                if game_mode != GameMode::Survival {
+                    self.break_block_now(entity_id, &dim, pos, previous_block, tool.clone(), false)
+                        .await;
+                } else {
+                    let block_name = GameRegistries::global()
+                        .block_name_from_state(previous_block)
+                        .unwrap_or_default();
+                    let underwater = self.is_underwater(&dim, player_pos).await;
+                    let has_aqua =
+                        crate::entity::mining::enchantment_level(&tool, "minecraft:aqua_affinity")
+                            .is_some_and(|l| l > 0);
+                    let progress = calc_destroy_progress(
+                        previous_block,
+                        &block_name,
+                        &tool,
+                        on_ground,
+                        underwater,
+                        has_aqua,
+                        haste.max(0) as u8,
+                        fatigue.max(0) as u8,
+                    );
+                    if progress.delta_per_tick >= 1.0 {
+                        self.break_block_now(
+                            entity_id,
+                            &dim,
+                            pos,
+                            previous_block,
+                            tool.clone(),
+                            true,
+                        )
+                        .await;
+                    } else if progress.delta_per_tick <= 0.0 {
+                        self.send_to(
+                            entity_id,
+                            OutboundPacket::new(
+                                ids::PLAY_CB_BLOCK_UPDATE,
+                                encode_block_update(pos, previous_block as i32),
+                            ),
+                        );
+                    } else {
+                        let stage = 0u8;
+                        if let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            player.mining = Some(MiningSession {
+                                pos,
+                                start_tick: self.current_tick,
+                                delta: progress.delta_per_tick,
+                                last_stage: stage,
+                                block_state: previous_block,
+                            });
+                        }
+                        self.broadcast_destruction(&dim, pos, entity_id, stage);
+                    }
+                }
+            }
+            crate::protocol::packets::ServerboundPlayerAction::CHANGE_DESTROY_DIRECTION => {
+                // Keep active mining session alive while acknowledging the sequence below.
+            }
+            crate::protocol::packets::ServerboundPlayerAction::ABORT_DESTROY_BLOCK => {
+                // ABORT_DESTROY_BLOCK
+                let mut had_session = false;
+                if let Some(player) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                    && player.mining.as_ref().is_some_and(|m| m.pos == pos)
+                {
+                    player.mining = None;
+                    had_session = true;
+                }
+                if had_session {
+                    self.broadcast_destruction(&dim, pos, entity_id, 255);
+                }
+            }
+            crate::protocol::packets::ServerboundPlayerAction::STOP_DESTROY_BLOCK => {
+                // STOP_DESTROY_BLOCK
+                let session = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                    .and_then(|p| p.mining.take());
+                let Some(session) = session else {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                };
+                if session.pos != pos {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
+                let progress = session_progress(&session, self.current_tick);
+                self.broadcast_destruction(&dim, pos, entity_id, 255);
+                if progress >= 0.7 {
+                    self.break_block_now(entity_id, &dim, pos, previous_block, tool.clone(), true)
+                        .await;
+                } else {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_UPDATE,
+                            encode_block_update(pos, previous_block as i32),
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                encode_block_changed_ack(sequence),
+            ),
+        );
+    }
+
+    async fn is_underwater(&self, dim: &str, pos: Vec3) -> bool {
+        let block_pos = BlockPos::new(
+            pos.x.floor() as i32,
+            (pos.y + 1.62).floor() as i32,
+            pos.z.floor() as i32,
+        );
+        let state = self.get_world_block_in(dim, block_pos).await;
+        GameRegistries::global()
+            .block_name_from_state(state)
+            .is_some_and(|name| name.contains("water"))
+    }
+
+    fn broadcast_destruction(&self, dim: &str, pos: BlockPos, breaker_id: EntityId, stage: u8) {
+        self.broadcast_chunk_in_dimension(
+            dim,
+            pos.chunk_pos(),
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_DESTRUCTION,
+                crate::protocol::packets::encode_block_destruction(breaker_id, pos, stage),
+            ),
+        );
+    }
+
+    pub(in crate::server::level) fn tick_player_mining(&mut self) {
+        use crate::entity::mining::{crack_stage, session_progress};
+        let mut updates = Vec::new();
+        for entity in self.entities.values_mut() {
+            let Some(player) = entity.player.as_mut() else {
+                continue;
+            };
+            let Some(session) = player.mining.as_mut() else {
+                continue;
+            };
+            let progress = session_progress(session, self.current_tick);
+            let stage = crack_stage(progress);
+            if stage != session.last_stage {
+                session.last_stage = stage;
+                updates.push((entity.dimension.clone(), session.pos, entity.id, stage));
+            }
+        }
+        for (dim, pos, breaker, stage) in updates {
+            self.broadcast_destruction(&dim, pos, breaker, stage);
+        }
+    }
+
+    async fn break_block_now(
+        &mut self,
+        entity_id: EntityId,
+        dim: &str,
+        pos: BlockPos,
+        previous_block: u32,
+        tool: crate::entity::ItemStack,
+        survival: bool,
+    ) {
+        let mut ev = BlockBreakEvent {
+            entity_id,
+            pos,
+            previous_block,
+            cancelled: false,
+        };
+        self.events.dispatch(&mut ev);
+        if ev.cancelled {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(pos, previous_block as i32),
+                ),
+            );
+            return;
+        }
+        let previous_name = GameRegistries::global().block_name_from_state(previous_block);
+        let removed_be = if previous_name.as_deref().is_some_and(|n| {
+            n.ends_with("sign")
+                || n.contains("chest")
+                || n.contains("furnace")
+                || n == "minecraft:smoker"
+                || n == "minecraft:hopper"
+        }) {
+            let chunks = self.chunks_for_dimension(dim);
+            if let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await {
+                let chunk = handle.read().await;
+                chunk.block_entity(pos).cloned()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(name) = previous_name.as_deref()
+            && (name.ends_with("sign")
+                || name.contains("chest")
+                || name.contains("furnace")
+                || name == "minecraft:smoker"
+                || name == "minecraft:crafting_table"
+                || name == "minecraft:enchanting_table")
+        {
+            self.close_block_viewers(dim, pos).await;
+        }
+        let mut chest_partner_reset = None;
+        if let Some(name) = previous_name.as_deref()
+            && matches!(name, "minecraft:chest" | "minecraft:trapped_chest")
+        {
+            let (primary, partner) = self.resolve_chest_halves(dim, pos, name).await;
+            let other = if primary == pos {
+                partner
+            } else {
+                Some(primary)
+            };
+            if let Some(other_pos) = other {
+                self.close_block_viewers(dim, other_pos).await;
+                let other_state = self.get_world_block_in(dim, other_pos).await;
+                let table = crate::core::BlockStateTable::global();
+                let facing = table
+                    .properties(other_state)
+                    .into_iter()
+                    .find(|(k, _)| k == "facing")
+                    .map(|(_, v)| v)
+                    .unwrap_or_else(|| "north".to_owned());
+                if let Some(single_state) = table.state_id(
+                    name,
+                    &[
+                        ("type".to_owned(), "single".to_owned()),
+                        ("facing".to_owned(), facing),
+                    ],
+                ) {
+                    chest_partner_reset = Some((other_pos, single_state));
+                }
+            }
+        }
+        let mut companion_break = None;
+        if let Some(name) = previous_name.as_deref() {
+            if name.ends_with("_door") {
+                let state = self.get_world_block_in(dim, pos).await;
+                let props = crate::core::BlockStateTable::global().properties(state);
+                let half = props
+                    .iter()
+                    .find(|(k, _)| k == "half")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("lower");
+                companion_break = Some(if half == "lower" {
+                    pos.offset(0, 1, 0)
+                } else {
+                    pos.offset(0, -1, 0)
+                });
+            } else if name.ends_with("_bed") {
+                let state = self.get_world_block_in(dim, pos).await;
+                let props = crate::core::BlockStateTable::global().properties(state);
+                let part = props
+                    .iter()
+                    .find(|(k, _)| k == "part")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("foot");
+                let facing = props
+                    .iter()
+                    .find(|(k, _)| k == "facing")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("north");
+                let (dx, dz) = match facing {
+                    "north" => (0, -1),
+                    "south" => (0, 1),
+                    "west" => (-1, 0),
+                    _ => (1, 0),
+                };
+                let (dx, dz) = if part == "foot" { (dx, dz) } else { (-dx, -dz) };
+                companion_break = Some(pos.offset(dx, 0, dz));
+            }
+        }
+        self.set_world_block_in(dim, pos, 0).await;
+        if let Some((other_pos, single_state)) = chest_partner_reset {
+            self.set_world_block_in(dim, other_pos, single_state).await;
+        }
+        if let Some(cpos) = companion_break
+            && let Some(cname) = GameRegistries::global()
+                .block_name_from_state(self.get_world_block_in(dim, cpos).await)
+            && (cname.ends_with("_door") || cname.ends_with("_bed"))
+        {
+            self.set_world_block_in(dim, cpos, 0).await;
+        }
+        let drop_pos = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        if let Some(be) = removed_be {
+            let stacks: Vec<crate::entity::ItemStack> = match be {
+                BlockEntity::Chest { items } => items.into_values().collect(),
+                BlockEntity::Furnace { items, .. } => items.to_vec(),
+                BlockEntity::Sign { .. } => Vec::new(),
+                BlockEntity::Hopper { items } => items.to_vec(),
+            };
+            for stack in stacks {
+                if !stack.is_empty() {
+                    self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                }
+            }
+        }
+        if previous_name
+            .as_deref()
+            .is_some_and(|n| n.contains("furnace") || n == "minecraft:smoker")
+        {
+            self.unmark_furnace_active(dim, pos);
+        }
+        self.broadcast_chunk_in_dimension(
+            dim,
+            pos.chunk_pos(),
+            OutboundPacket::new(
+                ids::PLAY_CB_LEVEL_EVENT,
+                crate::protocol::packets::encode_level_event(
+                    2001,
+                    pos,
+                    previous_block as i32,
+                    false,
+                ),
+            ),
+        );
+
+        if survival && previous_block != 0 {
+            if let Some(block_name) = GameRegistries::global().block_name_from_state(previous_block)
+            {
+                let seed = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
+                let can_harvest =
+                    crate::entity::mining::can_harvest_block(previous_block, &block_name, &tool);
+                if can_harvest {
+                    let drops = self.gameplay_data.loot_tables.roll_block_drop_with_tool(
+                        &block_name,
+                        &tool,
+                        seed,
+                    );
+                    for stack in drops {
+                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                    }
+                    if block_name.contains("_ore") || block_name.contains("ancient_debris") {
+                        self.add_xp(entity_id, 1);
+                    }
+                }
+            }
+            self.damage_held_tool(entity_id, &tool, pos, previous_block);
+        }
+    }
+
+    pub(super) fn damage_held_tool(
+        &mut self,
+        entity_id: EntityId,
+        tool: &crate::entity::ItemStack,
+        pos: BlockPos,
+        broken_block_state: u32,
+    ) {
+        if tool.is_empty() {
+            return;
+        }
+        let tables = crate::core::GameplayTables::global();
+        // Zero-hardness blocks (grass, torches, flowers, redstone) never consume tool durability,
+        // and non-tool items (bows, shields, armor) have `item_damage_per_block == 0`.
+        if tables.block_destroy_speed(broken_block_state) <= 0.0 {
+            return;
+        }
+        let max_damage = tool
+            .components
+            .max_damage
+            .map(|d| d.max(0) as u32)
+            .unwrap_or_else(|| u32::from(tables.item_max_damage(tool.item_id)));
+        if max_damage == 0 || tool.components.unbreakable {
+            return;
+        }
+        let amount = u32::from(tables.item_damage_per_block(tool.item_id));
+        if amount == 0 {
+            return;
+        }
+        if let Some(unbreaking) =
+            crate::entity::mining::enchantment_level(tool, "minecraft:unbreaking")
+            && unbreaking > 0
+        {
+            let roll = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
+            if roll % (u64::from(unbreaking) + 1) != 0 {
+                return;
+            }
+        }
+        let old_damage = tool.components.damage.unwrap_or(0).max(0) as u32;
+        let new_damage = old_damage.saturating_add(amount);
+        let (slot_idx, broken, mut updated) = {
+            let Some(entity) = self.entities.get_mut(&entity_id) else {
+                return;
+            };
+            let Some(player) = entity.player.as_mut() else {
+                return;
+            };
+            let idx = player.inventory.selected_slot_index();
+            let mut stack = player.inventory.get(idx).clone();
+            if stack.is_empty() {
+                return;
+            }
+            let broken = new_damage >= max_damage;
+            if broken {
+                stack = crate::entity::ItemStack::empty();
+            } else {
+                stack.components.damage = Some(new_damage as i32);
+            }
+            player.inventory.set(idx, stack.clone());
+            (idx, broken, stack)
+        };
+        let state_id = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+            .map(|p| p.inventory.next_state_id())
+            .unwrap_or(1);
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_CONTAINER_SET_SLOT,
+                crate::protocol::packets::encode_container_set_slot(
+                    0,
+                    state_id,
+                    slot_idx as i16,
+                    &updated,
+                ),
+            ),
+        );
+        let _ = &mut updated;
+        if broken {
+            if let Some(sound_id) = tables.sound_event_id("minecraft:entity.item.break") {
+                self.send_to(
+                    entity_id,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SOUND,
+                        crate::protocol::packets::encode_sound(
+                            sound_id,
+                            0,
+                            Vec3::new(
+                                f64::from(pos.x) + 0.5,
+                                f64::from(pos.y) + 0.5,
+                                f64::from(pos.z) + 0.5,
+                            ),
+                            1.0,
+                            1.0,
+                            0,
+                        ),
+                    ),
+                );
+            }
+        }
+        self.broadcast_player_equipment(entity_id);
+    }
+}

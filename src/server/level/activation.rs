@@ -337,8 +337,8 @@ impl ServerLevel {
 
             // 2. Idle bookkeeping
             let now = self.current_tick;
-            let due: Vec<ChunkPos> = {
-                let idle = self.idle_chunks.entry(dim_id.clone()).or_default();
+            let due: Vec<ChunkPos> = if let Some(dim) = self.dimensions.get_mut(&dim_id) {
+                let idle = &mut dim.runtime.idle_chunks;
                 for pos in &loaded {
                     if occupied.contains(pos) {
                         idle.remove(pos);
@@ -350,6 +350,8 @@ impl ServerLevel {
                     .filter(|(_, since)| now.saturating_sub(**since) >= delay_ticks)
                     .map(|(pos, _)| *pos)
                     .collect()
+            } else {
+                Vec::new()
             };
             let due_set: HashSet<ChunkPos> = due.iter().copied().collect();
 
@@ -397,13 +399,15 @@ impl ServerLevel {
             for pos in due {
                 if chunks.unload_chunk(pos).await.unwrap_or(false) {
                     loaded.remove(&pos);
-                    if let Some(idle) = self.idle_chunks.get_mut(&dim_id) {
-                        idle.remove(&pos);
+                    if let Some(dim) = self.dimensions.get_mut(&dim_id) {
+                        dim.runtime.idle_chunks.remove(&pos);
                     }
                 }
             }
-            if let Some(idle) = self.idle_chunks.get_mut(&dim_id) {
-                idle.retain(|pos, _| loaded.contains(pos));
+            if let Some(dim) = self.dimensions.get_mut(&dim_id) {
+                dim.runtime
+                    .idle_chunks
+                    .retain(|pos, _| loaded.contains(pos));
             }
         }
     }

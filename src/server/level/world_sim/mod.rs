@@ -1,0 +1,307 @@
+#![allow(clippy::collapsible_if)]
+//! World block access, neighbor tick scheduling, block entity sync, mining, placement,
+//! and fluid/redstone simulation for `ServerLevel`.
+
+mod fluid_redstone;
+mod mining;
+mod placement;
+
+use crate::core::{BlockPos, Direction, GameRegistries};
+use crate::protocol::packets::{encode_block_update, ids};
+use crate::world::{
+    BlockEntity, BlockLightTable, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority,
+};
+
+use super::{OutboundPacket, ServerLevel};
+
+impl ServerLevel {
+    pub async fn get_world_block(&self, pos: BlockPos) -> u32 {
+        self.get_world_block_in(DIM_OVERWORLD, pos).await
+    }
+
+    pub async fn get_world_block_in(&self, dim_id: &str, pos: BlockPos) -> u32 {
+        let chunks = self.chunks_for_dimension(dim_id);
+        let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle
+            .read()
+            .await
+            .get_block(usize::from(lx), pos.y, usize::from(lz))
+    }
+
+    pub async fn set_world_block(&mut self, pos: BlockPos, block_state_id: u32) {
+        self.set_world_block_in(DIM_OVERWORLD, pos, block_state_id)
+            .await;
+    }
+
+    pub async fn set_world_block_in(&mut self, dim_id: &str, pos: BlockPos, block_state_id: u32) {
+        if dim_id == "minecraft:the_nether"
+            && GameRegistries::global()
+                .block_name_from_state(block_state_id)
+                .as_deref()
+                == Some("minecraft:water")
+        {
+            self.broadcast_chunk_in_dimension(
+                dim_id,
+                pos.chunk_pos(),
+                OutboundPacket::new(
+                    ids::PLAY_CB_LEVEL_EVENT,
+                    crate::protocol::packets::encode_level_event(
+                        2001,
+                        pos,
+                        block_state_id as i32,
+                        false,
+                    ),
+                ),
+            );
+            return;
+        }
+        let chunks = self.chunks_for_dimension(dim_id);
+        let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+            return;
+        };
+        let (lx, _, lz) = pos.section_local();
+        let previous = {
+            let mut chunk = handle.write().await;
+            let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
+            if res.is_some() {
+                sync_block_entity_for_block(
+                    &mut chunk,
+                    pos,
+                    block_state_id,
+                    &self.gameplay_data.tags,
+                );
+            }
+            res
+        };
+
+        let Some(previous_block) = previous else {
+            return;
+        };
+        if let Some(name) = GameRegistries::global().block_name_from_state(block_state_id)
+            && matches!(
+                name.as_str(),
+                "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker"
+            )
+        {
+            self.mark_furnace_active(dim_id, pos);
+        }
+
+        // Only players that have the chunk loaded need the update; this also keeps hidden
+        // Anti-Xray blocks from leaking to clients that never received the chunk.
+        self.broadcast_chunk_in_dimension(
+            dim_id,
+            pos.chunk_pos(),
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_UPDATE,
+                encode_block_update(pos, block_state_id as i32),
+            ),
+        );
+
+        // Block light: re-propagate around the change and push updated sections.
+        if BlockLightTable::global().has_different_light_properties(previous_block, block_state_id)
+        {
+            for (chunk_pos, body) in chunks.relight_around(pos.chunk_pos()).await {
+                self.broadcast_chunk_in_dimension(
+                    dim_id,
+                    chunk_pos,
+                    OutboundPacket::new(ids::PLAY_CB_LIGHT_UPDATE, body),
+                );
+            }
+        }
+
+        // Anti-Xray: reveal hidden blocks next to a newly opened position.
+        if let Some(engine) = chunks.anti_xray().cloned()
+            && engine.should_reveal(previous_block, block_state_id, pos)
+        {
+            for reveal in engine.reveal_positions(pos) {
+                let state = self.get_world_block_in(dim_id, reveal).await;
+                if engine.is_obfuscated(state) {
+                    self.broadcast_chunk_in_dimension(
+                        dim_id,
+                        reveal.chunk_pos(),
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_UPDATE,
+                            encode_block_update(reveal, state as i32),
+                        ),
+                    );
+                }
+            }
+        }
+
+        self.schedule_neighbor_updates(dim_id, pos, block_state_id)
+            .await;
+    }
+
+    async fn schedule_neighbor_updates(&mut self, dim: &str, pos: BlockPos, block_state_id: u32) {
+        let delay = self.fluid_delay_in(dim, block_state_id);
+        if let Some(delay) = delay {
+            self.schedule_dim_tick(dim, pos, TickKind::Fluid, delay, TickPriority::Normal);
+        } else if block_state_id == 0 {
+            for dir in Direction::ALL {
+                let nb = pos.relative(dir);
+                let nb_id = self.get_world_block_in(dim, nb).await;
+                if let Some(delay) = self.fluid_delay_in(dim, nb_id) {
+                    self.schedule_dim_tick(dim, nb, TickKind::Fluid, delay, TickPriority::Normal);
+                }
+            }
+        }
+
+        if self.sim_blocks.is_redstone_component(block_state_id) || block_state_id == 0 {
+            self.schedule_dim_tick(dim, pos, TickKind::Redstone, 1, TickPriority::High);
+            for dir in Direction::ALL {
+                let nb = pos.relative(dir);
+                let nb_id = self.get_world_block_in(dim, nb).await;
+                if self.sim_blocks.is_redstone_component(nb_id) {
+                    self.schedule_dim_tick(dim, nb, TickKind::Redstone, 1, TickPriority::High);
+                }
+            }
+        }
+    }
+
+    fn fluid_delay_in(&self, dim: &str, state_id: u32) -> Option<u64> {
+        let name = GameRegistries::global().block_name_from_state(state_id)?;
+        match name.as_str() {
+            "minecraft:water" => Some(crate::world::WATER_TICK_DELAY),
+            "minecraft:lava" => Some(if dim == "minecraft:the_nether" {
+                10
+            } else {
+                crate::world::LAVA_TICK_DELAY
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn sync_block_entity_for_block(
+    chunk: &mut Chunk,
+    pos: BlockPos,
+    block_state_id: u32,
+    tags: &TagRegistry,
+) {
+    let regs = GameRegistries::global();
+    let Some(name) = regs.block_name_from_state(block_state_id) else {
+        chunk.remove_block_entity(pos);
+        return;
+    };
+    let is_sign = if tags.block_tag_count() > 0 {
+        tags.has_block_tag("minecraft:all_signs", &name)
+    } else {
+        name.ends_with("_sign")
+    };
+    match name.as_str() {
+        "minecraft:chest" | "minecraft:trapped_chest" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Chest { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_chest());
+            }
+        }
+        "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Furnace { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_furnace());
+            }
+        }
+        "minecraft:hopper" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Hopper { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_hopper());
+            }
+        }
+        _ if is_sign => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Sign { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_sign());
+            }
+        }
+        _ => {
+            chunk.remove_block_entity(pos);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::core::ChunkPos;
+    use crate::protocol::PacketReader;
+    use crate::server::tick::TickMetrics;
+    use crate::world::{AntiXrayConfig, AntiXrayEngine, ChunkManager, SuperflatGenerator};
+
+    #[tokio::test]
+    async fn block_change_pushes_light_update_and_reveals_hidden_ore() {
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let ore = regs.block_state_id("minecraft:diamond_ore").unwrap();
+        let torch = regs.block_state_id("minecraft:torch").unwrap();
+
+        let engine = AntiXrayEngine::new(
+            &AntiXrayConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            DIM_OVERWORLD,
+        );
+        let chunks = Arc::new(
+            ChunkManager::in_memory(Arc::new(SuperflatGenerator::default())).with_anti_xray(engine),
+        );
+        let (shutdown_tx, _) = watch::channel(false);
+        let (mut level, _handle) = ServerLevel::new(
+            Arc::clone(&chunks),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1)),
+            shutdown_tx,
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 4, tx);
+        while rx.try_recv().is_ok() {}
+
+        // Torch above the floor and an ore buried inside the stone floor at (5, -50, 5)
+        let torch_pos = BlockPos::new(0, -48, 0);
+        let ore_pos = BlockPos::new(5, -50, 5);
+        let cover_pos = BlockPos::new(5, -49, 5);
+        level
+            .set_world_block_in(DIM_OVERWORLD, torch_pos, torch)
+            .await;
+        level.set_world_block_in(DIM_OVERWORLD, ore_pos, ore).await;
+        assert_eq!(
+            level.get_world_block_in(DIM_OVERWORLD, cover_pos).await,
+            stone
+        );
+
+        // Establish the client light baseline, then drop stale packets
+        chunks.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+        while rx.try_recv().is_ok() {}
+
+        // Removing the stone cover opens the buried ore and changes block light
+        level.set_world_block_in(DIM_OVERWORLD, cover_pos, 0).await;
+
+        let mut packets = Vec::new();
+        while let Ok(pkt) = rx.try_recv() {
+            packets.push(pkt);
+        }
+
+        let block_updates: Vec<(BlockPos, i32)> = packets
+            .iter()
+            .filter(|p| p.id == ids::PLAY_CB_BLOCK_UPDATE)
+            .map(|p| {
+                let mut r = PacketReader::new(&p.body);
+                (r.read_block_pos().unwrap(), r.read_varint().unwrap())
+            })
+            .collect();
+        assert!(block_updates.contains(&(cover_pos, 0)));
+        assert!(
+            block_updates.contains(&(ore_pos, ore as i32)),
+            "buried ore must be revealed: {block_updates:?}"
+        );
+        assert!(
+            packets.iter().any(|p| p.id == ids::PLAY_CB_LIGHT_UPDATE),
+            "block light changed, a light update must be sent"
+        );
+    }
+}

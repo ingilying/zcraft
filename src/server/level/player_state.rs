@@ -63,7 +63,7 @@ impl ServerLevel {
             let saved_chunk = pos.block_pos().chunk_pos();
             let spawn_chunk = super::SPAWN_POS.block_pos().chunk_pos();
             if saved_chunk != spawn_chunk
-                && let Some(tx) = self.connections.get(&entity_id).cloned()
+                && let Some(tx) = self.net.get(entity_id).cloned()
             {
                 let dim_chunks = self.chunks_for_dimension(&dim);
                 super::spawn_chunk_view_stream(

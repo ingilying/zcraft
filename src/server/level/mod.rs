@@ -7,18 +7,27 @@
 mod activation;
 mod block_entities;
 mod combat;
+mod coordinator;
 mod dimension;
 mod dragon;
 mod effects;
 mod inventory;
 mod mob_ai;
+mod net;
 mod player_data;
 mod player_state;
 mod projectiles;
 mod spawner;
 mod world_sim;
 
-pub use dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
+pub use coordinator::{
+    CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage, DimensionSummary,
+    ServerCoordinator,
+};
+pub use dimension::{
+    DimensionRuntime, DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
+};
+pub use net::PacketBroadcaster;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -45,7 +54,7 @@ use crate::protocol::packets::{
 };
 use crate::world::{
     BiomeSpawnTable, ChunkManager, DIM_OVERWORLD, DimensionTypeDef, GameplayDataPack, LevelData,
-    LevelTicks, OVERWORLD_SEA_LEVEL, SimulationBlocks, chunk_view_diff,
+    OVERWORLD_SEA_LEVEL, SimulationBlocks, chunk_view_diff,
 };
 
 use super::command::{CommandTree, execute_command, permission};
@@ -227,7 +236,7 @@ impl LevelHandle {
 /// Authoritative world state owned exclusively by the 20 TPS tick loop (zero gameplay locks).
 pub struct ServerLevel {
     pub entities: HashMap<EntityId, Entity>,
-    pub(super) connections: HashMap<EntityId, mpsc::UnboundedSender<OutboundPacket>>,
+    pub(super) net: PacketBroadcaster,
     pub chunks: Arc<ChunkManager>,
     pub dimensions: HashMap<String, DimensionWorld>,
     pub gameplay_data: Arc<GameplayDataPack>,
@@ -238,13 +247,9 @@ pub struct ServerLevel {
     pub commands: CommandTree,
     pub ops: HashSet<String>,
     pub enforce_op: bool,
-    pub ticks: HashMap<String, LevelTicks>,
-    /// Tick at which each chunk became unoccupied, per dimension (idle unload candidates).
-    pub(super) idle_chunks: HashMap<String, HashMap<ChunkPos, u64>>,
     /// Player dimension + position at the last activation pass (drives incremental EAR).
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
-    pub(super) active_furnaces: HashSet<(String, BlockPos)>,
     pub metrics: Arc<TickMetrics>,
     pub current_tick: u64,
     pub day_time: i64,
@@ -278,11 +283,12 @@ impl ServerLevel {
                 chunks: Arc::clone(&chunks),
                 entity_activation: EntityActivationConfig::default(),
                 chunk_unload_delay_secs: 60,
+                runtime: DimensionRuntime::default(),
             },
         );
         let level = Self {
             entities: HashMap::new(),
-            connections: HashMap::new(),
+            net: PacketBroadcaster::new(),
             chunks,
             dimensions,
             gameplay_data: Arc::new(GameplayDataPack::empty()),
@@ -293,11 +299,8 @@ impl ServerLevel {
             commands: CommandTree::build_default(),
             ops: HashSet::new(),
             enforce_op: false,
-            ticks: HashMap::new(),
-            idle_chunks: HashMap::new(),
             activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
-            active_furnaces: HashSet::new(),
             metrics,
             current_tick: 0,
             day_time: 1000,
@@ -374,15 +377,11 @@ impl ServerLevel {
     }
 
     pub fn send_to(&self, entity_id: EntityId, pkt: OutboundPacket) {
-        if let Some(tx) = self.connections.get(&entity_id) {
-            let _ = tx.send(pkt);
-        }
+        self.net.send_to(entity_id, pkt);
     }
 
     pub fn broadcast(&self, pkt: OutboundPacket) {
-        for tx in self.connections.values() {
-            let _ = tx.send(pkt.clone());
-        }
+        self.net.broadcast(pkt);
     }
 
     pub fn broadcast_within_range(
@@ -392,16 +391,8 @@ impl ServerLevel {
         range_sq: f64,
         pkt: OutboundPacket,
     ) {
-        for (&id, tx) in &self.connections {
-            if id == excluded {
-                continue;
-            }
-            if let Some(other) = self.entities.get(&id)
-                && other.transform.position.distance_squared(origin) <= range_sq
-            {
-                let _ = tx.send(pkt.clone());
-            }
-        }
+        self.net
+            .broadcast_within_range(&self.entities, origin, excluded, range_sq, pkt);
     }
 
     pub(super) fn broadcast_system_chat(&self, text: &str) {
@@ -464,6 +455,7 @@ impl ServerLevel {
 
         self.current_tick += 1;
         self.day_time += 1;
+        self.sync_dimension_entity_partitions();
         self.process_scheduled_ticks().await;
         self.tick_active_furnaces().await;
         self.tick_hoppers().await;
@@ -761,7 +753,7 @@ impl ServerLevel {
                 }
             }
 
-            if let Some(other_tx) = self.connections.get(&existing.id) {
+            if let Some(other_tx) = self.net.get(existing.id) {
                 if existing.player.is_some() {
                     let _ = other_tx.send(newcomer_info.clone());
                     if same_dim {
@@ -772,7 +764,7 @@ impl ServerLevel {
         }
 
         self.entities.insert(entity_id, entity);
-        self.connections.insert(entity_id, tx);
+        self.net.insert(entity_id, tx);
         self.broadcast_player_equipment_to_others(entity_id);
 
         // Send initial Play state packets required by vanilla clients:
@@ -810,7 +802,7 @@ impl ServerLevel {
             self.return_menu_items(entity_id, menu);
         }
         self.save_player(entity_id);
-        self.connections.remove(&entity_id);
+        self.net.remove(entity_id);
         let Some(removed) = self.entities.remove(&entity_id) else {
             return;
         };
@@ -947,7 +939,7 @@ impl ServerLevel {
         });
 
         if let Some((old_chunk, new_chunk, radius)) = chunk_change
-            && let Some(tx) = self.connections.get(&entity_id).cloned()
+            && let Some(tx) = self.net.get(entity_id).cloned()
         {
             let dim_chunks = self.chunks_for_dimension(&dim_id);
             spawn_chunk_view_stream(dim_chunks, tx, Some(old_chunk), new_chunk, radius);

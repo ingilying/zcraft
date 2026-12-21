@@ -1655,6 +1655,7 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
         dimension_type: nether_dim,
         entity_activation: Default::default(),
         chunk_unload_delay_secs: 60,
+        runtime: Default::default(),
     });
     let end_dim = DimensionTypeDef::end_default();
     let end_settings = DimensionNoiseSettings::end_default();
@@ -1672,6 +1673,7 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
         dimension_type: end_dim,
         entity_activation: Default::default(),
         chunk_unload_delay_secs: 60,
+        runtime: Default::default(),
     });
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
