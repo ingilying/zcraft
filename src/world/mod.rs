@@ -28,10 +28,12 @@ pub mod redstone;
 pub mod region;
 pub mod spawner;
 pub mod structure;
-pub mod tags;
 pub mod ticks;
 pub mod worldgen_data;
 
+pub use crate::core::tags;
+
+pub use crate::core::TagRegistry;
 pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};
 pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 pub use aquifer::AquiferConfig;
@@ -70,7 +72,6 @@ pub use structure::{
     StructureBlock, StructureChest, StructureRegistry, StructureRotation, StructureRule,
     StructureTemplate,
 };
-pub use tags::TagRegistry;
 pub use ticks::{LevelTicks, ScheduledTick, TickKind, TickPriority};
 pub use worldgen_data::{BiomeRule, NoiseParams, OreRule, OverworldDataPack, TreeRule};
 

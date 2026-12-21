@@ -4,8 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::core::{BlockPos, Direction};
-use crate::world::MobCategory;
+use crate::core::{BlockPos, Direction, MobCategory};
 
 use super::EntityId;
 

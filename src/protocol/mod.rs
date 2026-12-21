@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod entity_data;
 pub mod error;
 pub mod frame;
+pub mod item_codec;
 pub mod packets;
 
 use std::collections::HashMap;

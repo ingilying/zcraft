@@ -322,14 +322,7 @@ impl ServerboundKeyPacket {
     }
 }
 
-/// Signed player profile property (e.g., `"textures"` skin/cape payload).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProfileProperty {
-    pub name: String,
-    pub value: String,
-    #[serde(default)]
-    pub signature: Option<String>,
-}
+pub use crate::core::ProfileProperty;
 
 /// `ClientboundLoginFinishedPacket` (MC 26.3: `GameProfile` + `UUID sessionId`).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -17,9 +17,8 @@ pub mod projectile;
 
 use uuid::Uuid;
 
-use crate::core::{Aabb, ChunkPos, GameRegistries, Vec3};
+use crate::core::{Aabb, ChunkPos, GameRegistries, ProfileProperty, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
-use crate::protocol::packets::ProfileProperty;
 
 pub use ai::{MobData, MobKind, find_path};
 pub use dragon::{DragonPhase, ENDER_DRAGON_MAX_HEALTH, EndCrystalState, EnderDragonFight};

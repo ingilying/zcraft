@@ -7,46 +7,9 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::core::GameRegistries;
+pub use crate::core::MobCategory;
 
 use super::noise::Xoroshiro128PlusPlus;
-
-/// Vanilla mob spawn categories and their per-289-chunk global caps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MobCategory {
-    Monster,
-    Creature,
-    Ambient,
-    WaterCreature,
-    UndergroundWaterCreature,
-}
-
-impl MobCategory {
-    pub const fn base_cap(self) -> usize {
-        match self {
-            Self::Monster => 70,
-            Self::Creature => 10,
-            Self::Ambient => 15,
-            Self::WaterCreature => 5,
-            Self::UndergroundWaterCreature => 5,
-        }
-    }
-
-    pub fn from_json_key(key: &str) -> Option<Self> {
-        match key {
-            "monster" => Some(Self::Monster),
-            "creature" => Some(Self::Creature),
-            "ambient" => Some(Self::Ambient),
-            "water_creature" => Some(Self::WaterCreature),
-            "underground_water_creature" => Some(Self::UndergroundWaterCreature),
-            _ => None,
-        }
-    }
-
-    /// Global cap for `eligible_chunks` active spawning chunks (`floor(base * chunks / 289)`).
-    pub const fn cap_for_chunks(self, eligible_chunks: usize) -> usize {
-        (self.base_cap() * eligible_chunks) / 289
-    }
-}
 
 /// A single weighted mob spawn entry parsed from MC 26.3 biome/structure JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]

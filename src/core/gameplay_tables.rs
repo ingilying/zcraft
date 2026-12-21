@@ -19,7 +19,7 @@ impl ToolRule {
     pub fn matches(&self, block_name: &str) -> bool {
         self.blocks.iter().any(|entry| {
             if let Some(tag) = entry.strip_prefix('#') {
-                crate::world::tags::TagRegistry::global().has_block_tag(tag, block_name)
+                crate::core::tags::TagRegistry::global().has_block_tag(tag, block_name)
             } else {
                 *entry == block_name
             }
