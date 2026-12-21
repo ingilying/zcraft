@@ -43,7 +43,7 @@ pub use level::{
     RegionWorkItem, SPAWN_POS, ServerCoordinator, ServerLevel, SpatialEntityTracker, TickRegion,
     TrackedEntity, TrackerSyncDiff, wrap_in_bundles,
 };
-pub use tick::TickMetrics;
+pub use tick::{LevelPerfStats, PerfSnapshot, TickMetrics};
 pub use vanilla_assets::{
     VanillaAssetsError, download_official_server_jar, ensure_embedded_worldgen_dir,
     ensure_vanilla_data, extract_data_from_server_jar,

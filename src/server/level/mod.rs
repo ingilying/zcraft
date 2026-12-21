@@ -44,7 +44,7 @@ pub use tracker::{SpatialEntityTracker, TrackedEntity, TrackerSyncDiff, wrap_in_
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -631,11 +631,8 @@ impl ServerLevel {
         self.flush_dirty_transforms();
         self.sweep_idle_chunks().await;
 
-        let tick = self.metrics.tick_count.fetch_add(1, Ordering::Relaxed) + 1;
         let elapsed_ns = start.elapsed().as_nanos() as u64;
-        self.metrics
-            .last_tick_nanos
-            .store(elapsed_ns, Ordering::Relaxed);
+        let tick = self.metrics.record_tick(elapsed_ns);
         if tick.is_multiple_of(200) {
             debug!(
                 tick,

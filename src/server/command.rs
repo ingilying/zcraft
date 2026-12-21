@@ -61,8 +61,9 @@ impl CommandTree {
             }],
         };
 
-        // /tps
+        // /tps, /perf
         tree.add_literal(0, "tps", true, permission::ALL);
+        tree.add_literal(0, "perf", true, permission::ALL);
 
         // /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]
         let tp = tree.add_literal(0, "tp", false, permission::GAMEMASTER);
@@ -226,13 +227,41 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
 
     match cmd_lower.as_str() {
         "tps" => {
-            let ticks = level.metrics.ticks();
-            let mspt = level.metrics.last_mspt();
+            let snap = level.metrics.snapshot();
             send_reply(
                 level,
                 entity_id,
-                &format!("TPS: {TICKS_PER_SECOND}.0 | MSPT: {mspt:.2}ms | Ticks: {ticks}"),
+                &format!(
+                    "TPS: {:.1}/{} | MSPT: {:.2}ms (avg {:.2}ms) | Ticks: {}",
+                    snap.tps, TICKS_PER_SECOND, snap.last_mspt, snap.avg_mspt, snap.ticks
+                ),
             );
+        }
+        "perf" => {
+            let players = level
+                .entities
+                .values()
+                .filter(|e| e.player.is_some())
+                .count();
+            let entities_total = level.entities.len();
+            let entities_active = level.entities.values().filter(|e| e.active).count();
+            let mut loaded_chunks = 0usize;
+            let mut scheduled_ticks = 0usize;
+            for dim in level.dimensions.values() {
+                loaded_chunks += dim.chunks.loaded_chunk_count().await;
+                scheduled_ticks += dim.runtime.ticks.len();
+            }
+            let report =
+                level
+                    .metrics
+                    .format_perf_report(Some(crate::server::tick::LevelPerfStats {
+                        players,
+                        entities_total,
+                        entities_active,
+                        loaded_chunks,
+                        scheduled_ticks,
+                    }));
+            send_reply(level, entity_id, &report);
         }
         "tp" => handle_tp(level, entity_id, &parts[1..]).await,
         "dimension" => handle_dimension(level, entity_id, &parts[1..]).await,
@@ -261,7 +290,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /tp, /dimension, /gamemode, /time, /summon, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /summon, /setblock, /save-all, /stop"
             ),
         ),
     }
@@ -596,6 +625,7 @@ mod tests {
     fn command_tree_encodes_and_filters_by_permission() {
         let tree = CommandTree::build_default();
         assert_eq!(tree.required_permission("tps"), permission::ALL);
+        assert_eq!(tree.required_permission("perf"), permission::ALL);
         assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("setblock"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("stop"), permission::ADMIN);
@@ -603,16 +633,16 @@ mod tests {
         let admin_bytes = tree.encode_commands_packet(permission::ADMIN);
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
-        assert!(node_count >= 11);
-        // Root node flags = 0x00, children count = 9 for admin
+        assert!(node_count >= 12);
+        // Root node flags = 0x00, children count = 10 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 9);
+        assert_eq!(r.read_varint().unwrap(), 10);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);
         let _node_count = r2.read_varint().unwrap();
         assert_eq!(r2.read_u8().unwrap(), 0x00);
-        // Only /tps is visible to permission::ALL
-        assert_eq!(r2.read_varint().unwrap(), 1);
+        // /tps and /perf are visible to permission::ALL
+        assert_eq!(r2.read_varint().unwrap(), 2);
     }
 }

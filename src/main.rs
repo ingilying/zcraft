@@ -66,20 +66,25 @@ async fn main() -> std::io::Result<()> {
                     break;
                 }
                 "tps" => {
+                    let snap = metrics.snapshot();
                     info!(
-                        tps = TICKS_PER_SECOND,
-                        mspt = format!("{:.2}ms", metrics.last_mspt()),
-                        ticks = metrics.ticks(),
+                        tps = format!("{:.1}/{}", snap.tps, TICKS_PER_SECOND),
+                        mspt = format!("{:.2}ms", snap.last_mspt),
+                        avg_mspt = format!("{:.2}ms", snap.avg_mspt),
+                        ticks = snap.ticks,
                         "server tick metrics"
                     );
                 }
+                "perf" => {
+                    info!("{}", metrics.format_perf_report(None));
+                }
                 "help" => {
-                    info!("console commands: help, tps, stop");
+                    info!("console commands: help, tps, perf, stop");
                 }
                 other => {
                     info!(
                         command = other,
-                        "unknown console command (available: help, tps, stop; in-game commands require OP in zcraft.toml)"
+                        "unknown console command (available: help, tps, perf, stop; in-game commands require OP in zcraft.toml)"
                     );
                 }
             }
