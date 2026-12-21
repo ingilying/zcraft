@@ -256,6 +256,13 @@ impl RecipeRegistry {
             }
         }
 
+        shaped.sort_by(|a, b| a.id.cmp(&b.id));
+        shapeless.sort_by(|a, b| a.id.cmp(&b.id));
+        smelting.sort_by(|a, b| {
+            a.id.cmp(&b.id)
+                .then_with(|| a.recipe_type.cmp(&b.recipe_type))
+        });
+
         Self {
             shaped,
             shapeless,
