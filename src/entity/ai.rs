@@ -5,16 +5,29 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::core::{BlockPos, Direction};
+use crate::world::MobCategory;
 
 use super::EntityId;
 
-/// Supported basic passive and hostile mob species.
+/// 16 supported multi-dimension passive, neutral, and hostile mob species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MobKind {
     Pig,
     Cow,
     Sheep,
+    Chicken,
+    Bat,
+    GlowSquid,
+    Villager,
     Zombie,
+    Skeleton,
+    Creeper,
+    Spider,
+    Enderman,
+    ZombifiedPiglin,
+    Piglin,
+    Blaze,
+    Endermite,
 }
 
 impl MobKind {
@@ -23,7 +36,19 @@ impl MobKind {
             "pig" => Some(Self::Pig),
             "cow" => Some(Self::Cow),
             "sheep" => Some(Self::Sheep),
+            "chicken" => Some(Self::Chicken),
+            "bat" => Some(Self::Bat),
+            "glow_squid" => Some(Self::GlowSquid),
+            "villager" => Some(Self::Villager),
             "zombie" => Some(Self::Zombie),
+            "skeleton" => Some(Self::Skeleton),
+            "creeper" => Some(Self::Creeper),
+            "spider" => Some(Self::Spider),
+            "enderman" => Some(Self::Enderman),
+            "zombified_piglin" => Some(Self::ZombifiedPiglin),
+            "piglin" => Some(Self::Piglin),
+            "blaze" => Some(Self::Blaze),
+            "endermite" => Some(Self::Endermite),
             _ => None,
         }
     }
@@ -33,32 +58,100 @@ impl MobKind {
             Self::Pig => "minecraft:pig",
             Self::Cow => "minecraft:cow",
             Self::Sheep => "minecraft:sheep",
+            Self::Chicken => "minecraft:chicken",
+            Self::Bat => "minecraft:bat",
+            Self::GlowSquid => "minecraft:glow_squid",
+            Self::Villager => "minecraft:villager",
             Self::Zombie => "minecraft:zombie",
+            Self::Skeleton => "minecraft:skeleton",
+            Self::Creeper => "minecraft:creeper",
+            Self::Spider => "minecraft:spider",
+            Self::Enderman => "minecraft:enderman",
+            Self::ZombifiedPiglin => "minecraft:zombified_piglin",
+            Self::Piglin => "minecraft:piglin",
+            Self::Blaze => "minecraft:blaze",
+            Self::Endermite => "minecraft:endermite",
+        }
+    }
+
+    pub fn category(self) -> MobCategory {
+        match self {
+            Self::Pig | Self::Cow | Self::Sheep | Self::Chicken | Self::Villager => {
+                MobCategory::Creature
+            }
+            Self::Bat => MobCategory::Ambient,
+            Self::GlowSquid => MobCategory::UndergroundWaterCreature,
+            Self::Zombie
+            | Self::Skeleton
+            | Self::Creeper
+            | Self::Spider
+            | Self::Enderman
+            | Self::ZombifiedPiglin
+            | Self::Piglin
+            | Self::Blaze
+            | Self::Endermite => MobCategory::Monster,
         }
     }
 
     pub fn max_health(self) -> f32 {
         match self {
-            Self::Pig | Self::Cow => 10.0,
-            Self::Sheep => 8.0,
-            Self::Zombie => 20.0,
+            Self::Pig | Self::Cow | Self::GlowSquid => 10.0,
+            Self::Sheep | Self::Endermite => 8.0,
+            Self::Chicken => 4.0,
+            Self::Bat => 6.0,
+            Self::Spider | Self::Piglin => 16.0,
+            Self::Enderman => 40.0,
+            Self::Villager
+            | Self::Zombie
+            | Self::Skeleton
+            | Self::Creeper
+            | Self::ZombifiedPiglin
+            | Self::Blaze => 20.0,
         }
     }
 
     pub fn is_hostile(self) -> bool {
-        matches!(self, Self::Zombie)
+        matches!(
+            self,
+            Self::Zombie
+                | Self::Skeleton
+                | Self::Creeper
+                | Self::Spider
+                | Self::Enderman
+                | Self::ZombifiedPiglin
+                | Self::Piglin
+                | Self::Blaze
+                | Self::Endermite
+        )
+    }
+
+    pub fn burns_in_daylight(self) -> bool {
+        matches!(self, Self::Zombie | Self::Skeleton)
     }
 
     pub fn move_speed(self) -> f64 {
         match self {
-            Self::Zombie => 0.14,
-            Self::Pig | Self::Cow | Self::Sheep => 0.10,
+            Self::Enderman | Self::Spider | Self::Piglin => 0.16,
+            Self::Zombie | Self::Skeleton | Self::Creeper | Self::ZombifiedPiglin | Self::Blaze => {
+                0.14
+            }
+            Self::Endermite => 0.13,
+            Self::Pig
+            | Self::Cow
+            | Self::Sheep
+            | Self::Chicken
+            | Self::Villager
+            | Self::Bat
+            | Self::GlowSquid => 0.10,
         }
     }
 
     pub fn attack_damage(self) -> f32 {
         match self {
+            Self::Enderman => 7.0,
+            Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
             Self::Zombie => 3.0,
+            Self::Spider | Self::Endermite => 2.0,
             _ => 0.0,
         }
     }
@@ -68,8 +161,71 @@ impl MobKind {
             Self::Pig => (0.45, 0.9),
             Self::Cow => (0.45, 1.4),
             Self::Sheep => (0.45, 1.3),
-            Self::Zombie => (0.3, 1.95),
+            Self::Chicken => (0.2, 0.7),
+            Self::Bat => (0.25, 0.9),
+            Self::GlowSquid => (0.4, 0.8),
+            Self::Villager => (0.3, 1.95),
+            Self::Zombie | Self::Skeleton | Self::ZombifiedPiglin | Self::Piglin => (0.3, 1.95),
+            Self::Creeper => (0.3, 1.7),
+            Self::Spider => (0.7, 0.9),
+            Self::Enderman => (0.3, 2.9),
+            Self::Blaze => (0.3, 1.8),
+            Self::Endermite => (0.2, 0.3),
         }
+    }
+
+    /// Returns the food item IDs that tempt & breed this passive mob.
+    pub fn tempt_item_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Cow | Self::Sheep => &["minecraft:wheat"],
+            Self::Pig => &["minecraft:carrot", "minecraft:potato", "minecraft:beetroot"],
+            Self::Chicken => &[
+                "minecraft:wheat_seeds",
+                "minecraft:melon_seeds",
+                "minecraft:pumpkin_seeds",
+            ],
+            _ => &[],
+        }
+    }
+}
+
+/// Modular AI goal types evaluated by `GoalSelector`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobGoal {
+    RandomStroll,
+    Panic,
+    TemptAndBreed,
+    MeleeChase,
+    RangedBow,
+    CreeperSwell,
+    EndermanAnger,
+    NetherMob,
+}
+
+/// Returns the ordered list of modular goals for a given `MobKind`.
+pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
+    match kind {
+        MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
+            MobGoal::Panic,
+            MobGoal::TemptAndBreed,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
+        MobKind::Zombie | MobKind::Spider | MobKind::Endermite => {
+            &[MobGoal::MeleeChase, MobGoal::RandomStroll]
+        }
+        MobKind::Skeleton => &[MobGoal::RangedBow, MobGoal::RandomStroll],
+        MobKind::Creeper => &[MobGoal::CreeperSwell, MobGoal::RandomStroll],
+        MobKind::Enderman => &[
+            MobGoal::EndermanAnger,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::ZombifiedPiglin | MobKind::Piglin | MobKind::Blaze => &[
+            MobGoal::NetherMob,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+        ],
     }
 }
 
@@ -84,6 +240,32 @@ pub struct MobData {
     pub path_index: usize,
     pub repath_cooldown: u16,
     pub attack_cooldown: u16,
+    /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
+    pub no_action_ticks: u32,
+    /// Persistent mobs (bred, named, or tamed) never naturally despawn.
+    pub persistence_required: bool,
+    /// Creeper swell fuse (`0..=30` ticks; detonates at `30`).
+    pub creeper_fuse: u8,
+    /// Creeper swell direction (`-1` idle, `1` swelling) synced via `DATA_SWELL_DIR = 16`.
+    pub creeper_swell_dir: i32,
+    /// Whether this ageable mob is a baby (`DATA_BABY_ID = 16`).
+    pub is_baby: bool,
+    /// Whether this sheep has been sheared.
+    pub sheared: bool,
+    /// Remaining ticks of anger/panic state.
+    pub angry_ticks: u16,
+    /// Remaining ticks of love/breeding state.
+    pub love_ticks: u16,
+    /// Remaining ticks of panic fleeing after taking damage.
+    pub panic_ticks: u16,
+    /// Bow/fireball charge ticks for Skeleton / Blaze.
+    pub ranged_cooldown: u16,
+    /// Remaining ticks of burning (e.g. undead in daylight).
+    pub fire_ticks: u16,
+    /// Villager profession ID (`0` = none, `1` = armorer, ..., `5` = farmer, etc.).
+    pub villager_profession: i32,
+    /// Cooldown until next random stroll pick.
+    pub stroll_cooldown: u16,
 }
 
 impl MobData {
@@ -96,6 +278,19 @@ impl MobData {
             path_index: 0,
             repath_cooldown: 0,
             attack_cooldown: 0,
+            no_action_ticks: 0,
+            persistence_required: matches!(mob_kind, MobKind::Villager),
+            creeper_fuse: 0,
+            creeper_swell_dir: -1,
+            is_baby: false,
+            sheared: false,
+            angry_ticks: 0,
+            love_ticks: 0,
+            panic_ticks: 0,
+            ranged_cooldown: 0,
+            fire_ticks: 0,
+            villager_profession: 0,
+            stroll_cooldown: 40,
         }
     }
 }

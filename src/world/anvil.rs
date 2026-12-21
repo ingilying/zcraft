@@ -12,6 +12,8 @@ use crate::nbt::{NbtCompound, NbtTag};
 use super::block_entity::BlockEntity;
 use super::chunk::{Chunk, ChunkSection, OVERWORLD_SECTIONS};
 use super::error::{Result, WorldError};
+use super::jigsaw::BoundingBox;
+use super::light::DataLayer;
 use super::palette::{PaletteConfig, PalettedContainer};
 use super::region::RegionFile;
 
@@ -108,6 +110,9 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
     root.insert("LastUpdate", NbtTag::Long(0));
     root.insert("InhabitedTime", NbtTag::Long(0));
     root.insert("Status", NbtTag::String("minecraft:full".to_owned()));
+    if chunk.block_light().is_some() || chunk.sky_light().is_some() {
+        root.insert("isLightOn", NbtTag::Byte(1));
+    }
 
     let mut sections_list = Vec::with_capacity(chunk.sections().len());
     for (idx, section) in chunk.sections().iter().enumerate() {
@@ -149,6 +154,18 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
         }
         sec_tag.insert("biomes", NbtTag::Compound(biomes));
 
+        if let Some(layer) = chunk.block_light().and_then(|layers| layers.get(idx))
+            && !layer.is_all_zero()
+        {
+            sec_tag.insert("BlockLight", NbtTag::ByteArray(layer.to_i8_vec()));
+        }
+        if chunk.has_skylight()
+            && let Some(layer) = chunk.sky_light().and_then(|layers| layers.get(idx))
+            && !layer.is_all_zero()
+        {
+            sec_tag.insert("SkyLight", NbtTag::ByteArray(layer.to_i8_vec()));
+        }
+
         sections_list.push(NbtTag::Compound(sec_tag));
     }
     root.insert("sections", NbtTag::List(sections_list));
@@ -179,6 +196,33 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
         .map(NbtTag::Compound)
         .collect();
     root.insert("entities", NbtTag::List(entity_list));
+
+    if !chunk.structure_starts().is_empty() || !chunk.structure_references().is_empty() {
+        let mut structures = NbtCompound::new();
+        let mut starts = NbtCompound::new();
+        for (id, bb) in chunk.structure_starts() {
+            let mut st = NbtCompound::new();
+            st.insert("id", NbtTag::String(id.clone()));
+            st.insert("ChunkX", NbtTag::Int(chunk.pos().x));
+            st.insert("ChunkZ", NbtTag::Int(chunk.pos().z));
+            st.insert("references", NbtTag::Int(0));
+            st.insert("Children", NbtTag::List(Vec::new()));
+            st.insert("BB", NbtTag::IntArray(bb.to_int_array().to_vec()));
+            starts.insert(id.clone(), NbtTag::Compound(st));
+        }
+        structures.insert("starts", NbtTag::Compound(starts));
+
+        let mut refs = NbtCompound::new();
+        for (id, positions) in chunk.structure_references() {
+            let packed: Vec<i64> = positions
+                .iter()
+                .map(|p| (i64::from(p.x) & 0xFFFF_FFFF) | (i64::from(p.z) << 32))
+                .collect();
+            refs.insert(id.clone(), NbtTag::LongArray(packed));
+        }
+        structures.insert("References", NbtTag::Compound(refs));
+        root.insert("structures", NbtTag::Compound(structures));
+    }
     root
 }
 
@@ -200,6 +244,10 @@ pub fn chunk_from_nbt(
     let mut sections: Vec<ChunkSection> = (0..section_count)
         .map(|_| ChunkSection::new_empty())
         .collect();
+    let mut block_light_layers = vec![DataLayer::default(); section_count];
+    let mut sky_light_layers = vec![DataLayer::default(); section_count];
+    let mut has_block_light = false;
+    let mut has_sky_light = false;
 
     if let Some(sec_list) = root.get_list("sections") {
         for tag in sec_list {
@@ -224,11 +272,30 @@ pub fn chunk_from_nbt(
                 None => PalettedContainer::new_single(PaletteConfig::BIOMES, 0),
             };
 
+            if let Some(NbtTag::ByteArray(bytes)) = sec_tag.get("BlockLight")
+                && let Some(layer) = DataLayer::from_i8_slice(bytes)
+            {
+                block_light_layers[idx] = layer;
+                has_block_light = true;
+            }
+            if let Some(NbtTag::ByteArray(bytes)) = sec_tag.get("SkyLight")
+                && let Some(layer) = DataLayer::from_i8_slice(bytes)
+            {
+                sky_light_layers[idx] = layer;
+                has_sky_light = true;
+            }
+
             sections[idx] = ChunkSection::from_parts(blocks, biomes);
         }
     }
 
     let mut chunk = Chunk::from_parts(ChunkPos::new(x, z), min_y, sections);
+    if has_block_light {
+        chunk.set_block_light(block_light_layers);
+    }
+    if has_sky_light {
+        chunk.set_sky_light(sky_light_layers);
+    }
     if let Some(entity_list) = root.get_list("entities") {
         let entities: Vec<NbtCompound> = entity_list
             .iter()
@@ -246,6 +313,56 @@ pub fn chunk_from_nbt(
                 && let Some((pos, be)) = BlockEntity::from_nbt(c)
             {
                 chunk.set_block_entity(pos, be);
+            }
+        }
+    }
+    if let Some(structures) = root.get_compound("structures") {
+        if let Some(starts) = structures.get_compound("starts") {
+            for (id, tag) in starts.iter() {
+                let NbtTag::Compound(st) = tag else {
+                    continue;
+                };
+                let direct_bb = st.get("BB").and_then(|t| match t {
+                    NbtTag::IntArray(arr) => BoundingBox::from_int_array(arr),
+                    _ => None,
+                });
+                let bb = direct_bb.or_else(|| {
+                    let children = st.get_list("Children")?;
+                    let mut combined: Option<BoundingBox> = None;
+                    for child in children {
+                        if let NbtTag::Compound(c) = child
+                            && let Some(NbtTag::IntArray(arr)) = c.get("BB")
+                            && let Some(cbb) = BoundingBox::from_int_array(arr)
+                        {
+                            combined = Some(match combined {
+                                Some(acc) => BoundingBox::new(
+                                    acc.min_x.min(cbb.min_x),
+                                    acc.min_y.min(cbb.min_y),
+                                    acc.min_z.min(cbb.min_z),
+                                    acc.max_x.max(cbb.max_x),
+                                    acc.max_y.max(cbb.max_y),
+                                    acc.max_z.max(cbb.max_z),
+                                ),
+                                None => cbb,
+                            });
+                        }
+                    }
+                    combined
+                });
+                if let Some(bb) = bb {
+                    chunk.set_structure_start(id.to_owned(), bb);
+                }
+            }
+        }
+        if let Some(refs) = structures.get_compound("References") {
+            for (id, tag) in refs.iter() {
+                if let NbtTag::LongArray(packed) = tag {
+                    for &v in packed {
+                        let cx = v as i32;
+                        let cz = (v >> 32) as i32;
+                        chunk.add_structure_reference(id, ChunkPos::new(cx, cz));
+                    }
+                }
             }
         }
     }
@@ -338,6 +455,7 @@ pub struct RegionStorage {
     dir: PathBuf,
     regions: HashMap<(i32, i32), RegionFile>,
     section_count: usize,
+    has_skylight: bool,
     mapper: Box<dyn AnvilIdMapper>,
 }
 
@@ -349,8 +467,16 @@ impl RegionStorage {
             dir,
             regions: HashMap::new(),
             section_count: OVERWORLD_SECTIONS,
+            has_skylight: true,
             mapper: Box::new(RegistryAnvilMapper),
         })
+    }
+
+    /// Configures the dimension section count and skylight flag used when reloading chunks.
+    pub fn with_dimension_layout(mut self, section_count: usize, has_skylight: bool) -> Self {
+        self.section_count = section_count;
+        self.has_skylight = has_skylight;
+        self
     }
 
     pub fn with_mapper(mut self, mapper: Box<dyn AnvilIdMapper>) -> Self {
@@ -372,7 +498,8 @@ impl RegionStorage {
         let Some(root) = region.read_chunk_nbt(local_x, local_z)? else {
             return Ok(None);
         };
-        let chunk = chunk_from_nbt(&root, self.mapper.as_ref(), self.section_count)?;
+        let mut chunk = chunk_from_nbt(&root, self.mapper.as_ref(), self.section_count)?;
+        chunk.set_has_skylight(self.has_skylight);
         Ok(Some(chunk))
     }
 

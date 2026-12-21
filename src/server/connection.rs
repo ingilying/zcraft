@@ -20,13 +20,17 @@ use crate::core::{
 use crate::protocol::packets::{
     ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
     ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
-    ServerStatusPayload, ServerboundContainerClick, ServerboundHelloPacket, ServerboundKeyPacket,
-    ServerboundMovePlayerPos, ServerboundMovePlayerPosRot, ServerboundPlayerAction,
-    ServerboundSetCreativeModeSlot, ServerboundUseItemOn, StatusDescription, StatusPlayers,
-    StatusVersion, decode_attack, decode_chat_command, decode_chat_message, decode_client_command,
-    decode_keep_alive, decode_ping_request, decode_set_carried_item, encode_brand_payload,
-    encode_chunk_batch_finished, encode_game_event, encode_keep_alive, encode_login_compression,
-    encode_login_disconnect, encode_pong_response, encode_registry_data, encode_select_known_packs,
+    ServerStatusPayload, ServerboundContainerButtonClick, ServerboundContainerClick,
+    ServerboundHelloPacket, ServerboundInteract, ServerboundKeyPacket, ServerboundMovePlayerPos,
+    ServerboundMovePlayerPosRot, ServerboundPlaceRecipe, ServerboundPlayerAction,
+    ServerboundPlayerCommand, ServerboundPlayerInput, ServerboundSetCreativeModeSlot,
+    ServerboundSignUpdate, ServerboundUseItem, ServerboundUseItemOn, StatusDescription,
+    StatusPlayers, StatusVersion, decode_attack, decode_chat_command, decode_chat_message,
+    decode_client_command, decode_client_information, decode_container_close, decode_keep_alive,
+    decode_ping_request, decode_player_abilities, decode_punch, decode_set_carried_item,
+    encode_brand_payload, encode_chunk_batch_finished, encode_game_event, encode_keep_alive,
+    encode_login_compression, encode_login_disconnect, encode_player_abilities,
+    encode_pong_response, encode_registry_data, encode_select_known_packs,
     encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
     encode_update_enabled_features, encode_update_tags, ids,
 };
@@ -113,8 +117,19 @@ pub async fn handle_connection(
         HandshakeOutcome::Login => {
             match handle_login(&mut stream, &mut framer, peer, &shared).await {
                 Ok(Some(player)) => {
-                    handle_configuration(&mut stream, &mut framer, peer, &shared).await?;
-                    handle_play(&mut stream, &mut framer, peer, &shared, &player, shutdown).await
+                    let (skin_parts, main_hand) =
+                        handle_configuration(&mut stream, &mut framer, peer, &shared).await?;
+                    handle_play(
+                        &mut stream,
+                        &mut framer,
+                        peer,
+                        &shared,
+                        &player,
+                        skin_parts,
+                        main_hand,
+                        shutdown,
+                    )
+                    .await
                 }
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
@@ -355,7 +370,7 @@ async fn handle_configuration(
     framer: &mut PacketFramer,
     peer: SocketAddr,
     shared: &SharedServerState,
-) -> Result<()> {
+) -> Result<(u8, u8)> {
     let brand = encode_brand_payload("ZCraft")?;
     framer
         .write_packet(stream, ids::CONFIG_CB_CUSTOM_PAYLOAD, &brand)
@@ -383,12 +398,18 @@ async fn handle_configuration(
         )
         .await?;
 
+    let mut skin_parts = 0u8;
+    let mut main_hand = 1u8;
     loop {
-        let (cfg_id, _) = framer.read_packet(stream).await?;
+        let (cfg_id, cfg_body) = framer.read_packet(stream).await?;
         match cfg_id {
-            ids::CONFIG_SB_CLIENT_INFO
-            | ids::CONFIG_SB_CUSTOM_PAYLOAD
-            | ids::CONFIG_SB_KEEP_ALIVE => {}
+            ids::CONFIG_SB_CLIENT_INFO => {
+                if let Ok((skin, hand)) = decode_client_information(&cfg_body) {
+                    skin_parts = skin;
+                    main_hand = hand;
+                }
+            }
+            ids::CONFIG_SB_CUSTOM_PAYLOAD | ids::CONFIG_SB_KEEP_ALIVE => {}
             ids::CONFIG_SB_SELECT_KNOWN_PACKS => {
                 // Send all synchronized datapack registries (loaded from runtime Mojang datapack
                 // when present, with empty NBT payload since `minecraft:core:26.3` is negotiated).
@@ -415,7 +436,7 @@ async fn handle_configuration(
                     .write_packet(stream, ids::CONFIG_CB_FINISH, &[])
                     .await?;
             }
-            ids::CONFIG_SB_FINISH => return Ok(()),
+            ids::CONFIG_SB_FINISH => return Ok((skin_parts, main_hand)),
             other => {
                 debug!(%peer, packet_id = other, "ignoring optional configuration packet");
             }
@@ -423,12 +444,15 @@ async fn handle_configuration(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_play(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
     peer: SocketAddr,
     shared: &SharedServerState,
     player: &AuthenticatedPlayer,
+    skin_parts: u8,
+    main_hand: u8,
     shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     shared.online_players.fetch_add(1, Ordering::Relaxed);
@@ -448,6 +472,11 @@ async fn handle_play(
             properties: player.properties.clone(),
             view_distance: radius,
             tx: out_tx,
+        });
+        shared.level.send(LevelAction::PlayerClientInfo {
+            entity_id,
+            skin_parts,
+            main_hand,
         });
 
         run_play_loop(
@@ -509,6 +538,15 @@ async fn send_initial_play_state(
     };
     framer
         .write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode())
+        .await?;
+
+    // Creative player abilities: invulnerable | may_fly | flying.
+    framer
+        .write_packet(
+            stream,
+            ids::PLAY_CB_PLAYER_ABILITIES,
+            &encode_player_abilities(0x01 | 0x04 | 0x08, 0.05, 0.1),
+        )
         .await?;
 
     framer
@@ -669,9 +707,12 @@ fn dispatch_play_packet(
             let action = ServerboundPlayerAction::decode(body)?;
             match action.action {
                 ServerboundPlayerAction::START_DESTROY_BLOCK
+                | ServerboundPlayerAction::CHANGE_DESTROY_DIRECTION
+                | ServerboundPlayerAction::ABORT_DESTROY_BLOCK
                 | ServerboundPlayerAction::STOP_DESTROY_BLOCK => {
                     level.send(LevelAction::PlayerBreakBlock {
                         entity_id,
+                        action: action.action,
                         pos: action.pos,
                         sequence: action.sequence,
                     });
@@ -688,6 +729,12 @@ fn dispatch_play_packet(
                         all: true,
                     });
                 }
+                ServerboundPlayerAction::SWAP_ITEM_WITH_OFFHAND => {
+                    level.send(LevelAction::PlayerSwapHands { entity_id });
+                }
+                ServerboundPlayerAction::RELEASE_USE_ITEM => {
+                    level.send(LevelAction::PlayerReleaseUse { entity_id });
+                }
                 _ => {}
             }
         }
@@ -695,9 +742,88 @@ fn dispatch_play_packet(
             let use_item = ServerboundUseItemOn::decode(body)?;
             level.send(LevelAction::PlayerPlaceBlock {
                 entity_id,
+                hand: use_item.hand,
                 pos: use_item.pos,
                 direction: use_item.direction,
+                click_x: use_item.click_x,
+                click_y: use_item.click_y,
+                click_z: use_item.click_z,
+                inside: use_item.inside,
                 sequence: use_item.sequence,
+            });
+        }
+        ids::PLAY_SB_USE_ITEM => {
+            let use_item = ServerboundUseItem::decode(body)?;
+            level.send(LevelAction::PlayerUseItem {
+                entity_id,
+                hand: use_item.hand,
+                sequence: use_item.sequence,
+                y_rot: use_item.y_rot,
+                x_rot: use_item.x_rot,
+            });
+        }
+        ids::PLAY_SB_PLAYER_INPUT => {
+            let input = ServerboundPlayerInput::decode(body)?;
+            level.send(LevelAction::PlayerInput {
+                entity_id,
+                flags: input.flags,
+            });
+        }
+        ids::PLAY_SB_PLAYER_COMMAND => {
+            let cmd = ServerboundPlayerCommand::decode(body)?;
+            level.send(LevelAction::PlayerCommandState {
+                entity_id,
+                action: cmd.action,
+                data: cmd.data,
+            });
+        }
+        ids::PLAY_SB_PUNCH => {
+            decode_punch(body)?;
+            level.send(LevelAction::PlayerPunch { entity_id });
+        }
+        ids::PLAY_SB_PLAYER_ABILITIES => {
+            let flags = decode_player_abilities(body)?;
+            level.send(LevelAction::PlayerAbilities { entity_id, flags });
+        }
+        ids::PLAY_SB_CONTAINER_CLOSE => {
+            let container_id = decode_container_close(body)?;
+            level.send(LevelAction::PlayerContainerClose {
+                entity_id,
+                container_id,
+            });
+        }
+        ids::PLAY_SB_PLACE_RECIPE => {
+            let recipe = ServerboundPlaceRecipe::decode(body)?;
+            level.send(LevelAction::PlayerPlaceRecipe {
+                entity_id,
+                container_id: recipe.container_id,
+                recipe_display_id: recipe.recipe_display_id,
+                use_max_items: recipe.use_max_items,
+            });
+        }
+        ids::PLAY_SB_SIGN_UPDATE => {
+            let sign = ServerboundSignUpdate::decode(body)?;
+            level.send(LevelAction::PlayerSignUpdate {
+                entity_id,
+                pos: sign.pos,
+                is_front_text: sign.is_front_text,
+                lines: sign.lines,
+            });
+        }
+        ids::PLAY_SB_CONTAINER_BUTTON_CLICK => {
+            let click = ServerboundContainerButtonClick::decode(body)?;
+            level.send(LevelAction::PlayerContainerButtonClick {
+                entity_id,
+                container_id: click.container_id,
+                button_id: click.button_id,
+            });
+        }
+        ids::PLAY_SB_INTERACT => {
+            let interact = ServerboundInteract::decode(body)?;
+            level.send(LevelAction::PlayerInteract {
+                entity_id,
+                target_id: interact.entity_id,
+                hand: interact.hand,
             });
         }
         ids::PLAY_SB_SET_CARRIED_ITEM => {

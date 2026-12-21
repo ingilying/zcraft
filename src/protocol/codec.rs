@@ -183,6 +183,28 @@ impl<'a> PacketReader<'a> {
         ))
     }
 
+    /// Decodes `Vec3.LP_STREAM_CODEC` (`LpVec3.read`).
+    pub fn read_lp_vec3(&mut self) -> Result<Vec3> {
+        let lowest = self.read_u8()?;
+        if lowest == 0 {
+            return Ok(Vec3::ZERO);
+        }
+        let middle = self.read_u8()?;
+        let highest = self.read_i32()? as u32 as u64;
+        let buffer = (highest << 16) | (u64::from(middle) << 8) | u64::from(lowest);
+        let mut scale = u64::from(lowest & 3);
+        if lowest & 4 == 4 {
+            scale |= (self.read_varint()? as u32 as u64) << 2;
+        }
+        let unpack =
+            |value: u64| -> f64 { ((value & 32767).min(32766) as f64) * 2.0 / 32766.0 - 1.0 };
+        Ok(Vec3::new(
+            unpack(buffer >> 3) * scale as f64,
+            unpack(buffer >> 18) * scale as f64,
+            unpack(buffer >> 33) * scale as f64,
+        ))
+    }
+
     pub fn read_network_nbt(&mut self) -> Result<Option<NbtTag>> {
         let mut accounter = NbtAccounter::with_quota(DEFAULT_NETWORK_QUOTA);
         Ok(read_network_root(&mut self.buf, &mut accounter)?)

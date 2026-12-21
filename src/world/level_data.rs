@@ -24,6 +24,7 @@ pub struct LevelData {
     pub game_type: u8,
     pub hardcore: bool,
     pub last_played_ms: i64,
+    pub dragon_killed: bool,
 }
 
 impl Default for LevelData {
@@ -38,6 +39,7 @@ impl Default for LevelData {
             game_type: 1, // Creative
             hardcore: false,
             last_played_ms: current_epoch_millis(),
+            dragon_killed: false,
         }
     }
 }
@@ -73,6 +75,9 @@ impl LevelData {
         data.insert("raining", NbtTag::Byte(0));
         data.insert("thundering", NbtTag::Byte(0));
         data.insert("WorldGenSettings", NbtTag::Compound(world_gen));
+        let mut dragon_fight = NbtCompound::new();
+        dragon_fight.insert("DragonKilled", NbtTag::Byte(i8::from(self.dragon_killed)));
+        data.insert("DragonFight", NbtTag::Compound(dragon_fight));
 
         let mut root = NbtCompound::new();
         root.insert("Data", NbtTag::Compound(data));
@@ -112,6 +117,11 @@ impl LevelData {
             last_played_ms: data
                 .get_long("LastPlayed")
                 .unwrap_or(defaults.last_played_ms),
+            dragon_killed: data
+                .get_compound("DragonFight")
+                .and_then(|df| df.get_byte("DragonKilled"))
+                .unwrap_or(0)
+                != 0,
         })
     }
 
@@ -191,6 +201,7 @@ mod tests {
             game_type: 0,
             hardcore: true,
             last_played_ms: 0,
+            dragon_killed: true,
         };
         original.save(&path).unwrap();
         assert!(path.exists());

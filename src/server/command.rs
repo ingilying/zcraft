@@ -403,6 +403,15 @@ async fn handle_dimension(level: &mut ServerLevel, entity_id: EntityId, args: &[
     }
 }
 
+/// Player ability bitmask for a game mode.
+pub fn abilities_flags(mode: GameMode) -> u8 {
+    match mode {
+        GameMode::Creative => 0x01 | 0x04 | 0x08,
+        GameMode::Spectator => 0x01 | 0x02 | 0x04,
+        GameMode::Survival | GameMode::Adventure => 0,
+    }
+}
+
 fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     let Some(&mode_str) = args.first() else {
         send_reply(
@@ -432,10 +441,28 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         player.game_mode = mode;
     }
 
+    if let Some(entity) = level.entities.get_mut(&entity_id) {
+        if let Some(player) = entity.player.as_mut() {
+            player.flying = matches!(mode, GameMode::Spectator);
+        }
+        if matches!(mode, GameMode::Survival | GameMode::Adventure)
+            && let Some(living) = entity.living.as_mut()
+        {
+            living.fall_distance = 0.0;
+        }
+    }
+
     // GameEvent 3 = CHANGE_GAME_MODE
     level.send_to(
         entity_id,
         OutboundPacket::new(ids::PLAY_CB_GAME_EVENT, encode_game_event(3, mode.as_f32())),
+    );
+    level.send_to(
+        entity_id,
+        OutboundPacket::new(
+            ids::PLAY_CB_PLAYER_ABILITIES,
+            crate::protocol::packets::encode_player_abilities(abilities_flags(mode), 0.05, 0.1),
+        ),
     );
     send_reply(
         level,
@@ -536,10 +563,14 @@ fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
         );
         return;
     };
-    let Some(pos) = level.entities.get(&entity_id).map(|e| e.transform.position) else {
+    let Some((dim, pos)) = level
+        .entities
+        .get(&entity_id)
+        .map(|e| (e.dimension.clone(), e.transform.position))
+    else {
         return;
     };
-    match level.spawn_mob(mob_kind, pos) {
+    match level.spawn_mob_in(&dim, mob_kind, pos) {
         Some(mob_id) => send_reply(
             level,
             entity_id,

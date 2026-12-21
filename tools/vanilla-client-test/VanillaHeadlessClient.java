@@ -47,26 +47,45 @@ import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
 import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurationPacket;
 import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockEventPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchFinishedPacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchStartPacket;
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
+import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
+import net.minecraft.network.protocol.game.ClientboundOpenSignEditorPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.network.protocol.game.ServerboundPunchPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
+import net.minecraft.network.protocol.game.ServerboundSignUpdatePacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.login.ClientLoginPacketListener;
 import net.minecraft.network.protocol.login.ClientboundLoginCompressionPacket;
 import net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket;
@@ -312,6 +331,328 @@ public final class VanillaHeadlessClient {
             + ", revealed " + revealId + " after breaking " + coverPos);
     }
 
+    /**
+     * Phase 5 protocol & block-entity regression against real MC 26.3 StreamCodecs:
+     * - Creative item with DataComponents (damage, unbreakable, custom_name, enchantments) + drop -> SetEntityData
+     * - Sign edit (2 non-empty + 2 empty lines) -> OpenSignEditor + SignUpdate + BlockEntityData + SignText.CODEC
+     * - Chest GUI open/close -> OpenScreen + BlockEvent + ContainerClose
+     * - Chunk packet containing Sign & Chest BlockEntityInfo (`OPTIONAL_COMPOUND_TAG`)
+     */
+    private static void runPhase5Scenario(
+        Connection conn,
+        RegistryAccess.Frozen registries,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSetEntityDataPacket> entityDatas,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundOpenScreenPacket> openScreens,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundOpenSignEditorPacket> signEditors,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockEntityDataPacket> blockEntityDatas,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundContainerClosePacket> containerCloses,
+        List<ClientboundLevelChunkWithLightPacket> receivedChunks,
+        AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> chats,
+        CompletableFuture<Throwable> disconnectErr
+    ) throws Exception {
+        // 1. Give an enchanted, damaged, custom-named, unbreakable diamond sword in slot 36 (hotbar 0)
+        //    and drop it so ZCraft encodes ItemComponents back via ClientboundSetEntityDataPacket.
+        net.minecraft.world.item.ItemStack sword = new net.minecraft.world.item.ItemStack(
+            net.minecraft.world.item.Items.DIAMOND_SWORD, 1
+        );
+        sword.set(net.minecraft.core.component.DataComponents.DAMAGE, 19);
+        sword.set(net.minecraft.core.component.DataComponents.UNBREAKABLE, net.minecraft.util.Unit.INSTANCE);
+        sword.set(
+            net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+            net.minecraft.network.chat.Component.literal("Stormbringer")
+        );
+        var enchLookup = registries.lookupOrThrow(Registries.ENCHANTMENT);
+        var sharpness = enchLookup.getOrThrow(net.minecraft.world.item.enchantment.Enchantments.SHARPNESS);
+        var enchMutable = new net.minecraft.world.item.enchantment.ItemEnchantments.Mutable(
+            net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY
+        );
+        enchMutable.set(sharpness, 5);
+        sword.set(net.minecraft.core.component.DataComponents.ENCHANTMENTS, enchMutable.toImmutable());
+
+        conn.send(new ServerboundSetCreativeModeSlotPacket((short) 36, sword));
+        conn.send(new ServerboundPunchPacket());
+        conn.send(new ServerboundPlayerInputPacket(new net.minecraft.world.entity.player.Input(
+            false, false, false, false, false, false, false
+        )));
+        conn.send(new ServerboundPlayerActionPacket(
+            ServerboundPlayerActionPacket.Action.DROP_ITEM,
+            BlockPos.ZERO,
+            Direction.DOWN,
+            21
+        ));
+
+        boolean sawDroppedSword = false;
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline && !sawDroppedSword) {
+            ClientboundSetEntityDataPacket ed = entityDatas.poll(500, TimeUnit.MILLISECONDS);
+            if (ed == null) continue;
+            for (var item : ed.packedItems()) {
+                if (item.id() == 8 && item.value() instanceof net.minecraft.world.item.ItemStack dropped) {
+                    String customName = dropped.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME) != null
+                        ? dropped.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME).getString()
+                        : "";
+                    int dmg = dropped.getOrDefault(net.minecraft.core.component.DataComponents.DAMAGE, -1);
+                    int sharpLvl = dropped
+                        .getOrDefault(
+                            net.minecraft.core.component.DataComponents.ENCHANTMENTS,
+                            net.minecraft.world.item.enchantment.ItemEnchantments.EMPTY
+                        )
+                        .getLevel(sharpness);
+                    if (customName.equals("Stormbringer") && dmg == 19 && sharpLvl == 5) {
+                        sawDroppedSword = true;
+                    }
+                }
+            }
+        }
+        if (!sawDroppedSword) {
+            throw new AssertionError("Did not receive SetEntityData with dropped enchanted sword components");
+        }
+        System.out.println("[Play/Phase5] OK: DataComponentPatch + SynchedEntityData roundtripped via vanilla StreamCodecs");
+
+        // 2. Place sign & chest in chunk (0, 0), edit sign with 2 non-empty + 2 empty lines, open & close chest
+        BlockPos signPos = new BlockPos(2, -48, 0);
+        BlockPos chestPos = new BlockPos(3, -48, 0);
+        conn.send(new ServerboundChatCommandPacket("setblock 2 -48 0 minecraft:oak_sign"));
+        awaitChat(chats, "oak_sign", 5000);
+        conn.send(new ServerboundChatCommandPacket("setblock 3 -48 0 minecraft:chest"));
+        awaitChat(chats, "chest", 5000);
+
+        // Right-click sign -> OpenSignEditor -> SignUpdate -> BlockEntityData
+        conn.send(new ServerboundUseItemOnPacket(
+            net.minecraft.world.InteractionHand.MAIN_HAND,
+            new net.minecraft.world.phys.BlockHitResult(
+                new net.minecraft.world.phys.Vec3(2.5, -47.5, 0.5),
+                Direction.UP,
+                signPos,
+                false
+            ),
+            22
+        ));
+        ClientboundOpenSignEditorPacket editorPkt = signEditors.poll(5, TimeUnit.SECONDS);
+        if (editorPkt == null || !editorPkt.pos().equals(signPos)) {
+            throw new AssertionError("Expected OpenSignEditor at " + signPos + ", got " + editorPkt);
+        }
+        conn.send(new ServerboundSignUpdatePacket(
+            signPos,
+            List.of("Hello", "MC 26.3", "", ""),
+            net.minecraft.world.level.block.entity.SignTextSlot.FRONT
+        ));
+        ClientboundBlockEntityDataPacket bePkt = blockEntityDatas.poll(5, TimeUnit.SECONDS);
+        if (bePkt == null || !bePkt.getPos().equals(signPos)) {
+            throw new AssertionError("Expected BlockEntityData for sign at " + signPos);
+        }
+        var signOps = registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        var parsedFront = net.minecraft.world.level.block.entity.SignText.CODEC
+            .parse(signOps, bePkt.getTag().getCompoundOrEmpty("front_text"))
+            .getOrThrow(msg -> new AssertionError("SignText.CODEC failed: " + msg));
+        if (!parsedFront.getMessages(false).get(0).getString().equals("Hello")
+            || !parsedFront.getMessages(false).get(1).getString().equals("MC 26.3")) {
+            throw new AssertionError("Sign lines mismatch after SignText.CODEC decode");
+        }
+        System.out.println("[Play/Phase5] OK: Sign OpenSignEditor -> SignUpdate -> BlockEntityData -> SignText.CODEC");
+
+        // Right-click chest -> OpenScreen -> ContainerClose
+        conn.send(new ServerboundUseItemOnPacket(
+            net.minecraft.world.InteractionHand.MAIN_HAND,
+            new net.minecraft.world.phys.BlockHitResult(
+                new net.minecraft.world.phys.Vec3(3.5, -47.5, 0.5),
+                Direction.UP,
+                chestPos,
+                false
+            ),
+            23
+        ));
+        ClientboundOpenScreenPacket screenPkt = openScreens.poll(5, TimeUnit.SECONDS);
+        if (screenPkt == null) {
+            throw new AssertionError("Expected OpenScreen for chest");
+        }
+        conn.send(new ServerboundContainerClosePacket(screenPkt.getContainerId()));
+        ClientboundContainerClosePacket closedPkt = containerCloses.poll(5, TimeUnit.SECONDS);
+        if (closedPkt == null || closedPkt.getContainerId() != screenPkt.getContainerId()) {
+            throw new AssertionError("Expected ContainerClose for chest containerId=" + screenPkt.getContainerId());
+        }
+        System.out.println("[Play/Phase5] OK: Chest OpenScreen -> ContainerClose");
+
+        // 3. Teleport away and back so ZCraft streams chunk (0, 0) WITH Sign & Chest BlockEntityInfo!
+        receivedChunks.clear();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> farBatch = new CompletableFuture<>();
+        activeBatchFinishedRef.set(farBatch);
+        conn.send(new ServerboundChatCommandPacket("tp 80.5 -48 0.5"));
+        awaitChat(chats, "Teleported", 5000);
+        farBatch.get(5, TimeUnit.SECONDS);
+
+        receivedChunks.clear();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> backBatch = new CompletableFuture<>();
+        activeBatchFinishedRef.set(backBatch);
+        conn.send(new ServerboundChatCommandPacket("tp 0.5 -48 0.5"));
+        awaitChat(chats, "Teleported", 5000);
+        backBatch.get(5, TimeUnit.SECONDS);
+
+        ClientboundLevelChunkWithLightPacket reloaded0 = receivedChunks.stream()
+            .filter(c -> c.x() == 0 && c.z() == 0)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing reloaded chunk (0, 0)"));
+        AtomicInteger seenBeCount = new AtomicInteger();
+        reloaded0.chunkData().forEachBlockEntityTag(0, 0, (pos, type, tag) -> {
+            seenBeCount.incrementAndGet();
+            if (pos.equals(signPos)) {
+                if (tag == null) {
+                    throw new AssertionError("Sign block entity tag in chunk packet was null");
+                }
+                net.minecraft.world.level.block.entity.SignText.CODEC
+                    .parse(signOps, tag.getCompoundOrEmpty("front_text"))
+                    .getOrThrow(msg -> new AssertionError("Chunk SignText.CODEC failed: " + msg));
+            }
+        });
+        if (seenBeCount.get() < 2) {
+            throw new AssertionError("Expected >= 2 block entities in chunk (0, 0), got " + seenBeCount.get());
+        }
+        if (disconnectErr.isDone()) {
+            throw new AssertionError("Unexpected disconnect/packet error", disconnectErr.get());
+        }
+        System.out.println("[Play/Phase5] OK: Reloaded chunk (0, 0) decoded " + seenBeCount.get()
+            + " BlockEntityInfo tags cleanly via vanilla ClientboundLevelChunkPacketData");
+    }
+
+    /**
+     * Phase 6 protocol & End Dragon regression against real MC 26.3 StreamCodecs:
+     * - SkyLight data in VanillaOverworldPipeline chunk packet
+     * - Villager spawn with SynchedEntityData DATA_VILLAGER_DATA = 19
+     * - Enderman anger + water teleport -> ClientboundLevelParticlesPacket (48)
+     * - Dimension transfer to minecraft:the_end -> 16-section End chunks, BossEvent (9),
+     *   Ender Dragon DATA_DRAGON_PHASE = 16, and End Crystal attack -> ClientboundExplodePacket (36)
+     */
+    private static void runPhase6Scenario(
+        Connection conn,
+        PalettedContainerFactory palFactory,
+        ClientboundLevelChunkWithLightPacket chunk0,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSetEntityDataPacket> entityDatas,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundAddEntityPacket> addEntities,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBossEventPacket> bossEvents,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundExplodePacket> explodes,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundLevelParticlesPacket> particles,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundLightUpdatePacket> lightUpdates,
+        List<ClientboundLevelChunkWithLightPacket> receivedChunks,
+        AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef,
+        CompletableFuture<ClientboundRespawnPacket> respawnFut,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> chats,
+        CompletableFuture<Throwable> disconnectErr
+    ) throws Exception {
+        // 1. Verify Overworld chunk carries Starlight sky light updates
+        if (chunk0.lightData().skyUpdates().isEmpty()) {
+            throw new AssertionError("Expected non-empty SkyLight updates in Overworld chunk (0, 0)");
+        }
+
+        // 2. Summon Villager -> verify DATA_VILLAGER_DATA = 19 decodes cleanly
+        entityDatas.clear();
+        conn.send(new ServerboundChatCommandPacket("summon villager"));
+        awaitChat(chats, "villager", 5000);
+        ClientboundSetEntityDataPacket villagerMeta = null;
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline) {
+            ClientboundSetEntityDataPacket pkt = entityDatas.poll(200, TimeUnit.MILLISECONDS);
+            if (pkt != null && pkt.packedItems().stream().anyMatch(item -> item.id() == 19)) {
+                villagerMeta = pkt;
+                break;
+            }
+        }
+        if (villagerMeta == null) {
+            throw new AssertionError("Did not receive ClientboundSetEntityDataPacket with Villager DATA_VILLAGER_DATA (19)");
+        }
+
+        // 3. Summon Enderman in water & anger it via melee attack -> triggers ClientboundLevelParticlesPacket (48)
+        particles.clear();
+        addEntities.clear();
+        conn.send(new ServerboundChatCommandPacket("setblock 2 80 2 minecraft:water"));
+        awaitChat(chats, "water", 5000);
+        conn.send(new ServerboundChatCommandPacket("tp 2.5 80 2.5"));
+        awaitChat(chats, "Teleported", 5000);
+        conn.send(new ServerboundChatCommandPacket("summon enderman"));
+        awaitChat(chats, "enderman", 5000);
+        int endermanId = -1;
+        deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline) {
+            ClientboundAddEntityPacket add = addEntities.poll(200, TimeUnit.MILLISECONDS);
+            if (add != null && BuiltInRegistries.ENTITY_TYPE.getKey(add.getType()).toString().equals("minecraft:enderman")) {
+                endermanId = add.getId();
+                break;
+            }
+        }
+        if (endermanId < 0) {
+            throw new AssertionError("Did not receive AddEntity for summoned Enderman");
+        }
+        conn.send(new ServerboundAttackPacket(endermanId));
+        ClientboundLevelParticlesPacket portalPkt = particles.poll(5, TimeUnit.SECONDS);
+        if (portalPkt == null) {
+            throw new AssertionError("Did not receive ClientboundLevelParticlesPacket (48) after Enderman water teleport");
+        }
+
+        // 4. Enter The End -> decode 16-section End chunks, BossEvent (9), Dragon + Crystals, and explode a crystal!
+        receivedChunks.clear();
+        addEntities.clear();
+        bossEvents.clear();
+        explodes.clear();
+        CompletableFuture<ClientboundChunkBatchFinishedPacket> endBatchFut = new CompletableFuture<>();
+        activeBatchFinishedRef.set(endBatchFut);
+        conn.send(new ServerboundChatCommandPacket("tp minecraft:the_end 0 65 0"));
+        ClientboundRespawnPacket endRespawn = respawnFut.get(5, TimeUnit.SECONDS);
+        String endDim = endRespawn.commonPlayerSpawnInfo().dimension().identifier().toString();
+        if (!endDim.equals("minecraft:the_end")) {
+            throw new AssertionError("Expected minecraft:the_end, got " + endDim);
+        }
+        endBatchFut.get(5, TimeUnit.SECONDS);
+        ClientboundLevelChunkWithLightPacket endChunk0 = receivedChunks.stream()
+            .filter(c -> c.x() == 0 && c.z() == 0)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing End chunk (0, 0)"));
+        FriendlyByteBuf endBuf = endChunk0.chunkData().getReadBuffer();
+        for (int i = 0; i < 16; i++) {
+            new LevelChunkSection(palFactory).read(endBuf);
+        }
+        if (endBuf.readableBytes() != 0) {
+            throw new AssertionError("Trailing bytes in End chunk buffer: " + endBuf.readableBytes());
+        }
+
+        ClientboundBossEventPacket bossPkt = bossEvents.poll(5, TimeUnit.SECONDS);
+        if (bossPkt == null) {
+            throw new AssertionError("Did not receive ClientboundBossEventPacket (9) in The End");
+        }
+        ClientboundAddEntityPacket crystalAdd = null;
+        deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline) {
+            ClientboundAddEntityPacket add = addEntities.poll(200, TimeUnit.MILLISECONDS);
+            if (add != null && BuiltInRegistries.ENTITY_TYPE.getKey(add.getType()).toString().equals("minecraft:end_crystal")) {
+                crystalAdd = add;
+                break;
+            }
+        }
+        if (crystalAdd == null) {
+            throw new AssertionError("Did not receive AddEntity for End Crystal in The End");
+        }
+        // Teleport right next to the crystal and attack it -> triggers ClientboundExplodePacket (36)!
+        conn.send(new ServerboundChatCommandPacket(String.format(
+            java.util.Locale.ROOT,
+            "tp %.2f %.2f %.2f",
+            crystalAdd.getX() + 1.5,
+            crystalAdd.getY(),
+            crystalAdd.getZ()
+        )));
+        awaitChat(chats, "Teleported", 5000);
+        conn.send(new ServerboundAttackPacket(crystalAdd.getId()));
+        ClientboundExplodePacket explodePkt = explodes.poll(5, TimeUnit.SECONDS);
+        if (explodePkt == null) {
+            throw new AssertionError("Did not receive ClientboundExplodePacket (36) after attacking End Crystal");
+        }
+        if (disconnectErr.isDone()) {
+            throw new AssertionError("Unexpected disconnect/packet error in Phase 6", disconnectErr.get());
+        }
+        System.out.println("[Play/Phase6] OK: SkyLight=" + chunk0.lightData().skyUpdates().size()
+            + ", VillagerData(19), PortalParticles(48)=" + BuiltInRegistries.PARTICLE_TYPE.getKey(portalPkt.particle().getType())
+            + ", EndBossEvent(9), CrystalExplode(36) radius=" + explodePkt.radius()
+            + ", lightUpdates=" + lightUpdates.size());
+    }
+
     private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, String expectedFloor, String scenario, EventLoopGroupHolder eventLoop) throws Exception {
         Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
 
@@ -330,6 +671,17 @@ public final class VanillaHeadlessClient {
         java.util.concurrent.LinkedBlockingQueue<ClientboundBlockUpdatePacket> blockUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundBlockChangedAckPacket> blockAcks = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundSystemChatPacket> chats = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundSetEntityDataPacket> entityDatas = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundOpenScreenPacket> openScreens = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundOpenSignEditorPacket> signEditors = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockEntityDataPacket> blockEntityDatas = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundContainerClosePacket> containerCloses = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundAddEntityPacket> addEntities = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBossEventPacket> bossEvents = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundExplodePacket> explodes = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundLevelParticlesPacket> particles = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundLightUpdatePacket> lightUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
+        CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
             new AtomicReference<>(chunkBatchFinishedFut);
@@ -389,7 +741,9 @@ public final class VanillaHeadlessClient {
                     }
                     if (name.equals("onPacketError")) {
                         System.err.println("[Play] onPacketError: " + mArgs[0] + " -> " + mArgs[1]);
-                        ((Throwable) mArgs[1]).printStackTrace(System.err);
+                        Throwable err = (Throwable) mArgs[1];
+                        err.printStackTrace(System.err);
+                        disconnectErr.complete(err);
                         return null;
                     }
                     if (name.equals("shouldHandleMessage")) {
@@ -413,6 +767,18 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdates.add(p);
                         else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAcks.add(p);
                         else if (pkt instanceof ClientboundSystemChatPacket p) chats.add(p);
+                        else if (pkt instanceof ClientboundSetEntityDataPacket p) entityDatas.add(p);
+                        else if (pkt instanceof ClientboundOpenScreenPacket p) openScreens.add(p);
+                        else if (pkt instanceof ClientboundOpenSignEditorPacket p) signEditors.add(p);
+                        else if (pkt instanceof ClientboundBlockEntityDataPacket p) blockEntityDatas.add(p);
+                        else if (pkt instanceof ClientboundContainerClosePacket p) containerCloses.add(p);
+                        else if (pkt instanceof ClientboundAddEntityPacket p) addEntities.add(p);
+                        else if (pkt instanceof ClientboundBossEventPacket p) bossEvents.add(p);
+                        else if (pkt instanceof ClientboundExplodePacket p) explodes.add(p);
+                        else if (pkt instanceof ClientboundLevelParticlesPacket p) particles.add(p);
+                        else if (pkt instanceof ClientboundLightUpdatePacket p) lightUpdates.add(p);
+                        else if (pkt instanceof ClientboundPlayerAbilitiesPacket p) abilitiesFut.complete(p);
+                        else if (pkt instanceof ClientboundBlockEventPacket) { /* decoded by vanilla StreamCodec */ }
                         else if (pkt instanceof ClientboundKeepAlivePacket p) conn.send(new ServerboundKeepAlivePacket(p.getId()));
                         else if (pkt instanceof ClientboundDisconnectPacket p) {
                             disconnectErr.complete(new RuntimeException("Server kicked in Play: " + p.reason().getString()));
@@ -637,6 +1003,47 @@ public final class VanillaHeadlessClient {
 
         if (scenario.equals("antixray")) {
             runAntiXrayScenario(conn, palFactory, receivedChunks, activeBatchFinishedRef, blockUpdates, blockAcks, chats);
+            return;
+        }
+        if (scenario.equals("phase5")) {
+            ClientboundPlayerAbilitiesPacket ab = abilitiesFut.get(5, TimeUnit.SECONDS);
+            if (!ab.canFly()) {
+                throw new AssertionError("Creative player must receive canFly=true in PlayerAbilitiesPacket");
+            }
+            runPhase5Scenario(
+                conn,
+                frozenRegistriesRef.get(),
+                entityDatas,
+                openScreens,
+                signEditors,
+                blockEntityDatas,
+                containerCloses,
+                receivedChunks,
+                activeBatchFinishedRef,
+                chats,
+                disconnectErr
+            );
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 5 test complete"));
+            return;
+        }
+        if (scenario.equals("phase6")) {
+            runPhase6Scenario(
+                conn,
+                palFactory,
+                chunk0,
+                entityDatas,
+                addEntities,
+                bossEvents,
+                explodes,
+                particles,
+                lightUpdates,
+                receivedChunks,
+                activeBatchFinishedRef,
+                respawnFut,
+                chats,
+                disconnectErr
+            );
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 6 test complete"));
             return;
         }
 

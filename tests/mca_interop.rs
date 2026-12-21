@@ -332,3 +332,127 @@ fn zcraft_reads_vanilla_written_entities() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&java.build_dir);
 }
+
+#[test]
+fn vanilla_classes_read_zcraft_block_entities_and_enchanted_items() {
+    use zcraft::core::{BlockPos, GameplayTables};
+    use zcraft::entity::ItemStack;
+    use zcraft::world::BlockEntity;
+
+    let Some(java) = java_interop() else {
+        return;
+    };
+    let dir = temp_dir("zcraft_block_entities");
+
+    {
+        let mut storage = RegionStorage::open(&dir).unwrap();
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+
+        let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
+        sword.components.damage = Some(15);
+        sword.components.unbreakable = true;
+        sword.components.custom_name = Some("Excalibur".to_owned());
+        let sharp = GameplayTables::global()
+            .enchantment_id("minecraft:sharpness")
+            .unwrap() as u16;
+        sword.components.enchantments.push((sharp, 5));
+
+        let mut chest = BlockEntity::new_chest();
+        if let BlockEntity::Chest { items } = &mut chest {
+            items.insert(0, sword);
+        }
+        chunk.set_block_entity(BlockPos::new(1, -48, 1), chest);
+
+        chunk.set_block_entity(
+            BlockPos::new(2, -48, 1),
+            BlockEntity::Sign {
+                front_lines: [
+                    "Hello".to_owned(),
+                    "ZCraft".to_owned(),
+                    String::new(),
+                    String::new(),
+                ],
+                back_lines: Default::default(),
+            },
+        );
+
+        chunk.set_block_entity(
+            BlockPos::new(3, -48, 1),
+            BlockEntity::Furnace {
+                burn_time: 1200,
+                cook_time: 80,
+                items: [
+                    ItemStack::from_name("minecraft:raw_iron", 4).unwrap(),
+                    ItemStack::from_name("minecraft:coal", 2).unwrap(),
+                    ItemStack::from_name("minecraft:iron_ingot", 1).unwrap(),
+                ],
+            },
+        );
+
+        let mut hopper = BlockEntity::new_hopper();
+        if let BlockEntity::Hopper { items } = &mut hopper {
+            items[0] = ItemStack::from_name("minecraft:diamond", 3).unwrap();
+        }
+        chunk.set_block_entity(BlockPos::new(4, -48, 1), hopper);
+
+        storage.save_chunk(&chunk).unwrap();
+    }
+
+    let args = vec![
+        "blockentities".to_owned(),
+        dir.join("r.0.0.mca").display().to_string(),
+        "0".to_owned(),
+        "0".to_owned(),
+    ];
+    let stdout = run_java(&java, &args);
+    assert!(
+        stdout.contains("BLOCK_ENTITIES_OK 4"),
+        "unexpected output: {stdout}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&java.build_dir);
+}
+
+#[test]
+fn vanilla_classes_read_zcraft_phase6_light_and_structures() {
+    let Some(java) = java_interop() else {
+        return;
+    };
+    let dir = temp_dir("zcraft_phase6_light_structs");
+    {
+        let mut storage = RegionStorage::open(&dir).unwrap();
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::new(0, 0));
+        chunk.set_block(4, -48, 4, state("minecraft:torch"));
+        chunk.set_structure_start(
+            "minecraft:village_plains".to_owned(),
+            zcraft::world::BoundingBox::new(0, 60, 0, 15, 75, 15),
+        );
+        chunk.add_structure_reference("minecraft:village_plains", ChunkPos::new(0, 0));
+        let mut region = zcraft::world::BlockRegion::around(&chunk, 0, |_| None);
+        region.propagate_block_light();
+        region.propagate_sky_light();
+        let block_layers =
+            region.extract_block_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
+        let sky_layers =
+            region.extract_sky_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
+        chunk.set_block_light(block_layers);
+        chunk.set_sky_light(sky_layers);
+        storage.save_chunk(&chunk).unwrap();
+    }
+
+    let args = vec![
+        "phase6verify".to_owned(),
+        dir.join("r.0.0.mca").display().to_string(),
+        "0".to_owned(),
+        "0".to_owned(),
+    ];
+    let stdout = run_java(&java, &args);
+    assert!(
+        stdout.contains("PHASE6_MCA_OK"),
+        "unexpected output: {stdout}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&java.build_dir);
+}

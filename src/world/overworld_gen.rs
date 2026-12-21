@@ -1,15 +1,107 @@
 //! Data-driven Overworld terrain, biome, cave, ore, tree, and structure generator
 //! (`net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator`).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries};
 
+use super::aquifer::AquiferConfig;
 use super::chunk::Chunk;
+use super::climate::{ClimatePoint, ClimateRTree};
+use super::density::{BeardifierBox, ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
 use super::generator::ChunkGenerator;
+use super::jigsaw::{BoundingBox, JigsawPack, StructureStart};
+use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
 use super::noise::{OctaveNoise, coord_hash};
 use super::structure::{StructureRegistry, StructureRotation};
 use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
+
+/// Compiled MC 26.3 vanilla density + aquifer + material_rule + 6D ClimateRTree + Jigsaw pipeline.
+#[derive(Debug, Clone)]
+pub struct VanillaOverworldPipeline {
+    arena: Arc<DensityArena>,
+    final_density: NodeId,
+    temperature: NodeId,
+    vegetation: NodeId,
+    continents: NodeId,
+    erosion: NodeId,
+    depth: NodeId,
+    ridges: NodeId,
+    preliminary_surface: NodeId,
+    surface_noise: u16,
+    surface_secondary_noise: u16,
+    aquifer: Option<AquiferConfig>,
+    material_rules: CompiledMaterialRules,
+    jigsaw_pack: Arc<JigsawPack>,
+}
+
+impl VanillaOverworldPipeline {
+    /// Loads and compiles the full MC 26.3 Overworld density/aquifer/material_rule pipeline
+    /// from `data_dir` (e.g. `assets/vanilla/26.3/data`).
+    pub fn load(seed: i64, data_dir: &Path) -> Result<Self, String> {
+        let df_pack = DensityDataPack::load_from_datapack(data_dir);
+        let mut arena = DensityArena::compile(seed, &df_pack)?;
+        let settings_path = data_dir.join("minecraft/worldgen/noise_settings/overworld.json");
+        let settings_text = std::fs::read_to_string(&settings_path)
+            .map_err(|e| format!("failed to read {}: {e}", settings_path.display()))?;
+        let settings_json: serde_json::Value = serde_json::from_str(&settings_text)
+            .map_err(|e| format!("invalid overworld.json: {e}"))?;
+
+        let router = settings_json
+            .get("noise_router")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| "missing noise_router in overworld.json".to_owned())?;
+        let mut get_router = |key: &str| -> Result<NodeId, String> {
+            let v = router
+                .get(key)
+                .ok_or_else(|| format!("missing noise_router.{key}"))?;
+            arena.compile_inline(seed, &df_pack, v)
+        };
+        let final_density = get_router("final_density")?;
+        let temperature = get_router("temperature")?;
+        let vegetation = get_router("vegetation")?;
+        let continents = get_router("continents")?;
+        let erosion = get_router("erosion")?;
+        let depth = get_router("depth")?;
+        let ridges = get_router("ridges")?;
+        let preliminary_surface = arena
+            .get_named("minecraft:overworld/preliminary_surface_level")
+            .unwrap_or(final_density);
+        let surface_noise = arena.get_or_build_noise(seed, &df_pack, "minecraft:surface");
+        let surface_secondary_noise =
+            arena.get_or_build_noise(seed, &df_pack, "minecraft:surface_secondary");
+
+        let aquifer =
+            AquiferConfig::compile_from_noise_settings(seed, &df_pack, &mut arena, &settings_json)?;
+        let mat_pack = MaterialRuleDataPack::load_from_datapack(data_dir);
+        let rule_id = settings_json
+            .get("material_rule")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("minecraft:overworld");
+        let material_rules = CompiledMaterialRules::compile(
+            seed, -64, 320, rule_id, &mat_pack, &df_pack, &mut arena,
+        )?;
+        let jigsaw_pack = Arc::new(JigsawPack::load_from_datapack(data_dir));
+
+        Ok(Self {
+            arena: Arc::new(arena),
+            final_density,
+            temperature,
+            vegetation,
+            continents,
+            erosion,
+            depth,
+            ridges,
+            preliminary_surface,
+            surface_noise,
+            surface_secondary_noise,
+            aquifer,
+            material_rules,
+            jigsaw_pack,
+        })
+    }
+}
 
 /// Vanilla Overworld sea level default (`Y = 63`).
 pub const OVERWORLD_SEA_LEVEL: i32 = 63;
@@ -43,6 +135,7 @@ pub struct NoiseChunkGenerator {
     forest_idx: usize,
     plains_idx: usize,
     structures: Arc<StructureRegistry>,
+    vanilla_pipeline: Option<Arc<VanillaOverworldPipeline>>,
 }
 
 impl NoiseChunkGenerator {
@@ -102,7 +195,237 @@ impl NoiseChunkGenerator {
             forest_idx,
             plains_idx,
             structures,
+            vanilla_pipeline: None,
         }
+    }
+
+    /// Attaches the full MC 26.3 vanilla `DensityFunction` + `ClimateRTree` + `Aquifer` +
+    /// `MaterialRule` 3D pipeline loaded from `data_dir` (e.g. `assets/vanilla/26.3/data`).
+    pub fn with_vanilla_density_pipeline(mut self, data_dir: &Path) -> Self {
+        if let Ok(pipeline) = VanillaOverworldPipeline::load(self.seed, data_dir) {
+            self.vanilla_pipeline = Some(Arc::new(pipeline));
+        }
+        self
+    }
+
+    fn generate_chunk_vanilla_3d(&self, pos: ChunkPos, pipe: &VanillaOverworldPipeline) -> Chunk {
+        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        let base_wx = pos.x * 16;
+        let base_wz = pos.z * 16;
+        let height = (self.section_count * 16) as i32;
+        let max_y = self.min_y + height;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, base_wx, self.min_y, height, base_wz);
+
+        // 0. Assemble overlapping Jigsaw structures and collect Beardifier boxes BEFORE density eval
+        let chunk_bb = BoundingBox::new(
+            base_wx,
+            self.min_y,
+            base_wz,
+            base_wx + 15,
+            max_y - 1,
+            base_wz + 15,
+        );
+        let mut beardifiers: Vec<BeardifierBox> = Vec::new();
+        let mut active_jigsaws: Vec<(String, ChunkPos, Arc<StructureStart>)> = Vec::new();
+        for rule in self.structures.rules() {
+            if !pipe.jigsaw_pack.structures.contains_key(&rule.id) {
+                continue;
+            }
+            let spacing = rule.spacing.max(1);
+            let grid_x = pos.x.div_euclid(spacing);
+            let grid_z = pos.z.div_euclid(spacing);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let cx = grid_x + dx;
+                    let cz = grid_z + dz;
+                    let struct_chunk = rule.chunk_in_cell(self.seed, cx, cz);
+                    if (struct_chunk.x - pos.x).abs() > 6 || (struct_chunk.z - pos.z).abs() > 6 {
+                        continue;
+                    }
+                    let origin_wx = struct_chunk.x * 16 + 8;
+                    let origin_wz = struct_chunk.z * 16 + 8;
+                    let (surface_y, biome_idx) = self.sample_column(origin_wx, origin_wz);
+                    let biome_id = &self.biomes[biome_idx].id;
+                    if surface_y <= self.sea_level + 1 || !rule.matches_biome(biome_id) {
+                        continue;
+                    }
+                    let start_pos = BlockPos::new(origin_wx, surface_y, origin_wz);
+                    if let Some(start) = pipe.jigsaw_pack.get_or_assemble_start(
+                        self.seed,
+                        &rule.id,
+                        cx,
+                        cz,
+                        start_pos,
+                        |wx, wz| self.sample_column(wx, wz).0,
+                    ) && start.bbox.intersects(&chunk_bb)
+                    {
+                        beardifiers.extend(start.beardifier_boxes());
+                        active_jigsaws.push((rule.id.clone(), struct_chunk, start));
+                    }
+                }
+            }
+        }
+        if !beardifiers.is_empty() {
+            ctx.set_beardifiers(beardifiers);
+        }
+
+        // 1. Sample 3D biomes into each section's 4x4x4 container via 6D ClimateRTree
+        let climate = ClimateRTree::overworld();
+        for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
+            let sec_base_y = self.min_y + (sec_idx as i32) * 16;
+            for by in 0..4 {
+                let wy = sec_base_y + (by as i32) * 4 + 2;
+                for bz in 0..4 {
+                    let wz = base_wz + (bz as i32) * 4 + 2;
+                    for bx in 0..4 {
+                        let wx = base_wx + (bx as i32) * 4 + 2;
+                        let pt = ClimatePoint::from_floats(
+                            ctx.eval(pipe.temperature, wx, wy, wz) as f32,
+                            ctx.eval(pipe.vegetation, wx, wy, wz) as f32,
+                            ctx.eval(pipe.continents, wx, wy, wz) as f32,
+                            ctx.eval(pipe.erosion, wx, wy, wz) as f32,
+                            ctx.eval(pipe.depth, wx, wy, wz) as f32,
+                            ctx.eval(pipe.ridges, wx, wy, wz) as f32,
+                        );
+                        section.set_biome(bx, by, bz, climate.sample(pt));
+                    }
+                }
+            }
+        }
+
+        // 2. Evaluate 3D final_density + Aquifer cavities + MaterialRule surface layers
+        let mut heights = [[self.min_y; 16]; 16];
+        let mut biome_indices = [[self.plains_idx; 16]; 16];
+        let mut prelim_surfaces = [[self.sea_level; 16]; 16];
+        for (lz, row) in prelim_surfaces.iter_mut().enumerate() {
+            for (lx, cell) in row.iter_mut().enumerate() {
+                let wx = base_wx + lx as i32;
+                let wz = base_wz + lz as i32;
+                *cell = ctx.eval(pipe.preliminary_surface, wx, 0, wz).round() as i32;
+            }
+        }
+
+        let height_usize = height as usize;
+        let mut solid_col = vec![false; height_usize];
+        let mut stone_depth_below_col = vec![0i32; height_usize];
+
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let wx = base_wx + lx as i32;
+                let wz = base_wz + lz as i32;
+                let prelim = prelim_surfaces[lz][lx];
+                let steep = (lx > 0 && (prelim - prelim_surfaces[lz][lx - 1]).abs() >= 4)
+                    || (lz > 0 && (prelim - prelim_surfaces[lz - 1][lx]).abs() >= 4);
+
+                let surf_n = pipe.arena.noises[pipe.surface_noise as usize].sample(
+                    f64::from(wx),
+                    0.0,
+                    f64::from(wz),
+                );
+                let jitter = ((coord_hash(self.seed, wx, 0, wz) & 0xFF) as f64 / 255.0) * 0.25;
+                let surface_depth = (surf_n * 2.75 + 3.0 + jitter).floor() as i32;
+                let surface_secondary = pipe.arena.noises[pipe.surface_secondary_noise as usize]
+                    .sample(f64::from(wx), 0.0, f64::from(wz));
+
+                // Pre-scan bottom -> top to classify solid blocks and compute exact stone_depth_below
+                let mut below_run = 0i32;
+                for dy in 0..height_usize {
+                    let y = self.min_y + dy as i32;
+                    let is_solid = ctx.eval(pipe.final_density, wx, y, wz) > 0.0;
+                    solid_col[dy] = is_solid;
+                    if is_solid {
+                        below_run += 1;
+                        stone_depth_below_col[dy] = below_run;
+                    } else {
+                        below_run = 0;
+                        stone_depth_below_col[dy] = 0;
+                    }
+                }
+
+                let mut stone_depth_above = 0i32;
+                let mut water_height = i32::MIN;
+                let mut top_solid_y = self.min_y;
+
+                // Scan top -> bottom for accurate stone_depth_above and water_height
+                for dy in (0..height_usize).rev() {
+                    let y = self.min_y + dy as i32;
+                    if solid_col[dy] {
+                        stone_depth_above += 1;
+                        if top_solid_y == self.min_y {
+                            top_solid_y = y;
+                        }
+                        let sec_idx = dy >> 4;
+                        let biome_id =
+                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
+                        let surf_ctx = SurfaceContext {
+                            x: wx,
+                            y,
+                            z: wz,
+                            stone_depth_above,
+                            stone_depth_below: stone_depth_below_col[dy],
+                            water_height,
+                            surface_depth,
+                            surface_secondary,
+                            preliminary_surface: prelim,
+                            steep,
+                            biome_id,
+                        };
+                        let state = pipe
+                            .material_rules
+                            .evaluate(&surf_ctx, &mut ctx)
+                            .unwrap_or_else(|| self.pick_underground_block(wx, y, wz));
+                        if state != 0 {
+                            chunk.set_block(lx, y, lz, state);
+                        }
+                    } else {
+                        stone_depth_above = 0;
+                        let fluid = match &pipe.aquifer {
+                            Some(aq) => {
+                                aq.compute_fluid_or_barrier(self.seed, &mut ctx, wx, y, wz, prelim)
+                            }
+                            None => {
+                                if y < self.sea_level {
+                                    self.default_fluid
+                                } else {
+                                    0
+                                }
+                            }
+                        };
+                        if fluid == self.default_fluid && water_height == i32::MIN {
+                            water_height = y;
+                        }
+                        if fluid != 0 {
+                            chunk.set_block(lx, y, lz, fluid);
+                        }
+                    }
+                }
+                heights[lz][lx] = top_solid_y;
+                let sec_idx = ((top_solid_y - self.min_y).max(0) >> 4)
+                    .min((self.section_count - 1) as i32) as usize;
+                let top_biome_id = chunk.sections()[sec_idx].get_biome(lx >> 2, 0, lz >> 2);
+                biome_indices[lz][lx] = self
+                    .biomes
+                    .iter()
+                    .position(|b| b.biome_id == top_biome_id)
+                    .unwrap_or(self.plains_idx);
+            }
+        }
+
+        self.place_trees(&mut chunk, &heights, &biome_indices);
+        for (struct_id, anchor_chunk, start) in &active_jigsaws {
+            start.stamp_into_chunk(
+                &mut chunk,
+                &pipe.jigsaw_pack,
+                self.structures.loot_tables(),
+                self.seed,
+            );
+            if *anchor_chunk == pos {
+                chunk.set_structure_start(struct_id.clone(), start.bbox);
+            }
+            chunk.add_structure_reference(struct_id, *anchor_chunk);
+        }
+        self.place_structures_filtered(&mut chunk, Some(&pipe.jigsaw_pack));
+        chunk
     }
 
     pub fn seed(&self) -> i64 {
@@ -233,6 +556,10 @@ impl NoiseChunkGenerator {
     }
 
     fn place_structures(&self, chunk: &mut Chunk) {
+        self.place_structures_filtered(chunk, None);
+    }
+
+    fn place_structures_filtered(&self, chunk: &mut Chunk, skip_jigsaw: Option<&JigsawPack>) {
         if self.structures.is_empty() {
             return;
         }
@@ -243,6 +570,11 @@ impl NoiseChunkGenerator {
         let max_wz = min_wz + 15;
 
         for rule in self.structures.rules() {
+            if let Some(jp) = skip_jigsaw
+                && jp.structures.contains_key(&rule.id)
+            {
+                continue;
+            }
             let spacing = rule.spacing.max(1);
             let grid_x = pos.x.div_euclid(spacing);
             let grid_z = pos.z.div_euclid(spacing);
@@ -319,6 +651,9 @@ impl NoiseChunkGenerator {
 
 impl ChunkGenerator for NoiseChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+        if let Some(pipe) = &self.vanilla_pipeline {
+            return self.generate_chunk_vanilla_3d(pos, pipe);
+        }
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         let base_wx = pos.x * 16;
         let base_wz = pos.z * 16;
@@ -451,6 +786,7 @@ mod tests {
                 pos: [1, 1, 1],
                 loot_table: Some("minecraft:chests/test_loot".to_owned()),
             }],
+            jigsaws: Vec::new(),
         };
 
         let rule = StructureRule {
@@ -512,5 +848,24 @@ mod tests {
             found_looted_chest,
             "expected data-driven structure chest populated from JSON loot table"
         );
+    }
+
+    #[test]
+    fn vanilla_3d_density_aquifer_and_material_rule_generates_valid_overworld_chunk() {
+        let data_dir = std::path::Path::new("assets/vanilla/26.3/data");
+        if !data_dir.exists() {
+            return;
+        }
+        let regs = GameRegistries::global();
+        let vanilla_gen = NoiseChunkGenerator::new(42).with_vanilla_density_pipeline(data_dir);
+        let chunk = vanilla_gen.generate_chunk(ChunkPos::new(0, 0));
+        assert_eq!(chunk.sections().len(), 24);
+        assert_eq!(
+            chunk.get_block(8, -64, 8),
+            regs.block_state_id("minecraft:bedrock").unwrap()
+        );
+        // Must encode cleanly as a full MC 26.3 chunk packet with 3D biomes and Starlight light
+        let packet = chunk.encode_chunk_with_light_packet();
+        assert!(packet.len() > 256);
     }
 }

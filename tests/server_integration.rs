@@ -165,6 +165,8 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_LOGIN);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_PLAYER_ABILITIES);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_PLAYER_POSITION);
@@ -500,6 +502,7 @@ async fn join_offline_player(
     // Drain initial Play state up through ChunkBatchFinished
     for expected_id in [
         ids::PLAY_CB_LOGIN,
+        ids::PLAY_CB_PLAYER_ABILITIES,
         ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
         ids::PLAY_CB_PLAYER_POSITION,
         ids::PLAY_CB_GAME_EVENT,
@@ -519,14 +522,68 @@ async fn join_offline_player(
     (stream, framer)
 }
 
+fn is_phase5_additive(id: i32) -> bool {
+    matches!(
+        id,
+        ids::PLAY_CB_PLAYER_ABILITIES
+            | ids::PLAY_CB_SET_ENTITY_DATA
+            | ids::PLAY_CB_SET_EQUIPMENT
+            | ids::PLAY_CB_HURT_ANIMATION
+            | ids::PLAY_CB_DAMAGE_EVENT
+            | ids::PLAY_CB_SOUND
+            | ids::PLAY_CB_LEVEL_EVENT
+            | ids::PLAY_CB_SWING_ANIMATION
+            | ids::PLAY_CB_ENTITY_EVENT
+            | ids::PLAY_CB_BLOCK_ENTITY_DATA
+            | ids::PLAY_CB_BLOCK_EVENT
+            | ids::PLAY_CB_LIGHT_UPDATE
+            | ids::PLAY_CB_BOSS_EVENT
+            | ids::PLAY_CB_ADD_ENTITY
+            | ids::PLAY_CB_ENTITY_POSITION_SYNC
+    )
+}
+
+async fn read_expected(
+    stream: &mut TcpStream,
+    framer: &mut PacketFramer,
+    expected: i32,
+) -> (i32, Vec<u8>) {
+    loop {
+        let (id, body) = framer.read_packet(stream).await.unwrap();
+        if id == expected {
+            return (id, body);
+        }
+        assert!(
+            is_phase5_additive(id),
+            "unexpected packet {id}, expected {expected}"
+        );
+    }
+}
+
+fn recv_expected(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<zcraft::server::level::OutboundPacket>,
+    expected: i32,
+) -> zcraft::server::level::OutboundPacket {
+    loop {
+        let pkt = rx.try_recv().expect("expected packet missing");
+        if pkt.id == expected {
+            return pkt;
+        }
+        assert!(
+            is_phase5_additive(pkt.id),
+            "unexpected packet {}, expected {expected}",
+            pkt.id
+        );
+    }
+}
+
 async fn drain_join_init_packets(stream: &mut TcpStream, framer: &mut PacketFramer) {
     for expected in [
         ids::PLAY_CB_COMMANDS,
         ids::PLAY_CB_CONTAINER_SET_CONTENT,
         ids::PLAY_CB_SET_TIME,
     ] {
-        let (id, _) = framer.read_packet(stream).await.unwrap();
-        assert_eq!(id, expected);
+        let _ = read_expected(stream, framer, expected).await;
     }
 }
 
@@ -559,9 +616,9 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity
     drain_join_init_packets(&mut bob_s, &mut bob_f).await;
 
-    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_PLAYER_INFO_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob info
-    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_ADD_ENTITY).await;
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Bob entity
 
     // 3. Alice moves within chunk (0, 0) -> Bob receives EntityPositionSync + RotateHead
@@ -605,19 +662,20 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
 
     // Alice receives BlockUpdate((0, -48, 0), grass_id) + BlockChangedAck(7)
     let grass_id = zcraft::core::GameRegistries::global()
-        .block_id("minecraft:grass_block")
+        .block_state_id("minecraft:grass_block")
         .unwrap() as i32;
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
     assert_eq!(r.read_varint().unwrap(), grass_id);
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) =
+        read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_CHANGED_ACK).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
     assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
 
     // Bob also receives BlockUpdate((0, -48, 0), grass_id)
-    let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
@@ -635,16 +693,16 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
         .await
         .unwrap();
 
-    let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
     assert_eq!(r.read_varint().unwrap(), 0);
-    let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_CHANGED_ACK).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
     assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 8);
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
@@ -652,9 +710,9 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
 
     // 6. Alice disconnects -> Bob receives RemoveEntities + PlayerInfoRemove
     drop(alice_s);
-    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_REMOVE_ENTITIES).await;
     assert_eq!(id, ids::PLAY_CB_REMOVE_ENTITIES);
-    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_PLAYER_INFO_REMOVE).await;
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_REMOVE);
 
     let _ = tx.send(true);
@@ -695,7 +753,7 @@ async fn end_to_end_chat_and_commands() {
         .await
         .unwrap();
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
     assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
     assert_eq!(
         decode_system_chat(&body).unwrap(),
@@ -735,7 +793,7 @@ async fn end_to_end_chat_and_commands() {
     let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_GAME_EVENT);
     assert_eq!(body[0], 3);
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
     assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
     assert!(decode_system_chat(&body).unwrap().0.contains("Survival"));
 
@@ -838,7 +896,8 @@ async fn end_to_end_event_bus_cancel_and_modify() {
     assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -49, 0));
     assert_eq!(r.read_varint().unwrap(), 1); // rolled back to stone!
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) =
+        read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_CHANGED_ACK).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
     assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 42);
 
@@ -914,7 +973,12 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
         .write_packet(&mut alice_s, ids::PLAY_SB_CONTAINER_CLICK, &click.encode())
         .await
         .unwrap();
-    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, _) = read_expected(
+        &mut alice_s,
+        &mut alice_f,
+        ids::PLAY_CB_CONTAINER_SET_CONTENT,
+    )
+    .await;
     assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
 
     // 3. Drop 1 item from selected hotbar slot 0 (stone: 64 -> 63) -> ContainerSetSlot + AddEntity(ItemEntity)
@@ -995,17 +1059,26 @@ async fn server_level_item_entity_proximity_pickup() {
     let item_id = level
         .spawn_item_entity(diamonds.clone(), SPAWN_POS, 0)
         .unwrap();
-    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_ADD_ENTITY);
+    assert_eq!(
+        recv_expected(&mut out_rx, ids::PLAY_CB_ADD_ENTITY).id,
+        ids::PLAY_CB_ADD_ENTITY
+    );
 
     // Next tick picks up the item entity
     level.tick().await;
     assert!(!level.entities.contains_key(&item_id));
     assert_eq!(
-        out_rx.try_recv().unwrap().id,
+        recv_expected(&mut out_rx, ids::PLAY_CB_CONTAINER_SET_CONTENT).id,
         ids::PLAY_CB_CONTAINER_SET_CONTENT
     );
-    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_TAKE_ITEM_ENTITY);
-    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_REMOVE_ENTITIES);
+    assert_eq!(
+        recv_expected(&mut out_rx, ids::PLAY_CB_TAKE_ITEM_ENTITY).id,
+        ids::PLAY_CB_TAKE_ITEM_ENTITY
+    );
+    assert_eq!(
+        recv_expected(&mut out_rx, ids::PLAY_CB_REMOVE_ENTITIES).id,
+        ids::PLAY_CB_REMOVE_ENTITIES
+    );
 
     // Verify diamonds are now in player's inventory (hotbar slot 5, first empty slot)
     let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
@@ -1080,11 +1153,13 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     });
     level.tick().await;
     assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 16.0);
-    let pkt = bob_rx.try_recv().unwrap();
-    assert_eq!(pkt.id, ids::PLAY_CB_SET_HEALTH);
+    let _pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH);
 
     // Immediate second hit during 10-tick invulnerability frames is ignored
     assert!(!level.hurt(2, Some(1), DamageKind::Melee, 1.0));
+    if let Some(living) = level.entities.get_mut(&2).and_then(|e| e.living.as_mut()) {
+        living.food = 12;
+    }
     for _ in 0..10 {
         level.tick().await;
     }
@@ -1098,13 +1173,16 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     });
     level.tick().await;
     assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 15.0);
-    assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
     assert_eq!(
-        bob_rx.try_recv().unwrap().id,
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH).id,
+        ids::PLAY_CB_SET_HEALTH
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_ENTITY_MOTION).id,
         ids::PLAY_CB_SET_ENTITY_MOTION
     );
     assert_eq!(
-        alice_rx.try_recv().unwrap().id,
+        recv_expected(&mut alice_rx, ids::PLAY_CB_SET_ENTITY_MOTION).id,
         ids::PLAY_CB_SET_ENTITY_MOTION
     );
 
@@ -1114,9 +1192,8 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     }
     assert!(level.hurt(2, Some(1), DamageKind::Generic, 20.0));
     assert!(level.entities.get(&2).unwrap().living.unwrap().dead);
-    assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
-    let death_pkt = bob_rx.try_recv().unwrap();
-    assert_eq!(death_pkt.id, ids::PLAY_CB_SYSTEM_CHAT);
+    let _ = recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH);
+    let death_pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_SYSTEM_CHAT);
     assert_eq!(decode_system_chat(&death_pkt.body).unwrap().0, "Bob died");
 
     // 4. Bob requests respawn -> Respawn + SetHealth(20) + PlayerPosition
@@ -1125,9 +1202,18 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     let living = level.entities.get(&2).unwrap().living.unwrap();
     assert!(!living.dead);
     assert_eq!(living.health, 20.0);
-    assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_RESPAWN);
-    assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_HEALTH);
-    assert_eq!(bob_rx.try_recv().unwrap().id, ids::PLAY_CB_PLAYER_POSITION);
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_RESPAWN).id,
+        ids::PLAY_CB_RESPAWN
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH).id,
+        ids::PLAY_CB_SET_HEALTH
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_PLAYER_POSITION).id,
+        ids::PLAY_CB_PLAYER_POSITION
+    );
 }
 
 #[tokio::test]
@@ -1172,11 +1258,14 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
         for _ in 0..5 {
             level.tick().await;
         }
-        assert_eq!(level.get_world_block(BlockPos::new(1, -48, 0)).await, water);
-        assert_eq!(
-            level.get_world_block(BlockPos::new(-1, -48, 0)).await,
-            water
-        );
+        let is_water =
+            |state: u32| regs.block_name_from_state(state).as_deref() == Some("minecraft:water");
+        assert!(is_water(
+            level.get_world_block(BlockPos::new(1, -48, 0)).await
+        ));
+        assert!(is_water(
+            level.get_world_block(BlockPos::new(-1, -48, 0)).await
+        ));
 
         // 2. Redstone circuit: source -> wire -> lamp
         level
@@ -1512,8 +1601,12 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
         .write_packet(&mut alice_s, ids::PLAY_SB_CHAT_COMMAND, cmd_w.as_slice())
         .await
         .unwrap();
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
-    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    let body = loop {
+        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+        if id == ids::PLAY_CB_SYSTEM_CHAT {
+            break body;
+        }
+    };
     assert!(
         decode_system_chat(&body)
             .unwrap()

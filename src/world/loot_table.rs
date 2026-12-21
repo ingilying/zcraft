@@ -381,6 +381,36 @@ impl LootTableRegistry {
             .unwrap_or_default()
     }
 
+    /// Rolls block drops honoring Silk Touch and Fortune enchantments on `tool`.
+    pub fn roll_block_drop_with_tool(
+        &self,
+        block_id: &str,
+        tool: &ItemStack,
+        seed: u64,
+    ) -> Vec<ItemStack> {
+        if crate::entity::mining::enchantment_level(tool, "minecraft:silk_touch")
+            .is_some_and(|level| level > 0)
+            && let Some(mut stack) = ItemStack::from_name(block_id, 1)
+        {
+            return vec![stack.split(1)];
+        }
+        let mut drops = self.roll_block_drop(block_id, seed);
+        if let Some(fortune) = crate::entity::mining::enchantment_level(tool, "minecraft:fortune")
+            && fortune > 0
+            && (block_id.contains("_ore") || block_id.contains("ancient_debris"))
+        {
+            let rng = &mut Xoroshiro128PlusPlus::from_seed(seed as i64);
+            let bonus = (1 + rng.next_u32_bounded(u32::from(fortune))) as u8;
+            if let Some(first) = drops.iter_mut().find(|s| !s.is_empty()) {
+                first.count = first
+                    .count
+                    .saturating_add(bonus)
+                    .min(first.max_stack_size());
+            }
+        }
+        drops
+    }
+
     /// Rolls vanilla entity-death drops for an entity identifier (e.g. `"minecraft:zombie"` -> rotten flesh).
     pub fn roll_entity_drop(&self, entity_id: &str, seed: u64) -> Vec<ItemStack> {
         let short = entity_id.strip_prefix("minecraft:").unwrap_or(entity_id);

@@ -1,0 +1,1335 @@
+//! Flat-arena compiler and 4×8×4 trilinear-interpolated evaluator for MC 26.3
+//! `DensityFunction` JSON graphs (`assets/vanilla/26.3/data/minecraft/worldgen/density_function/`).
+//!
+//! Zero `Box<dyn DensityFunction>` pointer chasing on the hot path: every density function
+//! node is lowered into a compact `Vec<DensityOp>` addressed by `NodeId(u16)`, with
+//! per-chunk `ChunkDensityContext` providing O(1) `Cache2d` column lookup and `Interpolated`
+//! trilinear cell interpolation.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde_json::Value;
+
+use super::noise::{BlendedNoise, EndIslandNoise, NormalNoise, hash_seed_with_name};
+
+/// Index into `DensityArena::ops`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId(pub u16);
+
+/// Coordinate axis for `gradient` and `slice` operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+/// Distance metric for `minecraft:distance_to_point`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistanceMetric {
+    Euclidean,
+    SquaredEuclidean,
+    Manhattan,
+    Chebyshev,
+}
+
+/// Optional structure terrain-adaptation box (`minecraft:beardifier`), populated by Jigsaw
+/// structures in Step 6.
+#[derive(Debug, Clone, Copy)]
+pub struct BeardifierBox {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub min_z: i32,
+    pub max_x: i32,
+    pub max_y: i32,
+    pub max_z: i32,
+    pub ground_level_delta: i32,
+    pub bury: bool,
+}
+
+impl BeardifierBox {
+    /// Evaluates the vanilla beard/bury density contribution at `(x, y, z)`.
+    #[inline]
+    pub fn contribution(&self, x: i32, y: i32, z: i32) -> f64 {
+        let dx = (self.min_x - x).max(0).max(x - self.max_x) as f64;
+        let dz = (self.min_z - z).max(0).max(z - self.max_z) as f64;
+        if dx > 12.0 || dz > 12.0 {
+            return 0.0;
+        }
+        let ground_y = self.min_y + self.ground_level_delta;
+        let dy = (y - ground_y) as f64;
+        if self.bury {
+            let dy_box = (self.min_y - y).max(0).max(y - self.max_y) as f64;
+            let dist = (dx * dx + dy_box * dy_box + dz * dz).sqrt();
+            return (1.0 - dist / 6.0).clamp(0.0, 1.0);
+        }
+        if dy.abs() > 12.0 {
+            return 0.0;
+        }
+        let horiz = (dx * dx + dz * dz).sqrt();
+        if horiz > 12.0 {
+            return 0.0;
+        }
+        // Positive below ground_y (builds foundation pedestal), negative above (carves room)
+        let falloff = (1.0 - horiz / 12.0).max(0.0);
+        let vert = (-dy / 12.0).clamp(-1.0, 1.0);
+        falloff * vert * 0.8
+    }
+}
+
+/// Cubic Hermite spline (`minecraft:spline`).
+#[derive(Debug, Clone)]
+pub struct CubicSpline {
+    pub coordinate: NodeId,
+    pub points: Vec<SplinePoint>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SplinePoint {
+    pub location: f64,
+    pub value: SplineValue,
+    pub derivative: f64,
+}
+
+#[derive(Debug, Clone)]
+pub enum SplineValue {
+    Constant(f64),
+    Nested(u16), // index into DensityArena::splines
+}
+
+/// Flat arena density function operator.
+#[derive(Debug, Clone)]
+pub enum DensityOp {
+    Constant(f64),
+    Add(NodeId, NodeId),
+    Sub(NodeId, NodeId),
+    Mul(NodeId, NodeId),
+    Div(NodeId, NodeId),
+    Min(NodeId, NodeId),
+    Max(NodeId, NodeId),
+    Abs(NodeId),
+    Square(NodeId),
+    Cube(NodeId),
+    HalfNegative(NodeId),
+    QuarterNegative(NodeId),
+    Squeeze(NodeId),
+    Negate(NodeId),
+    Clamp {
+        input: NodeId,
+        min: f64,
+        max: f64,
+    },
+    Lerp {
+        alpha: NodeId,
+        first: NodeId,
+        second: NodeId,
+    },
+    Gradient {
+        axis: Axis,
+        from_coord: f64,
+        to_coord: f64,
+        from_val: f64,
+        to_val: f64,
+    },
+    RangeChoice {
+        input: NodeId,
+        min_inc: f64,
+        max_exc: f64,
+        in_range: NodeId,
+        out_range: NodeId,
+    },
+    IntervalSelect {
+        input: NodeId,
+        thresholds: Vec<f64>,
+        functions: Vec<NodeId>,
+    },
+    Spline(u16),
+    DistanceToPoint {
+        metric: DistanceMetric,
+        point: [f64; 3],
+    },
+    EndOuterIslands,
+    Noise {
+        noise_idx: u16,
+        xz_scale: f64,
+        y_scale: f64,
+        shift_x: Option<NodeId>,
+        shift_z: Option<NodeId>,
+    },
+    OldBlendedNoise(u16),
+    ShiftA(u16),
+    ShiftB(u16),
+    Interpolated {
+        slot: u16,
+        input: NodeId,
+        cell_xz: u8,
+        cell_y: u8,
+    },
+    Cache2d {
+        slot: u16,
+        input: NodeId,
+    },
+    Cache3d {
+        slot: u16,
+        input: NodeId,
+    },
+    Slice {
+        axis: Axis,
+        coord: i32,
+        input: NodeId,
+    },
+    FindTopSurface {
+        density: NodeId,
+        lower_bound: NodeId,
+        upper_bound: NodeId,
+        cell_height: i32,
+    },
+    Beardifier,
+    BlendAlpha,
+    BlendOffset,
+    BlendDensity(NodeId),
+}
+
+/// Noise parameter definition loaded from `worldgen/noise/*.json`.
+#[derive(Debug, Clone)]
+pub struct NoiseDef {
+    pub base_octave: i32,
+    pub base_amplitude: f64,
+    pub octave_count: usize,
+    pub amplitude_modifiers: Vec<f64>,
+}
+
+/// Raw JSON definitions of all `worldgen/noise/` and `worldgen/density_function/` assets.
+#[derive(Debug, Clone, Default)]
+pub struct DensityDataPack {
+    pub noises: HashMap<String, NoiseDef>,
+    pub functions: HashMap<String, Value>,
+}
+
+impl DensityDataPack {
+    /// Loads all `worldgen/noise/*.json` and `worldgen/density_function/**/*.json` from a
+    /// vanilla datapack directory (e.g. `assets/vanilla/26.3/data`).
+    pub fn load_from_datapack(data_dir: &Path) -> Self {
+        let mut pack = Self::default();
+        let noise_dir = data_dir.join("minecraft/worldgen/noise");
+        if noise_dir.is_dir() {
+            collect_json_files(&noise_dir, &noise_dir, &mut |id, val| {
+                let def = NoiseDef {
+                    base_octave: val.get("base_octave").and_then(Value::as_i64).unwrap_or(-6)
+                        as i32,
+                    base_amplitude: val
+                        .get("base_amplitude")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0),
+                    octave_count: val.get("octave_count").and_then(Value::as_u64).unwrap_or(1)
+                        as usize,
+                    amplitude_modifiers: val
+                        .get("amplitude_modifiers")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
+                        .unwrap_or_default(),
+                };
+                pack.noises.insert(format!("minecraft:{id}"), def);
+            });
+        }
+        let df_dir = data_dir.join("minecraft/worldgen/density_function");
+        if df_dir.is_dir() {
+            collect_json_files(&df_dir, &df_dir, &mut |id, val| {
+                pack.functions.insert(format!("minecraft:{id}"), val);
+            });
+        }
+        pack
+    }
+}
+
+fn collect_json_files(root: &Path, dir: &Path, on_file: &mut impl FnMut(String, Value)) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_json_files(root, &path, on_file);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json")
+            && let Ok(rel) = path.strip_prefix(root)
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(val) = serde_json::from_str::<Value>(&text)
+        {
+            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            on_file(id, val);
+        }
+    }
+}
+
+/// Compiled flat arena of density functions for a given world seed.
+#[derive(Debug, Clone)]
+pub struct DensityArena {
+    pub ops: Vec<DensityOp>,
+    pub depends_on_y: Vec<bool>,
+    pub splines: Vec<CubicSpline>,
+    pub noises: Vec<NormalNoise>,
+    pub noise_names: HashMap<String, u16>,
+    pub blended_noises: Vec<BlendedNoise>,
+    pub end_islands: EndIslandNoise,
+    pub named: HashMap<String, NodeId>,
+    pub cache2d_count: usize,
+    pub cache3d_count: usize,
+    pub interpolated_specs: Vec<(NodeId, u8, u8)>, // (input, cell_xz, cell_y)
+}
+
+impl DensityArena {
+    /// Compiles a `DensityDataPack` for `seed` into a flat arena.
+    pub fn compile(seed: i64, pack: &DensityDataPack) -> Result<Self, String> {
+        let mut arena = Self {
+            ops: Vec::with_capacity(512),
+            depends_on_y: Vec::with_capacity(512),
+            splines: Vec::new(),
+            noises: Vec::new(),
+            noise_names: HashMap::new(),
+            blended_noises: Vec::new(),
+            end_islands: EndIslandNoise::new(seed),
+            named: HashMap::new(),
+            cache2d_count: 0,
+            cache3d_count: 0,
+            interpolated_specs: Vec::new(),
+        };
+
+        let mut names: Vec<&String> = pack.functions.keys().collect();
+        names.sort();
+        for name in names {
+            arena.compile_named(seed, pack, name)?;
+        }
+        Ok(arena)
+    }
+
+    /// Compiles an inline JSON density function expression (e.g. from `noise_settings/*.json`)
+    /// into this arena and returns its `NodeId`.
+    pub fn compile_inline(
+        &mut self,
+        seed: i64,
+        pack: &DensityDataPack,
+        val: &Value,
+    ) -> Result<NodeId, String> {
+        self.compile_value(seed, pack, val)
+    }
+
+    /// Resolves a named density function (e.g. `"minecraft:overworld/final_density"`).
+    pub fn get_named(&self, name: &str) -> Option<NodeId> {
+        let key = normalize_id(name);
+        self.named.get(&key).copied()
+    }
+
+    fn push_op(&mut self, op: DensityOp, dep_y: bool) -> NodeId {
+        let id = NodeId(self.ops.len() as u16);
+        self.ops.push(op);
+        self.depends_on_y.push(dep_y);
+        id
+    }
+
+    pub fn get_or_build_noise(&mut self, seed: i64, pack: &DensityDataPack, name: &str) -> u16 {
+        let key = normalize_id(name);
+        if let Some(&idx) = self.noise_names.get(&key) {
+            return idx;
+        }
+        let def = pack.noises.get(&key).cloned().unwrap_or(NoiseDef {
+            base_octave: -6,
+            base_amplitude: 1.0,
+            octave_count: 1,
+            amplitude_modifiers: Vec::new(),
+        });
+        let noise_seed = hash_seed_with_name(seed, &key);
+        let noise = NormalNoise::new(
+            noise_seed,
+            def.base_octave,
+            def.base_amplitude,
+            def.octave_count,
+            &def.amplitude_modifiers,
+        );
+        let idx = self.noises.len() as u16;
+        self.noises.push(noise);
+        self.noise_names.insert(key, idx);
+        idx
+    }
+
+    fn compile_named(
+        &mut self,
+        seed: i64,
+        pack: &DensityDataPack,
+        name: &str,
+    ) -> Result<NodeId, String> {
+        let key = normalize_id(name);
+        if let Some(&id) = self.named.get(&key) {
+            return Ok(id);
+        }
+        let val = pack
+            .functions
+            .get(&key)
+            .ok_or_else(|| format!("unknown density function reference: {key}"))?;
+        let id = self.compile_value(seed, pack, val)?;
+        self.named.insert(key, id);
+        Ok(id)
+    }
+
+    fn compile_value(
+        &mut self,
+        seed: i64,
+        pack: &DensityDataPack,
+        val: &Value,
+    ) -> Result<NodeId, String> {
+        if let Some(num) = val.as_f64() {
+            return Ok(self.push_op(DensityOp::Constant(num), false));
+        }
+        if let Some(s) = val.as_str() {
+            return self.compile_named(seed, pack, s);
+        }
+        let obj = val
+            .as_object()
+            .ok_or_else(|| format!("invalid density function JSON: {val}"))?;
+        let ty = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("missing type in density function: {val}"))?;
+        let ty_norm = normalize_id(ty);
+
+        match ty_norm.as_str() {
+            "minecraft:constant" => {
+                let v = obj.get("argument").and_then(Value::as_f64).unwrap_or(0.0);
+                Ok(self.push_op(DensityOp::Constant(v), false))
+            }
+            "minecraft:add" | "minecraft:sub" | "minecraft:mul" | "minecraft:div"
+            | "minecraft:min" | "minecraft:max" => {
+                let l_val = obj
+                    .get("left")
+                    .or_else(|| obj.get("argument1"))
+                    .ok_or_else(|| format!("missing left in {ty_norm}"))?;
+                let r_val = obj
+                    .get("right")
+                    .or_else(|| obj.get("argument2"))
+                    .ok_or_else(|| format!("missing right in {ty_norm}"))?;
+                let l = self.compile_value(seed, pack, l_val)?;
+                let r = self.compile_value(seed, pack, r_val)?;
+                let dep_y = self.depends_on_y[l.0 as usize] || self.depends_on_y[r.0 as usize];
+                let op = match ty_norm.as_str() {
+                    "minecraft:add" => DensityOp::Add(l, r),
+                    "minecraft:sub" => DensityOp::Sub(l, r),
+                    "minecraft:mul" => DensityOp::Mul(l, r),
+                    "minecraft:div" => DensityOp::Div(l, r),
+                    "minecraft:min" => DensityOp::Min(l, r),
+                    _ => DensityOp::Max(l, r),
+                };
+                Ok(self.push_op(op, dep_y))
+            }
+            "minecraft:abs"
+            | "minecraft:square"
+            | "minecraft:cube"
+            | "minecraft:half_negative"
+            | "minecraft:quarter_negative"
+            | "minecraft:squeeze"
+            | "minecraft:negate"
+            | "minecraft:blend_density" => {
+                let inp_val = obj
+                    .get("input")
+                    .or_else(|| obj.get("argument"))
+                    .ok_or_else(|| format!("missing input in {ty_norm}"))?;
+                let inp = self.compile_value(seed, pack, inp_val)?;
+                let dep_y = self.depends_on_y[inp.0 as usize];
+                let op = match ty_norm.as_str() {
+                    "minecraft:abs" => DensityOp::Abs(inp),
+                    "minecraft:square" => DensityOp::Square(inp),
+                    "minecraft:cube" => DensityOp::Cube(inp),
+                    "minecraft:half_negative" => DensityOp::HalfNegative(inp),
+                    "minecraft:quarter_negative" => DensityOp::QuarterNegative(inp),
+                    "minecraft:squeeze" => DensityOp::Squeeze(inp),
+                    "minecraft:negate" => DensityOp::Negate(inp),
+                    _ => DensityOp::BlendDensity(inp),
+                };
+                Ok(self.push_op(op, dep_y))
+            }
+            "minecraft:clamp" => {
+                let inp = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in clamp".to_owned())?,
+                )?;
+                let min = obj.get("min").and_then(Value::as_f64).unwrap_or(f64::MIN);
+                let max = obj.get("max").and_then(Value::as_f64).unwrap_or(f64::MAX);
+                let dep_y = self.depends_on_y[inp.0 as usize];
+                Ok(self.push_op(
+                    DensityOp::Clamp {
+                        input: inp,
+                        min,
+                        max,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:lerp" => {
+                let alpha = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("alpha")
+                        .ok_or_else(|| "missing alpha in lerp".to_owned())?,
+                )?;
+                let first = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("first")
+                        .ok_or_else(|| "missing first in lerp".to_owned())?,
+                )?;
+                let second = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("second")
+                        .ok_or_else(|| "missing second in lerp".to_owned())?,
+                )?;
+                let dep_y = self.depends_on_y[alpha.0 as usize]
+                    || self.depends_on_y[first.0 as usize]
+                    || self.depends_on_y[second.0 as usize];
+                Ok(self.push_op(
+                    DensityOp::Lerp {
+                        alpha,
+                        first,
+                        second,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:gradient" => {
+                let axis = parse_axis(obj.get("axis").and_then(Value::as_str).unwrap_or("y"));
+                let from_coord = obj
+                    .get("from_coordinate")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let to_coord = obj
+                    .get("to_coordinate")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                let from_val = obj.get("from_value").and_then(Value::as_f64).unwrap_or(0.0);
+                let to_val = obj.get("to_value").and_then(Value::as_f64).unwrap_or(1.0);
+                Ok(self.push_op(
+                    DensityOp::Gradient {
+                        axis,
+                        from_coord,
+                        to_coord,
+                        from_val,
+                        to_val,
+                    },
+                    axis == Axis::Y,
+                ))
+            }
+            "minecraft:range_choice" => {
+                let input = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in range_choice".to_owned())?,
+                )?;
+                let min_inc = obj
+                    .get("min_inclusive")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let max_exc = obj
+                    .get("max_exclusive")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let in_range = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("when_in_range")
+                        .ok_or_else(|| "missing when_in_range".to_owned())?,
+                )?;
+                let out_range = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("when_out_of_range")
+                        .ok_or_else(|| "missing when_out_of_range".to_owned())?,
+                )?;
+                let dep_y = self.depends_on_y[input.0 as usize]
+                    || self.depends_on_y[in_range.0 as usize]
+                    || self.depends_on_y[out_range.0 as usize];
+                Ok(self.push_op(
+                    DensityOp::RangeChoice {
+                        input,
+                        min_inc,
+                        max_exc,
+                        in_range,
+                        out_range,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:interval_select" => {
+                let input = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in interval_select".to_owned())?,
+                )?;
+                let thresholds: Vec<f64> = obj
+                    .get("thresholds")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                    .unwrap_or_default();
+                let mut functions = Vec::new();
+                let mut dep_y = self.depends_on_y[input.0 as usize];
+                if let Some(arr) = obj.get("functions").and_then(Value::as_array) {
+                    for f in arr {
+                        let fid = self.compile_value(seed, pack, f)?;
+                        dep_y |= self.depends_on_y[fid.0 as usize];
+                        functions.push(fid);
+                    }
+                }
+                Ok(self.push_op(
+                    DensityOp::IntervalSelect {
+                        input,
+                        thresholds,
+                        functions,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:spline" => {
+                let spline_val = obj
+                    .get("spline")
+                    .ok_or_else(|| "missing spline object".to_owned())?;
+                let (spline_idx, dep_y) = self.compile_spline(seed, pack, spline_val)?;
+                Ok(self.push_op(DensityOp::Spline(spline_idx), dep_y))
+            }
+            "minecraft:distance_to_point" => {
+                let metric = match obj
+                    .get("metric")
+                    .and_then(Value::as_str)
+                    .unwrap_or("euclidean")
+                {
+                    "manhattan" => DistanceMetric::Manhattan,
+                    "chebyshev" => DistanceMetric::Chebyshev,
+                    "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+                    _ => DistanceMetric::Euclidean,
+                };
+                let pt_arr = obj.get("point").and_then(Value::as_array);
+                let point = [
+                    pt_arr
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    pt_arr
+                        .and_then(|a| a.get(1))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                    pt_arr
+                        .and_then(|a| a.get(2))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                ];
+                Ok(self.push_op(DensityOp::DistanceToPoint { metric, point }, true))
+            }
+            "minecraft:end_outer_islands" => Ok(self.push_op(DensityOp::EndOuterIslands, false)),
+            "minecraft:noise" => {
+                let noise_name = obj
+                    .get("noise")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing noise name".to_owned())?;
+                let noise_idx = self.get_or_build_noise(seed, pack, noise_name);
+                let xz_scale = obj.get("xz_scale").and_then(Value::as_f64).unwrap_or(1.0);
+                let y_scale = obj.get("y_scale").and_then(Value::as_f64).unwrap_or(1.0);
+                let shift_x = match obj.get("shift_x") {
+                    Some(v) => Some(self.compile_value(seed, pack, v)?),
+                    None => None,
+                };
+                let shift_z = match obj.get("shift_z") {
+                    Some(v) => Some(self.compile_value(seed, pack, v)?),
+                    None => None,
+                };
+                let dep_y = y_scale != 0.0
+                    || shift_x.is_some_and(|n| self.depends_on_y[n.0 as usize])
+                    || shift_z.is_some_and(|n| self.depends_on_y[n.0 as usize]);
+                Ok(self.push_op(
+                    DensityOp::Noise {
+                        noise_idx,
+                        xz_scale,
+                        y_scale,
+                        shift_x,
+                        shift_z,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:old_blended_noise" => {
+                let xz_scale = obj.get("xz_scale").and_then(Value::as_f64).unwrap_or(0.25);
+                let y_scale = obj.get("y_scale").and_then(Value::as_f64).unwrap_or(0.125);
+                let xz_factor = obj.get("xz_factor").and_then(Value::as_f64).unwrap_or(80.0);
+                let y_factor = obj.get("y_factor").and_then(Value::as_f64).unwrap_or(160.0);
+                let smear = obj
+                    .get("smear_scale_multiplier")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(8.0);
+                let idx = self.blended_noises.len() as u16;
+                let bn_seed = hash_seed_with_name(seed, &format!("blended_{idx}"));
+                self.blended_noises.push(BlendedNoise::new(
+                    bn_seed, xz_scale, y_scale, xz_factor, y_factor, smear,
+                ));
+                Ok(self.push_op(DensityOp::OldBlendedNoise(idx), true))
+            }
+            "minecraft:shift_a" => {
+                let noise_name = obj
+                    .get("noise")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing noise in shift_a".to_owned())?;
+                let idx = self.get_or_build_noise(seed, pack, noise_name);
+                Ok(self.push_op(DensityOp::ShiftA(idx), false))
+            }
+            "minecraft:shift_b" => {
+                let noise_name = obj
+                    .get("noise")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing noise in shift_b".to_owned())?;
+                let idx = self.get_or_build_noise(seed, pack, noise_name);
+                Ok(self.push_op(DensityOp::ShiftB(idx), false))
+            }
+            "minecraft:interpolated" => {
+                let inp = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in interpolated".to_owned())?,
+                )?;
+                let cell_xz = obj
+                    .get("cell_size_xz")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4)
+                    .clamp(1, 16) as u8;
+                let cell_y = obj
+                    .get("cell_size_y")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(8)
+                    .clamp(1, 16) as u8;
+                let slot = self.interpolated_specs.len() as u16;
+                self.interpolated_specs.push((inp, cell_xz, cell_y));
+                let dep_y = self.depends_on_y[inp.0 as usize];
+                Ok(self.push_op(
+                    DensityOp::Interpolated {
+                        slot,
+                        input: inp,
+                        cell_xz,
+                        cell_y,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:cache" => {
+                let inp = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in cache".to_owned())?,
+                )?;
+                let dep_y = self.depends_on_y[inp.0 as usize];
+                if !dep_y {
+                    let slot = self.cache2d_count as u16;
+                    self.cache2d_count += 1;
+                    Ok(self.push_op(DensityOp::Cache2d { slot, input: inp }, false))
+                } else {
+                    let slot = self.cache3d_count as u16;
+                    self.cache3d_count += 1;
+                    Ok(self.push_op(DensityOp::Cache3d { slot, input: inp }, true))
+                }
+            }
+            "minecraft:slice" => {
+                let axis = parse_axis(obj.get("axis").and_then(Value::as_str).unwrap_or("y"));
+                let coord = obj.get("coordinate").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let inp = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("input")
+                        .ok_or_else(|| "missing input in slice".to_owned())?,
+                )?;
+                let dep_y = if axis == Axis::Y {
+                    false
+                } else {
+                    self.depends_on_y[inp.0 as usize]
+                };
+                Ok(self.push_op(
+                    DensityOp::Slice {
+                        axis,
+                        coord,
+                        input: inp,
+                    },
+                    dep_y,
+                ))
+            }
+            "minecraft:find_top_surface" => {
+                let density = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("density")
+                        .ok_or_else(|| "missing density in find_top_surface".to_owned())?,
+                )?;
+                let lower_bound = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("lower_bound")
+                        .ok_or_else(|| "missing lower_bound in find_top_surface".to_owned())?,
+                )?;
+                let upper_bound = self.compile_value(
+                    seed,
+                    pack,
+                    obj.get("upper_bound")
+                        .ok_or_else(|| "missing upper_bound in find_top_surface".to_owned())?,
+                )?;
+                let cell_height = obj
+                    .get("cell_height")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(8)
+                    .max(1) as i32;
+                Ok(self.push_op(
+                    DensityOp::FindTopSurface {
+                        density,
+                        lower_bound,
+                        upper_bound,
+                        cell_height,
+                    },
+                    false,
+                ))
+            }
+            "minecraft:beardifier" => Ok(self.push_op(DensityOp::Beardifier, true)),
+            "minecraft:blend_alpha" => Ok(self.push_op(DensityOp::BlendAlpha, false)),
+            "minecraft:blend_offset" => Ok(self.push_op(DensityOp::BlendOffset, false)),
+            other => Err(format!("unsupported density function type: {other}")),
+        }
+    }
+
+    fn compile_spline(
+        &mut self,
+        seed: i64,
+        pack: &DensityDataPack,
+        val: &Value,
+    ) -> Result<(u16, bool), String> {
+        let obj = val
+            .as_object()
+            .ok_or_else(|| format!("expected spline object, got {val}"))?;
+        let coordinate = self.compile_value(
+            seed,
+            pack,
+            obj.get("coordinate")
+                .ok_or_else(|| "missing spline coordinate".to_owned())?,
+        )?;
+        let mut dep_y = self.depends_on_y[coordinate.0 as usize];
+        let mut points = Vec::new();
+        if let Some(arr) = obj.get("points").and_then(Value::as_array) {
+            for pt in arr {
+                let location = pt.get("location").and_then(Value::as_f64).unwrap_or(0.0);
+                let derivative = pt.get("derivative").and_then(Value::as_f64).unwrap_or(0.0);
+                let val_field = pt
+                    .get("value")
+                    .ok_or_else(|| "missing spline point value".to_owned())?;
+                let value = if let Some(num) = val_field.as_f64() {
+                    SplineValue::Constant(num)
+                } else {
+                    let (nested_idx, nested_dep_y) = self.compile_spline(seed, pack, val_field)?;
+                    dep_y |= nested_dep_y;
+                    SplineValue::Nested(nested_idx)
+                };
+                points.push(SplinePoint {
+                    location,
+                    value,
+                    derivative,
+                });
+            }
+        }
+        let idx = self.splines.len() as u16;
+        self.splines.push(CubicSpline { coordinate, points });
+        Ok((idx, dep_y))
+    }
+
+    /// Evaluates `node` directly at world coordinate `(x, y, z)` without chunk caching.
+    pub fn eval_direct(&self, node: NodeId, x: i32, y: i32, z: i32) -> f64 {
+        let mut ctx = ChunkDensityContext::empty(self, x & !15, y, 16, z & !15);
+        ctx.eval(node, x, y, z)
+    }
+}
+
+fn parse_axis(s: &str) -> Axis {
+    match s {
+        "x" => Axis::X,
+        "z" => Axis::Z,
+        _ => Axis::Y,
+    }
+}
+
+fn normalize_id(s: &str) -> String {
+    if s.contains(':') {
+        s.to_owned()
+    } else {
+        format!("minecraft:{s}")
+    }
+}
+
+/// Pre-allocated per-chunk evaluation context holding 16×16 `Cache2d` column caches,
+/// `Interpolated` 3D corner grids, and optional `BeardifierBox` pieces.
+pub struct ChunkDensityContext<'a> {
+    arena: &'a DensityArena,
+    base_x: i32,
+    min_y: i32,
+    height: i32,
+    base_z: i32,
+    /// `cache2d[slot * 256 + lz * 16 + lx]`, `f64::NAN` means not yet computed.
+    cache2d: Vec<f64>,
+    /// `cache3d[slot] = (x, y, z, value)`.
+    cache3d: Vec<(i32, i32, i32, f64)>,
+    /// Lazily populated 3D corner grids for each `Interpolated` slot.
+    interp_grids: Vec<Option<InterpGrid>>,
+    beardifiers: Vec<BeardifierBox>,
+}
+
+struct InterpGrid {
+    cell_xz: usize,
+    cell_y: usize,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    values: Vec<f64>,
+}
+
+impl<'a> ChunkDensityContext<'a> {
+    /// Creates a chunk-scoped evaluation context for chunk origin `(base_x, min_y..min_y+height, base_z)`.
+    pub fn new(arena: &'a DensityArena, base_x: i32, min_y: i32, height: i32, base_z: i32) -> Self {
+        Self {
+            arena,
+            base_x,
+            min_y,
+            height,
+            base_z,
+            cache2d: vec![f64::NAN; arena.cache2d_count * 256],
+            cache3d: vec![(i32::MIN, i32::MIN, i32::MIN, 0.0); arena.cache3d_count],
+            interp_grids: (0..arena.interpolated_specs.len()).map(|_| None).collect(),
+            beardifiers: Vec::new(),
+        }
+    }
+
+    fn empty(arena: &'a DensityArena, base_x: i32, min_y: i32, height: i32, base_z: i32) -> Self {
+        Self::new(arena, base_x, min_y, height, base_z)
+    }
+
+    /// Attaches structure `BeardifierBox` pieces that modulate `minecraft:beardifier` density.
+    pub fn set_beardifiers(&mut self, boxes: Vec<BeardifierBox>) {
+        self.beardifiers = boxes;
+    }
+
+    /// Evaluates `node` at world coordinate `(x, y, z)` using chunk caches and 4×8×4 interpolation.
+    pub fn eval(&mut self, node: NodeId, x: i32, y: i32, z: i32) -> f64 {
+        match &self.arena.ops[node.0 as usize] {
+            DensityOp::Constant(v) => *v,
+            DensityOp::Add(l, r) => self.eval(*l, x, y, z) + self.eval(*r, x, y, z),
+            DensityOp::Sub(l, r) => self.eval(*l, x, y, z) - self.eval(*r, x, y, z),
+            DensityOp::Mul(l, r) => {
+                let lv = self.eval(*l, x, y, z);
+                if lv == 0.0 {
+                    0.0
+                } else {
+                    lv * self.eval(*r, x, y, z)
+                }
+            }
+            DensityOp::Div(l, r) => {
+                let rv = self.eval(*r, x, y, z);
+                if rv.abs() < 1e-12 {
+                    0.0
+                } else {
+                    self.eval(*l, x, y, z) / rv
+                }
+            }
+            DensityOp::Min(l, r) => self.eval(*l, x, y, z).min(self.eval(*r, x, y, z)),
+            DensityOp::Max(l, r) => self.eval(*l, x, y, z).max(self.eval(*r, x, y, z)),
+            DensityOp::Abs(i) => self.eval(*i, x, y, z).abs(),
+            DensityOp::Square(i) => {
+                let v = self.eval(*i, x, y, z);
+                v * v
+            }
+            DensityOp::Cube(i) => {
+                let v = self.eval(*i, x, y, z);
+                v * v * v
+            }
+            DensityOp::HalfNegative(i) => {
+                let v = self.eval(*i, x, y, z);
+                if v > 0.0 { v } else { v * 0.5 }
+            }
+            DensityOp::QuarterNegative(i) => {
+                let v = self.eval(*i, x, y, z);
+                if v > 0.0 { v } else { v * 0.25 }
+            }
+            DensityOp::Squeeze(i) => {
+                let v = self.eval(*i, x, y, z).clamp(-1.0, 1.0);
+                v / 2.0 - v * v * v / 24.0
+            }
+            DensityOp::Negate(i) => -self.eval(*i, x, y, z),
+            DensityOp::Clamp { input, min, max } => self.eval(*input, x, y, z).clamp(*min, *max),
+            DensityOp::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let a = self.eval(*alpha, x, y, z);
+                if a <= 0.0 {
+                    self.eval(*first, x, y, z)
+                } else if a >= 1.0 {
+                    self.eval(*second, x, y, z)
+                } else {
+                    let f = self.eval(*first, x, y, z);
+                    let s = self.eval(*second, x, y, z);
+                    f + a * (s - f)
+                }
+            }
+            DensityOp::Gradient {
+                axis,
+                from_coord,
+                to_coord,
+                from_val,
+                to_val,
+            } => {
+                let c = match axis {
+                    Axis::X => f64::from(x),
+                    Axis::Y => f64::from(y),
+                    Axis::Z => f64::from(z),
+                };
+                clamped_map(c, *from_coord, *to_coord, *from_val, *to_val)
+            }
+            DensityOp::RangeChoice {
+                input,
+                min_inc,
+                max_exc,
+                in_range,
+                out_range,
+            } => {
+                let v = self.eval(*input, x, y, z);
+                if v >= *min_inc && v < *max_exc {
+                    self.eval(*in_range, x, y, z)
+                } else {
+                    self.eval(*out_range, x, y, z)
+                }
+            }
+            DensityOp::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => {
+                if functions.is_empty() {
+                    return 0.0;
+                }
+                let v = self.eval(*input, x, y, z);
+                let mut idx = thresholds.len();
+                for (i, &t) in thresholds.iter().enumerate() {
+                    if v < t {
+                        idx = i;
+                        break;
+                    }
+                }
+                let chosen = functions[idx.min(functions.len() - 1)];
+                self.eval(chosen, x, y, z)
+            }
+            DensityOp::Spline(idx) => self.eval_spline(*idx, x, y, z),
+            DensityOp::DistanceToPoint { metric, point } => {
+                let dx = f64::from(x) - point[0];
+                let dy = f64::from(y) - point[1];
+                let dz = f64::from(z) - point[2];
+                match metric {
+                    DistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
+                    DistanceMetric::SquaredEuclidean => dx * dx + dy * dy + dz * dz,
+                    DistanceMetric::Manhattan => dx.abs() + dy.abs() + dz.abs(),
+                    DistanceMetric::Chebyshev => dx.abs().max(dy.abs()).max(dz.abs()),
+                }
+            }
+            DensityOp::EndOuterIslands => self.arena.end_islands.sample(x, z),
+            DensityOp::Noise {
+                noise_idx,
+                xz_scale,
+                y_scale,
+                shift_x,
+                shift_z,
+            } => {
+                let sx = shift_x.map_or(0.0, |n| self.eval(n, x, y, z));
+                let sz = shift_z.map_or(0.0, |n| self.eval(n, x, y, z));
+                self.arena.noises[*noise_idx as usize].sample(
+                    (f64::from(x) + sx) * *xz_scale,
+                    f64::from(y) * *y_scale,
+                    (f64::from(z) + sz) * *xz_scale,
+                )
+            }
+            DensityOp::OldBlendedNoise(idx) => self.arena.blended_noises[*idx as usize].sample(
+                f64::from(x),
+                f64::from(y),
+                f64::from(z),
+            ),
+            DensityOp::ShiftA(idx) => {
+                self.arena.noises[*idx as usize].sample(
+                    f64::from(x) * 0.25,
+                    0.0,
+                    f64::from(z) * 0.25,
+                ) * 4.0
+            }
+            DensityOp::ShiftB(idx) => {
+                self.arena.noises[*idx as usize].sample(
+                    f64::from(z) * 0.25,
+                    f64::from(x) * 0.25,
+                    0.0,
+                ) * 4.0
+            }
+            DensityOp::Interpolated {
+                slot,
+                input,
+                cell_xz,
+                cell_y,
+            } => self.eval_interpolated(*slot as usize, *input, *cell_xz, *cell_y, x, y, z),
+            DensityOp::Cache2d { slot, input } => {
+                let lx = x - self.base_x;
+                let lz = z - self.base_z;
+                if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                    let idx = (*slot as usize) * 256 + (lz as usize) * 16 + (lx as usize);
+                    let cached = self.cache2d[idx];
+                    if !cached.is_nan() {
+                        return cached;
+                    }
+                    let val = self.eval(*input, x, y, z);
+                    self.cache2d[idx] = val;
+                    val
+                } else {
+                    self.eval(*input, x, y, z)
+                }
+            }
+            DensityOp::Cache3d { slot, input } => {
+                let (cx, cy, cz, cv) = self.cache3d[*slot as usize];
+                if cx == x && cy == y && cz == z {
+                    return cv;
+                }
+                let val = self.eval(*input, x, y, z);
+                self.cache3d[*slot as usize] = (x, y, z, val);
+                val
+            }
+            DensityOp::Slice { axis, coord, input } => match axis {
+                Axis::X => self.eval(*input, *coord, y, z),
+                Axis::Y => self.eval(*input, x, *coord, z),
+                Axis::Z => self.eval(*input, x, y, *coord),
+            },
+            DensityOp::FindTopSurface {
+                density,
+                lower_bound,
+                upper_bound,
+                cell_height,
+            } => {
+                let lo = self.eval(*lower_bound, x, 0, z).floor() as i32;
+                let hi = self.eval(*upper_bound, x, 0, z).floor() as i32;
+                let step = (*cell_height).max(1);
+                let mut top = hi.div_euclid(step) * step;
+                while top >= lo {
+                    if self.eval(*density, x, top, z) > 0.0 {
+                        return f64::from(top);
+                    }
+                    top -= step;
+                }
+                f64::from(lo)
+            }
+            DensityOp::Beardifier => {
+                let mut sum = 0.0;
+                for b in &self.beardifiers {
+                    sum += b.contribution(x, y, z);
+                }
+                sum
+            }
+            DensityOp::BlendAlpha => 1.0,
+            DensityOp::BlendOffset => 0.0,
+            DensityOp::BlendDensity(i) => self.eval(*i, x, y, z),
+        }
+    }
+
+    fn eval_spline(&mut self, spline_idx: u16, x: i32, y: i32, z: i32) -> f64 {
+        let spline = &self.arena.splines[spline_idx as usize];
+        if spline.points.is_empty() {
+            return 0.0;
+        }
+        let coord = self.eval(spline.coordinate, x, y, z);
+        let points = &spline.points;
+        if coord <= points[0].location {
+            let v0 = self.eval_spline_value(&points[0].value, x, y, z);
+            return v0 + points[0].derivative * (coord - points[0].location);
+        }
+        let last = points.len() - 1;
+        if coord >= points[last].location {
+            let vn = self.eval_spline_value(&points[last].value, x, y, z);
+            return vn + points[last].derivative * (coord - points[last].location);
+        }
+        // Binary search segment [lo, lo + 1]
+        let mut lo = 0usize;
+        let mut hi = last;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if coord < points[mid].location {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let p0 = &points[lo];
+        let p1 = &points[lo + 1];
+        let dx = p1.location - p0.location;
+        if dx.abs() < 1e-12 {
+            return self.eval_spline_value(&p0.value, x, y, z);
+        }
+        let t = (coord - p0.location) / dx;
+        let v0 = self.eval_spline_value(&p0.value, x, y, z);
+        let v1 = self.eval_spline_value(&p1.value, x, y, z);
+        let d0 = p0.derivative * dx - (v1 - v0);
+        let d1 = -p1.derivative * dx + (v1 - v0);
+        // Cubic Hermite interpolation matching vanilla `CubicSpline.Multipoint`
+        v0 + t * (v1 - v0) + t * (1.0 - t) * (d0 * (1.0 - t) + d1 * t)
+    }
+
+    fn eval_spline_value(&mut self, val: &SplineValue, x: i32, y: i32, z: i32) -> f64 {
+        match val {
+            SplineValue::Constant(c) => *c,
+            SplineValue::Nested(idx) => self.eval_spline(*idx, x, y, z),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_interpolated(
+        &mut self,
+        slot: usize,
+        input: NodeId,
+        cell_xz: u8,
+        cell_y: u8,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> f64 {
+        let lx = x - self.base_x;
+        let ly = y - self.min_y;
+        let lz = z - self.base_z;
+        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || !(0..self.height).contains(&ly) {
+            return self.eval(input, x, y, z);
+        }
+
+        if self.interp_grids[slot].is_none() {
+            let cxz = usize::from(cell_xz).max(1);
+            let cy = usize::from(cell_y).max(1);
+            let nx = 16 / cxz + 1;
+            let nz = 16 / cxz + 1;
+            let ny = (self.height as usize).div_ceil(cy) + 1;
+            let mut values = vec![0.0; nx * ny * nz];
+            for gz in 0..nz {
+                let wz = self.base_z + (gz * cxz) as i32;
+                for gx in 0..nx {
+                    let wx = self.base_x + (gx * cxz) as i32;
+                    for gy in 0..ny {
+                        let wy = self.min_y + (gy * cy) as i32;
+                        let idx = (gy * nz + gz) * nx + gx;
+                        values[idx] = self.eval(input, wx, wy, wz);
+                    }
+                }
+            }
+            self.interp_grids[slot] = Some(InterpGrid {
+                cell_xz: cxz,
+                cell_y: cy,
+                nx,
+                ny,
+                nz,
+                values,
+            });
+        }
+
+        let grid = self.interp_grids[slot].as_ref().unwrap();
+        let ux = lx as usize;
+        let uy = ly as usize;
+        let uz = lz as usize;
+        let gx = (ux / grid.cell_xz).min(grid.nx - 2);
+        let gy = (uy / grid.cell_y).min(grid.ny - 2);
+        let gz = (uz / grid.cell_xz).min(grid.nz - 2);
+        let fx = (ux - gx * grid.cell_xz) as f64 / grid.cell_xz as f64;
+        let fy = (uy - gy * grid.cell_y) as f64 / grid.cell_y as f64;
+        let fz = (uz - gz * grid.cell_xz) as f64 / grid.cell_xz as f64;
+
+        let at = |ix: usize, iy: usize, iz: usize| grid.values[(iy * grid.nz + iz) * grid.nx + ix];
+        let c000 = at(gx, gy, gz);
+        let c100 = at(gx + 1, gy, gz);
+        let c010 = at(gx, gy + 1, gz);
+        let c110 = at(gx + 1, gy + 1, gz);
+        let c001 = at(gx, gy, gz + 1);
+        let c101 = at(gx + 1, gy, gz + 1);
+        let c011 = at(gx, gy + 1, gz + 1);
+        let c111 = at(gx + 1, gy + 1, gz + 1);
+
+        let x00 = c000 + fx * (c100 - c000);
+        let x10 = c010 + fx * (c110 - c010);
+        let x01 = c001 + fx * (c101 - c001);
+        let x11 = c011 + fx * (c111 - c011);
+        let y0 = x00 + fy * (x10 - x00);
+        let y1 = x01 + fy * (x11 - x01);
+        y0 + fz * (y1 - y0)
+    }
+}
+
+#[inline]
+fn clamped_map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    if (from_max - from_min).abs() < 1e-12 {
+        return to_min;
+    }
+    let t = ((val - from_min) / (from_max - from_min)).clamp(0.0, 1.0);
+    to_min + t * (to_max - to_min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_all_vanilla_26_3_density_functions_and_evaluates_overworld() {
+        let data_dir = Path::new("assets/vanilla/26.3/data");
+        if !data_dir.exists() {
+            return;
+        }
+        let pack = DensityDataPack::load_from_datapack(data_dir);
+        assert!(
+            pack.functions.len() >= 50,
+            "expected >= 50 vanilla density functions, got {}",
+            pack.functions.len()
+        );
+        assert!(pack.noises.len() >= 25);
+
+        let arena = DensityArena::compile(12345, &pack).expect("compile all vanilla density funcs");
+        let final_density = arena
+            .get_named("minecraft:overworld/final_density")
+            .expect("overworld/final_density");
+
+        let mut ctx = ChunkDensityContext::new(&arena, 0, -64, 384, 0);
+        // High sky (y = 260) must be negative (air)
+        assert!(
+            ctx.eval(final_density, 8, 260, 8) < 0.0,
+            "sky should have negative density"
+        );
+        // Deep underground (y = -58) should be solid rock (positive density)
+        assert!(
+            ctx.eval(final_density, 8, -58, 8) > 0.0,
+            "deep underground should be solid"
+        );
+
+        // Verify all 16x384x16 evaluations complete cleanly and contain both air and solid
+        let mut solid = 0usize;
+        let mut air = 0usize;
+        for y in -64..320 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if ctx.eval(final_density, x, y, z) > 0.0 {
+                        solid += 1;
+                    } else {
+                        air += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            solid > 10_000,
+            "expected substantial solid terrain, got {solid}"
+        );
+        assert!(air > 30_000, "expected substantial sky/cave air, got {air}");
+    }
+}

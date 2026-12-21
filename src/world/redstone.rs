@@ -24,6 +24,7 @@ pub struct SimulationBlocks {
     pub lever: u32,
     pub redstone_wire: u32,
     pub redstone_lamp: u32,
+    pub repeater: u32,
 }
 
 impl SimulationBlocks {
@@ -45,13 +46,38 @@ impl SimulationBlocks {
             redstone_lamp: regs
                 .block_state_id("minecraft:redstone_lamp")
                 .unwrap_or(u32::MAX),
+            repeater: regs
+                .block_state_id("minecraft:repeater")
+                .unwrap_or(u32::MAX),
         }
     }
 
+    fn state_props(block_id: u32) -> Vec<(String, String)> {
+        crate::core::BlockStateTable::global().properties(block_id)
+    }
+
+    fn prop_is_true(block_id: u32, key: &str) -> bool {
+        Self::state_props(block_id)
+            .iter()
+            .any(|(k, v)| k == key && v == "true")
+    }
+
+    fn block_state_name(block_id: u32) -> Option<String> {
+        crate::core::GameRegistries::global().block_name_from_state(block_id)
+    }
+
+    pub fn is_water(&self, block_id: u32) -> bool {
+        Self::block_state_name(block_id).as_deref() == Some("minecraft:water")
+    }
+
+    pub fn is_lava(&self, block_id: u32) -> bool {
+        Self::block_state_name(block_id).as_deref() == Some("minecraft:lava")
+    }
+
     pub fn fluid_delay(&self, block_id: u32) -> Option<u64> {
-        if block_id == self.water {
+        if self.is_water(block_id) {
             Some(WATER_TICK_DELAY)
-        } else if block_id == self.lava {
+        } else if self.is_lava(block_id) {
             Some(LAVA_TICK_DELAY)
         } else {
             None
@@ -59,13 +85,42 @@ impl SimulationBlocks {
     }
 
     pub fn is_power_source(&self, block_id: u32) -> bool {
-        block_id == self.redstone_block || block_id == self.redstone_torch || block_id == self.lever
+        let Some(name) = Self::block_state_name(block_id) else {
+            return false;
+        };
+        match name.as_str() {
+            "minecraft:redstone_block" => true,
+            "minecraft:redstone_torch" | "minecraft:redstone_wall_torch" => {
+                Self::prop_is_true(block_id, "lit")
+            }
+            "minecraft:lever" => Self::prop_is_true(block_id, "powered"),
+            "minecraft:repeater" => Self::prop_is_true(block_id, "powered"),
+            _ => false,
+        }
+    }
+
+    pub fn is_redstone_wire(&self, block_id: u32) -> bool {
+        Self::block_state_name(block_id).as_deref() == Some("minecraft:redstone_wire")
+    }
+
+    pub fn is_redstone_lamp(&self, block_id: u32) -> bool {
+        Self::block_state_name(block_id).as_deref() == Some("minecraft:redstone_lamp")
     }
 
     pub fn is_redstone_component(&self, block_id: u32) -> bool {
-        self.is_power_source(block_id)
-            || block_id == self.redstone_wire
-            || block_id == self.redstone_lamp
+        let Some(name) = Self::block_state_name(block_id) else {
+            return false;
+        };
+        matches!(
+            name.as_str(),
+            "minecraft:redstone_block"
+                | "minecraft:redstone_torch"
+                | "minecraft:lever"
+                | "minecraft:redstone_wire"
+                | "minecraft:redstone_lamp"
+                | "minecraft:repeater"
+                | "minecraft:comparator"
+        )
     }
 }
 
@@ -134,7 +189,7 @@ where
                 let power = MAX_REDSTONE_POWER.saturating_sub(dist);
                 max_power = max_power.max(power);
                 visited.insert(next, next_dist);
-            } else if bid == blocks.redstone_wire {
+            } else if blocks.is_redstone_wire(bid) {
                 visited.insert(next, next_dist);
                 queue.push_back((next, next_dist));
             }

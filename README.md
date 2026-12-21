@@ -26,6 +26,12 @@ and the static registry / block state / light tables) lives under `assets/` (see
 - At startup the server builds its tag / recipe / loot / damage / structure / worldgen tables
   from those statics; `datapack_dir` in the config switches back to runtime datapack loading.
 
+## Roadmap
+
+- Overall roadmap (Phase 5 – Phase 9): [`docs/ROADMAP.md`](docs/ROADMAP.md)
+- Phase 5 executable implementation plan (completed): [`docs/PHASE5_PLAN.md`](docs/PHASE5_PLAN.md)
+- Phase 6 executable implementation plan: [`docs/PHASE6_PLAN.md`](docs/PHASE6_PLAN.md)
+
 ## Quick Start
 
 ```bash

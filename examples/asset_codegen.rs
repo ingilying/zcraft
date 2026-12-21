@@ -277,15 +277,32 @@ fn gen_structures(structures: &StructureRegistry) -> String {
                 chest.pos[0], chest.pos[1], chest.pos[2], loot
             );
         }
+        let mut jigsaws = String::new();
+        for j in &tpl.jigsaws {
+            let _ = write!(
+                jigsaws,
+                "JigsawConnectorStatic {{ pos: [{}, {}, {}], front: Direction6::{:?}, name: {}, target: {}, pool: {}, final_state: {}, joint: {} }},",
+                j.pos[0],
+                j.pos[1],
+                j.pos[2],
+                j.front,
+                quote(&j.name),
+                quote(&j.target),
+                quote(&j.pool),
+                j.final_state,
+                quote(&j.joint),
+            );
+        }
         let _ = writeln!(
             out,
-            "    StructureTemplateStatic {{ id: {}, size: [{}, {}, {}], blocks: &[{}], chests: &[{}] }},",
+            "    StructureTemplateStatic {{ id: {}, size: [{}, {}, {}], blocks: &[{}], chests: &[{}], jigsaws: &[{}] }},",
             quote(id),
             tpl.size[0],
             tpl.size[1],
             tpl.size[2],
             blocks,
             chests,
+            jigsaws,
         );
     }
     out.push_str("];\n\n");

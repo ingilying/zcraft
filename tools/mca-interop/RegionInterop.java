@@ -165,9 +165,65 @@ public final class RegionInterop {
             } else if (mode.equals("writeentities")) {
                 writeEntities(region, pos, args, height);
                 System.out.println("MCA_WRITE_OK");
+            } else if (mode.equals("blockentities")) {
+                int count = verifyBlockEntities(region, pos);
+                System.out.println("BLOCK_ENTITIES_OK " + count);
+            } else if (mode.equals("phase6verify")) {
+                verifyPhase6LightAndStructures(region, pos);
+                System.out.println("PHASE6_MCA_OK");
             } else {
                 throw new IllegalArgumentException("Unknown mode " + mode);
             }
+        }
+    }
+
+    private static void verifyPhase6LightAndStructures(RegionFile region, ChunkPos pos) throws Exception {
+        CompoundTag root;
+        try (DataInputStream in = region.getChunkDataInputStream(pos)) {
+            if (in == null) {
+                throw new AssertionError("Chunk " + pos + " missing in region file");
+            }
+            root = NbtIo.read(in, NbtAccounter.unlimitedHeap());
+        }
+        if (root.getByteOr("isLightOn", (byte) 0) != 1) {
+            throw new AssertionError("Expected isLightOn=1 in Phase 6 chunk");
+        }
+        ListTag sections = root.getListOrEmpty("sections");
+        int skyCount = 0;
+        int blockCount = 0;
+        for (int i = 0; i < sections.size(); i++) {
+            CompoundTag sec = sections.getCompoundOrEmpty(i);
+            byte[] sky = sec.getByteArray("SkyLight").orElse(null);
+            byte[] blk = sec.getByteArray("BlockLight").orElse(null);
+            if (sky != null) {
+                if (sky.length != 2048) {
+                    throw new AssertionError("Invalid SkyLight length: " + sky.length);
+                }
+                skyCount++;
+            }
+            if (blk != null) {
+                if (blk.length != 2048) {
+                    throw new AssertionError("Invalid BlockLight length: " + blk.length);
+                }
+                blockCount++;
+            }
+        }
+        if (skyCount == 0 || blockCount == 0) {
+            throw new AssertionError("Expected non-zero SkyLight (" + skyCount + ") and BlockLight (" + blockCount + ") sections");
+        }
+        CompoundTag structures = root.getCompoundOrEmpty("structures");
+        CompoundTag starts = structures.getCompoundOrEmpty("starts");
+        CompoundTag village = starts.getCompoundOrEmpty("minecraft:village_plains");
+        if (!village.getStringOr("id", "").equals("minecraft:village_plains")) {
+            throw new AssertionError("Missing structures.starts.minecraft:village_plains.id");
+        }
+        if (village.getInt("references").isEmpty() || village.getList("Children").isEmpty()) {
+            throw new AssertionError("Missing vanilla StructureStart references/Children fields");
+        }
+        CompoundTag refs = structures.getCompoundOrEmpty("References");
+        long[] refArr = refs.getLongArray("minecraft:village_plains").orElse(new long[0]);
+        if (refArr.length == 0) {
+            throw new AssertionError("Missing structures.References.minecraft:village_plains");
         }
     }
 
@@ -430,5 +486,60 @@ public final class RegionInterop {
         if (decoded.get(height.getMinSectionY()).get(0, 0, 0).getBlock() == Blocks.AIR) {
             throw new AssertionError("Bottom section should not be empty air");
         }
+    }
+
+    /** Validates `block_entities` (Chest w/ enchanted items, SignText, Furnace, Hopper) via vanilla codecs. */
+    private static int verifyBlockEntities(RegionFile region, ChunkPos pos) throws Exception {
+        CompoundTag root;
+        try (DataInputStream in = region.getChunkDataInputStream(pos)) {
+            root = NbtIo.read(in, NbtAccounter.unlimitedHeap());
+        }
+        RegistryAccess registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var ops = registries.createSerializationContext(NbtOps.INSTANCE);
+        ListTag bes = root.getListOrEmpty("block_entities");
+        if (bes.isEmpty()) {
+            throw new AssertionError("Chunk " + pos + " has no block_entities");
+        }
+        for (int i = 0; i < bes.size(); i++) {
+            final int index = i;
+            CompoundTag be = bes.getCompound(i).orElseThrow(
+                () -> new AssertionError("BlockEntity " + index + " is not a compound")
+            );
+            String id = be.getStringOr("id", "");
+            if (BuiltInRegistries.BLOCK_ENTITY_TYPE.get(Identifier.parse(id)).isEmpty()) {
+                throw new AssertionError("Unknown block_entity id " + id);
+            }
+            be.getInt("x").orElseThrow();
+            be.getInt("y").orElseThrow();
+            be.getInt("z").orElseThrow();
+            if (id.equals("minecraft:sign")) {
+                var front = net.minecraft.world.level.block.entity.SignText.CODEC
+                    .parse(ops, be.getCompoundOrEmpty("front_text"))
+                    .getOrThrow(msg -> new AssertionError("Sign front_text decode failed: " + msg));
+                net.minecraft.world.level.block.entity.SignText.CODEC
+                    .parse(ops, be.getCompoundOrEmpty("back_text"))
+                    .getOrThrow(msg -> new AssertionError("Sign back_text decode failed: " + msg));
+                if (!front.getMessages(false).get(0).getString().equals("Hello")) {
+                    throw new AssertionError("Unexpected sign line 0: " + front.getMessages(false).get(0).getString());
+                }
+            } else {
+                ListTag items = be.getListOrEmpty("Items");
+                for (int s = 0; s < items.size(); s++) {
+                    CompoundTag item = items.getCompound(s).orElseThrow();
+                    String itemId = item.getStringOr("id", "");
+                    if (BuiltInRegistries.ITEM.get(Identifier.parse(itemId)).isEmpty()) {
+                        throw new AssertionError("Unknown item in " + id + ": " + itemId);
+                    }
+                    item.getCompound("components").ifPresent(patch -> {
+                        Tag customName = patch.get("minecraft:custom_name");
+                        if (customName != null) {
+                            ComponentSerialization.CODEC.parse(ops, customName)
+                                .getOrThrow(msg -> new AssertionError("Bad custom_name: " + msg));
+                        }
+                    });
+                }
+            }
+        }
+        return bes.size();
     }
 }

@@ -45,6 +45,8 @@ pub enum ProtocolError {
     InvalidSharedSecretLength(usize),
     #[error("Mojang session authentication failed: {0}")]
     AuthFailed(String),
+    #[error("invalid protocol data: {0}")]
+    InvalidData(String),
     #[error("connection closed cleanly")]
     ConnectionClosed,
 }

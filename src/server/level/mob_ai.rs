@@ -1,39 +1,288 @@
-//! Mob spawning and A* chase/melee AI tick loop for `ServerLevel`.
+//! Multi-dimension mob spawning, 3D A* pathfinding, modular `GoalSelector` AI,
+//! Creeper explosions, Skeleton ranged arrows, Enderman teleport, Piglin gold neutrality,
+//! and undead daylight burning for `ServerLevel`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::api::DamageKind;
-use crate::core::Vec3;
-use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, find_path};
-use crate::protocol::packets::{encode_add_entity, ids};
-use crate::world::DIM_OVERWORLD;
+use crate::core::{BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
+use crate::entity::ai::{MobGoal, goals_for_mob};
+use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind, find_path};
+use crate::protocol::entity_data::{
+    DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_SHARED_FLAGS,
+    DATA_VILLAGER_DATA, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
+};
+use crate::protocol::packets::{
+    encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
+    encode_section_blocks_update, ids,
+};
+use crate::world::{DIM_OVERWORLD, effective_sky_light};
 
 use super::{OutboundPacket, ServerLevel};
 
+/// Explosive blast resistance check: bedrock, obsidian, and end_portal_frame are blast-proof.
+fn is_blast_resistant(state_id: u32) -> bool {
+    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "minecraft:bedrock"
+            | "minecraft:obsidian"
+            | "minecraft:crying_obsidian"
+            | "minecraft:end_portal_frame"
+            | "minecraft:end_portal"
+            | "minecraft:barrier"
+            | "minecraft:water"
+            | "minecraft:lava"
+    )
+}
+
+/// Whether `block_state` is hazardous to walk on/into (lava, fire, cactus, magma).
+fn is_hazard_block(state_id: u32) -> bool {
+    if state_id == 0 {
+        return false;
+    }
+    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "minecraft:lava"
+            | "minecraft:fire"
+            | "minecraft:soul_fire"
+            | "minecraft:cactus"
+            | "minecraft:magma_block"
+    )
+}
+
 impl ServerLevel {
-    /// Spawns a passive or hostile mob and broadcasts `AddEntity` to all players.
-    /// Returns `None` when the target chunk already reached `max_entities_per_chunk`.
+    /// Spawns a mob in `DIM_OVERWORLD` and broadcasts `AddEntity` to players in that dimension.
     pub fn spawn_mob(&mut self, mob_kind: MobKind, position: Vec3) -> Option<EntityId> {
-        if !self.can_spawn_at(DIM_OVERWORLD, position) {
+        self.spawn_mob_in(DIM_OVERWORLD, mob_kind, position)
+    }
+
+    /// Spawns a mob in `dim_id` and broadcasts `AddEntity` (+ initial metadata) to dimension players.
+    pub fn spawn_mob_in(
+        &mut self,
+        dim_id: &str,
+        mob_kind: MobKind,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        if !self.can_spawn_at(dim_id, position) {
             return None;
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mob = Entity::new_mob(id, mob_kind, position);
+        let mut mob = Entity::new_mob(id, mob_kind, position);
+        mob.dimension = dim_id.to_owned();
         let add_pkt = OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
             encode_add_entity(id, mob.uuid, mob.entity_type_id as i32, position, 0.0, 0.0),
         );
         self.entities.insert(id, mob);
-        self.broadcast(add_pkt);
+        self.broadcast_in_dimension(dim_id, add_pkt);
+        if mob_kind == MobKind::Villager
+            && let Ok(meta) = encode_set_entity_data(
+                id,
+                &[(
+                    DATA_VILLAGER_DATA,
+                    EntityDataValue::VillagerData {
+                        villager_type: 2, // plains
+                        profession: 0,
+                        level: 1,
+                    },
+                )],
+            )
+        {
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, meta),
+            );
+        }
         Some(id)
     }
 
-    /// Ticks mob AI: hostile mobs acquire nearby survival players, pathfind via A*,
-    /// move along waypoints, and deal melee damage in range. Mobs outside their Entity
-    /// Activation Range are skipped entirely.
+    /// Returns whether `player_id` is holding an item that tempts `mob_kind`.
+    fn player_holds_tempt_item(&self, player_id: EntityId, mob_kind: MobKind) -> bool {
+        let Some(player) = self
+            .entities
+            .get(&player_id)
+            .and_then(|e| e.player.as_ref())
+        else {
+            return false;
+        };
+        let held = player.inventory.held_item();
+        if held.is_empty() {
+            return false;
+        }
+        let Some(name) = GameRegistries::global().items.get_key_by_id(held.item_id) else {
+            return false;
+        };
+        match mob_kind {
+            MobKind::Cow | MobKind::Sheep => name.to_string() == "minecraft:wheat",
+            MobKind::Pig => matches!(
+                name.to_string().as_str(),
+                "minecraft:carrot" | "minecraft:potato" | "minecraft:beetroot"
+            ),
+            MobKind::Chicken => matches!(
+                name.to_string().as_str(),
+                "minecraft:wheat_seeds"
+                    | "minecraft:melon_seeds"
+                    | "minecraft:pumpkin_seeds"
+                    | "minecraft:beetroot_seeds"
+            ),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `player_id` is wearing at least one piece of golden armor (slots 5..=8).
+    pub fn player_wearing_gold_armor(&self, player_id: EntityId) -> bool {
+        let Some(player) = self
+            .entities
+            .get(&player_id)
+            .and_then(|e| e.player.as_ref())
+        else {
+            return false;
+        };
+        let regs = GameRegistries::global();
+        for slot in 5..=8 {
+            let stack = player.inventory.get(slot);
+            if !stack.is_empty()
+                && let Some(name) = regs.items.get_key_by_id(stack.item_id)
+                && name.to_string().starts_with("minecraft:golden_")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Triggers an explosion at `center` in `dim_id`: destroys non-blast-resistant blocks in
+    /// `radius`, sends `ClientboundSectionBlocksUpdatePacket` (`id = 86`), deals distance-attenuated
+    /// explosion damage, and broadcasts `ClientboundExplodePacket` (`id = 36`).
+    pub async fn trigger_explosion(
+        &mut self,
+        dim_id: &str,
+        source_id: Option<EntityId>,
+        center: Vec3,
+        radius: f32,
+        break_blocks: bool,
+    ) -> usize {
+        type SectionUpdates = HashMap<(i32, i32, i32), Vec<(u8, u8, u8, u32)>>;
+        let mut destroyed_by_section: SectionUpdates = HashMap::new();
+        let mut affected_chunks: HashSet<ChunkPos> = HashSet::new();
+        let mut total_destroyed = 0usize;
+
+        if break_blocks {
+            let r_i = radius.ceil() as i32;
+            let r_sq = f64::from(radius * radius);
+            let cpos = center.block_pos();
+            for dy in -r_i..=r_i {
+                for dz in -r_i..=r_i {
+                    for dx in -r_i..=r_i {
+                        let d_sq = f64::from(dx * dx + dy * dy + dz * dz);
+                        if d_sq > r_sq {
+                            continue;
+                        }
+                        let bp = cpos.offset(dx, dy, dz);
+                        let state = self.get_world_block_in(dim_id, bp).await;
+                        if state == 0 || is_blast_resistant(state) {
+                            continue;
+                        }
+                        if let Some(dim) = self.dimensions.get(dim_id)
+                            && let Ok(handle) = dim.chunks.get_or_load_chunk(bp.chunk_pos()).await
+                        {
+                            let mut chunk = handle.write().await;
+                            chunk.set_block((bp.x & 15) as usize, bp.y, (bp.z & 15) as usize, 0);
+                            affected_chunks.insert(bp.chunk_pos());
+                        }
+                        let sec_key = (bp.x >> 4, bp.y >> 4, bp.z >> 4);
+                        destroyed_by_section.entry(sec_key).or_default().push((
+                            (bp.x & 15) as u8,
+                            (bp.y & 15) as u8,
+                            (bp.z & 15) as u8,
+                            0,
+                        ));
+                        total_destroyed += 1;
+                    }
+                }
+            }
+        }
+
+        // Batch sync destroyed blocks per section (`ClientboundSectionBlocksUpdatePacket` id = 86)
+        for ((sx, sy, sz), updates) in destroyed_by_section {
+            let body = encode_section_blocks_update(sx, sy, sz, &updates);
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(ids::PLAY_CB_SECTION_BLOCKS_UPDATE, body),
+            );
+        }
+
+        // Recompute dual-channel block + sky light around every chunk modified by the explosion
+        if !affected_chunks.is_empty()
+            && let Some(dim) = self.dimensions.get(dim_id)
+        {
+            let chunks = std::sync::Arc::clone(&dim.chunks);
+            for cpos in affected_chunks {
+                for (_lpos, light_body) in chunks.relight_around(cpos).await {
+                    self.broadcast_in_dimension(
+                        dim_id,
+                        OutboundPacket::new(ids::PLAY_CB_LIGHT_UPDATE, light_body),
+                    );
+                }
+            }
+        }
+
+        // Distance-attenuated explosion damage to living entities within 2 * radius
+        let blast_range = f64::from(radius * 2.0);
+        let targets: Vec<(EntityId, f32)> = self
+            .entities
+            .values()
+            .filter(|e| {
+                e.dimension == dim_id
+                    && Some(e.id) != source_id
+                    && e.living.is_some_and(|l| !l.dead)
+            })
+            .filter_map(|e| {
+                let dist = e.transform.position.distance_squared(center).sqrt();
+                if dist > blast_range {
+                    return None;
+                }
+                let impact = (1.0 - dist / blast_range).max(0.0);
+                let dmg = ((impact * impact + impact) * 7.0 * f64::from(radius) + 1.0) as f32;
+                Some((e.id, dmg))
+            })
+            .collect();
+
+        for (tid, dmg) in targets {
+            self.hurt(tid, source_id, DamageKind::Generic, dmg);
+        }
+
+        // Broadcast MC 26.3 `ClientboundExplodePacket` (`id = 36`)
+        let explosion_particle = GameplayTables::global()
+            .particle_type_id("minecraft:explosion_emitter")
+            .unwrap_or(29) as i32;
+        let explode_body = encode_explode(
+            center,
+            radius,
+            total_destroyed as i32,
+            Some(Vec3::new(0.0, 0.4, 0.0)),
+            explosion_particle,
+            "minecraft:entity.generic.explode",
+            true,
+        );
+        self.broadcast_in_dimension(
+            dim_id,
+            OutboundPacket::new(ids::PLAY_CB_EXPLODE, explode_body),
+        );
+        total_destroyed
+    }
+
+    /// Ticks multi-dimension modular mob AI (`GoalSelector`), 3D pathfinding, daylight burning,
+    /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
-        let survival_players: Vec<(EntityId, Vec3)> = self
+        let survival_players: Vec<(EntityId, String, Vec3, bool)> = self
             .entities
             .values()
             .filter(|e| {
@@ -41,7 +290,14 @@ impl ServerLevel {
                     matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
                 }) && e.living.is_some_and(|l| !l.dead)
             })
-            .map(|e| (e.id, e.transform.position))
+            .map(|e| {
+                (
+                    e.id,
+                    e.dimension.clone(),
+                    e.transform.position,
+                    self.player_wearing_gold_armor(e.id),
+                )
+            })
             .collect();
 
         let mob_ids: Vec<EntityId> = self
@@ -52,9 +308,17 @@ impl ServerLevel {
             .collect();
 
         let mut melee_attacks = Vec::new();
+        let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
+        let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
+        let mut fire_damage: Vec<EntityId> = Vec::new();
+        type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
+        let mut metadata_broadcasts: Vec<MetadataBroadcast> = Vec::new();
+        let mut particle_broadcasts: Vec<(String, Vec3)> = Vec::new();
+
+        let is_daytime = (0..12_500).contains(&self.day_time.rem_euclid(24_000));
 
         for mob_id in mob_ids {
-            let (mob_kind, mob_pos, needs_repath) = {
+            let (mob_kind, dim_id, mob_pos, needs_repath, was_burning) = {
                 let Some(entity) = self.entities.get_mut(&mob_id) else {
                     continue;
                 };
@@ -63,31 +327,302 @@ impl ServerLevel {
                 };
                 mob.repath_cooldown = mob.repath_cooldown.saturating_sub(1);
                 mob.attack_cooldown = mob.attack_cooldown.saturating_sub(1);
+                mob.ranged_cooldown = mob.ranged_cooldown.saturating_sub(1);
+                mob.angry_ticks = mob.angry_ticks.saturating_sub(1);
+                mob.panic_ticks = mob.panic_ticks.saturating_sub(1);
+                mob.love_ticks = mob.love_ticks.saturating_sub(1);
+                mob.stroll_cooldown = mob.stroll_cooldown.saturating_sub(1);
+                let burning = mob.fire_ticks > 0;
+                if mob.fire_ticks > 0 {
+                    mob.fire_ticks = mob.fire_ticks.saturating_sub(1);
+                }
                 (
                     mob.mob_kind,
+                    entity.dimension.clone(),
                     entity.transform.position,
                     mob.repath_cooldown == 0 || mob.path_index >= mob.path.len(),
+                    burning,
                 )
             };
 
-            if !mob_kind.is_hostile() {
-                continue;
+            // 1. Undead daylight burning (Zombie / Skeleton in Overworld open sky during daytime)
+            if mob_kind.burns_in_daylight() && dim_id == DIM_OVERWORLD && is_daytime {
+                let bp = mob_pos.block_pos();
+                let sky_light = self.get_sky_light_in(&dim_id, bp).await;
+                if sky_light == 15 {
+                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        mob.fire_ticks = 160;
+                    }
+                    if !was_burning {
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(DATA_SHARED_FLAGS, EntityDataValue::Byte(FLAG_ON_FIRE))],
+                        ));
+                    }
+                    if self.current_tick.is_multiple_of(20) {
+                        fire_damage.push(mob_id);
+                    }
+                }
             }
 
+            let goals = goals_for_mob(mob_kind);
+
+            // Enderman water-avoidance teleport (triggers in water even when idle/not aggroed)
+            if mob_kind == MobKind::Enderman {
+                let feet_state = self.get_world_block_in(&dim_id, mob_pos.block_pos()).await;
+                if GameRegistries::global()
+                    .block_name_from_state(feet_state)
+                    .is_some_and(|n| n == "minecraft:water")
+                {
+                    let tp = Vec3::new(mob_pos.x + 8.0, mob_pos.y + 1.0, mob_pos.z + 8.0);
+                    if let Some(e) = self.entities.get_mut(&mob_id) {
+                        e.set_transform(tp, None, None, true);
+                    }
+                    particle_broadcasts.push((dim_id.clone(), tp));
+                    continue;
+                }
+            }
+
+            // Gravity for non-flying mobs
+            if !matches!(mob_kind, MobKind::Bat | MobKind::Blaze | MobKind::GlowSquid) {
+                let below_bp = BlockPos::new(
+                    mob_pos.x.floor() as i32,
+                    (mob_pos.y - 0.1).floor() as i32,
+                    mob_pos.z.floor() as i32,
+                );
+                let below_state = self.get_world_block_in(&dim_id, below_bp).await;
+                if !crate::world::BlockLightTable::global().is_solid(below_state) {
+                    let fallen = Vec3::new(mob_pos.x, mob_pos.y - 0.4, mob_pos.z);
+                    if let Some(e) = self.entities.get_mut(&mob_id) {
+                        e.set_transform(fallen, None, None, false);
+                    }
+                }
+            }
+
+            // Nearest survival/adventure player in the SAME dimension within 16 blocks
             let nearest = survival_players
                 .iter()
-                .filter(|(_, p)| p.distance_squared(mob_pos) <= 256.0)
-                .min_by(|(_, a), (_, b)| {
+                .filter(|(_, pdim, ppos, _)| {
+                    *pdim == dim_id && ppos.distance_squared(mob_pos) <= 256.0
+                })
+                .min_by(|(_, _, a, _), (_, _, b, _)| {
                     a.distance_squared(mob_pos)
                         .total_cmp(&b.distance_squared(mob_pos))
                 })
-                .copied();
+                .map(|(pid, _, ppos, gold)| (*pid, *ppos, *gold));
 
-            let Some((target_id, target_pos)) = nearest else {
+            // 2. CreeperSwellGoal: stop moving < 3 blocks, swell fuse 0..=30, detonate at 30
+            if mob_kind == MobKind::Creeper {
+                if let Some((_, target_pos, _)) = nearest {
+                    let dist_sq = mob_pos.distance_squared(target_pos);
+                    let mut detonate = false;
+                    let mut swell_changed = None;
+                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        if dist_sq <= 9.0 {
+                            if mob.creeper_swell_dir != 1 {
+                                mob.creeper_swell_dir = 1;
+                                swell_changed = Some(1);
+                            }
+                            mob.creeper_fuse = mob.creeper_fuse.saturating_add(1);
+                            if mob.creeper_fuse >= 30 {
+                                detonate = true;
+                            }
+                        } else if dist_sq > 49.0 && mob.creeper_swell_dir == 1 {
+                            mob.creeper_swell_dir = -1;
+                            mob.creeper_fuse = mob.creeper_fuse.saturating_sub(1);
+                            swell_changed = Some(-1);
+                        } else if mob.creeper_swell_dir == 1 {
+                            mob.creeper_fuse = mob.creeper_fuse.saturating_add(1);
+                            if mob.creeper_fuse >= 30 {
+                                detonate = true;
+                            }
+                        }
+                    }
+                    if let Some(dir) = swell_changed {
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(dir))],
+                        ));
+                    }
+                    if detonate {
+                        explosions.push((dim_id.clone(), mob_id, mob_pos, 3.0));
+                        continue;
+                    }
+                    if dist_sq <= 9.0 {
+                        continue; // stand still while swelling
+                    }
+                }
+            }
+
+            // 3. RangedBowGoal (Skeleton) & Blaze fireball
+            if matches!(mob_kind, MobKind::Skeleton | MobKind::Blaze) {
+                if let Some((_, target_pos, _)) = nearest {
+                    let dist_sq = mob_pos.distance_squared(target_pos);
+                    if (25.0..=225.0).contains(&dist_sq) {
+                        let ready = self
+                            .entities
+                            .get_mut(&mob_id)
+                            .and_then(|e| e.mob.as_mut())
+                            .is_some_and(|m| {
+                                if m.ranged_cooldown == 0 {
+                                    m.ranged_cooldown = 40;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        if ready {
+                            let origin = Vec3::new(mob_pos.x, mob_pos.y + 1.5, mob_pos.z);
+                            let h_dist =
+                                ((target_pos.x - origin.x).hypot(target_pos.z - origin.z)).max(0.1);
+                            let flight_ticks = h_dist / 1.4;
+                            let gravity_comp = 0.5 * 0.05 * flight_ticks * flight_ticks;
+                            let aim = Vec3::new(
+                                target_pos.x - origin.x,
+                                (target_pos.y + 1.1) - origin.y + gravity_comp,
+                                target_pos.z - origin.z,
+                            );
+                            let len = (aim.x * aim.x + aim.y * aim.y + aim.z * aim.z)
+                                .sqrt()
+                                .max(1e-6);
+                            let vel =
+                                Vec3::new(aim.x / len * 1.4, aim.y / len * 1.4, aim.z / len * 1.4);
+                            let proj_kind = if mob_kind == MobKind::Blaze {
+                                ProjectileKind::SmallFireball
+                            } else {
+                                ProjectileKind::Arrow
+                            };
+                            ranged_shots.push((dim_id.clone(), mob_id, origin, vel, proj_kind));
+                        }
+                        if dist_sq >= 64.0 {
+                            continue; // hold standoff range 8..15 blocks
+                        }
+                    }
+                }
+            }
+
+            // 4. Neutrality checks: Spider in bright light (>= 12), Piglin vs gold armor,
+            //    Enderman & ZombifiedPiglin unless angered
+            let should_aggro = match mob_kind {
+                MobKind::Pig
+                | MobKind::Cow
+                | MobKind::Sheep
+                | MobKind::Chicken
+                | MobKind::Bat
+                | MobKind::GlowSquid
+                | MobKind::Villager => false,
+                MobKind::Piglin => nearest.is_some_and(|(_, _, gold)| !gold),
+                MobKind::ZombifiedPiglin | MobKind::Enderman => self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .is_some_and(|m| m.angry_ticks > 0),
+                MobKind::Spider => {
+                    let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
+                    let eff = effective_sky_light(sky, self.day_time);
+                    eff < 12
+                        || self
+                            .entities
+                            .get(&mob_id)
+                            .and_then(|e| e.mob.as_ref())
+                            .is_some_and(|m| m.angry_ticks > 0)
+                }
+                _ => mob_kind.is_hostile(),
+            };
+
+            if !should_aggro {
+                // Drive passive/neutral goals: Panic > Tempt > RandomStroll
+                let (panic_ticks, stroll_ready) = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .map(|m| (m.panic_ticks, m.stroll_cooldown == 0))
+                    .unwrap_or((0, false));
+                let mut desired_step: Option<Vec3> = None;
+
+                if goals.contains(&MobGoal::Panic)
+                    && panic_ticks > 0
+                    && let Some((_, ppos, _)) = nearest
+                {
+                    let dx = mob_pos.x - ppos.x;
+                    let dz = mob_pos.z - ppos.z;
+                    let len = dx.hypot(dz).max(1e-4);
+                    let speed = mob_kind.move_speed() * 1.4;
+                    desired_step = Some(Vec3::new(
+                        mob_pos.x + dx / len * speed,
+                        mob_pos.y,
+                        mob_pos.z + dz / len * speed,
+                    ));
+                } else if goals.contains(&MobGoal::TemptAndBreed)
+                    && let Some((pid, ppos, _)) = nearest
+                    && mob_pos.distance_squared(ppos) <= 100.0
+                    && mob_pos.distance_squared(ppos) > 4.0
+                    && self.player_holds_tempt_item(pid, mob_kind)
+                {
+                    let dx = ppos.x - mob_pos.x;
+                    let dz = ppos.z - mob_pos.z;
+                    let len = dx.hypot(dz).max(1e-4);
+                    let speed = mob_kind.move_speed();
+                    desired_step = Some(Vec3::new(
+                        mob_pos.x + dx / len * speed,
+                        mob_pos.y,
+                        mob_pos.z + dz / len * speed,
+                    ));
+                } else if goals.contains(&MobGoal::RandomStroll) && stroll_ready {
+                    let h = crate::world::noise::coord_hash(
+                        self.current_tick as i64,
+                        mob_id,
+                        0,
+                        mob_pos.x as i32,
+                    );
+                    let angle = ((h & 0xFF) as f64 / 256.0) * std::f64::consts::TAU;
+                    let speed = mob_kind.move_speed() * 0.6;
+                    desired_step = Some(Vec3::new(
+                        mob_pos.x + angle.cos() * speed,
+                        mob_pos.y,
+                        mob_pos.z + angle.sin() * speed,
+                    ));
+                    if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        m.stroll_cooldown = 40;
+                    }
+                }
+
+                if let Some(next_pos) = desired_step {
+                    let next_bp = next_pos.block_pos();
+                    let feet = self.get_world_block_in(&dim_id, next_bp).await;
+                    let ground = self
+                        .get_world_block_in(&dim_id, next_bp.offset(0, -1, 0))
+                        .await;
+                    if feet == 0 && crate::world::BlockLightTable::global().is_solid(ground) {
+                        let yaw = (next_pos.z - mob_pos.z)
+                            .atan2(next_pos.x - mob_pos.x)
+                            .to_degrees() as f32
+                            - 90.0;
+                        if let Some(entity) = self.entities.get_mut(&mob_id) {
+                            entity.set_transform(next_pos, Some(yaw), Some(0.0), true);
+                        }
+                        self.broadcast_in_dimension(
+                            &dim_id,
+                            OutboundPacket::new(
+                                ids::PLAY_CB_ENTITY_POSITION_SYNC,
+                                crate::protocol::packets::encode_entity_position_sync(
+                                    mob_id, next_pos, yaw, 0.0, true,
+                                ),
+                            ),
+                        );
+                    }
+                }
+                continue;
+            }
+
+            let Some((target_id, target_pos, _)) = nearest else {
                 continue;
             };
 
-            if mob_pos.distance_squared(target_pos) <= 2.25 {
+            // Melee attack range
+            if mob_pos.distance_squared(target_pos) <= 2.25 && mob_kind.attack_damage() > 0.0 {
                 if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                     && mob.attack_cooldown == 0
                 {
@@ -97,20 +632,28 @@ impl ServerLevel {
                 continue;
             }
 
+            // 5. 3D terrain A* pathfinding (dy in -3..=3, hazard avoidance, bound to entity.dimension)
             if needs_repath {
                 let start_block = mob_pos.block_pos();
                 let goal_block = target_pos.block_pos();
                 let mut walkable_cache = HashMap::new();
                 for dx in -8..=8 {
                     for dz in -8..=8 {
-                        let p = start_block.offset(dx, 0, dz);
-                        let feet = self.get_world_block(p).await;
-                        let head = self.get_world_block(p.offset(0, 1, 0)).await;
-                        let ground = self.get_world_block(p.offset(0, -1, 0)).await;
-                        walkable_cache.insert(p, feet == 0 && head == 0 && ground != 0);
+                        for dy in -3..=3 {
+                            let p = start_block.offset(dx, dy, dz);
+                            let feet = self.get_world_block_in(&dim_id, p).await;
+                            let head = self.get_world_block_in(&dim_id, p.offset(0, 1, 0)).await;
+                            let ground = self.get_world_block_in(&dim_id, p.offset(0, -1, 0)).await;
+                            let safe = feet == 0
+                                && head == 0
+                                && ground != 0
+                                && !is_hazard_block(ground)
+                                && !is_hazard_block(feet);
+                            walkable_cache.insert(p, safe);
+                        }
                     }
                 }
-                if let Some(path) = find_path(start_block, goal_block, 128, |p| {
+                if let Some(path) = find_path(start_block, goal_block, 192, |p| {
                     walkable_cache.get(&p).copied().unwrap_or(false)
                 }) && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                 {
@@ -149,8 +692,127 @@ impl ServerLevel {
             }
         }
 
+        // Apply deferred side effects
+        for (dim, eid, entries) in metadata_broadcasts {
+            if let Ok(body) = encode_set_entity_data(eid, &entries) {
+                self.broadcast_in_dimension(
+                    &dim,
+                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                );
+            }
+        }
+        let portal_particle = GameplayTables::global()
+            .particle_type_id("minecraft:portal")
+            .unwrap_or(70) as i32;
+        for (dim, pos) in particle_broadcasts {
+            let body = encode_level_particles(
+                false,
+                false,
+                pos,
+                [0.5, 0.8, 0.5],
+                0.1,
+                16,
+                portal_particle,
+            );
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
+            );
+        }
         for (mob_id, target_id, dmg) in melee_attacks {
             self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg);
         }
+        for eid in fire_damage {
+            self.hurt(eid, None, DamageKind::Generic, 1.0);
+        }
+        for (dim, shooter_id, origin, vel, kind) in ranged_shots {
+            self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel);
+        }
+        for (dim, creeper_id, pos, radius) in explosions {
+            self.entities.remove(&creeper_id);
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(
+                    ids::PLAY_CB_REMOVE_ENTITIES,
+                    encode_remove_entities(&[creeper_id]),
+                ),
+            );
+            self.trigger_explosion(&dim, Some(creeper_id), pos, radius, true)
+                .await;
+        }
+    }
+
+    /// Reads the cached sky light level at `pos` in `dim_id` (0 for skylight-less dimensions).
+    pub(super) async fn get_sky_light_in(&self, dim_id: &str, pos: BlockPos) -> u8 {
+        let Some(dim) = self.dimensions.get(dim_id) else {
+            return 0;
+        };
+        let Ok(handle) = dim.chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+            return 0;
+        };
+        let chunk = handle.read().await;
+        if !chunk.has_skylight() {
+            return 0;
+        }
+        if pos.y < chunk.min_y() || pos.y >= chunk.max_y() {
+            return 15;
+        }
+        let sec_idx = ((pos.y - chunk.min_y()) >> 4) as usize;
+        let ly = ((pos.y - chunk.min_y()) & 15) as usize;
+        let lx = (pos.x & 15) as usize;
+        let lz = (pos.z & 15) as usize;
+        chunk
+            .sky_light()
+            .and_then(|l| l.get(sec_idx))
+            .map_or(15, |layer| layer.get(lx, ly, lz))
+    }
+
+    /// Marks an Enderman as angry and broadcasts `DATA_ENDERMAN_CREEPY = 17`.
+    pub fn anger_enderman(&mut self, mob_id: EntityId) {
+        let dim = {
+            let Some(e) = self.entities.get_mut(&mob_id) else {
+                return;
+            };
+            let Some(m) = e.mob.as_mut() else {
+                return;
+            };
+            if m.mob_kind != MobKind::Enderman {
+                return;
+            }
+            m.angry_ticks = 600;
+            e.dimension.clone()
+        };
+        if let Ok(body) = encode_set_entity_data(
+            mob_id,
+            &[(DATA_ENDERMAN_CREEPY, EntityDataValue::Boolean(true))],
+        ) {
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
+        }
+    }
+
+    /// Spawns a baby animal from breeding and marks it persistent + `DATA_AGEABLE_BABY = 16`.
+    pub fn spawn_baby_mob(
+        &mut self,
+        dim_id: &str,
+        mob_kind: MobKind,
+        pos: Vec3,
+    ) -> Option<EntityId> {
+        let id = self.spawn_mob_in(dim_id, mob_kind, pos)?;
+        if let Some(mob) = self.entities.get_mut(&id).and_then(|e| e.mob.as_mut()) {
+            mob.is_baby = true;
+            mob.persistence_required = true;
+        }
+        if let Ok(body) =
+            encode_set_entity_data(id, &[(DATA_AGEABLE_BABY, EntityDataValue::Boolean(true))])
+        {
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
+        }
+        Some(id)
     }
 }

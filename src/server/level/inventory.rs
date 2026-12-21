@@ -42,7 +42,20 @@ impl ServerLevel {
             .and_then(|e| e.player.as_mut())
         {
             player.inventory.selected_hotbar = slot.min(8);
+            player.ticks_since_last_attack = 0;
+            player.using_item = None;
+            player.mining = None;
         }
+        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+            entity_id,
+            &[(
+                crate::protocol::entity_data::DATA_LIVING_FLAGS,
+                crate::protocol::entity_data::EntityDataValue::Byte(0),
+            )],
+        ) {
+            self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+        }
+        self.broadcast_player_equipment(entity_id);
     }
 
     pub(super) fn handle_set_creative_slot(
@@ -63,7 +76,8 @@ impl ServerLevel {
         }
         if slot == -1 {
             if !stack.is_empty() {
-                self.spawn_item_entity(stack, pos, PLAYER_DROP_PICKUP_DELAY);
+                let dim = entity.dimension.clone();
+                self.spawn_item_entity_in(&dim, stack, pos, PLAYER_DROP_PICKUP_DELAY);
             }
             return;
         }
@@ -74,10 +88,11 @@ impl ServerLevel {
                 encode_container_set_slot(0, state_id, slot, &stack),
             );
             self.send_to(entity_id, pkt);
+            self.broadcast_player_equipment(entity_id);
         }
     }
 
-    pub(super) fn handle_container_click(
+    pub(super) async fn handle_container_click(
         &mut self,
         entity_id: EntityId,
         container_id: i32,
@@ -86,31 +101,110 @@ impl ServerLevel {
         mode: u8,
     ) {
         if container_id != 0 {
+            let _ = self
+                .handle_menu_container_click(entity_id, container_id, slot, button, mode)
+                .await;
             return;
         }
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
-            return;
-        };
-        let pos = entity.transform.position;
-        let Some(player) = entity.player.as_mut() else {
-            return;
-        };
-        let dropped = player.inventory.click_slot(slot, button, mode);
-        let state_id = player.inventory.next_state_id();
-        let pkt = OutboundPacket::new(
-            ids::PLAY_CB_CONTAINER_SET_CONTENT,
-            encode_container_set_content(
-                0,
-                state_id,
-                player.inventory.slots(),
-                &player.inventory.carried,
-            ),
-        );
-        self.send_to(entity_id, pkt);
 
-        if !dropped.is_empty() {
-            self.spawn_item_entity(dropped, pos, PLAYER_DROP_PICKUP_DELAY);
+        self.recompute_player_crafting(entity_id);
+        let pos = self
+            .entities
+            .get(&entity_id)
+            .map(|e| e.transform.position)
+            .unwrap_or(crate::core::Vec3::ZERO);
+
+        if slot == 0 {
+            if mode == crate::entity::click_type::QUICK_MOVE {
+                for _ in 0..64 {
+                    let result = self
+                        .entities
+                        .get(&entity_id)
+                        .and_then(|e| e.player.as_ref())
+                        .map(|p| p.inventory.get(0).clone())
+                        .unwrap_or_default();
+                    if result.is_empty() || !self.craft_event_allowed(entity_id, &result) {
+                        break;
+                    }
+                    let added = if let Some(player) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                    {
+                        let mut trial = player.inventory.clone();
+                        let rem = trial.add_item(result);
+                        if rem.is_empty() {
+                            player.inventory = trial;
+                            // consume one from 2x2 grid
+                            for cell in 1..=4 {
+                                let mut stack = player.inventory.get(cell).clone();
+                                stack.split(1);
+                                player.inventory.set(cell, stack);
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !added {
+                        break;
+                    }
+                    self.recompute_player_crafting(entity_id);
+                }
+            } else if mode == crate::entity::click_type::PICKUP {
+                let result = self
+                    .entities
+                    .get(&entity_id)
+                    .and_then(|e| e.player.as_ref())
+                    .map(|p| p.inventory.get(0).clone())
+                    .unwrap_or_default();
+                if !result.is_empty() && self.craft_event_allowed(entity_id, &result) {
+                    if let Some(player) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                    {
+                        let can_take = player.inventory.carried.is_empty()
+                            || (player.inventory.carried.can_stack_with(&result)
+                                && player.inventory.carried.count + result.count
+                                    <= player.inventory.carried.max_stack_size());
+                        if can_take {
+                            if player.inventory.carried.is_empty() {
+                                player.inventory.carried = result;
+                            } else {
+                                player.inventory.carried.count += result.count;
+                            }
+                            for cell in 1..=4 {
+                                let mut stack = player.inventory.get(cell).clone();
+                                stack.split(1);
+                                player.inventory.set(cell, stack);
+                            }
+                        }
+                    }
+                    self.recompute_player_crafting(entity_id);
+                }
+            }
+        } else {
+            let mut dropped = ItemStack::empty();
+            if let Some(player) = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.player.as_mut())
+            {
+                dropped = player.inventory.click_slot(slot, button, mode);
+            }
+            self.recompute_player_crafting(entity_id);
+            if !dropped.is_empty() {
+                let dim = self.entity_dimension(entity_id).to_owned();
+                self.spawn_item_entity_in(&dim, dropped, pos, PLAYER_DROP_PICKUP_DELAY);
+            }
         }
+
+        // Sync full player inventory + update equipment.
+        self.sync_inventory(entity_id);
+        self.broadcast_player_equipment(entity_id);
     }
 
     pub(super) fn handle_drop_item(&mut self, entity_id: EntityId, all: bool) {
@@ -170,22 +264,35 @@ impl ServerLevel {
             self.send_to(entity_id, pkt);
         }
 
-        self.spawn_item_entity(ev.stack, pos, PLAYER_DROP_PICKUP_DELAY);
+        let dim = self.entity_dimension(entity_id).to_owned();
+        self.spawn_item_entity_in(&dim, ev.stack, pos, PLAYER_DROP_PICKUP_DELAY);
     }
 
-    /// Spawns a dropped `ItemEntity` in the world and broadcasts `AddEntity` to all players.
-    /// Returns `None` when the target chunk already reached `max_entities_per_chunk`.
+    /// Spawns a dropped `ItemEntity` in the Overworld (`DIM_OVERWORLD`).
     pub fn spawn_item_entity(
         &mut self,
         stack: ItemStack,
         position: Vec3,
         pickup_delay_ticks: u16,
     ) -> Option<EntityId> {
-        if !self.can_spawn_at(DIM_OVERWORLD, position) {
+        self.spawn_item_entity_in(DIM_OVERWORLD, stack, position, pickup_delay_ticks)
+    }
+
+    /// Spawns a dropped `ItemEntity` in `dim_id` and broadcasts `AddEntity` + `SetEntityData`
+    /// only to players in `dim_id`. Returns `None` when the target chunk hit `max_entities_per_chunk`.
+    pub fn spawn_item_entity_in(
+        &mut self,
+        dim_id: &str,
+        stack: ItemStack,
+        position: Vec3,
+        pickup_delay_ticks: u16,
+    ) -> Option<EntityId> {
+        if !self.can_spawn_at(dim_id, position) {
             return None;
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let item_entity = Entity::new_item(id, stack, position, pickup_delay_ticks);
+        let mut item_entity = Entity::new_item(id, stack.clone(), position, pickup_delay_ticks);
+        item_entity.dimension = dim_id.to_owned();
         let add_pkt = OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
             encode_add_entity(
@@ -198,20 +305,32 @@ impl ServerLevel {
             ),
         );
         self.entities.insert(id, item_entity);
-        self.broadcast(add_pkt);
+        self.broadcast_in_dimension(dim_id, add_pkt);
+        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+            id,
+            &[(
+                crate::protocol::entity_data::DATA_ITEM,
+                crate::protocol::entity_data::EntityDataValue::ItemStack(stack),
+            )],
+        ) {
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
+        }
         Some(id)
     }
 
     /// Advances dropped item timers, despawns expired items, and performs proximity pickup.
     pub(super) fn tick_item_entities(&mut self) {
-        let mut to_remove = Vec::new();
+        let mut to_remove: Vec<(String, EntityId)> = Vec::new();
         let mut pickup_candidates = Vec::new();
 
-        let players: Vec<(EntityId, Vec3)> = self
+        let players: Vec<(EntityId, String, Vec3)> = self
             .entities
             .values()
             .filter(|e| e.kind == EntityKind::Player)
-            .map(|e| (e.id, e.transform.position))
+            .map(|e| (e.id, e.dimension.clone(), e.transform.position))
             .collect();
 
         for entity in self.entities.values_mut() {
@@ -223,7 +342,7 @@ impl ServerLevel {
             };
             item_data.age_ticks += 1;
             if item_data.age_ticks >= ITEM_DESPAWN_AGE {
-                to_remove.push(entity.id);
+                to_remove.push((entity.dimension.clone(), entity.id));
                 continue;
             }
             if item_data.pickup_delay_ticks > 0 {
@@ -231,15 +350,21 @@ impl ServerLevel {
                 continue;
             }
             let item_pos = entity.transform.position;
-            if let Some(&(collector_id, _)) = players
+            let item_dim = &entity.dimension;
+            if let Some(&(collector_id, _, _)) = players
                 .iter()
-                .find(|(_, p)| p.distance_squared(item_pos) <= 2.25)
+                .find(|(_, d, p)| d == item_dim && p.distance_squared(item_pos) <= 2.25)
             {
-                pickup_candidates.push((entity.id, collector_id, item_data.stack.clone()));
+                pickup_candidates.push((
+                    entity.id,
+                    entity.dimension.clone(),
+                    collector_id,
+                    item_data.stack.clone(),
+                ));
             }
         }
 
-        for (item_id, collector_id, stack) in pickup_candidates {
+        for (item_id, item_dim, collector_id, stack) in pickup_candidates {
             let mut ev = EntityPickupItemEvent {
                 collector_id,
                 item_entity_id: item_id,
@@ -276,14 +401,17 @@ impl ServerLevel {
 
             let picked = original_count.saturating_sub(leftover.count);
             if picked > 0 {
-                self.broadcast(OutboundPacket::new(
-                    ids::PLAY_CB_TAKE_ITEM_ENTITY,
-                    encode_take_item_entity(item_id, collector_id, i32::from(picked)),
-                ));
+                self.broadcast_in_dimension(
+                    &item_dim,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_TAKE_ITEM_ENTITY,
+                        encode_take_item_entity(item_id, collector_id, i32::from(picked)),
+                    ),
+                );
             }
 
             if leftover.is_empty() {
-                to_remove.push(item_id);
+                to_remove.push((item_dim, item_id));
             } else if let Some(item_data) = self
                 .entities
                 .get_mut(&item_id)
@@ -293,14 +421,12 @@ impl ServerLevel {
             }
         }
 
-        if !to_remove.is_empty() {
-            for &id in &to_remove {
-                self.entities.remove(&id);
-            }
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_REMOVE_ENTITIES,
-                encode_remove_entities(&to_remove),
-            ));
+        for (dim, id) in to_remove {
+            self.entities.remove(&id);
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
+            );
         }
     }
 }

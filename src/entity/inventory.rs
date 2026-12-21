@@ -8,7 +8,7 @@
 //! - `36..=44`: Hotbar (9 slots)
 //! - `45`:     Offhand
 
-use super::item::{DEFAULT_MAX_STACK, ItemStack};
+use super::item::ItemStack;
 
 pub const PLAYER_INVENTORY_SLOTS: usize = 46;
 pub const MAIN_INVENTORY_START: usize = 9;
@@ -103,6 +103,10 @@ impl Inventory {
         self.state_id
     }
 
+    pub fn state_id_value(&self) -> i32 {
+        self.state_id
+    }
+
     /// Inserts `incoming` into hotbar/main inventory (stacking onto existing stacks first),
     /// returning any leftover items that did not fit.
     pub fn add_item(&mut self, mut incoming: ItemStack) -> ItemStack {
@@ -113,7 +117,9 @@ impl Inventory {
         // 1. Merge into existing compatible stacks (hotbar first, then main inventory)
         for slot in (HOTBAR_START..HOTBAR_END).chain(MAIN_INVENTORY_START..MAIN_INVENTORY_END) {
             if self.slots[slot].can_stack_with(&incoming) {
-                let space = DEFAULT_MAX_STACK.saturating_sub(self.slots[slot].count);
+                let space = self.slots[slot]
+                    .max_stack_size()
+                    .saturating_sub(self.slots[slot].count);
                 let move_count = space.min(incoming.count);
                 if move_count > 0 {
                     self.slots[slot].count += move_count;
@@ -170,7 +176,9 @@ impl Inventory {
                 if button == 0 {
                     // Left click: stack or swap with cursor
                     if self.slots[idx].can_stack_with(&self.carried) {
-                        let space = DEFAULT_MAX_STACK.saturating_sub(self.slots[idx].count);
+                        let space = self.slots[idx]
+                            .max_stack_size()
+                            .saturating_sub(self.slots[idx].count);
                         let moved = space.min(self.carried.count);
                         self.slots[idx].count += moved;
                         self.carried.split(moved);
@@ -185,7 +193,7 @@ impl Inventory {
                     } else if self.slots[idx].is_empty() {
                         self.slots[idx] = self.carried.split(1);
                     } else if self.slots[idx].can_stack_with(&self.carried)
-                        && self.slots[idx].count < DEFAULT_MAX_STACK
+                        && self.slots[idx].count < self.slots[idx].max_stack_size()
                     {
                         self.slots[idx].count += 1;
                         self.carried.split(1);
@@ -215,7 +223,8 @@ impl Inventory {
                 let mut rem = stack;
                 for dst in target_range.clone() {
                     if self.slots[dst].can_stack_with(&rem) {
-                        let moved = DEFAULT_MAX_STACK
+                        let moved = self.slots[dst]
+                            .max_stack_size()
                             .saturating_sub(self.slots[dst].count)
                             .min(rem.count);
                         self.slots[dst].count += moved;

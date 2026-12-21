@@ -3,23 +3,30 @@
 
 pub mod anti_xray;
 pub mod anvil;
+pub mod aquifer;
 pub mod block_entity;
 pub mod chunk;
+pub mod climate;
 pub mod damage_type;
+pub mod density;
 pub mod dimension;
 pub mod error;
 pub mod generator;
+pub mod jigsaw;
 pub mod level_data;
 pub mod light;
 pub mod loot_table;
 pub mod manager;
+pub mod material_rule;
 pub mod nether_end_gen;
 pub mod noise;
 pub mod overworld_gen;
 pub mod palette;
+pub mod placement;
 pub mod recipe;
 pub mod redstone;
 pub mod region;
+pub mod spawner;
 pub mod structure;
 pub mod tags;
 pub mod ticks;
@@ -27,19 +34,24 @@ pub mod worldgen_data;
 
 pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};
 pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
+pub use aquifer::AquiferConfig;
 pub use block_entity::BlockEntity;
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+pub use climate::{ClimatePoint, ClimateRTree};
 pub use damage_type::{DamageTypeDef, DamageTypeRegistry};
+pub use density::{BeardifierBox, ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
 pub use dimension::{
     DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeDef,
     DimensionTypeRegistry, VANILLA_DIMENSIONS, dimension_region_dir, normalize_dimension_id,
 };
 pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};
+pub use jigsaw::{BoundingBox, JigsawPack, PlacedPiece, StructureStart, assemble_jigsaw_structure};
 pub use level_data::LevelData;
 pub use light::{BlockLightTable, BlockRegion, ChunkLightData, DATA_LAYER_BYTES, DataLayer};
 pub use loot_table::{LootEntry, LootPool, LootTable, LootTableRegistry};
 pub use manager::{ChunkHandle, ChunkManager, chunk_view_diff};
+pub use material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
 pub use nether_end_gen::{EndChunkGenerator, NetherChunkGenerator};
 pub use noise::{ImprovedNoise, OctaveNoise, Xoroshiro128PlusPlus};
 pub use overworld_gen::{NoiseChunkGenerator, OVERWORLD_SEA_LEVEL};
@@ -50,6 +62,10 @@ pub use redstone::{
     evaluate_redstone_power,
 };
 pub use region::{RegionCompression, RegionFile};
+pub use spawner::{
+    BiomeSpawnTable, DespawnDecision, MobCategory, SpawnEntry, can_creature_spawn,
+    can_monster_spawn, effective_sky_light, evaluate_despawn_sphere,
+};
 pub use structure::{
     StructureBlock, StructureChest, StructureRegistry, StructureRotation, StructureRule,
     StructureTemplate,

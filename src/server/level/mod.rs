@@ -1,14 +1,21 @@
+#![allow(clippy::collapsible_if)]
 //! Single-owner 20 TPS `ServerLevel` actor (`net.minecraft.server.level.ServerLevel`).
 //!
 //! Owns all entities, gameplay state, scheduled ticks, commands, and the synchronous `EventBus`
 //! lock-free inside the 20 TPS tick loop.
 
 mod activation;
+mod block_entities;
 mod combat;
 mod dimension;
+mod dragon;
+mod effects;
 mod inventory;
 mod mob_ai;
 mod player_data;
+mod player_state;
+mod projectiles;
+mod spawner;
 mod world_sim;
 
 pub use dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
@@ -29,7 +36,7 @@ use crate::api::{
     PlayerMoveEvent, PlayerQuitEvent,
 };
 use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
-use crate::entity::{Entity, EntityId, ItemStack, calculate_fall_damage};
+use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity,
     encode_chunk_batch_finished, encode_entity_position_sync, encode_forget_level_chunk,
@@ -37,8 +44,8 @@ use crate::protocol::packets::{
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
 use crate::world::{
-    ChunkManager, DIM_OVERWORLD, DimensionTypeDef, GameplayDataPack, LevelData, LevelTicks,
-    OVERWORLD_SEA_LEVEL, SimulationBlocks, chunk_view_diff,
+    BiomeSpawnTable, ChunkManager, DIM_OVERWORLD, DimensionTypeDef, GameplayDataPack, LevelData,
+    LevelTicks, OVERWORLD_SEA_LEVEL, SimulationBlocks, chunk_view_diff,
 };
 
 use super::command::{CommandTree, execute_command, permission};
@@ -113,14 +120,80 @@ pub enum LevelAction {
     },
     PlayerBreakBlock {
         entity_id: EntityId,
+        action: i32,
         pos: BlockPos,
         sequence: i32,
     },
     PlayerPlaceBlock {
         entity_id: EntityId,
+        hand: i32,
         pos: BlockPos,
         direction: Direction,
+        click_x: f32,
+        click_y: f32,
+        click_z: f32,
+        inside: bool,
         sequence: i32,
+    },
+    PlayerUseItem {
+        entity_id: EntityId,
+        hand: i32,
+        sequence: i32,
+        y_rot: f32,
+        x_rot: f32,
+    },
+    PlayerClientInfo {
+        entity_id: EntityId,
+        skin_parts: u8,
+        main_hand: u8,
+    },
+    PlayerInput {
+        entity_id: EntityId,
+        flags: u8,
+    },
+    PlayerCommandState {
+        entity_id: EntityId,
+        action: i32,
+        data: i32,
+    },
+    PlayerPunch {
+        entity_id: EntityId,
+    },
+    PlayerAbilities {
+        entity_id: EntityId,
+        flags: u8,
+    },
+    PlayerContainerClose {
+        entity_id: EntityId,
+        container_id: i32,
+    },
+    PlayerPlaceRecipe {
+        entity_id: EntityId,
+        container_id: i32,
+        recipe_display_id: i32,
+        use_max_items: bool,
+    },
+    PlayerSignUpdate {
+        entity_id: EntityId,
+        pos: BlockPos,
+        is_front_text: bool,
+        lines: [String; 4],
+    },
+    PlayerContainerButtonClick {
+        entity_id: EntityId,
+        container_id: i32,
+        button_id: i32,
+    },
+    PlayerInteract {
+        entity_id: EntityId,
+        target_id: EntityId,
+        hand: i32,
+    },
+    PlayerSwapHands {
+        entity_id: EntityId,
+    },
+    PlayerReleaseUse {
+        entity_id: EntityId,
     },
     PlayerChat {
         entity_id: EntityId,
@@ -158,16 +231,20 @@ pub struct ServerLevel {
     pub chunks: Arc<ChunkManager>,
     pub dimensions: HashMap<String, DimensionWorld>,
     pub gameplay_data: Arc<GameplayDataPack>,
+    pub spawn_table: Arc<BiomeSpawnTable>,
+    pub natural_spawning_enabled: bool,
+    pub dragon_fight: EnderDragonFight,
     pub events: EventBus,
     pub commands: CommandTree,
     pub ops: HashSet<String>,
     pub enforce_op: bool,
-    pub ticks: LevelTicks,
+    pub ticks: HashMap<String, LevelTicks>,
     /// Tick at which each chunk became unoccupied, per dimension (idle unload candidates).
     pub(super) idle_chunks: HashMap<String, HashMap<ChunkPos, u64>>,
     /// Player dimension + position at the last activation pass (drives incremental EAR).
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
+    pub(super) active_furnaces: HashSet<(String, BlockPos)>,
     pub metrics: Arc<TickMetrics>,
     pub current_tick: u64,
     pub day_time: i64,
@@ -209,14 +286,18 @@ impl ServerLevel {
             chunks,
             dimensions,
             gameplay_data: Arc::new(GameplayDataPack::empty()),
+            spawn_table: Arc::new(BiomeSpawnTable::default_fallback()),
+            natural_spawning_enabled: true,
+            dragon_fight: EnderDragonFight::new(),
             events: EventBus::new(),
             commands: CommandTree::build_default(),
             ops: HashSet::new(),
             enforce_op: false,
-            ticks: LevelTicks::new(),
+            ticks: HashMap::new(),
             idle_chunks: HashMap::new(),
             activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
+            active_furnaces: HashSet::new(),
             metrics,
             current_tick: 0,
             day_time: 1000,
@@ -237,6 +318,10 @@ impl ServerLevel {
 
     pub fn set_gameplay_data(&mut self, data: Arc<GameplayDataPack>) {
         self.gameplay_data = data;
+    }
+
+    pub fn set_spawn_table(&mut self, table: Arc<BiomeSpawnTable>) {
+        self.spawn_table = table;
     }
 
     pub fn add_op(&mut self, player_name: impl Into<String>) {
@@ -380,6 +465,8 @@ impl ServerLevel {
         self.current_tick += 1;
         self.day_time += 1;
         self.process_scheduled_ticks().await;
+        self.tick_active_furnaces().await;
+        self.tick_hoppers().await;
 
         for entity in self.entities.values_mut() {
             if let Some(living) = &mut entity.living {
@@ -390,9 +477,14 @@ impl ServerLevel {
             }
         }
 
+        self.tick_player_mining();
+        self.tick_player_survival();
         self.update_entity_activation();
         self.tick_item_entities();
         self.tick_mobs().await;
+        self.tick_natural_spawning().await;
+        self.tick_dragon_fight().await;
+        self.tick_projectiles().await;
         self.flush_dirty_transforms();
         self.sweep_idle_chunks().await;
 
@@ -446,20 +538,44 @@ impl ServerLevel {
                 slot,
                 button,
                 mode,
-            } => self.handle_container_click(entity_id, container_id, slot, button, mode),
+            } => {
+                self.handle_container_click(entity_id, container_id, slot, button, mode)
+                    .await
+            }
             LevelAction::PlayerDropItem { entity_id, all } => self.handle_drop_item(entity_id, all),
             LevelAction::PlayerBreakBlock {
                 entity_id,
+                action,
                 pos,
-                sequence,
-            } => self.handle_break_block(entity_id, pos, sequence).await,
-            LevelAction::PlayerPlaceBlock {
-                entity_id,
-                pos,
-                direction,
                 sequence,
             } => {
-                self.handle_place_block(entity_id, pos, direction, sequence)
+                self.handle_break_block(entity_id, action, pos, sequence)
+                    .await;
+            }
+            LevelAction::PlayerPlaceBlock {
+                entity_id,
+                hand,
+                pos,
+                direction,
+                click_x,
+                click_y,
+                click_z,
+                inside,
+                sequence,
+            } => {
+                self.handle_place_block(
+                    entity_id, hand, pos, direction, click_x, click_y, click_z, inside, sequence,
+                )
+                .await;
+            }
+            LevelAction::PlayerUseItem {
+                entity_id,
+                hand,
+                sequence,
+                y_rot,
+                x_rot,
+            } => {
+                self.handle_use_item(entity_id, hand, sequence, y_rot, x_rot)
                     .await;
             }
             LevelAction::PlayerChat { entity_id, message } => {
@@ -471,8 +587,62 @@ impl ServerLevel {
             LevelAction::PlayerAttack {
                 attacker_id,
                 target_id,
-            } => self.handle_player_attack(attacker_id, target_id),
+            } => self.handle_player_attack(attacker_id, target_id).await,
             LevelAction::PlayerRespawn { entity_id } => self.handle_player_respawn(entity_id),
+            LevelAction::PlayerClientInfo {
+                entity_id,
+                skin_parts,
+                main_hand,
+            } => self.handle_client_info(entity_id, skin_parts, main_hand),
+            LevelAction::PlayerInput { entity_id, flags } => {
+                self.handle_player_input(entity_id, flags)
+            }
+            LevelAction::PlayerCommandState {
+                entity_id,
+                action,
+                data,
+            } => self.handle_player_command_state(entity_id, action, data),
+            LevelAction::PlayerPunch { entity_id } => self.handle_player_punch(entity_id),
+            LevelAction::PlayerAbilities { entity_id, flags } => {
+                self.handle_player_abilities(entity_id, flags)
+            }
+            LevelAction::PlayerContainerClose {
+                entity_id,
+                container_id,
+            } => self.handle_container_close(entity_id, container_id).await,
+            LevelAction::PlayerPlaceRecipe {
+                entity_id,
+                container_id,
+                recipe_display_id,
+                use_max_items,
+            } => {
+                self.handle_place_recipe(entity_id, container_id, recipe_display_id, use_max_items)
+                    .await
+            }
+            LevelAction::PlayerSignUpdate {
+                entity_id,
+                pos,
+                is_front_text,
+                lines,
+            } => {
+                self.handle_sign_update(entity_id, pos, is_front_text, lines)
+                    .await
+            }
+            LevelAction::PlayerContainerButtonClick {
+                entity_id,
+                container_id,
+                button_id,
+            } => {
+                self.handle_container_button_click(entity_id, container_id, button_id)
+                    .await
+            }
+            LevelAction::PlayerInteract {
+                entity_id,
+                target_id,
+                hand,
+            } => self.handle_player_interact(entity_id, target_id, hand),
+            LevelAction::PlayerSwapHands { entity_id } => self.handle_swap_hands(entity_id),
+            LevelAction::PlayerReleaseUse { entity_id } => self.handle_release_use(entity_id),
         }
     }
 
@@ -510,21 +680,20 @@ impl ServerLevel {
                 entity_id,
                 uuid,
                 entity.entity_type_id as i32,
-                SPAWN_POS,
-                0.0,
-                0.0,
+                entity.transform.position,
+                entity.transform.yaw,
+                entity.transform.pitch,
             ),
         );
 
         for existing in self.entities.values() {
-            let Some(p) = &existing.player else {
-                continue;
-            };
-            let _ = tx.send(OutboundPacket::new(
-                ids::PLAY_CB_PLAYER_INFO_UPDATE,
-                encode_player_info_add(existing.uuid, &p.name, &p.properties, true),
-            ));
             let same_dim = existing.dimension == entity.dimension;
+            if let Some(p) = &existing.player {
+                let _ = tx.send(OutboundPacket::new(
+                    ids::PLAY_CB_PLAYER_INFO_UPDATE,
+                    encode_player_info_add(existing.uuid, &p.name, &p.properties, true),
+                ));
+            }
             if same_dim {
                 let _ = tx.send(OutboundPacket::new(
                     ids::PLAY_CB_ADD_ENTITY,
@@ -537,18 +706,74 @@ impl ServerLevel {
                         existing.transform.pitch,
                     ),
                 ));
+                if let Some(item) = &existing.item
+                    && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                        existing.id,
+                        &[(
+                            crate::protocol::entity_data::DATA_ITEM,
+                            crate::protocol::entity_data::EntityDataValue::ItemStack(
+                                item.stack.clone(),
+                            ),
+                        )],
+                    )
+                {
+                    let _ = tx.send(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+                }
+                if let Some(p) = &existing.player {
+                    if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                        existing.id,
+                        &[
+                            (
+                                crate::protocol::entity_data::DATA_SHARED_FLAGS,
+                                crate::protocol::entity_data::EntityDataValue::Byte(
+                                    crate::protocol::entity_data::shared_flags(
+                                        false,
+                                        p.sneaking,
+                                        p.sprinting,
+                                    ),
+                                ),
+                            ),
+                            (
+                                crate::protocol::entity_data::DATA_POSE,
+                                crate::protocol::entity_data::EntityDataValue::Pose(
+                                    crate::protocol::entity_data::player_pose(p.sneaking),
+                                ),
+                            ),
+                            (
+                                crate::protocol::entity_data::DATA_SKIN_PARTS,
+                                crate::protocol::entity_data::EntityDataValue::Byte(p.skin_parts),
+                            ),
+                            (
+                                crate::protocol::entity_data::DATA_MAIN_HAND,
+                                crate::protocol::entity_data::EntityDataValue::HumanoidArm(
+                                    p.main_hand,
+                                ),
+                            ),
+                        ],
+                    ) {
+                        let _ = tx.send(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+                    }
+                    let slots = self.player_equipment(existing.id);
+                    let _ = tx.send(OutboundPacket::new(
+                        ids::PLAY_CB_SET_EQUIPMENT,
+                        crate::protocol::entity_data::encode_set_equipment(existing.id, &slots),
+                    ));
+                }
             }
 
             if let Some(other_tx) = self.connections.get(&existing.id) {
-                let _ = other_tx.send(newcomer_info.clone());
-                if same_dim {
-                    let _ = other_tx.send(newcomer_spawn.clone());
+                if existing.player.is_some() {
+                    let _ = other_tx.send(newcomer_info.clone());
+                    if same_dim {
+                        let _ = other_tx.send(newcomer_spawn.clone());
+                    }
                 }
             }
         }
 
         self.entities.insert(entity_id, entity);
         self.connections.insert(entity_id, tx);
+        self.broadcast_player_equipment_to_others(entity_id);
 
         // Send initial Play state packets required by vanilla clients:
         // Brigadier command tree, 46-slot inventory contents, and world time.
@@ -561,6 +786,7 @@ impl ServerLevel {
                 encode_set_time(self.current_tick as i64, self.day_time, 1.0),
             ),
         );
+        self.sync_restored_player_state(entity_id);
 
         let mut ev = PlayerJoinEvent {
             entity_id,
@@ -575,6 +801,14 @@ impl ServerLevel {
     }
 
     fn handle_player_leave(&mut self, entity_id: EntityId) {
+        if let Some(menu) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+            .and_then(|p| p.open_menu.take())
+        {
+            self.return_menu_items(entity_id, menu);
+        }
         self.save_player(entity_id);
         self.connections.remove(&entity_id);
         let Some(removed) = self.entities.remove(&entity_id) else {
@@ -646,24 +880,34 @@ impl ServerLevel {
 
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
 
+        let flying = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.flying);
         let fall_damage = if let Some(living) = self
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.living.as_mut())
         {
-            let dy = ev.to.y - from.y;
-            if dy < 0.0 {
-                living.fall_distance += -dy;
-            }
-            if on_ground {
-                let dmg = calculate_fall_damage(living.fall_distance);
+            if flying {
                 living.fall_distance = 0.0;
-                dmg
-            } else {
-                if dy > 0.0 {
-                    living.fall_distance = 0.0;
-                }
                 0.0
+            } else {
+                let dy = ev.to.y - from.y;
+                if dy < 0.0 {
+                    living.fall_distance += -dy;
+                }
+                if on_ground {
+                    let dmg = calculate_fall_damage(living.fall_distance);
+                    living.fall_distance = 0.0;
+                    dmg
+                } else {
+                    if dy > 0.0 {
+                        living.fall_distance = 0.0;
+                    }
+                    0.0
+                }
             }
         } else {
             0.0

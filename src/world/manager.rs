@@ -14,7 +14,7 @@ use crate::nbt::NbtCompound;
 
 use super::anti_xray::AntiXrayEngine;
 use super::anvil::RegionStorage;
-use super::chunk::Chunk;
+use super::chunk::{Chunk, OVERWORLD_SECTIONS};
 use super::error::{Result, WorldError};
 use super::generator::ChunkGenerator;
 use super::light::{BlockRegion, ChunkLightData};
@@ -28,7 +28,7 @@ enum IoCommand {
         reply: oneshot::Sender<Result<Option<Chunk>>>,
     },
     Save {
-        chunk: Chunk,
+        chunk: Box<Chunk>,
         reply: oneshot::Sender<Result<()>>,
     },
     Shutdown,
@@ -39,8 +39,9 @@ struct IoWorker {
 }
 
 impl IoWorker {
-    fn spawn(region_dir: PathBuf) -> Result<Self> {
-        let mut storage = RegionStorage::open(&region_dir)?;
+    fn spawn(region_dir: PathBuf, section_count: usize, has_skylight: bool) -> Result<Self> {
+        let mut storage =
+            RegionStorage::open(&region_dir)?.with_dimension_layout(section_count, has_skylight);
         let (tx, mut rx) = mpsc::unbounded_channel::<IoCommand>();
 
         std::thread::Builder::new()
@@ -88,7 +89,7 @@ impl IoWorker {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(IoCommand::Save {
-                chunk,
+                chunk: Box::new(chunk),
                 reply: reply_tx,
             })
             .map_err(|_| {
@@ -132,12 +133,22 @@ impl ChunkManager {
     }
 
     /// Creates a disk-backed `ChunkManager` reading/writing `.mca` files in `region_dir`
-    /// on a dedicated background I/O thread.
+    /// on a dedicated background I/O thread (defaults to Overworld 24 sections + skylight).
     pub fn with_region_dir(
         region_dir: PathBuf,
         generator: Arc<dyn ChunkGenerator>,
     ) -> Result<Self> {
-        let io = IoWorker::spawn(region_dir)?;
+        Self::with_region_dir_layout(region_dir, generator, OVERWORLD_SECTIONS, true)
+    }
+
+    /// Creates a disk-backed `ChunkManager` with explicit dimension section count and skylight flag.
+    pub fn with_region_dir_layout(
+        region_dir: PathBuf,
+        generator: Arc<dyn ChunkGenerator>,
+        section_count: usize,
+        has_skylight: bool,
+    ) -> Result<Self> {
+        let io = IoWorker::spawn(region_dir, section_count, has_skylight)?;
         Ok(Self {
             chunks: RwLock::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
@@ -151,6 +162,11 @@ impl ChunkManager {
     pub fn with_anti_xray(mut self, engine: AntiXrayEngine) -> Self {
         self.anti_xray = engine.is_enabled().then(|| Arc::new(engine));
         self
+    }
+
+    /// Returns a handle to `pos` if already loaded in memory (without triggering disk/gen I/O).
+    pub async fn get_loaded(&self, pos: ChunkPos) -> Option<ChunkHandle> {
+        self.chunks.read().await.get(&pos).cloned()
     }
 
     /// Anti-Xray engine of this manager's dimension, if enabled.
@@ -403,7 +419,7 @@ impl ChunkManager {
             return Ok(cached);
         }
 
-        let (encoded, layers) = {
+        let (encoded, block_layers, sky_layers) = {
             let loaded = self.loaded_around(pos, 1).await;
             let mut guards = Vec::with_capacity(loaded.len());
             for (_, handle) in &loaded {
@@ -422,32 +438,51 @@ impl ChunkManager {
                     .map(|i| &*guards[i])
             });
             region.propagate_block_light();
-
-            let layers = region.extract_block_light(pos, center.min_y(), center.sections().len());
-            let light = ChunkLightData::compute(center, &layers);
+            let block_layers =
+                region.extract_block_light(pos, center.min_y(), center.sections().len());
+            let sky_layers = if center.has_skylight() {
+                region.propagate_sky_light();
+                Some(region.extract_sky_light(pos, center.min_y(), center.sections().len()))
+            } else {
+                None
+            };
+            let light =
+                ChunkLightData::compute_with_sky(center, &block_layers, sky_layers.as_deref());
             let anti_xray = self.anti_xray.as_deref().map(|engine| (engine, &region));
-            (center.encode_chunk_packet(&light, anti_xray), layers)
+            (
+                center.encode_chunk_packet(&light, anti_xray),
+                block_layers,
+                sky_layers,
+            )
         };
 
         let mut chunk = handle.write().await;
         if let Some(cached) = chunk.get_cached_packet() {
             return Ok(cached);
         }
-        chunk.set_block_light(layers);
+        chunk.set_block_light(block_layers);
+        if let Some(sky) = sky_layers {
+            chunk.set_sky_light(sky);
+        }
         chunk.set_cached_packet(encoded.clone());
         Ok(Arc::from(encoded))
     }
 
-    /// Recomputes block light around `center` after a block change and returns
-    /// `ClientboundLightUpdatePacket` bodies for every loaded chunk whose block light changed.
+    /// Recomputes block light and sky light around `center` after a block change and returns
+    /// `ClientboundLightUpdatePacket` bodies for every loaded chunk whose light changed.
     pub async fn relight_around(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
         let loaded = self.loaded_around(center, 2).await;
         if loaded.is_empty() {
             return Vec::new();
         }
 
-        // Read phase: propagate light over the 5x5 neighbourhood in one pass.
-        let computed: Vec<(ChunkPos, Vec<super::light::DataLayer>)> = {
+        // Read phase: propagate both light channels over the 5x5 neighbourhood in one pass.
+        type ChunkLightEntry = (
+            ChunkPos,
+            Vec<super::light::DataLayer>,
+            Option<Vec<super::light::DataLayer>>,
+        );
+        let computed: Vec<ChunkLightEntry> = {
             let mut guards = Vec::with_capacity(loaded.len());
             for (_, handle) in &loaded {
                 guards.push(handle.read().await);
@@ -466,37 +501,55 @@ impl ChunkManager {
                     .map(|i| &*guards[i])
             });
             region.propagate_block_light();
+            let has_skylight = center_chunk.has_skylight();
+            if has_skylight {
+                region.propagate_sky_light();
+            }
 
             loaded
                 .iter()
                 .filter(|(p, _)| (p.x - center.x).abs() <= 1 && (p.z - center.z).abs() <= 1)
                 .map(|(p, _)| {
                     let chunk = &*guards[loaded.iter().position(|(c, _)| c == p).unwrap()];
-                    (
-                        *p,
-                        region.extract_block_light(*p, chunk.min_y(), chunk.sections().len()),
-                    )
+                    let block_layers =
+                        region.extract_block_light(*p, chunk.min_y(), chunk.sections().len());
+                    let sky_layers = if chunk.has_skylight() && has_skylight {
+                        Some(region.extract_sky_light(*p, chunk.min_y(), chunk.sections().len()))
+                    } else {
+                        None
+                    };
+                    (*p, block_layers, sky_layers)
                 })
                 .collect()
         };
 
         // Write phase: store changed light and encode update packets (sorted lock order).
         let mut updates = Vec::new();
-        for (pos, layers) in computed {
+        for (pos, block_layers, sky_layers) in computed {
             let Some((_, handle)) = loaded.iter().find(|(p, _)| *p == pos) else {
                 continue;
             };
             let mut chunk = handle.write().await;
-            match chunk.block_light() {
-                // Never sent / invalidated: just remember the light, clients have nothing to fix.
-                None => chunk.set_block_light(layers),
-                Some(previous) if previous == layers.as_slice() => {}
-                Some(_) => {
-                    let light = ChunkLightData::compute(&chunk, &layers);
-                    let body = light.encode_light_update_packet(pos);
-                    chunk.set_block_light(layers);
-                    updates.push((pos, body));
+            let never_sent = chunk.block_light().is_none()
+                && (!chunk.has_skylight() || chunk.sky_light().is_none());
+            if never_sent {
+                chunk.set_block_light(block_layers);
+                if let Some(sky) = sky_layers {
+                    chunk.set_sky_light(sky);
                 }
+                continue;
+            }
+            let block_changed = chunk.block_light() != Some(block_layers.as_slice());
+            let sky_changed = chunk.has_skylight() && chunk.sky_light() != sky_layers.as_deref();
+            if block_changed || sky_changed {
+                let light =
+                    ChunkLightData::compute_with_sky(&chunk, &block_layers, sky_layers.as_deref());
+                let body = light.encode_light_update_packet(pos);
+                chunk.set_block_light(block_layers);
+                if let Some(sky) = sky_layers {
+                    chunk.set_sky_light(sky);
+                }
+                updates.push((pos, body));
             }
         }
         updates
@@ -723,6 +776,57 @@ mod tests {
         handle.write().await.set_block(8, -48, 8, 0);
         let updates = mgr.relight_around(pos).await;
         assert_eq!(updates.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn relight_around_updates_skylight_on_roof_open_and_close() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let pos = ChunkPos::ZERO;
+        let stone = state("minecraft:stone");
+        let handle = mgr.get_or_load_chunk(pos).await.unwrap();
+        // Build a sealed 7x4x7 stone room above the superflat floor (floor at y=-49, interior y=-48..-46, roof y=-45)
+        {
+            let mut chunk = handle.write().await;
+            for y in -48..=-45 {
+                for z in 5..=11 {
+                    for x in 5..=11 {
+                        let is_wall = x == 5 || x == 11 || z == 5 || z == 11 || y == -45;
+                        if is_wall {
+                            chunk.set_block(x, y, z, stone);
+                        }
+                    }
+                }
+            }
+        }
+        // Encode baseline so client knows the sealed room is dark inside
+        mgr.encode_chunk_cached(pos).await.unwrap();
+        {
+            let guard = handle.read().await;
+            let sky = guard.sky_light().expect("sky light stored");
+            // Section 1 covers y = -48..-33 -> local_y = 0 is y = -48
+            assert_eq!(sky[1].get(8, 0, 8), 0);
+        }
+
+        // Open a 1-block skylight at (8, -45, 8)
+        handle.write().await.set_block(8, -45, 8, 0);
+        let updates = mgr.relight_around(pos).await;
+        assert_eq!(updates.len(), 1);
+        {
+            let guard = handle.read().await;
+            let sky = guard.sky_light().expect("sky light updated");
+            assert_eq!(sky[1].get(8, 0, 8), 15);
+            assert!(sky[1].get(7, 0, 8) >= 13);
+        }
+
+        // Seal the skylight back
+        handle.write().await.set_block(8, -45, 8, stone);
+        let updates = mgr.relight_around(pos).await;
+        assert_eq!(updates.len(), 1);
+        {
+            let guard = handle.read().await;
+            let sky = guard.sky_light().expect("sky light re-darkened");
+            assert_eq!(sky[1].get(8, 0, 8), 0);
+        }
     }
 
     #[tokio::test]

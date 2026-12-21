@@ -4,6 +4,7 @@
 
 pub mod block_states;
 pub mod game_registries;
+pub mod gameplay_tables;
 pub mod identifier;
 pub mod math;
 pub mod registry;
@@ -15,6 +16,7 @@ pub use game_registries::{
     GameRegistries, RegistryTagEntry, RuntimeSynchronizedData, SynchronizedRegistry,
     SynchronizedRegistryTags,
 };
+pub use gameplay_tables::{GameplayTables, ItemProps, ToolRule};
 pub use identifier::{Identifier, IdentifierError};
 pub use math::{Aabb, Axis, BlockPos, ChunkPos, Direction, SectionPos, Vec3};
 pub use registry::{Registry, RegistryError};

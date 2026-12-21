@@ -74,6 +74,33 @@ async fn vanilla_minecraft_classes_anti_xray_reveals_buried_ore() {
 }
 
 #[tokio::test]
+async fn vanilla_minecraft_classes_phase5_components_containers_signs_and_block_entities() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:stone", "phase5").await;
+}
+
+#[tokio::test]
+async fn vanilla_minecraft_classes_phase6_protocol_and_end_dragon() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
+        generator: zcraft::server::GeneratorKind::Noise,
+        seed: 1337,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:bedrock", "phase6").await;
+}
+
+#[tokio::test]
 async fn vanilla_minecraft_classes_decode_anti_xray_obfuscated_chunks() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");

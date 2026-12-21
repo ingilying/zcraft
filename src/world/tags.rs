@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Generated flattened tag tables (see `examples/asset_codegen.rs`).
 pub struct TagTableStatic {
@@ -22,6 +23,12 @@ pub struct TagRegistry {
 }
 
 impl TagRegistry {
+    /// Embedded vanilla tag registry used by server-side gameplay queries.
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<TagRegistry> = OnceLock::new();
+        GLOBAL.get_or_init(Self::embedded)
+    }
+
     pub fn empty() -> Self {
         Self::default()
     }

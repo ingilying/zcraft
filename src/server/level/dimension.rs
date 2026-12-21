@@ -363,6 +363,10 @@ impl ServerLevel {
             }
         }
 
+        if target_dim == DIM_THE_END {
+            self.sync_dragon_fight_to_player(entity_id);
+        }
+
         true
     }
 

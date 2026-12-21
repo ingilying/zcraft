@@ -30,6 +30,16 @@ fn main() {
         &assets.join("block_states.json"),
         &format!("{out_dir}/block_states.rs"),
     );
+    gen_gameplay_properties(
+        &assets.join("gameplay_properties.json"),
+        &assets.join("registries.json"),
+        &format!("{out_dir}/gameplay_properties.rs"),
+    );
+    gen_biome_parameters(
+        &assets.join("biome_parameters.json"),
+        &assets.join("registries.json"),
+        &format!("{out_dir}/biome_parameters.rs"),
+    );
 }
 
 fn read_json(path: &Path) -> Value {
@@ -308,4 +318,235 @@ fn gen_block_states(path: &Path, out_path: &str) {
     out.push_str("];\n");
 
     std::fs::write(out_path, out).expect("write block_states.rs");
+}
+
+fn gen_gameplay_properties(path: &Path, registries_path: &Path, out_path: &str) {
+    let raw = read_json(path);
+    let registries = read_json(registries_path);
+    let mut out = String::new();
+
+    for (name, key) in [
+        ("DATA_COMPONENT_TYPES", "data_component_types"),
+        ("MENUS", "menus"),
+        ("BLOCK_ENTITY_TYPES", "block_entity_types"),
+        ("MOB_EFFECTS", "mob_effects"),
+        ("SOUND_EVENTS", "sound_events"),
+        ("POTIONS", "potions"),
+        ("PARTICLE_TYPES", "particle_types"),
+    ] {
+        write_static_str_array(&mut out, name, &str_list(&raw[key]));
+    }
+    let enchantments = registries["synchronized_registries"]
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|e| e["registry"].as_str() == Some("minecraft:enchantment"))
+        })
+        .map(|e| str_list(&e["entries"]))
+        .unwrap_or_default();
+    write_static_str_array(&mut out, "ENCHANTMENTS", &enchantments);
+
+    let items = raw["items"].as_array().expect("items");
+    let int_array = |name: &str, values: Vec<String>| {
+        format!(
+            "pub static {name}: &[{}] = &[{}];\n",
+            if values.iter().any(|v| v.contains('.')) {
+                "f32"
+            } else {
+                "u32"
+            },
+            values.join(", ")
+        )
+    };
+    let mut max_stack = Vec::new();
+    let mut max_damage = Vec::new();
+    let mut fuel = Vec::new();
+    let mut attack_damage = Vec::new();
+    let mut attack_speed = Vec::new();
+    let mut armor = Vec::new();
+    let mut toughness = Vec::new();
+    let mut equip_slot = Vec::new();
+    let mut nutrition = Vec::new();
+    let mut saturation = Vec::new();
+    let mut eat_ticks = Vec::new();
+    let mut tool_default_speed = Vec::new();
+    let mut tool_damage_per_block = Vec::new();
+    let mut tool_rules = Vec::new();
+    for item in items {
+        max_stack.push(item["max_stack"].as_u64().unwrap_or(64).to_string());
+        max_damage.push(item["max_damage"].as_u64().unwrap_or(0).to_string());
+        fuel.push(item["fuel"].as_u64().unwrap_or(0).to_string());
+        let f = |v: &Value| -> String {
+            match v.as_f64() {
+                Some(n) => {
+                    let mut s = format!("{n:?}");
+                    if !s.contains('.') {
+                        s.push_str(".0");
+                    }
+                    s
+                }
+                None => "0.0".to_owned(),
+            }
+        };
+        attack_damage.push(f(&item["attack_damage"]));
+        attack_speed.push(f(&item["attack_speed"]));
+        armor.push(f(&item["armor"]));
+        toughness.push(f(&item["toughness"]));
+        equip_slot.push(item["equip_slot"].as_u64().unwrap_or(255).to_string());
+        nutrition.push(item["nutrition"].as_u64().unwrap_or(0).to_string());
+        saturation.push(f(&item["saturation"]));
+        eat_ticks.push(item["eat_ticks"].as_u64().unwrap_or(0).to_string());
+        match &item["tool"] {
+            Value::Null => {
+                tool_default_speed.push("1.0".to_owned());
+                tool_damage_per_block.push("0".to_owned());
+                tool_rules.push("&[]".to_owned());
+            }
+            tool => {
+                tool_default_speed.push(f(&tool["default_speed"]));
+                tool_damage_per_block
+                    .push(tool["damage_per_block"].as_u64().unwrap_or(1).to_string());
+                let rules = tool["rules"].as_array().expect("tool rules");
+                let mut parts = Vec::new();
+                for rule in rules {
+                    let blocks = rule["blocks"]
+                        .as_array()
+                        .expect("rule blocks")
+                        .iter()
+                        .map(|b| format!("{:?}", b.as_str().expect("block name")))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let speed = match rule["speed"].as_f64() {
+                        Some(v) => format!("Some({v:?}f32)"),
+                        None => "None".to_owned(),
+                    };
+                    let correct = match rule["correct"].as_bool() {
+                        Some(v) => format!("Some({v})"),
+                        None => "None".to_owned(),
+                    };
+                    parts.push(format!(
+                        "ToolRule {{ blocks: &[{blocks}], speed: {speed}, correct_for_drops: {correct} }}"
+                    ));
+                }
+                tool_rules.push(format!("&[{}]", parts.join(", ")));
+            }
+        }
+    }
+    let u32_array = |name: &str, values: Vec<String>| {
+        format!("pub static {name}: &[u32] = &[{}];\n", values.join(", "))
+    };
+    let f32_array = |name: &str, values: Vec<String>| {
+        format!("pub static {name}: &[f32] = &[{}];\n", values.join(", "))
+    };
+    let u8_array = |name: &str, values: Vec<String>| {
+        format!("pub static {name}: &[u8] = &[{}];\n", values.join(", "))
+    };
+    let u16_array = |name: &str, values: Vec<String>| {
+        format!("pub static {name}: &[u16] = &[{}];\n", values.join(", "))
+    };
+    let _ = int_array;
+    out.push_str(&u8_array("ITEM_MAX_STACK", max_stack));
+    out.push_str(&u16_array("ITEM_MAX_DAMAGE", max_damage));
+    out.push_str(&u32_array("ITEM_FUEL_TICKS", fuel));
+    out.push_str(&f32_array("ITEM_ATTACK_DAMAGE", attack_damage));
+    out.push_str(&f32_array("ITEM_ATTACK_SPEED", attack_speed));
+    out.push_str(&f32_array("ITEM_ARMOR", armor));
+    out.push_str(&f32_array("ITEM_ARMOR_TOUGHNESS", toughness));
+    out.push_str(&u8_array("ITEM_EQUIP_SLOT", equip_slot));
+    out.push_str(&u8_array("ITEM_NUTRITION", nutrition));
+    out.push_str(&f32_array("ITEM_SATURATION", saturation));
+    out.push_str(&u16_array("ITEM_EAT_TICKS", eat_ticks));
+    out.push_str(&f32_array("ITEM_TOOL_DEFAULT_SPEED", tool_default_speed));
+    out.push_str(&u8_array(
+        "ITEM_TOOL_DAMAGE_PER_BLOCK",
+        tool_damage_per_block,
+    ));
+    let _ = writeln!(out, "pub static ITEM_TOOL_RULES: &[&[ToolRule]] = &[");
+    for rules in &tool_rules {
+        let _ = writeln!(out, "    {rules},");
+    }
+    out.push_str("];\n");
+
+    let states = raw["total_block_states"].as_u64().expect("states") as usize;
+    let speeds = raw["destroy_speed"].as_array().expect("destroy_speed");
+    let requires = raw["requires_correct_tool"].as_array().expect("requires");
+    let mut speed_values = Vec::with_capacity(states);
+    for value in speeds.iter().take(states) {
+        let v = value.as_f64().unwrap_or(-1.0);
+        speed_values.push(format!("{v:?}f32"));
+    }
+    let requires_values: Vec<String> = requires
+        .iter()
+        .take(states)
+        .map(|v| {
+            if v.as_u64().unwrap_or(0) != 0 {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            }
+        })
+        .collect();
+    out.push_str(&f32_array("BLOCK_DESTROY_SPEED", speed_values));
+    out.push_str(&format!(
+        "pub static BLOCK_REQUIRES_CORRECT_TOOL: &[bool] = &[{}];\n",
+        requires_values.join(", ")
+    ));
+
+    std::fs::write(out_path, out).expect("write gameplay_properties.rs");
+}
+
+fn gen_biome_parameters(path: &Path, registries_path: &Path, out_path: &str) {
+    let raw = read_json(path);
+    let regs = read_json(registries_path);
+    let biome_ids: HashMap<String, u32> = str_list(&regs["biomes"])
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, i as u32))
+        .collect();
+
+    let mut out = String::with_capacity(512 * 1024);
+    for (const_name, json_key) in [
+        ("OVERWORLD_BIOME_PARAMS", "overworld"),
+        ("NETHER_BIOME_PARAMS", "nether"),
+    ] {
+        let _ = writeln!(out, "pub static {const_name}: &[([i64; 13], u32)] = &[");
+        for entry in raw[json_key].as_array().expect("biome param list") {
+            let arr = entry.as_array().expect("entry array");
+            let mut nums = [0i64; 13];
+            for (dst, val) in nums.iter_mut().zip(arr.iter().take(13)) {
+                *dst = val.as_i64().expect("i64");
+            }
+            let biome_name = arr[13].as_str().expect("biome name");
+            let biome_id = *biome_ids
+                .get(biome_name)
+                .unwrap_or_else(|| panic!("unknown biome in biome_parameters.json: {biome_name}"));
+            let _ = writeln!(out, "    ({nums:?}, {biome_id}),");
+        }
+        out.push_str("];\n");
+    }
+
+    let _ = writeln!(
+        out,
+        "#[allow(dead_code)]\npub static REFERENCE_SAMPLES: &[(&str, [i64; 6], &str)] = &["
+    );
+    if let Some(samples) = raw["reference_samples"].as_array() {
+        for s in samples {
+            let dim = s["dim"].as_str().expect("dim");
+            let pt_arr = s["point"].as_array().expect("point");
+            let pt = [
+                pt_arr[0].as_i64().unwrap(),
+                pt_arr[1].as_i64().unwrap(),
+                pt_arr[2].as_i64().unwrap(),
+                pt_arr[3].as_i64().unwrap(),
+                pt_arr[4].as_i64().unwrap(),
+                pt_arr[5].as_i64().unwrap(),
+            ];
+            let biome = s["biome"].as_str().expect("biome");
+            let _ = writeln!(out, "    ({dim:?}, {pt:?}, {biome:?}),");
+        }
+    }
+    out.push_str("];\n");
+
+    std::fs::write(out_path, out).expect("write biome_parameters.rs");
 }

@@ -3,6 +3,7 @@
 
 pub mod codec;
 pub mod crypto;
+pub mod entity_data;
 pub mod error;
 pub mod frame;
 pub mod packets;

@@ -81,6 +81,17 @@ pub struct StructureTemplateStatic {
     pub size: [i32; 3],
     pub blocks: &'static [(i16, i16, i16, u16)],
     pub chests: &'static [StructureChestStatic],
+    pub jigsaws: &'static [JigsawConnectorStatic],
+}
+
+pub struct JigsawConnectorStatic {
+    pub pos: [i32; 3],
+    pub front: Direction6,
+    pub name: &'static str,
+    pub target: &'static str,
+    pub pool: &'static str,
+    pub final_state: u32,
+    pub joint: &'static str,
 }
 
 pub struct StructureChestStatic {
@@ -100,6 +111,85 @@ pub struct StructureRuleStatic {
 
 include!("../generated/structures.rs");
 
+/// 6-way cardinal direction for Jigsaw connectors (`minecraft:jigsaw` `orientation` front face).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction6 {
+    North,
+    South,
+    East,
+    West,
+    Up,
+    Down,
+}
+
+impl Direction6 {
+    pub fn from_jigsaw_orientation(orientation: &str) -> Self {
+        let front = orientation.split('_').next().unwrap_or("north");
+        match front {
+            "south" => Self::South,
+            "east" => Self::East,
+            "west" => Self::West,
+            "up" => Self::Up,
+            "down" => Self::Down,
+            _ => Self::North,
+        }
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::East => Self::West,
+            Self::West => Self::East,
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+        }
+    }
+
+    pub const fn offset(self) -> [i32; 3] {
+        match self {
+            Self::North => [0, 0, -1],
+            Self::South => [0, 0, 1],
+            Self::East => [1, 0, 0],
+            Self::West => [-1, 0, 0],
+            Self::Up => [0, 1, 0],
+            Self::Down => [0, -1, 0],
+        }
+    }
+
+    pub const fn rotate(self, rot: StructureRotation) -> Self {
+        match (self, rot) {
+            (d, StructureRotation::None) => d,
+            (Self::Up, _) => Self::Up,
+            (Self::Down, _) => Self::Down,
+            (Self::North, StructureRotation::Clockwise90) => Self::East,
+            (Self::East, StructureRotation::Clockwise90) => Self::South,
+            (Self::South, StructureRotation::Clockwise90) => Self::West,
+            (Self::West, StructureRotation::Clockwise90) => Self::North,
+            (Self::North, StructureRotation::Clockwise180) => Self::South,
+            (Self::South, StructureRotation::Clockwise180) => Self::North,
+            (Self::East, StructureRotation::Clockwise180) => Self::West,
+            (Self::West, StructureRotation::Clockwise180) => Self::East,
+            (Self::North, StructureRotation::Counterclockwise90) => Self::West,
+            (Self::West, StructureRotation::Counterclockwise90) => Self::South,
+            (Self::South, StructureRotation::Counterclockwise90) => Self::East,
+            (Self::East, StructureRotation::Counterclockwise90) => Self::North,
+        }
+    }
+}
+
+/// Extracted `minecraft:jigsaw` connector from a vanilla `.nbt` structure template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JigsawConnector {
+    pub pos: [i32; 3],
+    pub front: Direction6,
+    pub name: String,
+    pub target: String,
+    pub pool: String,
+    pub final_state: u32,
+    pub joint: String,
+}
+
 /// Reusable 3D structure blueprint parsed from a vanilla `.nbt` structure file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructureTemplate {
@@ -107,6 +197,7 @@ pub struct StructureTemplate {
     pub size: [i32; 3],
     pub blocks: Vec<StructureBlock>,
     pub chests: Vec<StructureChest>,
+    pub jigsaws: Vec<JigsawConnector>,
 }
 
 impl StructureTemplate {
@@ -146,36 +237,42 @@ impl StructureTemplate {
         let regs = GameRegistries::global();
         let chest_state = regs.block_state_id("minecraft:chest").unwrap_or(u32::MAX);
 
-        // `None` in palette_ids marks a skipped authoring block (e.g. structure_void / jigsaw)
-        let mut palette_ids: Vec<Option<u32>> = Vec::new();
+        enum PaletteEntry {
+            Block(u32),
+            Jigsaw(Direction6),
+            Skip,
+        }
+        let mut palette_ids: Vec<PaletteEntry> = Vec::new();
         if let Some(palette) = root.get_list("palette") {
             for entry in palette {
                 let mapped = if let NbtTag::String(name) = entry {
-                    // MC 26.3 may encode default states as bare block ids
-                    if matches!(
+                    if name == "minecraft:jigsaw" {
+                        PaletteEntry::Jigsaw(Direction6::North)
+                    } else if matches!(
                         name.as_str(),
-                        "minecraft:structure_void"
-                            | "minecraft:jigsaw"
-                            | "minecraft:structure_block"
+                        "minecraft:structure_void" | "minecraft:structure_block"
                     ) {
-                        None
+                        PaletteEntry::Skip
                     } else {
-                        Some(regs.block_state_id(name).unwrap_or(0))
+                        PaletteEntry::Block(regs.block_state_id(name).unwrap_or(0))
                     }
                 } else if let NbtTag::Compound(c) = entry {
-                    // MC 26.3 templates use `id` (+ `properties`) or the either-codec form
-                    // `{"": "minecraft:stone"}`; older ones use `Name`
                     let c = c.get_compound("").unwrap_or(c);
                     match c
                         .get_string("id")
                         .or_else(|| c.get_string("Name"))
                         .or_else(|| c.get_string(""))
                     {
-                        Some(
-                            "minecraft:structure_void"
-                            | "minecraft:jigsaw"
-                            | "minecraft:structure_block",
-                        ) => None,
+                        Some("minecraft:jigsaw") => {
+                            let orient = c
+                                .get_compound("properties")
+                                .and_then(|p| p.get_string("orientation"))
+                                .unwrap_or("north_up");
+                            PaletteEntry::Jigsaw(Direction6::from_jigsaw_orientation(orient))
+                        }
+                        Some("minecraft:structure_void" | "minecraft:structure_block") => {
+                            PaletteEntry::Skip
+                        }
                         Some(name) => {
                             let properties = c
                                 .get_compound("properties")
@@ -185,12 +282,12 @@ impl StructureTemplate {
                                 .state_id(name, &properties)
                                 .or_else(|| regs.block_state_id(name))
                                 .unwrap_or(0);
-                            Some(state)
+                            PaletteEntry::Block(state)
                         }
-                        None => Some(0),
+                        None => PaletteEntry::Block(0),
                     }
                 } else {
-                    Some(0)
+                    PaletteEntry::Block(0)
                 };
                 palette_ids.push(mapped);
             }
@@ -198,6 +295,7 @@ impl StructureTemplate {
 
         let mut blocks = Vec::new();
         let mut chests = Vec::new();
+        let mut jigsaws = Vec::new();
         if let Some(raw_blocks) = root.get_list("blocks") {
             for entry in raw_blocks {
                 let NbtTag::Compound(c) = entry else {
@@ -214,24 +312,66 @@ impl StructureTemplate {
                     continue;
                 };
                 let state_idx = c.get_int("state").unwrap_or(0) as usize;
-                let Some(Some(state_id)) = palette_ids.get(state_idx).copied() else {
-                    continue;
-                };
-                blocks.push(StructureBlock {
-                    x: *x,
-                    y: *y,
-                    z: *z,
-                    state_id,
-                });
-                if state_id == chest_state {
-                    let loot_table = c
-                        .get_compound("nbt")
-                        .and_then(|nbt| nbt.get_string("LootTable"))
-                        .map(ToOwned::to_owned);
-                    chests.push(StructureChest {
-                        pos: [*x, *y, *z],
-                        loot_table,
-                    });
+                match palette_ids.get(state_idx) {
+                    Some(PaletteEntry::Block(state_id)) => {
+                        blocks.push(StructureBlock {
+                            x: *x,
+                            y: *y,
+                            z: *z,
+                            state_id: *state_id,
+                        });
+                        if *state_id == chest_state {
+                            let loot_table = c
+                                .get_compound("nbt")
+                                .and_then(|nbt| nbt.get_string("LootTable"))
+                                .map(ToOwned::to_owned);
+                            chests.push(StructureChest {
+                                pos: [*x, *y, *z],
+                                loot_table,
+                            });
+                        }
+                    }
+                    Some(PaletteEntry::Jigsaw(front)) => {
+                        let nbt = c.get_compound("nbt");
+                        let name = nbt
+                            .and_then(|n| n.get_string("name"))
+                            .unwrap_or("minecraft:empty")
+                            .to_owned();
+                        let target = nbt
+                            .and_then(|n| n.get_string("target"))
+                            .unwrap_or("minecraft:empty")
+                            .to_owned();
+                        let pool = nbt
+                            .and_then(|n| n.get_string("pool"))
+                            .unwrap_or("minecraft:empty")
+                            .to_owned();
+                        let joint = nbt
+                            .and_then(|n| n.get_string("joint"))
+                            .unwrap_or("rollable")
+                            .to_owned();
+                        let final_state_str = nbt
+                            .and_then(|n| n.get_string("final_state"))
+                            .unwrap_or("minecraft:air");
+                        let final_state = parse_final_state_string(final_state_str);
+                        jigsaws.push(JigsawConnector {
+                            pos: [*x, *y, *z],
+                            front: *front,
+                            name,
+                            target,
+                            pool,
+                            final_state,
+                            joint,
+                        });
+                        if final_state != 0 {
+                            blocks.push(StructureBlock {
+                                x: *x,
+                                y: *y,
+                                z: *z,
+                                state_id: final_state,
+                            });
+                        }
+                    }
+                    _ => continue,
                 }
             }
         }
@@ -241,6 +381,7 @@ impl StructureTemplate {
             size,
             blocks,
             chests,
+            jigsaws,
         })
     }
 
@@ -464,6 +605,19 @@ impl StructureRegistry {
                             .map(|c| StructureChest {
                                 pos: c.pos,
                                 loot_table: c.loot_table.map(ToOwned::to_owned),
+                            })
+                            .collect(),
+                        jigsaws: t
+                            .jigsaws
+                            .iter()
+                            .map(|j| JigsawConnector {
+                                pos: j.pos,
+                                front: j.front,
+                                name: j.name.to_owned(),
+                                target: j.target.to_owned(),
+                                pool: j.pool.to_owned(),
+                                final_state: j.final_state,
+                                joint: j.joint.to_owned(),
                             })
                             .collect(),
                     },
@@ -776,6 +930,40 @@ fn resolve_structure_templates(data_dir: &Path, struct_json: &serde_json::Value)
     result
 }
 
+/// Parses a Jigsaw `final_state` string such as `"minecraft:grass_block"` or
+/// `"minecraft:oak_stairs[facing=north,half=bottom]"` into a block state ID.
+fn parse_final_state_string(raw: &str) -> u32 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "minecraft:air"
+                | "minecraft:cave_air"
+                | "minecraft:void_air"
+                | "minecraft:structure_void"
+        )
+    {
+        return 0;
+    }
+    let regs = GameRegistries::global();
+    if let Some((name, rest)) = trimmed.split_once('[') {
+        let props_str = rest.trim_end_matches(']');
+        let props: Vec<(String, String)> = props_str
+            .split(',')
+            .filter_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                Some((k.trim().to_owned(), v.trim().to_owned()))
+            })
+            .collect();
+        BlockStateTable::global()
+            .state_id(name, &props)
+            .or_else(|| regs.block_state_id(name))
+            .unwrap_or(0)
+    } else {
+        regs.block_state_id(trimmed).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +1002,7 @@ mod tests {
                 pos: [4, 1, 2],
                 loot_table: None,
             }],
+            jigsaws: Vec::new(),
         };
 
         let bytes = original.to_nbt_bytes().unwrap();

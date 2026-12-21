@@ -69,8 +69,34 @@ impl ServerLevel {
             tag.insert("Health", NbtTag::Float(living.health));
             tag.insert("foodLevel", NbtTag::Int(living.food));
             tag.insert("foodSaturationLevel", NbtTag::Float(living.saturation));
+            tag.insert("foodExhaustionLevel", NbtTag::Float(living.exhaustion));
             tag.insert("FallDistance", NbtTag::Double(living.fall_distance));
         }
+        tag.insert("XpLevel", NbtTag::Int(player.xp_level));
+        tag.insert("XpP", NbtTag::Float(player.xp_progress));
+        tag.insert("XpTotal", NbtTag::Int(player.total_xp));
+        tag.insert("XpSeed", NbtTag::Int(player.xp_seed));
+        let effects: Vec<NbtTag> = player
+            .effects
+            .iter()
+            .filter_map(|effect| {
+                let name =
+                    crate::core::GameplayTables::global().mob_effect_name(effect.effect_id)?;
+                let mut c = NbtCompound::new();
+                // Vanilla 26.3 MobEffectInstance codec keys.
+                c.insert("id", NbtTag::String(name.to_owned()));
+                c.insert("amplifier", NbtTag::Byte(effect.amplifier as i8));
+                c.insert("duration", NbtTag::Int(effect.duration));
+                c.insert("ambient", NbtTag::Byte(i8::from(effect.flags & 1 != 0)));
+                c.insert(
+                    "show_particles",
+                    NbtTag::Byte(i8::from(effect.flags & 2 != 0)),
+                );
+                c.insert("show_icon", NbtTag::Byte(i8::from(effect.flags & 4 != 0)));
+                Some(NbtTag::Compound(c))
+            })
+            .collect();
+        tag.insert("active_effects", NbtTag::List(effects));
         tag.insert("playerGameType", NbtTag::Int(player.game_mode as i32));
         tag.insert(
             "SelectedItemSlot",
@@ -141,6 +167,9 @@ impl ServerLevel {
             if let Some(NbtTag::Float(saturation)) = root.get("foodSaturationLevel") {
                 living.saturation = *saturation;
             }
+            if let Some(NbtTag::Float(exhaustion)) = root.get("foodExhaustionLevel") {
+                living.exhaustion = *exhaustion;
+            }
             living.fall_distance = root
                 .get("FallDistance")
                 .map(|t| match t {
@@ -165,7 +194,52 @@ impl ServerLevel {
         if let Some(slot) = root.get_int("SelectedItemSlot") {
             player.inventory.selected_hotbar = (slot.clamp(0, 8)) as u8;
         }
+        player.xp_level = root.get_int("XpLevel").unwrap_or(0);
+        player.xp_progress = root.get_float("XpP").unwrap_or(0.0);
+        player.total_xp = root.get_int("XpTotal").unwrap_or(0);
+        player.xp_seed = root.get_int("XpSeed").unwrap_or(0);
+        if let Some(list) = root.get_list("active_effects") {
+            player.effects.clear();
+            for entry in list {
+                let NbtTag::Compound(c) = entry else {
+                    continue;
+                };
+                let Some(id) = c.get_string("id").or_else(|| c.get_string("Id")) else {
+                    continue;
+                };
+                let Some(effect_id) = crate::core::GameplayTables::global().mob_effect_id(id)
+                else {
+                    continue;
+                };
+                let mut flags = 0u8;
+                if c.get_byte("ambient").unwrap_or(0) != 0 {
+                    flags |= 1;
+                }
+                if c.get_byte("show_particles").unwrap_or(1) != 0 {
+                    flags |= 2;
+                }
+                if c.get_byte("show_icon").unwrap_or(1) != 0 {
+                    flags |= 4;
+                }
+                player.effects.push(crate::entity::ActiveEffect {
+                    effect_id,
+                    duration: c
+                        .get_int("duration")
+                        .or_else(|| c.get_int("Duration"))
+                        .unwrap_or(0),
+                    amplifier: c
+                        .get_byte("amplifier")
+                        .map(i32::from)
+                        .or_else(|| c.get_int("Amplifier"))
+                        .unwrap_or(0),
+                    flags,
+                });
+            }
+        }
         if let Some(items) = root.get_list("Inventory") {
+            for slot in 0..PLAYER_INVENTORY_SLOTS {
+                player.inventory.set(slot, ItemStack::empty());
+            }
             for entry in items {
                 let NbtTag::Compound(c) = entry else {
                     continue;

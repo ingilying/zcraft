@@ -250,3 +250,58 @@ pub struct PlayerRespawnEvent {
 }
 
 impl Event for PlayerRespawnEvent {}
+
+/// Fired when a player opens an inventory/menu.
+#[derive(Debug, Clone)]
+pub struct InventoryOpenEvent {
+    pub entity_id: EntityId,
+    pub container_id: i32,
+    pub cancelled: bool,
+}
+
+impl Event for InventoryOpenEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for InventoryOpenEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// Fired when a player closes an inventory/menu.
+#[derive(Debug, Clone)]
+pub struct InventoryCloseEvent {
+    pub entity_id: EntityId,
+    pub container_id: i32,
+}
+
+impl Event for InventoryCloseEvent {}
+
+/// Fired after a crafting recipe result is taken.
+#[derive(Debug, Clone)]
+pub struct CraftItemEvent {
+    pub entity_id: EntityId,
+    pub result: ItemStack,
+    pub cancelled: bool,
+}
+
+impl Event for CraftItemEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+impl Cancellable for CraftItemEvent {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}

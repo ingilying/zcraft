@@ -3,9 +3,17 @@
 //! Entities are owned directly by `ServerLevel` and ticked lock-free in the 20 TPS main loop.
 
 pub mod ai;
+pub mod combat;
+pub mod dragon;
+pub mod effect;
+pub mod enchant;
+pub mod hunger;
 pub mod inventory;
 pub mod item;
+pub mod menu;
+pub mod mining;
 pub mod physics;
+pub mod projectile;
 
 use uuid::Uuid;
 
@@ -14,12 +22,17 @@ use crate::nbt::{NbtCompound, NbtTag};
 use crate::protocol::packets::ProfileProperty;
 
 pub use ai::{MobData, MobKind, find_path};
-pub use inventory::{HOTBAR_START, Inventory, PLAYER_INVENTORY_SLOTS, click_type};
+pub use dragon::{DragonPhase, ENDER_DRAGON_MAX_HEALTH, EndCrystalState, EnderDragonFight};
+pub use effect::{ActiveEffect, effect_amplifier, has_effect};
+pub use inventory::{HOTBAR_START, Inventory, OFFHAND_SLOT, PLAYER_INVENTORY_SLOTS, click_type};
 pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};
+pub use menu::{OpenMenu, OpenMenuKind};
+pub use mining::{MiningSession, calc_destroy_progress, can_harvest_block};
 pub use physics::{
     CollisionResult, FALL_DAMAGE_THRESHOLD, HORIZONTAL_DRAG, ITEM_GRAVITY, LIVING_GRAVITY,
     VERTICAL_DRAG, calculate_fall_damage, knockback_velocity, resolve_aabb_movement,
 };
+pub use projectile::{ProjectileData, ProjectileKind, launch_velocity, segment_aabb_intersect};
 
 /// Unique runtime entity identifier within a world.
 pub type EntityId = i32;
@@ -79,6 +92,7 @@ pub struct LivingStats {
     pub fall_distance: f64,
     pub invulnerable_ticks: u16,
     pub dead: bool,
+    pub exhaustion: f32,
 }
 
 impl Default for LivingStats {
@@ -91,8 +105,18 @@ impl Default for LivingStats {
             fall_distance: 0.0,
             invulnerable_ticks: 0,
             dead: false,
+            exhaustion: 0.0,
         }
     }
+}
+
+/// Active item use state (eating, blocking with a shield, drawing a bow).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsingItem {
+    pub hand: i32,
+    pub slot: usize,
+    pub item_id: u32,
+    pub ticks: u32,
 }
 
 /// High-level entity classification.
@@ -101,6 +125,7 @@ pub enum EntityKind {
     Player,
     Item,
     Mob,
+    Projectile,
 }
 
 /// Player-specific state attached to player entities.
@@ -113,6 +138,24 @@ pub struct PlayerData {
     pub current_chunk: ChunkPos,
     pub view_distance: i32,
     pub portal_cooldown: u32,
+    pub sneaking: bool,
+    pub sprinting: bool,
+    pub flying: bool,
+    pub skin_parts: u8,
+    pub main_hand: u8,
+    pub next_container_id: u8,
+    pub open_menu: Option<OpenMenu>,
+    pub mining: Option<MiningSession>,
+    pub ticks_since_last_attack: u32,
+    pub using_item: Option<UsingItem>,
+    pub effects: Vec<ActiveEffect>,
+    pub xp_level: i32,
+    pub xp_progress: f32,
+    pub total_xp: i32,
+    pub xp_seed: i32,
+    pub regen_timer: u32,
+    pub starve_timer: u32,
+    pub shield_cooldown_ticks: u16,
 }
 
 /// Dropped-item state attached to `ItemEntity` instances.
@@ -139,6 +182,7 @@ pub struct Entity {
     pub player: Option<PlayerData>,
     pub item: Option<ItemEntityData>,
     pub mob: Option<MobData>,
+    pub projectile: Option<ProjectileData>,
     /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
     pub dirty_transform: bool,
     /// Entity Activation Range state: `false` while no player is within this entity's
@@ -181,9 +225,28 @@ impl Entity {
                 current_chunk: spawn_pos.block_pos().chunk_pos(),
                 view_distance,
                 portal_cooldown: 0,
+                sneaking: false,
+                sprinting: false,
+                flying: false,
+                skin_parts: 0,
+                main_hand: 1,
+                next_container_id: 1,
+                open_menu: None,
+                mining: None,
+                ticks_since_last_attack: 0,
+                using_item: None,
+                effects: Vec::new(),
+                xp_level: 0,
+                xp_progress: 0.0,
+                total_xp: 0,
+                xp_seed: 0,
+                regen_timer: 0,
+                starve_timer: 0,
+                shield_cooldown_ticks: 0,
             }),
             item: None,
             mob: None,
+            projectile: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -217,6 +280,7 @@ impl Entity {
                 age_ticks: 0,
             }),
             mob: None,
+            projectile: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -251,6 +315,50 @@ impl Entity {
             player: None,
             item: None,
             mob: Some(MobData::new(mob_kind)),
+            projectile: None,
+            dirty_transform: false,
+            active: true,
+            active_until_tick: 0,
+            activation_dirty: true,
+        }
+    }
+
+    /// Creates a projectile entity (`Arrow`, snowball, egg, ender pearl, splash potion).
+    pub fn new_projectile(
+        id: EntityId,
+        kind: ProjectileKind,
+        shooter_id: Option<EntityId>,
+        position: Vec3,
+        velocity: Vec3,
+        damage: f32,
+        potion_name: Option<String>,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        let entity_type_id = regs
+            .entity_types
+            .id_of(&crate::core::Identifier::parse(kind.entity_type_name()).unwrap())
+            .unwrap_or(0);
+        Self {
+            id,
+            uuid: Uuid::new_v4(),
+            entity_type_id,
+            kind: EntityKind::Projectile,
+            dimension: "minecraft:overworld".to_owned(),
+            transform: Transform::new(position, 0.0, 0.0, false),
+            velocity,
+            half_width: 0.25,
+            height: 0.5,
+            living: None,
+            player: None,
+            item: None,
+            mob: None,
+            projectile: Some(ProjectileData {
+                kind,
+                shooter_id,
+                damage,
+                age: 0,
+                potion_name,
+            }),
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -263,7 +371,7 @@ impl Entity {
         match self.kind {
             EntityKind::Mob => self.mob.as_ref().map(|m| m.mob_kind.entity_type_name()),
             EntityKind::Item => Some("minecraft:item"),
-            EntityKind::Player => None,
+            EntityKind::Player | EntityKind::Projectile => None,
         }
     }
 

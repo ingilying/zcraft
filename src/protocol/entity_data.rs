@@ -1,0 +1,217 @@
+//! `SynchedEntityData` metadata framework and MC 26.3 serializer IDs (Phase 5 Step 3).
+
+use crate::entity::ItemStack;
+use crate::nbt::{NbtCompound, NbtTag};
+
+use super::codec::{PacketReader, PacketWriter};
+use super::error::Result;
+
+pub const DATA_SHARED_FLAGS: u8 = 0;
+pub const DATA_POSE: u8 = 6;
+pub const DATA_ITEM: u8 = 8;
+pub const DATA_LIVING_FLAGS: u8 = 8;
+pub const DATA_HEALTH: u8 = 9;
+pub const DATA_MAIN_HAND: u8 = 15;
+pub const DATA_SKIN_PARTS: u8 = 16;
+
+// Mob / subclass SynchedEntityData indices (Entity 0..=7 -> LivingEntity 8..=14 -> Mob 15)
+pub const DATA_MOB_FLAGS: u8 = 15;
+pub const DATA_AGEABLE_BABY: u8 = 16;
+pub const DATA_AGEABLE_AGE_LOCKED: u8 = 17;
+pub const DATA_SHEEP_WOOL: u8 = 18;
+pub const DATA_CREEPER_SWELL_DIR: u8 = 16;
+pub const DATA_CREEPER_IS_POWERED: u8 = 17;
+pub const DATA_CREEPER_IS_IGNITED: u8 = 18;
+pub const DATA_SPIDER_FLAGS: u8 = 16;
+pub const DATA_BLAZE_FLAGS: u8 = 16;
+pub const DATA_ENDERMAN_CARRY_STATE: u8 = 16;
+pub const DATA_ENDERMAN_CREEPY: u8 = 17;
+pub const DATA_ENDERMAN_STARED_AT: u8 = 18;
+pub const DATA_VILLAGER_UNHAPPY_COUNTER: u8 = 18;
+pub const DATA_VILLAGER_DATA: u8 = 19;
+pub const DATA_DRAGON_PHASE: u8 = 16;
+
+pub const POSE_STANDING: u8 = 0;
+pub const POSE_FALL_FLYING: u8 = 1;
+pub const POSE_SWIMMING: u8 = 3;
+pub const POSE_CROUCHING: u8 = 5;
+
+/// Core MC 26.3 `EntityDataSerializers` values.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityDataValue {
+    Byte(u8),
+    VarInt(i32),
+    Float(f32),
+    OptionalComponent(Option<String>),
+    ItemStack(ItemStack),
+    Boolean(bool),
+    OptionalBlockState(u32),
+    VillagerData {
+        villager_type: i32,
+        profession: i32,
+        level: i32,
+    },
+    Pose(u8),
+    HumanoidArm(u8),
+}
+
+impl EntityDataValue {
+    pub const fn serializer_id(&self) -> i32 {
+        match self {
+            Self::Byte(_) => 0,
+            Self::VarInt(_) => 1,
+            Self::Float(_) => 3,
+            Self::OptionalComponent(_) => 6,
+            Self::ItemStack(_) => 7,
+            Self::Boolean(_) => 8,
+            Self::OptionalBlockState(_) => 15,
+            Self::VillagerData { .. } => 18,
+            Self::Pose(_) => 20,
+            Self::HumanoidArm(_) => 42,
+        }
+    }
+
+    pub fn encode(&self, w: &mut PacketWriter) -> Result<()> {
+        w.write_varint(self.serializer_id());
+        match self {
+            Self::Byte(v) => w.write_u8(*v),
+            Self::VarInt(v) => w.write_varint(*v),
+            Self::Float(v) => w.write_f32(*v),
+            Self::OptionalComponent(Some(text)) => {
+                w.write_bool(true);
+                let mut comp = NbtCompound::new();
+                comp.insert("text", NbtTag::String(text.clone()));
+                w.write_network_nbt(Some(&NbtTag::Compound(comp)))?;
+            }
+            Self::OptionalComponent(None) => w.write_bool(false),
+            Self::ItemStack(stack) => stack.encode_network(w),
+            Self::Boolean(v) => w.write_bool(*v),
+            Self::OptionalBlockState(state_id) => w.write_varint(*state_id as i32),
+            Self::VillagerData {
+                villager_type,
+                profession,
+                level,
+            } => {
+                w.write_varint(*villager_type);
+                w.write_varint(*profession);
+                w.write_varint(*level);
+            }
+            Self::Pose(v) => w.write_varint(i32::from(*v)),
+            Self::HumanoidArm(v) => w.write_varint(i32::from(*v)),
+        }
+        Ok(())
+    }
+
+    pub fn decode(serializer: i32, r: &mut PacketReader<'_>) -> Result<Self> {
+        Ok(match serializer {
+            0 => Self::Byte(r.read_u8()?),
+            1 => Self::VarInt(r.read_varint()?),
+            3 => Self::Float(r.read_f32()?),
+            6 => {
+                if r.read_bool()? {
+                    let text = match r.read_network_nbt()? {
+                        Some(NbtTag::String(s)) => s,
+                        Some(NbtTag::Compound(c)) => {
+                            c.get_string("text").unwrap_or_default().to_owned()
+                        }
+                        _ => String::new(),
+                    };
+                    Self::OptionalComponent(Some(text))
+                } else {
+                    Self::OptionalComponent(None)
+                }
+            }
+            7 => Self::ItemStack(ItemStack::decode_network_trusted(r)?),
+            8 => Self::Boolean(r.read_bool()?),
+            15 => Self::OptionalBlockState(r.read_varint()? as u32),
+            18 => Self::VillagerData {
+                villager_type: r.read_varint()?,
+                profession: r.read_varint()?,
+                level: r.read_varint()?,
+            },
+            20 => Self::Pose(r.read_varint()?.clamp(0, 255) as u8),
+            42 => Self::HumanoidArm(r.read_varint()?.clamp(0, 255) as u8),
+            other => {
+                return Err(crate::protocol::ProtocolError::InvalidData(format!(
+                    "unknown entity data serializer {other}"
+                )));
+            }
+        })
+    }
+}
+
+/// Encodes `ClientboundSetEntityDataPacket` (`id = 101`).
+pub fn encode_set_entity_data(
+    entity_id: i32,
+    entries: &[(u8, EntityDataValue)],
+) -> Result<Vec<u8>> {
+    let mut w = PacketWriter::with_capacity(32);
+    w.write_varint(entity_id);
+    for (index, value) in entries {
+        w.write_u8(*index);
+        value.encode(&mut w)?;
+    }
+    w.write_u8(0xFF);
+    Ok(w.into_bytes().to_vec())
+}
+
+/// Decodes the packet body into `(entity_id, entries)`.
+pub fn decode_set_entity_data(body: &[u8]) -> Result<(i32, Vec<(u8, EntityDataValue)>)> {
+    let mut r = PacketReader::new(body);
+    let entity_id = r.read_varint()?;
+    let mut entries = Vec::new();
+    loop {
+        let index = r.read_u8()?;
+        if index == 0xFF {
+            break;
+        }
+        let serializer = r.read_varint()?;
+        entries.push((index, EntityDataValue::decode(serializer, &mut r)?));
+    }
+    Ok((entity_id, entries))
+}
+
+/// Encodes `ClientboundSetEquipmentPacket` (`id = 104`). Slot indices follow EquipmentSlot
+/// (0 mainhand, 1 offhand, 2 feet, 3 legs, 4 chest, 5 head); 0x80 marks more entries.
+pub fn encode_set_equipment(entity_id: i32, slots: &[(u8, ItemStack)]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(24);
+    w.write_varint(entity_id);
+    for (i, (slot, stack)) in slots.iter().enumerate() {
+        let mut s = *slot;
+        if i + 1 < slots.len() {
+            s |= 0x80;
+        }
+        w.write_u8(s);
+        stack.encode_network(&mut w);
+    }
+    w.into_bytes().to_vec()
+}
+
+/// Player shared flags bits.
+pub const FLAG_ON_FIRE: u8 = 0x01;
+pub const FLAG_CROUCHING: u8 = 0x02;
+pub const FLAG_SPRINTING: u8 = 0x08;
+
+/// Computes the player `DATA_SHARED_FLAGS` byte.
+pub fn shared_flags(on_fire: bool, crouching: bool, sprinting: bool) -> u8 {
+    let mut flags = 0;
+    if on_fire {
+        flags |= FLAG_ON_FIRE;
+    }
+    if crouching {
+        flags |= FLAG_CROUCHING;
+    }
+    if sprinting {
+        flags |= FLAG_SPRINTING;
+    }
+    flags
+}
+
+/// Fixed pose byte for sneaking.
+pub const fn player_pose(sneaking: bool) -> u8 {
+    if sneaking {
+        POSE_CROUCHING
+    } else {
+        POSE_STANDING
+    }
+}

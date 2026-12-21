@@ -10,6 +10,7 @@ pub mod vanilla_assets;
 
 use std::io;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
@@ -21,10 +22,10 @@ use crate::core::{
     MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
 };
 use crate::world::{
-    AntiXrayEngine, ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER,
-    DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator, GameplayDataPack, LevelData,
-    NetherChunkGenerator, NoiseChunkGenerator, OverworldDataPack, StructureRegistry,
-    SuperflatGenerator, VoidGenerator, dimension_region_dir,
+    AntiXrayEngine, BiomeSpawnTable, ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END,
+    DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator,
+    GameplayDataPack, LevelData, NetherChunkGenerator, NoiseChunkGenerator, OverworldDataPack,
+    StructureRegistry, SuperflatGenerator, VoidGenerator, dimension_region_dir,
 };
 
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
@@ -89,11 +90,17 @@ impl ZCraftServer {
         };
         let sea_level = overworld_pack.sea_level;
 
+        let local_datapack_dir = vanilla_data_dir.clone().or_else(|| {
+            let bundled = Path::new("assets/vanilla/26.3/data");
+            bundled.is_dir().then(|| PathBuf::from(bundled))
+        });
+
+        let overworld_dim_type = dim_types.overworld();
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
             GeneratorKind::Void => Arc::new(VoidGenerator),
             GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
             GeneratorKind::Noise => {
-                let structures = match &vanilla_data_dir {
+                let structures = match &local_datapack_dir {
                     Some(dir) => {
                         let reg = StructureRegistry::load_from_vanilla_datapack(dir);
                         info!(
@@ -109,16 +116,22 @@ impl ZCraftServer {
                     }
                     None => Arc::new(StructureRegistry::embedded()),
                 };
-                Arc::new(NoiseChunkGenerator::from_datapack(
-                    config.seed,
-                    overworld_pack,
-                    structures,
-                ))
+                let mut noise_gen =
+                    NoiseChunkGenerator::from_datapack(config.seed, overworld_pack, structures);
+                if let Some(dir) = &local_datapack_dir {
+                    noise_gen = noise_gen.with_vanilla_density_pipeline(dir);
+                }
+                Arc::new(noise_gen)
             }
         };
         let chunks = match config.effective_region_dir() {
-            Some(dir) => ChunkManager::with_region_dir(dir, generator)
-                .map_err(|e| io::Error::other(format!("failed to open region dir: {e}")))?,
+            Some(dir) => ChunkManager::with_region_dir_layout(
+                dir,
+                generator,
+                overworld_dim_type.section_count(),
+                overworld_dim_type.has_skylight,
+            )
+            .map_err(|e| io::Error::other(format!("failed to open region dir: {e}")))?,
             None => ChunkManager::in_memory(generator),
         };
         let chunks = Arc::new(apply_anti_xray(chunks, &config, DIM_OVERWORLD));
@@ -137,9 +150,11 @@ impl ZCraftServer {
             &nether_settings,
         ));
         let nether_chunks = match &config.world_dir {
-            Some(world_dir) => ChunkManager::with_region_dir(
+            Some(world_dir) => ChunkManager::with_region_dir_layout(
                 dimension_region_dir(world_dir, DIM_THE_NETHER),
                 nether_gen,
+                nether_dim_type.section_count(),
+                nether_dim_type.has_skylight,
             )
             .map_err(|e| io::Error::other(format!("failed to open Nether region dir: {e}")))?,
             None => ChunkManager::in_memory(nether_gen),
@@ -159,10 +174,13 @@ impl ZCraftServer {
             &end_settings,
         ));
         let end_chunks = match &config.world_dir {
-            Some(world_dir) => {
-                ChunkManager::with_region_dir(dimension_region_dir(world_dir, DIM_THE_END), end_gen)
-                    .map_err(|e| io::Error::other(format!("failed to open End region dir: {e}")))?
-            }
+            Some(world_dir) => ChunkManager::with_region_dir_layout(
+                dimension_region_dir(world_dir, DIM_THE_END),
+                end_gen,
+                end_dim_type.section_count(),
+                end_dim_type.has_skylight,
+            )
+            .map_err(|e| io::Error::other(format!("failed to open End region dir: {e}")))?,
             None => ChunkManager::in_memory(end_gen),
         };
         let end_chunks = Arc::new(apply_anti_xray(end_chunks, &config, DIM_THE_END));
@@ -225,6 +243,12 @@ impl ZCraftServer {
             "loaded data-driven vanilla gameplay tables"
         );
         level.set_gameplay_data(Arc::new(gameplay));
+        if let Some(dir) = &local_datapack_dir {
+            let spawn_table = BiomeSpawnTable::load_from_datapack(dir);
+            if !spawn_table.by_biome.is_empty() {
+                level.set_spawn_table(Arc::new(spawn_table));
+            }
+        }
         level.enforce_op = config.enforce_op;
         for op in &config.ops {
             level.add_op(op.clone());

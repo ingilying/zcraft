@@ -5,7 +5,8 @@ pub mod events;
 
 pub use bus::{Cancellable, Event, EventBus, EventPriority};
 pub use events::{
-    BlockBreakEvent, BlockPlaceEvent, DamageKind, EntityDamageEvent, EntityPickupItemEvent,
-    PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerDeathEvent, PlayerDropItemEvent,
-    PlayerJoinEvent, PlayerMoveEvent, PlayerQuitEvent, PlayerRespawnEvent,
+    BlockBreakEvent, BlockPlaceEvent, CraftItemEvent, DamageKind, EntityDamageEvent,
+    EntityPickupItemEvent, InventoryCloseEvent, InventoryOpenEvent, PlayerChatEvent,
+    PlayerCommandPreprocessEvent, PlayerDeathEvent, PlayerDropItemEvent, PlayerJoinEvent,
+    PlayerMoveEvent, PlayerQuitEvent, PlayerRespawnEvent,
 };

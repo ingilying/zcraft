@@ -71,6 +71,7 @@ impl NetherChunkGenerator {
 impl ChunkGenerator for NetherChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        chunk.set_has_skylight(false);
         let base_x = pos.x * 16;
         let base_z = pos.z * 16;
 
@@ -153,13 +154,39 @@ impl ChunkGenerator for NetherChunkGenerator {
     }
 }
 
+/// Deterministic 10 obsidian pillar specs `(center_x, center_z, radius, top_y)` placed around
+/// `(0, 0)` at radius `42` in `minecraft:the_end` (matching vanilla `SpikeFeature`).
+pub fn end_pillar_specs(seed: i64) -> [(i32, i32, i32, i32); 10] {
+    let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut s = (seed as u64) ^ 0xE1D0_5B1C_CAFE_1234;
+    for i in (1..10).rev() {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let j = ((s >> 33) as usize) % (i + 1);
+        order.swap(i, j);
+    }
+    let mut specs = [(0, 0, 2, 76); 10];
+    for (i, &height_idx) in order.iter().enumerate() {
+        let angle = 2.0 * std::f64::consts::PI * (i as f64) / 10.0;
+        let cx = (42.0 * angle.cos()).round() as i32;
+        let cz = (42.0 * angle.sin()).round() as i32;
+        let radius = 2 + (height_idx as i32) / 3;
+        let top_y = 76 + (height_idx as i32) * 3;
+        specs[i] = (cx, cz, radius, top_y);
+    }
+    specs
+}
+
 /// Deterministic floating-island generator for `minecraft:the_end`.
 pub struct EndChunkGenerator {
+    seed: i64,
     min_y: i32,
     section_count: usize,
     island_noise: OctaveNoise,
     default_block: u32,
     obsidian: u32,
+    bedrock: u32,
     biome_the_end: u32,
 }
 
@@ -167,6 +194,7 @@ impl EndChunkGenerator {
     pub fn new(seed: i64, dim_type: &DimensionTypeDef, settings: &DimensionNoiseSettings) -> Self {
         let s = seed as u64;
         Self {
+            seed,
             min_y: dim_type.min_y,
             section_count: dim_type.section_count(),
             island_noise: OctaveNoise::new(
@@ -176,6 +204,7 @@ impl EndChunkGenerator {
             ),
             default_block: default_state(&settings.default_block),
             obsidian: default_state("minecraft:obsidian"),
+            bedrock: default_state("minecraft:bedrock"),
             biome_the_end: biome_id_or_zero("minecraft:the_end"),
         }
     }
@@ -184,6 +213,7 @@ impl EndChunkGenerator {
 impl ChunkGenerator for EndChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        chunk.set_has_skylight(false);
         let base_x = pos.x * 16;
         let base_z = pos.z * 16;
 
@@ -227,6 +257,58 @@ impl ChunkGenerator for EndChunkGenerator {
                             continue;
                         }
                         let _ = chunk.set_block(lx, y, lz, self.default_block);
+                    }
+                }
+            }
+        }
+
+        // Stamp 10 obsidian pillars with bedrock crystal caps
+        let pillars = end_pillar_specs(self.seed);
+        for &(px, pz, pr, top_y) in &pillars {
+            if px + pr < base_x
+                || px - pr > base_x + 15
+                || pz + pr < base_z
+                || pz - pr > base_z + 15
+            {
+                continue;
+            }
+            for lx in 0..16 {
+                let wx = base_x + lx as i32;
+                let dx = wx - px;
+                for lz in 0..16 {
+                    let wz = base_z + lz as i32;
+                    let dz = wz - pz;
+                    if dx * dx + dz * dz <= pr * pr {
+                        for y in 48..top_y {
+                            let _ = chunk.set_block(lx, y, lz, self.obsidian);
+                        }
+                        if dx == 0 && dz == 0 {
+                            let _ = chunk.set_block(lx, top_y, lz, self.bedrock);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Central unlit bedrock exit fountain frame around (0, 62..=66, 0)
+        if base_x <= 3 && base_x + 15 >= -3 && base_z <= 3 && base_z + 15 >= -3 {
+            for lx in 0..16 {
+                let wx = base_x + lx as i32;
+                for lz in 0..16 {
+                    let wz = base_z + lz as i32;
+                    let d2 = wx * wx + wz * wz;
+                    if d2 <= 9 && !(wx == 0 && wz == 0) {
+                        let _ = chunk.set_block(lx, 62, lz, self.bedrock);
+                    }
+                    if (5..=10).contains(&d2) {
+                        let _ = chunk.set_block(lx, 63, lz, self.bedrock);
+                    }
+                    if wx == 0 && wz == 0 {
+                        for y in 62..=66 {
+                            if y != 64 {
+                                let _ = chunk.set_block(lx, y, lz, self.bedrock);
+                            }
+                        }
                     }
                 }
             }

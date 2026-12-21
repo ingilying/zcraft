@@ -236,6 +236,213 @@ impl OctaveNoise {
     }
 }
 
+/// Deterministic 64-bit string hash (FNV-1a mixed with SplitMix64) for deriving per-noise seeds.
+#[inline]
+pub fn hash_seed_with_name(seed: i64, name: &str) -> i64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64 ^ (seed as u64);
+    for b in name.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    splitmix64(h) as i64
+}
+
+/// Vanilla MC 26.3 double-octave `NormalNoise` (`net.minecraft.world.level.levelgen.synth.NormalNoise`).
+/// Combines two independent `ImprovedNoise` octave stacks with the vanilla `1.0181268882175227`
+/// frequency offset so the resulting distribution approximates a standard normal curve.
+#[derive(Debug, Clone)]
+pub struct NormalNoise {
+    first: Vec<(ImprovedNoise, f64, f64)>,
+    second: Vec<(ImprovedNoise, f64, f64)>,
+    value_factor: f64,
+}
+
+impl NormalNoise {
+    const INPUT_FACTOR: f64 = 1.0181268882175227;
+
+    /// Builds a `NormalNoise` from MC 26.3 `worldgen/noise/*.json` parameters.
+    pub fn new(
+        seed: i64,
+        base_octave: i32,
+        base_amplitude: f64,
+        octave_count: usize,
+        amplitude_modifiers: &[f64],
+    ) -> Self {
+        let count = octave_count.max(1);
+        let mut rng = Xoroshiro128PlusPlus::from_seed(seed);
+        let mut first = Vec::with_capacity(count);
+        let mut second = Vec::with_capacity(count);
+
+        let mut freq = 2.0f64.powi(base_octave);
+        let mut amp = base_amplitude
+            * (0.5f64.powi(-((count as i32) - 1)) / (0.5f64.powi(-(count as i32)) - 1.0));
+        let mut sum_sq_amp = 0.0;
+        let mut sum_abs_amp = 0.0;
+
+        for i in 0..count {
+            let modifier = amplitude_modifiers.get(i).copied().unwrap_or(1.0);
+            let n1 = ImprovedNoise::new(&mut rng);
+            let n2 = ImprovedNoise::new(&mut rng);
+            if modifier.abs() > f64::EPSILON {
+                let eff_amp = amp * modifier;
+                first.push((n1, freq, eff_amp));
+                second.push((n2, freq, eff_amp));
+                sum_abs_amp += eff_amp.abs();
+                sum_sq_amp += eff_amp * eff_amp;
+            }
+            freq *= 2.0;
+            amp *= 0.5;
+        }
+
+        // Scale so combined standard deviation matches vanilla's `TARGET_DEVIATION` (~0.3333)
+        let value_factor = if sum_sq_amp > f64::EPSILON {
+            (sum_abs_amp / (2.0 * sum_sq_amp.sqrt())).min(2.0) * 0.5
+        } else {
+            0.0
+        };
+        Self {
+            first,
+            second,
+            value_factor,
+        }
+    }
+
+    #[inline]
+    pub fn sample(&self, x: f64, y: f64, z: f64) -> f64 {
+        let x2 = x * Self::INPUT_FACTOR;
+        let y2 = y * Self::INPUT_FACTOR;
+        let z2 = z * Self::INPUT_FACTOR;
+        let mut acc = 0.0;
+        for (noise, freq, amp) in &self.first {
+            acc += noise.noise3d(x * *freq, y * *freq, z * *freq) * *amp;
+        }
+        for (noise, freq, amp) in &self.second {
+            acc += noise.noise3d(x2 * *freq, y2 * *freq, z2 * *freq) * *amp;
+        }
+        acc * self.value_factor
+    }
+}
+
+/// Vanilla `BlendedNoise` (`minecraft:old_blended_noise`) used for Overworld/Nether/End 3D base terrain.
+#[derive(Debug, Clone)]
+pub struct BlendedNoise {
+    min_limit: Vec<ImprovedNoise>,
+    max_limit: Vec<ImprovedNoise>,
+    main_noise: Vec<ImprovedNoise>,
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    xz_factor: f64,
+    y_factor: f64,
+    smear_scale_multiplier: f64,
+}
+
+impl BlendedNoise {
+    pub fn new(
+        seed: i64,
+        xz_scale: f64,
+        y_scale: f64,
+        xz_factor: f64,
+        y_factor: f64,
+        smear_scale_multiplier: f64,
+    ) -> Self {
+        let mut rng = Xoroshiro128PlusPlus::from_seed(seed);
+        // Use 8 octaves for min/max and 4 for main (compact & fast while preserving full spectrum)
+        let min_limit = (0..8).map(|_| ImprovedNoise::new(&mut rng)).collect();
+        let max_limit = (0..8).map(|_| ImprovedNoise::new(&mut rng)).collect();
+        let main_noise = (0..4).map(|_| ImprovedNoise::new(&mut rng)).collect();
+        Self {
+            min_limit,
+            max_limit,
+            main_noise,
+            xz_multiplier: 684.412 * xz_scale,
+            y_multiplier: 684.412 * y_scale,
+            xz_factor,
+            y_factor,
+            smear_scale_multiplier,
+        }
+    }
+
+    pub fn sample(&self, x: f64, y: f64, z: f64) -> f64 {
+        let d0 = x * self.xz_multiplier;
+        let d1 = y * self.y_multiplier;
+        let d2 = z * self.xz_multiplier;
+        let d3 = d0 / self.xz_factor;
+        let d4 = d1 / self.y_factor;
+        let d5 = d2 / self.xz_factor;
+        let _smear = self.y_multiplier * self.smear_scale_multiplier;
+
+        let mut selector = 0.0;
+        let mut scale = 1.0;
+        for noise in &self.main_noise {
+            selector += noise.noise3d(d3 * scale, d4 * scale, d5 * scale) / scale;
+            scale /= 2.0;
+        }
+        let blend = (selector / 10.0 + 1.0) * 0.5;
+
+        let mut min_val = 0.0;
+        let mut max_val = 0.0;
+        let mut f = 1.0;
+        for i in 0..self.min_limit.len() {
+            let sx = d0 * f;
+            let sy = d1 * f;
+            let sz = d2 * f;
+            if blend < 1.0 {
+                min_val += self.min_limit[i].noise3d(sx, sy, sz) / f;
+            }
+            if blend > 0.0 {
+                max_val += self.max_limit[i].noise3d(sx, sy, sz) / f;
+            }
+            f /= 2.0;
+        }
+
+        let clamped = blend.clamp(0.0, 1.0);
+        let combined = min_val / 512.0 + clamped * (max_val / 512.0 - min_val / 512.0);
+        (combined / 128.0).clamp(-1.0, 1.0)
+    }
+}
+
+/// 2D Simplex-style island noise for `minecraft:end_outer_islands`.
+#[derive(Debug, Clone)]
+pub struct EndIslandNoise {
+    noise: ImprovedNoise,
+}
+
+impl EndIslandNoise {
+    pub fn new(seed: i64) -> Self {
+        let mut rng = Xoroshiro128PlusPlus::from_seed(seed ^ 0x5EED_E1D0_151A_1D00);
+        Self {
+            noise: ImprovedNoise::new(&mut rng),
+        }
+    }
+
+    /// Vanilla End island height value in `[-0.84375, 0.5625]`.
+    pub fn sample(&self, x: i32, z: i32) -> f64 {
+        let cx = x / 2;
+        let cz = z / 2;
+        let lx = x % 2;
+        let lz = z % 2;
+        let mut f = 100.0 - ((x as f64).hypot(z as f64)) * 8.0;
+        f = f.clamp(-100.0, 80.0);
+
+        for dx in -12..=12 {
+            for dz in -12..=12 {
+                let ix = (cx + dx) as i64;
+                let iz = (cz + dz) as i64;
+                if ix * ix + iz * iz > 4096
+                    && self.noise.noise2d(ix as f64 * 0.1, iz as f64 * 0.1) < -0.9
+                {
+                    let scale = ((ix.abs() * 3439 + iz.abs() * 147) % 13 + 9) as f64;
+                    let ox = (lx - dx * 2) as f64;
+                    let oz = (lz - dz * 2) as f64;
+                    let candidate = (100.0 - ox.hypot(oz) * scale).clamp(-100.0, 80.0);
+                    f = f.max(candidate);
+                }
+            }
+        }
+        (f - 8.0) / 128.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

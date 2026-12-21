@@ -1,3 +1,4 @@
+#![allow(clippy::large_enum_variant)]
 //! Block entities (`Chest`, `Sign`, `Furnace`) and Anvil NBT serialization
 //! (`net.minecraft.world.level.block.entity`).
 
@@ -24,6 +25,9 @@ pub enum BlockEntity {
         /// `0 = input`, `1 = fuel`, `2 = output`.
         items: [ItemStack; 3],
     },
+    Hopper {
+        items: [ItemStack; 5],
+    },
 }
 
 impl BlockEntity {
@@ -48,11 +52,18 @@ impl BlockEntity {
         }
     }
 
+    pub fn new_hopper() -> Self {
+        Self::Hopper {
+            items: std::array::from_fn(|_| ItemStack::empty()),
+        }
+    }
+
     pub fn id(&self) -> &'static str {
         match self {
             Self::Chest { .. } => "minecraft:chest",
             Self::Sign { .. } => "minecraft:sign",
             Self::Furnace { .. } => "minecraft:furnace",
+            Self::Hopper { .. } => "minecraft:hopper",
         }
     }
 
@@ -90,6 +101,15 @@ impl BlockEntity {
             } => {
                 tag.insert("lit_time_remaining", NbtTag::Short(*burn_time));
                 tag.insert("cooking_time_spent", NbtTag::Short(*cook_time));
+                let list = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.is_empty())
+                    .map(|(slot, stack)| NbtTag::Compound(item_slot_to_nbt(slot as u8, stack)))
+                    .collect();
+                tag.insert("Items", NbtTag::List(list));
+            }
+            Self::Hopper { items } => {
                 let list = items
                     .iter()
                     .enumerate()
@@ -155,6 +175,20 @@ impl BlockEntity {
                     items,
                 }
             }
+            "minecraft:hopper" => {
+                let mut items: [ItemStack; 5] = std::array::from_fn(|_| ItemStack::empty());
+                if let Some(list) = tag.get_list("Items") {
+                    for entry in list {
+                        if let NbtTag::Compound(c) = entry
+                            && let Some((slot, stack)) = item_slot_from_nbt(c)
+                            && (slot as usize) < 5
+                        {
+                            items[slot as usize] = stack;
+                        }
+                    }
+                }
+                Self::Hopper { items }
+            }
             _ => return None,
         };
 
@@ -176,10 +210,14 @@ fn item_slot_from_nbt(c: &NbtCompound) -> Option<(u8, ItemStack)> {
 
 fn sign_side_to_nbt(lines: &[String; 4]) -> NbtCompound {
     let mut c = NbtCompound::new();
-    c.insert(
-        "messages",
-        NbtTag::List(lines.iter().cloned().map(NbtTag::String).collect()),
-    );
+    // All 4 entries must share the same NBT tag type (`TAG_String`) so binary `TAG_List`
+    // serialization stays homogeneous even when only 1..=3 lines are non-empty; MC 26.3
+    // `SignText.CODEC` (`ComponentSerialization.CODEC.listOf(4, 4)`) decodes plain strings
+    // directly into literal `Component`s.
+    let messages = lines.iter().cloned().map(NbtTag::String).collect();
+    c.insert("messages", NbtTag::List(messages));
+    c.insert("color", NbtTag::String("black".to_owned()));
+    c.insert("has_glowing_text", NbtTag::Byte(0));
     c
 }
 
@@ -187,8 +225,12 @@ fn sign_side_from_nbt(c: &NbtCompound) -> [String; 4] {
     let mut lines: [String; 4] = Default::default();
     if let Some(list) = c.get_list("messages") {
         for (i, item) in list.iter().take(4).enumerate() {
-            if let NbtTag::String(s) = item {
-                lines[i] = s.clone();
+            match item {
+                NbtTag::String(s) => lines[i] = s.clone(),
+                NbtTag::Compound(comp) => {
+                    lines[i] = comp.get_string("text").unwrap_or_default().to_owned();
+                }
+                _ => {}
             }
         }
     }
@@ -222,7 +264,32 @@ mod tests {
             ],
             back_lines: Default::default(),
         };
-        assert_eq!(BlockEntity::from_nbt(&sign.to_nbt(pos)), Some((pos, sign)));
+        let sign_nbt = sign.to_nbt(pos);
+        assert_eq!(BlockEntity::from_nbt(&sign_nbt), Some((pos, sign.clone())));
+        // Binary network & Zlib NBT serialization must succeed even with mixed empty/non-empty lines.
+        let mut net_bytes = Vec::new();
+        crate::nbt::write_network_root(&mut net_bytes, Some(&NbtTag::Compound(sign_nbt.clone())))
+            .expect("mixed-line sign must serialize to network NBT");
+        let mut cursor = net_bytes.as_slice();
+        let Some(NbtTag::Compound(decoded_net)) =
+            crate::nbt::read_network_root(&mut cursor, &mut crate::nbt::NbtAccounter::unlimited())
+                .unwrap()
+        else {
+            panic!("expected compound root");
+        };
+        assert_eq!(
+            BlockEntity::from_nbt(&decoded_net),
+            Some((pos, sign.clone()))
+        );
+        let zlib = crate::nbt::write_zlib_named_root("", &NbtTag::Compound(sign_nbt))
+            .expect("mixed-line sign must serialize to compressed Anvil NBT");
+        let (_, NbtTag::Compound(decoded_disk)) =
+            crate::nbt::read_auto_named_root(&zlib, &mut crate::nbt::NbtAccounter::unlimited())
+                .unwrap()
+        else {
+            panic!("expected compound root");
+        };
+        assert_eq!(BlockEntity::from_nbt(&decoded_disk), Some((pos, sign)));
 
         let furnace = BlockEntity::Furnace {
             burn_time: 200,

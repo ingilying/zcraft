@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos};
-use crate::nbt::NbtCompound;
+use crate::nbt::{NbtCompound, NbtTag};
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
 use super::anti_xray::AntiXrayEngine;
 use super::block_entity::BlockEntity;
+use super::jigsaw::BoundingBox;
 use super::light::{BlockRegion, ChunkLightData, DataLayer};
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
@@ -170,10 +171,18 @@ pub struct Chunk {
     block_entities: HashMap<BlockPos, BlockEntity>,
     dirty: bool,
     cached_packet: Option<Arc<[u8]>>,
-    /// Last propagated block light of this chunk (transient, not persisted).
+    /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).
+    has_skylight: bool,
+    /// Last propagated block light of this chunk (persisted in Anvil `BlockLight`).
     block_light: Option<Vec<DataLayer>>,
+    /// Last propagated sky light of this chunk (persisted in Anvil `SkyLight`).
+    sky_light: Option<Vec<DataLayer>>,
     /// Entity NBT of entities unloaded together with this chunk (persisted as `entities`).
     saved_entities: Vec<NbtCompound>,
+    /// Structure starts anchored in this chunk (`structure_id -> BoundingBox`), persisted in Anvil `structures.starts`.
+    structure_starts: HashMap<String, BoundingBox>,
+    /// Structure references overlapping this chunk (`structure_id -> origin chunks`), persisted in Anvil `structures.References`.
+    structure_references: HashMap<String, Vec<ChunkPos>>,
 }
 
 impl PartialEq for Chunk {
@@ -198,8 +207,12 @@ impl Chunk {
             block_entities: HashMap::new(),
             dirty: false,
             cached_packet: None,
+            has_skylight: true,
             block_light: None,
+            sky_light: None,
             saved_entities: Vec::new(),
+            structure_starts: HashMap::new(),
+            structure_references: HashMap::new(),
         }
     }
 
@@ -211,13 +224,29 @@ impl Chunk {
             block_entities: HashMap::new(),
             dirty: false,
             cached_packet: None,
+            has_skylight: true,
             block_light: None,
+            sky_light: None,
             saved_entities: Vec::new(),
+            structure_starts: HashMap::new(),
+            structure_references: HashMap::new(),
         }
     }
 
     pub fn block_entities(&self) -> &HashMap<BlockPos, BlockEntity> {
         &self.block_entities
+    }
+
+    pub fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
+        self.block_entities.get(&pos)
+    }
+
+    pub fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        if self.block_entities.contains_key(&pos) {
+            self.dirty = true;
+            self.cached_packet = None;
+        }
+        self.block_entities.get_mut(&pos)
     }
 
     pub fn set_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) {
@@ -351,15 +380,65 @@ impl Chunk {
         std::mem::take(&mut self.saved_entities)
     }
 
-    /// Drops the cached encoded chunk packet (and its block light) so it is rebuilt on next send.
+    pub fn structure_starts(&self) -> &HashMap<String, BoundingBox> {
+        &self.structure_starts
+    }
+
+    pub fn set_structure_start(&mut self, structure_id: String, bbox: BoundingBox) {
+        self.structure_starts.insert(structure_id, bbox);
+        self.dirty = true;
+    }
+
+    pub fn structure_references(&self) -> &HashMap<String, Vec<ChunkPos>> {
+        &self.structure_references
+    }
+
+    pub fn add_structure_reference(&mut self, structure_id: &str, origin_chunk: ChunkPos) {
+        let list = self
+            .structure_references
+            .entry(structure_id.to_owned())
+            .or_default();
+        if !list.contains(&origin_chunk) {
+            list.push(origin_chunk);
+            self.dirty = true;
+        }
+    }
+
+    /// Returns every structure ID anchored in this chunk whose bounding box contains `pos`.
+    pub fn active_structures_at(&self, pos: BlockPos) -> Vec<&str> {
+        self.structure_starts
+            .iter()
+            .filter(|(_, bb)| bb.contains(pos))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+
+    /// Drops the cached encoded chunk packet (and its light caches) so it is rebuilt on next send.
     pub fn invalidate_cached_packet(&mut self) {
         self.cached_packet = None;
         self.block_light = None;
+        self.sky_light = None;
     }
 
     /// Stores an encoded chunk packet body as the shared cache entry.
     pub fn set_cached_packet(&mut self, body: Vec<u8>) {
         self.cached_packet = Some(Arc::from(body));
+    }
+
+    /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).
+    pub fn has_skylight(&self) -> bool {
+        self.has_skylight
+    }
+
+    /// Sets whether this chunk's dimension has skylight.
+    pub fn set_has_skylight(&mut self, has_skylight: bool) {
+        if self.has_skylight != has_skylight {
+            self.has_skylight = has_skylight;
+            self.cached_packet = None;
+            if !has_skylight {
+                self.sky_light = None;
+            }
+        }
     }
 
     /// Last propagated per-section block light of this chunk, if known.
@@ -370,6 +449,17 @@ impl Chunk {
     /// Stores freshly propagated per-section block light and invalidates the packet cache.
     pub fn set_block_light(&mut self, layers: Vec<DataLayer>) {
         self.block_light = Some(layers);
+        self.cached_packet = None;
+    }
+
+    /// Last propagated per-section sky light of this chunk, if known.
+    pub fn sky_light(&self) -> Option<&[DataLayer]> {
+        self.sky_light.as_deref()
+    }
+
+    /// Stores freshly propagated per-section sky light and invalidates the packet cache.
+    pub fn set_sky_light(&mut self, layers: Vec<DataLayer>) {
+        self.sky_light = Some(layers);
         self.cached_packet = None;
     }
 
@@ -389,8 +479,14 @@ impl Chunk {
     pub fn encode_chunk_with_light_packet(&self) -> Vec<u8> {
         let mut region = BlockRegion::around(self, 1, |_| None);
         region.propagate_block_light();
-        let layers = region.extract_block_light(self.pos, self.min_y, self.sections().len());
-        let light = ChunkLightData::compute(self, &layers);
+        let block_layers = region.extract_block_light(self.pos, self.min_y, self.sections().len());
+        let sky_layers = if self.has_skylight {
+            region.propagate_sky_light();
+            Some(region.extract_sky_light(self.pos, self.min_y, self.sections().len()))
+        } else {
+            None
+        };
+        let light = ChunkLightData::compute_with_sky(self, &block_layers, sky_layers.as_deref());
         self.encode_chunk_packet(&light, None)
     }
 
@@ -437,8 +533,25 @@ impl Chunk {
         }
         w.write_byte_array(sec_buf.as_slice());
 
-        // 3. Block entities (empty for now)
-        w.write_varint(0);
+        // 3. Block entities: packed XZ (u8), y (i16), type (VarInt), OPTIONAL_COMPOUND_TAG
+        //    (`FriendlyByteBuf.writeNbt`: 0x0A compound or 0x00 TAG_End, no boolean prefix).
+        w.write_varint(self.block_entities.len() as i32);
+        let tables = crate::core::GameplayTables::global();
+        for (be_pos, be) in &self.block_entities {
+            let packed = ((be_pos.x & 15) << 4 | (be_pos.z & 15)) as u8;
+            w.write_u8(packed);
+            w.write_i16(be_pos.y as i16);
+            let type_name = match be {
+                BlockEntity::Chest { .. } => "minecraft:chest",
+                BlockEntity::Sign { .. } => "minecraft:sign",
+                BlockEntity::Furnace { .. } => "minecraft:furnace",
+                BlockEntity::Hopper { .. } => "minecraft:hopper",
+            };
+            w.write_varint(tables.block_entity_type_id(type_name).unwrap_or(0) as i32);
+            let tag = be.to_nbt(*be_pos);
+            w.write_network_nbt(Some(&NbtTag::Compound(tag)))
+                .expect("block entity NBT must be valid homogeneous NBT");
+        }
 
         // 4. Light update data
         light.write_network(&mut w);
@@ -500,5 +613,49 @@ mod tests {
         assert_eq!(r.read_i32().unwrap(), 2);
         assert_eq!(r.read_i32().unwrap(), -3);
         assert_eq!(r.read_varint().unwrap(), 2); // 2 heightmaps
+    }
+
+    #[test]
+    fn chunk_packet_encodes_block_entities_without_extra_bool_prefix() {
+        use crate::world::generator::{ChunkGenerator, SuperflatGenerator};
+
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        let sign_pos = BlockPos::new(3, -48, 5);
+        chunk.set_block_entity(
+            sign_pos,
+            BlockEntity::Sign {
+                front_lines: [
+                    "Line 1".to_owned(),
+                    String::new(),
+                    "Line 3".to_owned(),
+                    String::new(),
+                ],
+                back_lines: Default::default(),
+            },
+        );
+        let body = chunk.encode_chunk_with_light_packet();
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_i32().unwrap(), 0);
+        assert_eq!(r.read_i32().unwrap(), 0);
+        let hm_count = r.read_varint().unwrap();
+        for _ in 0..hm_count {
+            let _ = r.read_varint().unwrap();
+            let len = r.read_varint().unwrap();
+            for _ in 0..len {
+                let _ = r.read_i64().unwrap();
+            }
+        }
+        let sec_len = r.read_varint().unwrap() as usize;
+        let _ = r.read_bytes(sec_len).unwrap();
+
+        // Block entities list (`OPTIONAL_COMPOUND_TAG` starts directly with `0x0A` Compound).
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_u8().unwrap(), (3 << 4) | 5);
+        assert_eq!(r.read_i16().unwrap(), -48);
+        let _type_id = r.read_varint().unwrap();
+        let Some(NbtTag::Compound(tag)) = r.read_network_nbt().unwrap() else {
+            panic!("expected OPTIONAL_COMPOUND_TAG without boolean prefix");
+        };
+        assert_eq!(tag.get_string("id"), Some("minecraft:sign"));
     }
 }
