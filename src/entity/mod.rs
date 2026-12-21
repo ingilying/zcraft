@@ -92,6 +92,13 @@ pub struct LivingStats {
     pub invulnerable_ticks: u16,
     pub dead: bool,
     pub exhaustion: f32,
+    pub air_supply: i32,
+    pub fire_ticks: i32,
+    pub ticks_frozen: i32,
+    pub drown_timer: u8,
+    pub void_timer: u8,
+    pub suffocate_timer: u8,
+    pub freeze_timer: u8,
 }
 
 impl Default for LivingStats {
@@ -105,6 +112,13 @@ impl Default for LivingStats {
             invulnerable_ticks: 0,
             dead: false,
             exhaustion: 0.0,
+            air_supply: 300,
+            fire_ticks: 0,
+            ticks_frozen: 0,
+            drown_timer: 0,
+            void_timer: 0,
+            suffocate_timer: 0,
+            freeze_timer: 0,
         }
     }
 }
@@ -125,6 +139,10 @@ pub enum EntityKind {
     Item,
     Mob,
     Projectile,
+    FallingBlock,
+    PrimedTnt,
+    ExperienceOrb,
+    Vehicle,
 }
 
 /// Player-specific state attached to player entities.
@@ -155,6 +173,22 @@ pub struct PlayerData {
     pub regen_timer: u32,
     pub starve_timer: u32,
     pub shield_cooldown_ticks: u16,
+    /// Personal respawn point `(dimension_id, block_pos, yaw_angle)`.
+    pub respawn_point: Option<(String, crate::core::BlockPos, f32)>,
+    /// Bed position while sleeping, `None` when awake.
+    pub sleeping_pos: Option<crate::core::BlockPos>,
+    /// Ticks spent continuously sleeping (night skips at `>= 100`).
+    pub sleep_ticks: u16,
+    /// True while gliding with an elytra (`FLAG_FALL_FLYING` / `POSE_FALL_FLYING`).
+    pub fall_flying: bool,
+    /// Cumulative ticks gliding with an elytra (damages elytra by 1 every 20 ticks).
+    pub fall_flying_ticks: u32,
+    /// Active fishing bobber entity ID if the player has cast a fishing rod.
+    pub fishing_bobber_id: Option<EntityId>,
+    /// Personal 27-slot Ender Chest inventory persisted in `playerdata/<uuid>.dat`.
+    pub ender_items: [ItemStack; 27],
+    /// Entity ID of the vehicle this player is currently riding (boat, minecart, horse).
+    pub riding_vehicle_id: Option<EntityId>,
 }
 
 /// Dropped-item state attached to `ItemEntity` instances.
@@ -163,6 +197,45 @@ pub struct ItemEntityData {
     pub stack: ItemStack,
     pub pickup_delay_ticks: u16,
     pub age_ticks: u32,
+}
+
+/// Falling gravity-affected block entity (`sand`, `gravel`, `anvil`, etc.).
+#[derive(Debug, Clone)]
+pub struct FallingBlockData {
+    pub block_state_id: u32,
+    pub age_ticks: u32,
+}
+
+/// Primed TNT entity with fuse countdown.
+#[derive(Debug, Clone)]
+pub struct PrimedTntData {
+    pub fuse_ticks: u16,
+    pub source_id: Option<EntityId>,
+}
+
+/// Experience orb entity with XP value and pickup cooldown.
+#[derive(Debug, Clone)]
+pub struct ExperienceOrbData {
+    pub value: i32,
+    pub age_ticks: u32,
+    pub pickup_delay: u16,
+}
+
+/// Rideable vehicle kind (boat, minecart, horse).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VehicleKind {
+    Boat,
+    Minecart,
+    Horse,
+}
+
+/// Vehicle state attached to rideable entities.
+#[derive(Debug, Clone)]
+pub struct VehicleData {
+    pub kind: VehicleKind,
+    pub passenger_id: Option<EntityId>,
+    pub left_paddle: bool,
+    pub right_paddle: bool,
 }
 
 /// Unified entity stored inside `ServerLevel`.
@@ -182,6 +255,10 @@ pub struct Entity {
     pub item: Option<ItemEntityData>,
     pub mob: Option<MobData>,
     pub projectile: Option<ProjectileData>,
+    pub falling_block: Option<FallingBlockData>,
+    pub primed_tnt: Option<PrimedTntData>,
+    pub xp_orb: Option<ExperienceOrbData>,
+    pub vehicle: Option<VehicleData>,
     /// Marked `true` whenever `transform` changes and cleared during tick-end diff sync.
     pub dirty_transform: bool,
     /// Entity Activation Range state: `false` while no player is within this entity's
@@ -242,10 +319,22 @@ impl Entity {
                 regen_timer: 0,
                 starve_timer: 0,
                 shield_cooldown_ticks: 0,
+                respawn_point: None,
+                sleeping_pos: None,
+                sleep_ticks: 0,
+                fall_flying: false,
+                fall_flying_ticks: 0,
+                fishing_bobber_id: None,
+                ender_items: std::array::from_fn(|_| ItemStack::empty()),
+                riding_vehicle_id: None,
             }),
             item: None,
             mob: None,
             projectile: None,
+            falling_block: None,
+            primed_tnt: None,
+            xp_orb: None,
+            vehicle: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -280,6 +369,10 @@ impl Entity {
             }),
             mob: None,
             projectile: None,
+            falling_block: None,
+            primed_tnt: None,
+            xp_orb: None,
+            vehicle: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -315,6 +408,10 @@ impl Entity {
             item: None,
             mob: Some(MobData::new(mob_kind)),
             projectile: None,
+            falling_block: None,
+            primed_tnt: None,
+            xp_orb: None,
+            vehicle: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -358,6 +455,10 @@ impl Entity {
                 age: 0,
                 potion_name,
             }),
+            falling_block: None,
+            primed_tnt: None,
+            xp_orb: None,
+            vehicle: None,
             dirty_transform: false,
             active: true,
             active_until_tick: 0,
@@ -370,7 +471,12 @@ impl Entity {
         match self.kind {
             EntityKind::Mob => self.mob.as_ref().map(|m| m.mob_kind.entity_type_name()),
             EntityKind::Item => Some("minecraft:item"),
-            EntityKind::Player | EntityKind::Projectile => None,
+            EntityKind::Player
+            | EntityKind::Projectile
+            | EntityKind::FallingBlock
+            | EntityKind::PrimedTnt
+            | EntityKind::ExperienceOrb
+            | EntityKind::Vehicle => None,
         }
     }
 

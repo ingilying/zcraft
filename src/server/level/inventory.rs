@@ -6,7 +6,7 @@ use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
 use crate::core::Vec3;
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, ItemStack};
 use crate::protocol::packets::{
-    encode_add_entity, encode_container_set_content, encode_container_set_slot,
+    encode_add_entity_full, encode_container_set_content, encode_container_set_slot,
     encode_remove_entities, encode_take_item_entity, ids,
 };
 use crate::world::DIM_OVERWORLD;
@@ -89,6 +89,9 @@ impl ServerLevel {
             );
             self.send_to(entity_id, pkt);
             self.broadcast_player_equipment(entity_id);
+            if (5..=8).contains(&slot) {
+                self.sync_player_attributes(entity_id);
+            }
         }
     }
 
@@ -96,14 +99,26 @@ impl ServerLevel {
         &mut self,
         entity_id: EntityId,
         container_id: i32,
+        client_state_id: i32,
         slot: i16,
         button: u8,
         mode: u8,
     ) {
+        let server_state_id = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .map(|p| p.inventory.state_id_value())
+            .unwrap_or(0);
+        let state_desynced = client_state_id != server_state_id;
+
         if container_id != 0 {
             let _ = self
                 .handle_menu_container_click(entity_id, container_id, slot, button, mode)
                 .await;
+            if state_desynced {
+                self.sync_menu_content(entity_id).await;
+            }
             return;
         }
 
@@ -138,7 +153,25 @@ impl ServerLevel {
                             // consume one from 2x2 grid
                             for cell in 1..=4 {
                                 let mut stack = player.inventory.get(cell).clone();
+                                let rem_item = (!stack.is_empty())
+                                    .then(|| {
+                                        crate::core::GameRegistries::global()
+                                            .items
+                                            .get_key_by_id(stack.item_id)
+                                            .map(ToString::to_string)
+                                    })
+                                    .flatten()
+                                    .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
                                 stack.split(1);
+                                if let Some(rem_name) = rem_item
+                                    && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
+                                {
+                                    if stack.is_empty() {
+                                        stack = rem_stack;
+                                    } else {
+                                        let _ = player.inventory.add_item(rem_stack);
+                                    }
+                                }
                                 player.inventory.set(cell, stack);
                             }
                             true
@@ -178,7 +211,25 @@ impl ServerLevel {
                             }
                             for cell in 1..=4 {
                                 let mut stack = player.inventory.get(cell).clone();
+                                let rem_item = (!stack.is_empty())
+                                    .then(|| {
+                                        crate::core::GameRegistries::global()
+                                            .items
+                                            .get_key_by_id(stack.item_id)
+                                            .map(ToString::to_string)
+                                    })
+                                    .flatten()
+                                    .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
                                 stack.split(1);
+                                if let Some(rem_name) = rem_item
+                                    && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
+                                {
+                                    if stack.is_empty() {
+                                        stack = rem_stack;
+                                    } else {
+                                        let _ = player.inventory.add_item(rem_stack);
+                                    }
+                                }
                                 player.inventory.set(cell, stack);
                             }
                         }
@@ -193,7 +244,10 @@ impl ServerLevel {
                 .get_mut(&entity_id)
                 .and_then(|e| e.player.as_mut())
             {
-                dropped = player.inventory.click_slot(slot, button, mode);
+                let creative = player.game_mode == GameMode::Creative;
+                dropped = player
+                    .inventory
+                    .click_slot_with_creative(slot, button, mode, creative);
             }
             self.recompute_player_crafting(entity_id);
             if !dropped.is_empty() {
@@ -202,9 +256,10 @@ impl ServerLevel {
             }
         }
 
-        // Sync full player inventory + update equipment.
+        // Sync full player inventory + update equipment & armor attributes.
         self.sync_inventory(entity_id);
         self.broadcast_player_equipment(entity_id);
+        self.sync_player_attributes(entity_id);
     }
 
     pub(super) fn handle_drop_item(&mut self, entity_id: EntityId, all: bool) {
@@ -295,13 +350,16 @@ impl ServerLevel {
         item_entity.dimension = dim_id.to_owned();
         let add_pkt = OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(
+            encode_add_entity_full(
                 id,
                 item_entity.uuid,
                 item_entity.entity_type_id as i32,
                 position,
+                item_entity.velocity,
                 0.0,
                 0.0,
+                0.0,
+                0,
             ),
         );
         self.entities.insert(id, item_entity);

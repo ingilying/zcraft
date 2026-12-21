@@ -379,18 +379,49 @@ impl ServerLevel {
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         );
+        let is_shulker = previous_name
+            .as_deref()
+            .is_some_and(|n| n.ends_with("shulker_box"));
+        let mut shulker_items_nbt: Option<crate::nbt::NbtCompound> = None;
         if let Some(be) = removed_be {
-            let stacks: Vec<crate::entity::ItemStack> = match be {
-                BlockEntity::Chest { items } => items.into_values().collect(),
-                BlockEntity::Furnace { items, .. } => items.to_vec(),
-                BlockEntity::Sign { .. } => Vec::new(),
-                BlockEntity::Hopper { items } => items.to_vec(),
-            };
-            for stack in stacks {
-                if !stack.is_empty() {
-                    self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+            if is_shulker && let BlockEntity::Chest { items } = be {
+                if !items.is_empty() {
+                    let mut list = Vec::new();
+                    for (slot, stack) in items {
+                        if !stack.is_empty() {
+                            let mut entry = stack.to_nbt();
+                            entry.insert("Slot", crate::nbt::NbtTag::Byte(slot as i8));
+                            list.push(crate::nbt::NbtTag::Compound(entry));
+                        }
+                    }
+                    if !list.is_empty() {
+                        let mut c = crate::nbt::NbtCompound::new();
+                        c.insert("zcraft_container", crate::nbt::NbtTag::List(list));
+                        shulker_items_nbt = Some(c);
+                    }
+                }
+            } else {
+                let stacks: Vec<crate::entity::ItemStack> = match be {
+                    BlockEntity::Chest { items } => items.into_values().collect(),
+                    BlockEntity::Furnace { items, .. } => items.to_vec(),
+                    BlockEntity::Sign { .. } => Vec::new(),
+                    BlockEntity::Hopper { items } => items.to_vec(),
+                    BlockEntity::BrewingStand { items, .. } => items.to_vec(),
+                    BlockEntity::Beacon { .. } => Vec::new(),
+                };
+                for stack in stacks {
+                    if !stack.is_empty() {
+                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                    }
                 }
             }
+        }
+        // Breaking logs detaches nearby non-persistent leaves so random ticks decay them.
+        if previous_name
+            .as_deref()
+            .is_some_and(|n| n.ends_with("_log") || n.ends_with("_wood") || n.ends_with("_stem"))
+        {
+            self.mark_detached_leaves(dim, pos).await;
         }
         if previous_name
             .as_deref()
@@ -413,26 +444,112 @@ impl ServerLevel {
         );
 
         if survival && previous_block != 0 {
+            if let Some(living) = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.living.as_mut())
+            {
+                let _ = crate::entity::hunger::add_exhaustion(living, 0.005);
+            }
             if let Some(block_name) = GameRegistries::global().block_name_from_state(previous_block)
             {
                 let seed = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
-                let can_harvest =
-                    crate::entity::mining::can_harvest_block(previous_block, &block_name, &tool);
-                if can_harvest {
-                    let drops = self.gameplay_data.loot_tables.roll_block_drop_with_tool(
-                        &block_name,
-                        &tool,
-                        seed,
-                    );
-                    for stack in drops {
+                let tool_name = (!tool.is_empty())
+                    .then(|| {
+                        GameRegistries::global()
+                            .items
+                            .get_key_by_id(tool.item_id)
+                            .map(ToString::to_string)
+                    })
+                    .flatten();
+                let is_shears = tool_name.as_deref() == Some("minecraft:shears");
+                if is_shulker {
+                    if let Some(mut stack) = crate::entity::ItemStack::from_name(&block_name, 1) {
+                        stack.components.custom_data = shulker_items_nbt;
                         self.spawn_item_entity_in(dim, stack, drop_pos, 10);
                     }
-                    if block_name.contains("_ore") || block_name.contains("ancient_debris") {
-                        self.add_xp(entity_id, 1);
+                } else if is_shears && block_name.ends_with("_leaves") {
+                    if let Some(stack) = crate::entity::ItemStack::from_name(&block_name, 1) {
+                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                    }
+                } else {
+                    let can_harvest = crate::entity::mining::can_harvest_block(
+                        previous_block,
+                        &block_name,
+                        &tool,
+                    );
+                    if can_harvest {
+                        let drops = self.gameplay_data.loot_tables.roll_block_drop_with_tool(
+                            &block_name,
+                            &tool,
+                            seed,
+                        );
+                        for stack in drops {
+                            self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                        }
+                        let has_silk =
+                            crate::entity::mining::enchantment_level(&tool, "minecraft:silk_touch")
+                                .is_some_and(|l| l > 0);
+                        if !has_silk
+                            && (block_name.contains("_ore")
+                                || block_name.contains("ancient_debris"))
+                        {
+                            self.spawn_experience_orbs(dim, drop_pos, 3);
+                        }
                     }
                 }
             }
             self.damage_held_tool(entity_id, &tool, pos, previous_block);
+        }
+    }
+
+    async fn mark_detached_leaves(&mut self, dim: &str, broken_log: BlockPos) {
+        let regs = GameRegistries::global();
+        let table = crate::core::BlockStateTable::global();
+        let mut to_update: Vec<(BlockPos, u32)> = Vec::new();
+        for dx in -4..=4 {
+            for dy in -4..=4 {
+                for dz in -4..=4 {
+                    let p = broken_log.offset(dx, dy, dz);
+                    let st = self.get_world_block_sync(dim, p);
+                    let Some(name) = regs.block_name_from_state(st) else {
+                        continue;
+                    };
+                    if !name.ends_with("_leaves") {
+                        continue;
+                    }
+                    let mut props = table.properties(st);
+                    if props.iter().any(|(k, v)| k == "persistent" && v == "true") {
+                        continue;
+                    }
+                    // Check if any log remains within 4 blocks of this leaf.
+                    let mut has_log = false;
+                    'log_scan: for lx in -4..=4 {
+                        for ly in -4..=4 {
+                            for lz in -4..=4 {
+                                let lst = self.get_world_block_sync(dim, p.offset(lx, ly, lz));
+                                if regs.block_name_from_state(lst).is_some_and(|n| {
+                                    n.ends_with("_log")
+                                        || n.ends_with("_wood")
+                                        || n.ends_with("_stem")
+                                }) {
+                                    has_log = true;
+                                    break 'log_scan;
+                                }
+                            }
+                        }
+                    }
+                    if !has_log {
+                        super::interactions::set_prop(&mut props, "distance", "7".to_owned());
+                        if let Some(new_st) = table.state_id(&name, &props) {
+                            to_update.push((p, new_st));
+                        }
+                    }
+                }
+            }
+        }
+        for (p, st) in to_update {
+            self.set_world_block_in(dim, p, st).await;
         }
     }
 

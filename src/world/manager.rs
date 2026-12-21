@@ -327,11 +327,41 @@ impl ChunkManager {
 
         let total = loaded_from_disk.len() + generated.len();
         if total > 0 {
-            let mut guard = self.chunks.write().expect("chunks lock poisoned");
-            for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
-                guard
-                    .entry(pos)
-                    .or_insert_with(|| Arc::new(RwLock::new(chunk)));
+            let mut inserted_positions: std::collections::HashSet<ChunkPos> =
+                std::collections::HashSet::with_capacity(total);
+            let mut stale_neighbours: Vec<(ChunkPos, ChunkHandle)> = Vec::new();
+            {
+                let mut guard = self.chunks.write().expect("chunks lock poisoned");
+                for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = guard.entry(pos) {
+                        e.insert(Arc::new(RwLock::new(chunk)));
+                        inserted_positions.insert(pos);
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                for &pos in &inserted_positions {
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            if dx == 0 && dz == 0 {
+                                continue;
+                            }
+                            let nb = ChunkPos::new(pos.x + dx, pos.z + dz);
+                            if !inserted_positions.contains(&nb)
+                                && seen.insert(nb)
+                                && let Some(handle) = guard.get(&nb)
+                            {
+                                stale_neighbours.push((nb, Arc::clone(handle)));
+                            }
+                        }
+                    }
+                }
+            }
+            stale_neighbours.sort_by_key(|(p, _)| (p.x, p.z));
+            for (_, handle) in stale_neighbours {
+                handle
+                    .write()
+                    .expect("chunk lock poisoned")
+                    .invalidate_cached_packet();
             }
         }
         total

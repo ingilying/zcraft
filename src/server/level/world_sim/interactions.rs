@@ -1,0 +1,702 @@
+//! General block right-click interaction & tool action dispatcher (Phase 8 Step 3).
+//!
+//! Handles:
+//! - Wooden doors (two-block sync), trapdoors, fence gates
+//! - Buttons (scheduled auto-reset) and pressure plates (entity stepping)
+//! - Empty bucket scooping of water/lava sources & waterlogged blocks
+//! - Flint & steel fire placement + obsidian frame Nether portal ignition
+//! - Hoe tilling (`farmland`), axe stripping (`stripped_*`), shovel pathing (`dirt_path`)
+//! - Bone meal crop aging & sapling tree growth (`LevelEvent(1505)`)
+
+use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, GameplayTables, Vec3};
+use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
+use crate::protocol::packets::{encode_level_event, encode_sound, ids};
+use crate::world::noise::coord_hash;
+use crate::world::{TickKind, TickPriority};
+
+use super::super::{OutboundPacket, ServerLevel};
+
+impl ServerLevel {
+    /// Attempts to handle a non-sneaking block interaction (doors, trapdoors, fence gates,
+    /// buttons). Returns `true` if the click was consumed.
+    pub(super) async fn try_interact_block(
+        &mut self,
+        entity_id: EntityId,
+        dim: &str,
+        pos: BlockPos,
+        clicked_state: u32,
+        name: &str,
+    ) -> bool {
+        let table = BlockStateTable::global();
+
+        // 1. Wooden doors (iron_door only opens via redstone).
+        if name.ends_with("_door") && name != "minecraft:iron_door" {
+            let mut props = table.properties(clicked_state);
+            let open = props.iter().any(|(k, v)| k == "open" && v == "true");
+            let half = props
+                .iter()
+                .find(|(k, _)| k == "half")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("lower")
+                .to_owned();
+            set_prop(&mut props, "open", (!open).to_string());
+            if let Some(new_state) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_state).await;
+            }
+            let other_pos = if half == "lower" {
+                pos.offset(0, 1, 0)
+            } else {
+                pos.offset(0, -1, 0)
+            };
+            let other_state = self.get_world_block_in(dim, other_pos).await;
+            if GameRegistries::global()
+                .block_name_from_state(other_state)
+                .as_deref()
+                == Some(name)
+            {
+                let mut oprops = table.properties(other_state);
+                set_prop(&mut oprops, "open", (!open).to_string());
+                if let Some(new_other) = table.state_id(name, &oprops) {
+                    self.set_world_block_in(dim, other_pos, new_other).await;
+                }
+            }
+            self.play_block_sound(
+                dim,
+                pos,
+                if !open {
+                    "minecraft:block.wooden_door.open"
+                } else {
+                    "minecraft:block.wooden_door.close"
+                },
+            );
+            return true;
+        }
+
+        // 2. Wooden trapdoors & fence gates.
+        if (name.ends_with("_trapdoor") && name != "minecraft:iron_trapdoor")
+            || name.ends_with("_fence_gate")
+        {
+            let mut props = table.properties(clicked_state);
+            let open = props.iter().any(|(k, v)| k == "open" && v == "true");
+            set_prop(&mut props, "open", (!open).to_string());
+            if let Some(new_state) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_state).await;
+            }
+            self.play_block_sound(
+                dim,
+                pos,
+                if !open {
+                    "minecraft:block.wooden_trapdoor.open"
+                } else {
+                    "minecraft:block.wooden_trapdoor.close"
+                },
+            );
+            return true;
+        }
+
+        // 3. Buttons: power for 20 ticks (stone) or 30 ticks (wood).
+        if name.ends_with("_button") {
+            let mut props = table.properties(clicked_state);
+            let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+            if !powered {
+                set_prop(&mut props, "powered", "true".to_owned());
+                if let Some(new_state) = table.state_id(name, &props) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+                let delay = if name.contains("stone") || name.contains("blackstone") {
+                    20
+                } else {
+                    30
+                };
+                self.schedule_dim_tick(dim, pos, TickKind::Block, delay, TickPriority::High);
+                self.play_block_sound(dim, pos, "minecraft:block.stone_button.click_on");
+            }
+            let _ = entity_id;
+            return true;
+        }
+
+        // 4. Note block: increment note (0..=24) and play sound.
+        if name == "minecraft:note_block" {
+            let mut props = table.properties(clicked_state);
+            let note = props
+                .iter()
+                .find(|(k, _)| k == "note")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            let next_note = (note + 1) % 25;
+            set_prop(&mut props, "note", next_note.to_string());
+            if let Some(new_state) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_state).await;
+            }
+            self.play_note_block_sound(dim, pos, next_note);
+            return true;
+        }
+
+        // 5. Comparator: toggle compare / subtract mode.
+        if name == "minecraft:comparator" {
+            let mut props = table.properties(clicked_state);
+            let mode = props
+                .iter()
+                .find(|(k, _)| k == "mode")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("compare");
+            let next_mode = if mode == "subtract" {
+                "compare"
+            } else {
+                "subtract"
+            };
+            set_prop(&mut props, "mode", next_mode.to_owned());
+            if let Some(new_state) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_state).await;
+            }
+            return true;
+        }
+
+        false
+    }
+
+    /// Attempts to handle a held-item / tool right-click action on a block (empty bucket,
+    /// flint and steel, hoe, axe, shovel, bone meal). Returns `true` if handled.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn try_tool_or_item_block_action(
+        &mut self,
+        entity_id: EntityId,
+        hand: i32,
+        dim: &str,
+        pos: BlockPos,
+        direction: Direction,
+        clicked_state: u32,
+        clicked_name: &str,
+        held_name: &str,
+    ) -> bool {
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let slot_idx = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .map(|p| {
+                if hand == 1 {
+                    OFFHAND_SLOT
+                } else {
+                    p.inventory.selected_slot_index()
+                }
+            })
+            .unwrap_or(0);
+        let is_survival = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.game_mode == GameMode::Survival);
+
+        // 1. Empty bucket scooping water/lava source or waterlogged block.
+        if held_name == "minecraft:bucket" {
+            let target_pos = if matches!(clicked_name, "minecraft:water" | "minecraft:lava") {
+                Some((pos, clicked_state, clicked_name.to_owned()))
+            } else {
+                let props = table.properties(clicked_state);
+                if props.iter().any(|(k, v)| k == "waterlogged" && v == "true") {
+                    let mut new_props = props;
+                    set_prop(&mut new_props, "waterlogged", "false".to_owned());
+                    if let Some(new_state) = table.state_id(clicked_name, &new_props) {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                    self.replace_bucket_item(
+                        entity_id,
+                        slot_idx,
+                        is_survival,
+                        "minecraft:water_bucket",
+                    );
+                    return true;
+                }
+                let adj = pos.relative(direction);
+                let adj_state = self.get_world_block_in(dim, adj).await;
+                regs.block_name_from_state(adj_state)
+                    .filter(|n| matches!(n.as_str(), "minecraft:water" | "minecraft:lava"))
+                    .map(|n| (adj, adj_state, n))
+            };
+            if let Some((fpos, fstate, fname)) = target_pos {
+                let props = table.properties(fstate);
+                let level = props
+                    .iter()
+                    .find(|(k, _)| k == "level")
+                    .and_then(|(_, v)| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if level == 0 {
+                    self.set_world_block_in(dim, fpos, 0).await;
+                    let filled = if fname == "minecraft:water" {
+                        "minecraft:water_bucket"
+                    } else {
+                        "minecraft:lava_bucket"
+                    };
+                    self.replace_bucket_item(entity_id, slot_idx, is_survival, filled);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 2. Flint and steel: ignite fire or Nether portal frame (or prime TNT).
+        if held_name == "minecraft:flint_and_steel" {
+            if clicked_name == "minecraft:tnt" {
+                self.prime_tnt(dim, pos, Some(entity_id), 80).await;
+                if is_survival {
+                    self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                }
+                return true;
+            }
+            let fire_pos = pos.relative(direction);
+            if self.get_world_block_in(dim, fire_pos).await == 0 {
+                if self.try_ignite_nether_portal(dim, fire_pos).await {
+                    if is_survival {
+                        self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                    }
+                    return true;
+                }
+                if let Some(fire_state) = regs.block_state_id("minecraft:fire") {
+                    self.set_world_block_in(dim, fire_pos, fire_state).await;
+                    if is_survival {
+                        self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 3. Hoe tilling grass/dirt/dirt_path -> farmland.
+        if held_name.ends_with("_hoe")
+            && direction != Direction::Down
+            && matches!(
+                clicked_name,
+                "minecraft:grass_block" | "minecraft:dirt" | "minecraft:dirt_path"
+            )
+            && self.get_world_block_in(dim, pos.offset(0, 1, 0)).await == 0
+        {
+            if let Some(farmland) = regs.block_state_id("minecraft:farmland") {
+                self.set_world_block_in(dim, pos, farmland).await;
+                if is_survival {
+                    self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                }
+                return true;
+            }
+        }
+
+        // 4. Axe stripping logs/wood/stems/hyphae -> stripped_*.
+        if held_name.ends_with("_axe") {
+            let short = clicked_name
+                .strip_prefix("minecraft:")
+                .unwrap_or(clicked_name);
+            if !short.starts_with("stripped_")
+                && (short.ends_with("_log")
+                    || short.ends_with("_wood")
+                    || short.ends_with("_stem")
+                    || short.ends_with("_hyphae"))
+            {
+                let stripped_name = format!("minecraft:stripped_{short}");
+                let props = table.properties(clicked_state);
+                let stripped_state = table
+                    .state_id(&stripped_name, &props)
+                    .or_else(|| regs.block_state_id(&stripped_name));
+                if let Some(st) = stripped_state {
+                    self.set_world_block_in(dim, pos, st).await;
+                    if is_survival {
+                        self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                    }
+                    return true;
+                }
+            }
+        }
+
+        // 5. Shovel pathing grass/dirt -> dirt_path.
+        if held_name.ends_with("_shovel")
+            && direction != Direction::Down
+            && matches!(
+                clicked_name,
+                "minecraft:grass_block"
+                    | "minecraft:dirt"
+                    | "minecraft:coarse_dirt"
+                    | "minecraft:rooted_dirt"
+                    | "minecraft:podzol"
+                    | "minecraft:mycelium"
+            )
+            && self.get_world_block_in(dim, pos.offset(0, 1, 0)).await == 0
+        {
+            if let Some(path_state) = regs.block_state_id("minecraft:dirt_path") {
+                self.set_world_block_in(dim, pos, path_state).await;
+                if is_survival {
+                    self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
+                }
+                return true;
+            }
+        }
+
+        // 6. Bone meal: accelerate crop growth or grow sapling into a tree.
+        if held_name == "minecraft:bone_meal" {
+            let max_age = match clicked_name {
+                "minecraft:wheat" | "minecraft:carrots" | "minecraft:potatoes" => Some(7u32),
+                "minecraft:beetroots" | "minecraft:nether_wart" => Some(3u32),
+                _ => None,
+            };
+            if let Some(max_age) = max_age {
+                let mut props = table.properties(clicked_state);
+                let age = props
+                    .iter()
+                    .find(|(k, _)| k == "age")
+                    .and_then(|(_, v)| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if age < max_age {
+                    let bonus =
+                        2 + (coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z) % 4) as u32;
+                    let next_age = (age + bonus).min(max_age);
+                    set_prop(&mut props, "age", next_age.to_string());
+                    if let Some(new_state) = table.state_id(clicked_name, &props) {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                    self.consume_one_in_slot(entity_id, slot_idx, is_survival);
+                    self.broadcast_chunk_in_dimension(
+                        dim,
+                        pos.chunk_pos(),
+                        OutboundPacket::new(
+                            ids::PLAY_CB_LEVEL_EVENT,
+                            encode_level_event(1505, pos, 0, false),
+                        ),
+                    );
+                    return true;
+                }
+            } else if clicked_name.ends_with("_sapling") {
+                self.grow_simple_tree(dim, pos, clicked_name).await;
+                self.consume_one_in_slot(entity_id, slot_idx, is_survival);
+                self.broadcast_chunk_in_dimension(
+                    dim,
+                    pos.chunk_pos(),
+                    OutboundPacket::new(
+                        ids::PLAY_CB_LEVEL_EVENT,
+                        encode_level_event(1505, pos, 0, false),
+                    ),
+                );
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Detects a valid obsidian Nether portal frame (`2..=21` wide, `3..=21` tall) containing
+    /// `origin` along the X or Z axis and fills its interior with `minecraft:nether_portal`.
+    pub(crate) async fn try_ignite_nether_portal(&mut self, dim: &str, origin: BlockPos) -> bool {
+        if dim != crate::world::DIM_OVERWORLD && dim != crate::world::DIM_THE_NETHER {
+            return false;
+        }
+        for axis in ["x", "z"] {
+            if let Some((min_h, max_h, min_y, max_y)) =
+                self.find_portal_frame(dim, origin, axis).await
+            {
+                let table = BlockStateTable::global();
+                let Some(portal_state) = table.state_id(
+                    "minecraft:nether_portal",
+                    &[("axis".to_owned(), axis.to_owned())],
+                ) else {
+                    continue;
+                };
+                for h in min_h..=max_h {
+                    for y in min_y..=max_y {
+                        let p = if axis == "x" {
+                            BlockPos::new(h, y, origin.z)
+                        } else {
+                            BlockPos::new(origin.x, y, h)
+                        };
+                        self.set_world_block_in(dim, p, portal_state).await;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn find_portal_frame(
+        &self,
+        dim: &str,
+        origin: BlockPos,
+        axis: &str,
+    ) -> Option<(i32, i32, i32, i32)> {
+        let regs = GameRegistries::global();
+        let at = |h: i32, y: i32| {
+            if axis == "x" {
+                BlockPos::new(h, y, origin.z)
+            } else {
+                BlockPos::new(origin.x, y, h)
+            }
+        };
+        let is_obsidian =
+            |st: u32| regs.block_name_from_state(st).as_deref() == Some("minecraft:obsidian");
+        let is_interior = |st: u32| {
+            st == 0
+                || matches!(
+                    regs.block_name_from_state(st).as_deref(),
+                    Some("minecraft:fire" | "minecraft:nether_portal")
+                )
+        };
+
+        let start_h = if axis == "x" { origin.x } else { origin.z };
+        // Find bottom-most interior y
+        let mut min_y = origin.y;
+        while min_y > origin.y - 21
+            && is_interior(self.get_world_block_in(dim, at(start_h, min_y - 1)).await)
+        {
+            min_y -= 1;
+        }
+        if !is_obsidian(self.get_world_block_in(dim, at(start_h, min_y - 1)).await) {
+            return None;
+        }
+        // Find left/right edges at min_y
+        let mut min_h = start_h;
+        while min_h > start_h - 21
+            && is_interior(self.get_world_block_in(dim, at(min_h - 1, min_y)).await)
+        {
+            min_h -= 1;
+        }
+        let mut max_h = start_h;
+        while max_h < start_h + 21
+            && is_interior(self.get_world_block_in(dim, at(max_h + 1, min_y)).await)
+        {
+            max_h += 1;
+        }
+        let width = max_h - min_h + 1;
+        if !(2..=21).contains(&width) {
+            return None;
+        }
+        // Find top interior y
+        let mut max_y = min_y;
+        while max_y < min_y + 21
+            && is_interior(self.get_world_block_in(dim, at(min_h, max_y + 1)).await)
+        {
+            max_y += 1;
+        }
+        let height = max_y - min_y + 1;
+        if !(3..=21).contains(&height) {
+            return None;
+        }
+        // Validate obsidian frame on all 4 sides and empty interior.
+        for h in min_h..=max_h {
+            if !is_obsidian(self.get_world_block_in(dim, at(h, min_y - 1)).await)
+                || !is_obsidian(self.get_world_block_in(dim, at(h, max_y + 1)).await)
+            {
+                return None;
+            }
+        }
+        for y in min_y..=max_y {
+            if !is_obsidian(self.get_world_block_in(dim, at(min_h - 1, y)).await)
+                || !is_obsidian(self.get_world_block_in(dim, at(max_h + 1, y)).await)
+            {
+                return None;
+            }
+            for h in min_h..=max_h {
+                if !is_interior(self.get_world_block_in(dim, at(h, y)).await) {
+                    return None;
+                }
+            }
+        }
+        Some((min_h, max_h, min_y, max_y))
+    }
+
+    /// Grows a compact oak/birch/spruce tree at `pos` from a sapling.
+    pub(super) async fn grow_simple_tree(&mut self, dim: &str, pos: BlockPos, sapling_name: &str) {
+        let regs = GameRegistries::global();
+        let wood_prefix = sapling_name
+            .strip_prefix("minecraft:")
+            .and_then(|s| s.strip_suffix("_sapling"))
+            .unwrap_or("oak");
+        let log_name = format!("minecraft:{wood_prefix}_log");
+        let leaves_name = format!("minecraft:{wood_prefix}_leaves");
+        let log_state = regs
+            .block_state_id(&log_name)
+            .or_else(|| regs.block_state_id("minecraft:oak_log"))
+            .unwrap_or(0);
+        let leaves_state = regs
+            .block_state_id(&leaves_name)
+            .or_else(|| regs.block_state_id("minecraft:oak_leaves"))
+            .unwrap_or(0);
+        if log_state == 0 || leaves_state == 0 {
+            return;
+        }
+        let trunk_h = 4 + (coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z) % 2) as i32;
+        for dy in 0..trunk_h {
+            self.set_world_block_in(dim, pos.offset(0, dy, 0), log_state)
+                .await;
+        }
+        for dy in (trunk_h - 2)..=trunk_h {
+            let radius: i32 = if dy == trunk_h { 1 } else { 2 };
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx == 0 && dz == 0 && dy < trunk_h {
+                        continue;
+                    }
+                    if radius == 2 && dx.abs() == 2 && dz.abs() == 2 {
+                        continue;
+                    }
+                    let lp = pos.offset(dx, dy, dz);
+                    if self.get_world_block_in(dim, lp).await == 0 {
+                        self.set_world_block_in(dim, lp, leaves_state).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Checks entities standing on pressure plates each tick and powers them.
+    pub(in crate::server::level) async fn tick_pressure_plates(&mut self) {
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let positions: Vec<(String, BlockPos)> = self
+            .entities
+            .values()
+            .filter(|e| e.active || e.player.is_some())
+            .map(|e| (e.dimension.clone(), e.transform.position.block_pos()))
+            .collect();
+
+        for (dim, pos) in positions {
+            let state = self.get_world_block_sync(&dim, pos);
+            let Some(name) = regs.block_name_from_state(state) else {
+                continue;
+            };
+            if name.ends_with("_pressure_plate") {
+                let mut props = table.properties(state);
+                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+                if !powered {
+                    set_prop(&mut props, "powered", "true".to_owned());
+                    if let Some(new_state) = table.state_id(&name, &props) {
+                        self.set_world_block_in(&dim, pos, new_state).await;
+                    }
+                    self.schedule_dim_tick(&dim, pos, TickKind::Block, 20, TickPriority::High);
+                }
+            } else if name == "minecraft:tripwire" {
+                let mut props = table.properties(state);
+                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+                if !powered {
+                    set_prop(&mut props, "powered", "true".to_owned());
+                    if let Some(new_state) = table.state_id(&name, &props) {
+                        self.set_world_block_in(&dim, pos, new_state).await;
+                    }
+                    self.schedule_dim_tick(&dim, pos, TickKind::Block, 10, TickPriority::High);
+                    // Propagate tripwire activation to connected tripwire_hooks along X/Z.
+                    for dir in [
+                        Direction::North,
+                        Direction::South,
+                        Direction::West,
+                        Direction::East,
+                    ] {
+                        let (sx, _, sz) = dir.step();
+                        for dist in 1..=40 {
+                            let p = pos.offset(sx * dist, 0, sz * dist);
+                            let st = self.get_world_block_sync(&dim, p);
+                            let Some(bname) = regs.block_name_from_state(st) else {
+                                break;
+                            };
+                            if bname == "minecraft:tripwire" {
+                                continue;
+                            }
+                            if bname == "minecraft:tripwire_hook" {
+                                let mut hprops = table.properties(st);
+                                set_prop(&mut hprops, "powered", "true".to_owned());
+                                set_prop(&mut hprops, "attached", "true".to_owned());
+                                if let Some(new_st) = table.state_id(&bname, &hprops) {
+                                    self.set_world_block_in(&dim, p, new_st).await;
+                                }
+                                self.schedule_dim_tick(
+                                    &dim,
+                                    p,
+                                    TickKind::Block,
+                                    10,
+                                    TickPriority::High,
+                                );
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn replace_bucket_item(
+        &mut self,
+        entity_id: EntityId,
+        slot_idx: usize,
+        is_survival: bool,
+        filled_item: &str,
+    ) {
+        if !is_survival {
+            return;
+        }
+        let Some(filled_stack) = ItemStack::from_name(filled_item, 1) else {
+            return;
+        };
+        if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            let mut cur = player.inventory.get(slot_idx).clone();
+            cur.split(1);
+            if cur.is_empty() {
+                player.inventory.set(slot_idx, filled_stack);
+            } else {
+                player.inventory.set(slot_idx, cur);
+                let _ = player.inventory.add_item(filled_stack);
+            }
+        }
+        self.sync_inventory(entity_id);
+        self.broadcast_player_equipment(entity_id);
+    }
+
+    fn consume_one_in_slot(&mut self, entity_id: EntityId, slot_idx: usize, is_survival: bool) {
+        if !is_survival {
+            return;
+        }
+        if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            let mut cur = player.inventory.get(slot_idx).clone();
+            cur.split(1);
+            player.inventory.set(slot_idx, cur);
+        }
+        self.sync_inventory(entity_id);
+        self.broadcast_player_equipment(entity_id);
+    }
+
+    fn play_block_sound(&self, dim: &str, pos: BlockPos, sound_name: &str) {
+        if let Some(sound_id) = GameplayTables::global().sound_event_id(sound_name) {
+            self.broadcast_chunk_in_dimension(
+                dim,
+                pos.chunk_pos(),
+                OutboundPacket::new(
+                    ids::PLAY_CB_SOUND,
+                    encode_sound(
+                        sound_id,
+                        0,
+                        Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y) + 0.5,
+                            f64::from(pos.z) + 0.5,
+                        ),
+                        1.0,
+                        1.0,
+                        self.current_tick as i64,
+                    ),
+                ),
+            );
+        }
+    }
+}
+
+pub(super) fn set_prop(props: &mut Vec<(String, String)>, key: &str, value: String) {
+    if let Some(entry) = props.iter_mut().find(|(k, _)| k == key) {
+        entry.1 = value;
+    } else {
+        props.push((key.to_owned(), value));
+    }
+}

@@ -7,10 +7,13 @@ use super::codec::{PacketReader, PacketWriter};
 use super::error::Result;
 
 pub const DATA_SHARED_FLAGS: u8 = 0;
+pub const DATA_AIR_SUPPLY_ID: u8 = 1;
 pub const DATA_POSE: u8 = 6;
+pub const DATA_TICKS_FROZEN: u8 = 7;
 pub const DATA_ITEM: u8 = 8;
 pub const DATA_LIVING_FLAGS: u8 = 8;
 pub const DATA_HEALTH: u8 = 9;
+pub const DATA_SLEEPING_POS: u8 = 14;
 pub const DATA_MAIN_HAND: u8 = 15;
 pub const DATA_SKIN_PARTS: u8 = 16;
 
@@ -33,11 +36,13 @@ pub const DATA_DRAGON_PHASE: u8 = 16;
 
 pub const POSE_STANDING: u8 = 0;
 pub const POSE_FALL_FLYING: u8 = 1;
+pub const POSE_SLEEPING: u8 = 2;
 pub const POSE_SWIMMING: u8 = 3;
 pub const POSE_CROUCHING: u8 = 5;
 
 /// Core MC 26.3 `EntityDataSerializers` values.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum EntityDataValue {
     Byte(u8),
     VarInt(i32),
@@ -45,6 +50,7 @@ pub enum EntityDataValue {
     OptionalComponent(Option<String>),
     ItemStack(ItemStack),
     Boolean(bool),
+    OptionalBlockPos(Option<crate::core::BlockPos>),
     OptionalBlockState(u32),
     VillagerData {
         villager_type: i32,
@@ -64,6 +70,7 @@ impl EntityDataValue {
             Self::OptionalComponent(_) => 6,
             Self::ItemStack(_) => 7,
             Self::Boolean(_) => 8,
+            Self::OptionalBlockPos(_) => 11,
             Self::OptionalBlockState(_) => 15,
             Self::VillagerData { .. } => 18,
             Self::Pose(_) => 20,
@@ -86,6 +93,11 @@ impl EntityDataValue {
             Self::OptionalComponent(None) => w.write_bool(false),
             Self::ItemStack(stack) => stack.encode_network(w),
             Self::Boolean(v) => w.write_bool(*v),
+            Self::OptionalBlockPos(Some(pos)) => {
+                w.write_bool(true);
+                w.write_block_pos(*pos);
+            }
+            Self::OptionalBlockPos(None) => w.write_bool(false),
             Self::OptionalBlockState(state_id) => w.write_varint(*state_id as i32),
             Self::VillagerData {
                 villager_type,
@@ -123,6 +135,13 @@ impl EntityDataValue {
             }
             7 => Self::ItemStack(ItemStack::decode_network_trusted(r)?),
             8 => Self::Boolean(r.read_bool()?),
+            11 => {
+                if r.read_bool()? {
+                    Self::OptionalBlockPos(Some(r.read_block_pos()?))
+                } else {
+                    Self::OptionalBlockPos(None)
+                }
+            }
             15 => Self::OptionalBlockState(r.read_varint()? as u32),
             18 => Self::VillagerData {
                 villager_type: r.read_varint()?,
@@ -191,9 +210,22 @@ pub fn encode_set_equipment(entity_id: i32, slots: &[(u8, ItemStack)]) -> Vec<u8
 pub const FLAG_ON_FIRE: u8 = 0x01;
 pub const FLAG_CROUCHING: u8 = 0x02;
 pub const FLAG_SPRINTING: u8 = 0x08;
+pub const FLAG_SWIMMING: u8 = 0x10;
+pub const FLAG_FALL_FLYING: u8 = 0x80;
 
 /// Computes the player `DATA_SHARED_FLAGS` byte.
 pub fn shared_flags(on_fire: bool, crouching: bool, sprinting: bool) -> u8 {
+    shared_flags_full(on_fire, crouching, sprinting, false, false)
+}
+
+/// Computes the full `DATA_SHARED_FLAGS` byte including swimming and elytra fall-flying.
+pub fn shared_flags_full(
+    on_fire: bool,
+    crouching: bool,
+    sprinting: bool,
+    swimming: bool,
+    fall_flying: bool,
+) -> u8 {
     let mut flags = 0;
     if on_fire {
         flags |= FLAG_ON_FIRE;
@@ -203,6 +235,12 @@ pub fn shared_flags(on_fire: bool, crouching: bool, sprinting: bool) -> u8 {
     }
     if sprinting {
         flags |= FLAG_SPRINTING;
+    }
+    if swimming {
+        flags |= FLAG_SWIMMING;
+    }
+    if fall_flying {
+        flags |= FLAG_FALL_FLYING;
     }
     flags
 }

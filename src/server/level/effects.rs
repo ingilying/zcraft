@@ -3,7 +3,9 @@
 use crate::core::{GameplayTables, Identifier};
 use crate::entity::{ActiveEffect, EntityId};
 use crate::protocol::packets::{
-    encode_remove_mob_effect, encode_set_experience, encode_update_mob_effect, ids,
+    AttributeModifier, AttributeOperation, AttributeSnapshot, attribute_ids,
+    encode_remove_mob_effect, encode_set_experience, encode_update_attributes,
+    encode_update_mob_effect, ids,
 };
 
 use super::{OutboundPacket, ServerLevel};
@@ -43,6 +45,7 @@ impl ServerLevel {
             ids::PLAY_CB_UPDATE_MOB_EFFECT,
             encode_update_mob_effect(entity_id, effect_id, amplifier, duration, flags),
         ));
+        self.sync_player_attributes(entity_id);
     }
 
     pub fn remove_effect(&mut self, entity_id: EntityId, effect_name: &str) {
@@ -62,6 +65,7 @@ impl ServerLevel {
             ids::PLAY_CB_REMOVE_MOB_EFFECT,
             encode_remove_mob_effect(entity_id, effect_id),
         ));
+        self.sync_player_attributes(entity_id);
     }
 
     pub fn clear_effects(&mut self, entity_id: EntityId) {
@@ -81,6 +85,106 @@ impl ServerLevel {
                 encode_remove_mob_effect(entity_id, effect_id),
             ));
         }
+        self.sync_player_attributes(entity_id);
+    }
+
+    /// Computes and pushes `ClientboundUpdateAttributesPacket (134)` for movement speed,
+    /// max health, and armor/toughness derived from active status effects and equipped armor.
+    pub(super) fn sync_player_attributes(&self, entity_id: EntityId) {
+        let Some(entity) = self.entities.get(&entity_id) else {
+            return;
+        };
+        let Some(player) = entity.player.as_ref() else {
+            return;
+        };
+        let tables = GameplayTables::global();
+        let speed_id = tables.mob_effect_id("minecraft:speed");
+        let slowness_id = tables.mob_effect_id("minecraft:slowness");
+        let health_boost_id = tables.mob_effect_id("minecraft:health_boost");
+
+        let mut speed_mods = Vec::new();
+        let mut health_mods = Vec::new();
+        for eff in &player.effects {
+            let level = f64::from(eff.amplifier + 1);
+            if Some(eff.effect_id) == speed_id
+                && let Ok(id) = Identifier::parse("minecraft:effect.speed")
+            {
+                speed_mods.push(AttributeModifier {
+                    id,
+                    amount: 0.2 * level,
+                    operation: AttributeOperation::AddMultipliedTotal,
+                });
+            } else if Some(eff.effect_id) == slowness_id
+                && let Ok(id) = Identifier::parse("minecraft:effect.slowness")
+            {
+                speed_mods.push(AttributeModifier {
+                    id,
+                    amount: -0.15 * level,
+                    operation: AttributeOperation::AddMultipliedTotal,
+                });
+            } else if Some(eff.effect_id) == health_boost_id
+                && let Ok(id) = Identifier::parse("minecraft:effect.health_boost")
+            {
+                health_mods.push(AttributeModifier {
+                    id,
+                    amount: 4.0 * level,
+                    operation: AttributeOperation::AddValue,
+                });
+            }
+        }
+
+        let (armor, toughness) = crate::entity::combat::armor_totals(player.inventory.slots());
+        let mut armor_mods = Vec::new();
+        if armor > 0.0
+            && let Ok(id) = Identifier::parse("minecraft:armor.equipped")
+        {
+            armor_mods.push(AttributeModifier {
+                id,
+                amount: f64::from(armor),
+                operation: AttributeOperation::AddValue,
+            });
+        }
+        let mut toughness_mods = Vec::new();
+        if toughness > 0.0
+            && let Ok(id) = Identifier::parse("minecraft:armor.toughness")
+        {
+            toughness_mods.push(AttributeModifier {
+                id,
+                amount: f64::from(toughness),
+                operation: AttributeOperation::AddValue,
+            });
+        }
+
+        let snapshots = vec![
+            AttributeSnapshot {
+                attribute_id: attribute_ids::MOVEMENT_SPEED,
+                base: 0.1,
+                modifiers: speed_mods,
+            },
+            AttributeSnapshot {
+                attribute_id: attribute_ids::MAX_HEALTH,
+                base: 20.0,
+                modifiers: health_mods,
+            },
+            AttributeSnapshot {
+                attribute_id: attribute_ids::ARMOR,
+                base: 0.0,
+                modifiers: armor_mods,
+            },
+            AttributeSnapshot {
+                attribute_id: attribute_ids::ARMOR_TOUGHNESS,
+                base: 0.0,
+                modifiers: toughness_mods,
+            },
+        ];
+
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_UPDATE_ATTRIBUTES,
+                encode_update_attributes(entity_id, &snapshots),
+            ),
+        );
     }
 
     /// Adds experience, levels up using vanilla thresholds, and sends `SetExperience`.

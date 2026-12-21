@@ -547,6 +547,8 @@ impl Chunk {
                 BlockEntity::Sign { .. } => "minecraft:sign",
                 BlockEntity::Furnace { .. } => "minecraft:furnace",
                 BlockEntity::Hopper { .. } => "minecraft:hopper",
+                BlockEntity::BrewingStand { .. } => "minecraft:brewing_stand",
+                BlockEntity::Beacon { .. } => "minecraft:beacon",
             };
             w.write_varint(tables.block_entity_type_id(type_name).unwrap_or(0) as i32);
             let tag = be.to_nbt(*be_pos);

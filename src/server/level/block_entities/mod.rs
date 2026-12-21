@@ -12,6 +12,7 @@ mod enchanting;
 mod furnace;
 mod hopper;
 mod sign;
+mod workstations;
 
 use crate::api::CraftItemEvent;
 use crate::core::{BlockPos, BlockStateTable, GameRegistries};
@@ -23,14 +24,23 @@ use crate::world::block_entity::BlockEntity;
 use super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
-    async fn read_block_entity(&self, dim: &str, pos: BlockPos) -> Option<BlockEntity> {
+    pub(in crate::server::level) async fn read_block_entity(
+        &self,
+        dim: &str,
+        pos: BlockPos,
+    ) -> Option<BlockEntity> {
         let chunks = self.chunks_for_dimension(dim);
         let handle = chunks.get_or_load_chunk(pos.chunk_pos()).await.ok()?;
         let chunk = handle.read().expect("chunk lock poisoned");
         chunk.block_entity(pos).cloned()
     }
 
-    async fn write_block_entity(&self, dim: &str, pos: BlockPos, be: BlockEntity) {
+    pub(in crate::server::level) async fn write_block_entity(
+        &self,
+        dim: &str,
+        pos: BlockPos,
+        be: BlockEntity,
+    ) {
         let chunks = self.chunks_for_dimension(dim);
         if let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await {
             let mut chunk = handle.write().expect("chunk lock poisoned");

@@ -10,6 +10,7 @@ use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
     encode_chunk_batch_finished, encode_game_event, encode_remove_entities,
     encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
+    obfuscate_seed,
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
@@ -317,7 +318,7 @@ impl ServerLevel {
         let respawn = ClientboundRespawnPacket {
             dimension_type_id: target_dim_type_id,
             dimension: dim_ident.clone(),
-            hashed_seed: 0,
+            hashed_seed: obfuscate_seed(self.level_data.seed),
             game_type: game_mode as u8,
             previous_game_type: game_mode as i8,
             is_debug: false,

@@ -41,6 +41,45 @@ impl ServerLevel {
                     double_partner: partner,
                 }
             }
+            "minecraft:barrel" | "minecraft:dispenser" | "minecraft:dropper" => {
+                OpenMenuKind::Chest {
+                    pos,
+                    double_partner: None,
+                }
+            }
+            _ if block_name.ends_with("shulker_box") => OpenMenuKind::Chest {
+                pos,
+                double_partner: None,
+            },
+            "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil" => {
+                OpenMenuKind::Anvil {
+                    pos,
+                    slots: [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()],
+                    rename_text: String::new(),
+                    repair_cost: 0,
+                }
+            }
+            "minecraft:brewing_stand" => OpenMenuKind::BrewingStand { pos },
+            "minecraft:stonecutter" => OpenMenuKind::Stonecutter {
+                pos,
+                slots: [ItemStack::empty(), ItemStack::empty()],
+                selected: 0,
+            },
+            "minecraft:smithing_table" => OpenMenuKind::Smithing {
+                pos,
+                slots: std::array::from_fn(|_| ItemStack::empty()),
+            },
+            "minecraft:grindstone" => OpenMenuKind::Grindstone {
+                pos,
+                slots: [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()],
+            },
+            "minecraft:ender_chest" => OpenMenuKind::EnderChest { pos },
+            "minecraft:beacon" => OpenMenuKind::Beacon {
+                pos,
+                payment: ItemStack::empty(),
+                primary: None,
+                secondary: None,
+            },
             "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
                 let (menu_name, recipe_kind) = match block_name {
                     "minecraft:blast_furnace" => ("minecraft:blast_furnace", "minecraft:blasting"),
@@ -198,6 +237,46 @@ impl ServerLevel {
             }
             OpenMenuKind::Enchanting { lapis_and_item, .. } => {
                 let mut slots = vec![lapis_and_item[0].clone(), lapis_and_item[1].clone()];
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::Anvil { slots: ms, .. } | OpenMenuKind::Grindstone { slots: ms, .. } => {
+                let mut slots = ms.to_vec();
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::BrewingStand { pos } => {
+                let mut slots = vec![ItemStack::empty(); 5];
+                if let Some(BlockEntity::BrewingStand { items, .. }) =
+                    self.read_block_entity(&dim, *pos).await
+                {
+                    slots[..5].clone_from_slice(&items);
+                }
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::Stonecutter { slots: ms, .. } => {
+                let mut slots = ms.to_vec();
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::Smithing { slots: ms, .. } => {
+                let mut slots = ms.to_vec();
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::EnderChest { .. } => {
+                let mut slots = player.ender_items.to_vec();
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::Beacon { payment, .. } => {
+                let mut slots = vec![payment.clone()];
+                slots.extend(player_slots);
+                slots
+            }
+            OpenMenuKind::Merchant { slots: ms, .. } => {
+                let mut slots = ms.to_vec();
                 slots.extend(player_slots);
                 slots
             }
@@ -387,6 +466,7 @@ impl ServerLevel {
                 return true;
             }
             OpenMenuKind::Furnace { .. } => {
+                let output_before = slots.get(2).map(|s| s.count).unwrap_or(0);
                 let (changed, drop) = click_menu_slots(
                     &mut slots,
                     &mut carried,
@@ -398,11 +478,17 @@ impl ServerLevel {
                     3,
                     &[],
                 );
+                let output_after = slots.get(2).map(|s| s.count).unwrap_or(0);
+                let taken_output = output_before.saturating_sub(output_after);
                 let dropped = drop;
                 self.write_menu_back(entity_id, &menu_snapshot, &slots, carried.clone(), &dim)
                     .await;
                 if let OpenMenuKind::Furnace { pos, .. } = menu_snapshot.kind {
                     self.mark_furnace_active(&dim, pos);
+                }
+                if taken_output > 0 {
+                    let ppos = self.player_pos(entity_id);
+                    self.spawn_experience_orbs(&dim, ppos, i32::from(taken_output));
                 }
                 self.send_menu_slot_updates(&menu_snapshot, &slots, &changed)
                     .await;
@@ -443,6 +529,20 @@ impl ServerLevel {
                     );
                 }
                 let _ = changed;
+                return true;
+            }
+            _ => {
+                self.handle_workstation_menu_click(
+                    entity_id,
+                    &menu_snapshot,
+                    slots,
+                    carried,
+                    slot,
+                    button,
+                    mode,
+                )
+                .await;
+                self.sync_menu_content(entity_id).await;
                 return true;
             }
         }
@@ -544,6 +644,7 @@ impl ServerLevel {
                 }
                 self.write_player_slots(entity_id, &slots[2..38], carried);
             }
+            _ => {}
         }
     }
 

@@ -76,6 +76,173 @@ impl ServerLevel {
                     );
                     return;
                 }
+                if name.ends_with("_bed") {
+                    if dim != crate::world::DIM_OVERWORLD {
+                        self.set_world_block_in(&dim, pos, 0).await;
+                        let center = crate::core::Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y) + 0.5,
+                            f64::from(pos.z) + 0.5,
+                        );
+                        self.trigger_explosion(&dim, Some(entity_id), center, 5.0, true)
+                            .await;
+                    } else {
+                        let yaw = self
+                            .entities
+                            .get(&entity_id)
+                            .map(|e| e.transform.yaw)
+                            .unwrap_or(0.0);
+                        if let Some(p) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            p.respawn_point = Some((dim.clone(), pos, yaw));
+                        }
+                        if let Ok(body) =
+                            crate::protocol::packets::encode_system_chat("Respawn point set", false)
+                        {
+                            self.send_to(
+                                entity_id,
+                                OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body),
+                            );
+                        }
+                        let tod = self.day_time.rem_euclid(24000);
+                        let can_sleep =
+                            (12541..=23458).contains(&tod) || self.level_data.thundering;
+                        if can_sleep {
+                            if let Some(p) = self
+                                .entities
+                                .get_mut(&entity_id)
+                                .and_then(|e| e.player.as_mut())
+                            {
+                                p.sleeping_pos = Some(pos);
+                                p.sleep_ticks = 0;
+                            }
+                            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                                entity_id,
+                                &[
+                                    (
+                                        crate::protocol::entity_data::DATA_SLEEPING_POS,
+                                        crate::protocol::entity_data::EntityDataValue::OptionalBlockPos(
+                                            Some(pos),
+                                        ),
+                                    ),
+                                    (
+                                        crate::protocol::entity_data::DATA_POSE,
+                                        crate::protocol::entity_data::EntityDataValue::Pose(
+                                            crate::protocol::entity_data::POSE_SLEEPING,
+                                        ),
+                                    ),
+                                ],
+                            ) {
+                                self.broadcast_in_dimension(
+                                    &dim,
+                                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                                );
+                            }
+                        }
+                    }
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
+                if name == "minecraft:respawn_anchor" {
+                    let table = crate::core::BlockStateTable::global();
+                    let props = table.properties(clicked);
+                    let charges = props
+                        .iter()
+                        .find(|(k, _)| k == "charges")
+                        .and_then(|(_, v)| v.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let held_slot = self
+                        .entities
+                        .get(&entity_id)
+                        .and_then(|e| e.player.as_ref())
+                        .map(|p| {
+                            if hand == 1 {
+                                crate::entity::OFFHAND_SLOT
+                            } else {
+                                p.inventory.selected_slot_index()
+                            }
+                        });
+                    let holding_glowstone = held_slot
+                        .and_then(|slot| {
+                            self.entities
+                                .get(&entity_id)
+                                .and_then(|e| e.player.as_ref())
+                                .map(|p| p.inventory.get(slot).item_id)
+                        })
+                        .and_then(|id| GameRegistries::global().items.get_key_by_id(id))
+                        .is_some_and(|k| k.to_string() == "minecraft:glowstone");
+
+                    if holding_glowstone && charges < 4 {
+                        let next = charges + 1;
+                        if let Some(new_state) =
+                            table.state_id(&name, &[("charges".to_owned(), next.to_string())])
+                        {
+                            self.set_world_block_in(&dim, pos, new_state).await;
+                        }
+                        if let Some(slot) = held_slot
+                            && let Some(p) = self
+                                .entities
+                                .get_mut(&entity_id)
+                                .and_then(|e| e.player.as_mut())
+                            && p.game_mode == GameMode::Survival
+                        {
+                            let mut s = p.inventory.get(slot).clone();
+                            s.split(1);
+                            p.inventory.set(slot, s);
+                        }
+                        self.sync_inventory(entity_id);
+                    } else if charges > 0 {
+                        if dim != crate::world::DIM_THE_NETHER {
+                            self.set_world_block_in(&dim, pos, 0).await;
+                            let center = crate::core::Vec3::new(
+                                f64::from(pos.x) + 0.5,
+                                f64::from(pos.y) + 0.5,
+                                f64::from(pos.z) + 0.5,
+                            );
+                            self.trigger_explosion(&dim, Some(entity_id), center, 5.0, true)
+                                .await;
+                        } else {
+                            let yaw = self
+                                .entities
+                                .get(&entity_id)
+                                .map(|e| e.transform.yaw)
+                                .unwrap_or(0.0);
+                            if let Some(p) = self
+                                .entities
+                                .get_mut(&entity_id)
+                                .and_then(|e| e.player.as_mut())
+                            {
+                                p.respawn_point = Some((dim.clone(), pos, yaw));
+                            }
+                            if let Ok(body) = crate::protocol::packets::encode_system_chat(
+                                "Respawn point set",
+                                false,
+                            ) {
+                                self.send_to(
+                                    entity_id,
+                                    OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body),
+                                );
+                            }
+                        }
+                    }
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 if name.ends_with("sign") {
                     self.send_to(
                         entity_id,
@@ -93,17 +260,55 @@ impl ServerLevel {
                     );
                     return;
                 }
+                if name == "minecraft:composter"
+                    && self
+                        .handle_composter_interact(entity_id, hand, &dim, pos, clicked)
+                        .await
+                {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 if matches!(
                     name.as_str(),
                     "minecraft:crafting_table"
                         | "minecraft:chest"
                         | "minecraft:trapped_chest"
+                        | "minecraft:barrel"
                         | "minecraft:furnace"
                         | "minecraft:blast_furnace"
                         | "minecraft:smoker"
                         | "minecraft:enchanting_table"
-                ) {
+                        | "minecraft:anvil"
+                        | "minecraft:chipped_anvil"
+                        | "minecraft:damaged_anvil"
+                        | "minecraft:brewing_stand"
+                        | "minecraft:stonecutter"
+                        | "minecraft:smithing_table"
+                        | "minecraft:grindstone"
+                        | "minecraft:ender_chest"
+                        | "minecraft:beacon"
+                ) || name.ends_with("shulker_box")
+                {
                     self.open_block_menu(entity_id, pos, &name).await;
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
+                if self
+                    .try_interact_block(entity_id, &dim, pos, clicked, &name)
+                    .await
+                {
                     self.send_to(
                         entity_id,
                         OutboundPacket::new(
@@ -136,6 +341,33 @@ impl ServerLevel {
                 .map(ToString::to_string)
                 .unwrap_or_default()
         };
+        let clicked_for_tool = self.get_world_block_in(&dim, pos).await;
+        let clicked_for_tool_name = GameRegistries::global()
+            .block_name_from_state(clicked_for_tool)
+            .unwrap_or_else(|| "minecraft:air".to_owned());
+        if !held_name.is_empty()
+            && self
+                .try_tool_or_item_block_action(
+                    entity_id,
+                    hand,
+                    &dim,
+                    pos,
+                    direction,
+                    clicked_for_tool,
+                    &clicked_for_tool_name,
+                    &held_name,
+                )
+                .await
+        {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         let bucket_fluid = match held_name.as_str() {
             "minecraft:water_bucket" => Some("minecraft:water"),
             "minecraft:lava_bucket" => Some("minecraft:lava"),
@@ -378,6 +610,40 @@ impl ServerLevel {
             }
             if let (Some(cpos), Some((_, comp))) = (companion_pos, companion_state) {
                 self.set_world_block_in(&dim, cpos, comp).await;
+            }
+            if block_name.ends_with("shulker_box")
+                && let Some(custom) = self
+                    .entities
+                    .get(&entity_id)
+                    .and_then(|e| e.player.as_ref())
+                    .and_then(|p| {
+                        let idx = if hand == 1 {
+                            crate::entity::OFFHAND_SLOT
+                        } else {
+                            p.inventory.selected_slot_index()
+                        };
+                        p.inventory.get(idx).components.custom_data.clone()
+                    })
+                && let Some(list) = custom.get_list("zcraft_container")
+            {
+                let mut items = std::collections::BTreeMap::new();
+                for entry in list {
+                    if let crate::nbt::NbtTag::Compound(c) = entry
+                        && let Some(slot) = c.get_byte("Slot")
+                        && let Ok(slot) = u8::try_from(slot)
+                        && let Some(st) = crate::entity::ItemStack::from_nbt(c)
+                    {
+                        items.insert(slot, st);
+                    }
+                }
+                if !items.is_empty() {
+                    self.write_block_entity(
+                        &dim,
+                        target,
+                        crate::world::BlockEntity::Chest { items },
+                    )
+                    .await;
+                }
             }
             if block_name.ends_with("sign") {
                 self.send_to(

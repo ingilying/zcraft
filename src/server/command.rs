@@ -7,7 +7,8 @@ use crate::core::{BlockPos, GameRegistries, TICKS_PER_SECOND, Vec3};
 use crate::entity::{EntityId, GameMode, MobKind};
 use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, encode_game_event, encode_set_time, encode_system_chat, ids,
+    ClientboundPlayerPositionPacket, encode_game_event, encode_player_info_gamemode,
+    encode_set_time, encode_system_chat, ids,
 };
 use crate::world::normalize_dimension_id;
 
@@ -457,6 +458,12 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         entity_id,
         OutboundPacket::new(ids::PLAY_CB_GAME_EVENT, encode_game_event(3, mode.as_f32())),
     );
+    if let Some(uuid) = level.entities.get(&entity_id).map(|e| e.uuid) {
+        level.broadcast(OutboundPacket::new(
+            ids::PLAY_CB_PLAYER_INFO_UPDATE,
+            encode_player_info_gamemode(uuid, mode as u8),
+        ));
+    }
     level.send_to(
         entity_id,
         OutboundPacket::new(

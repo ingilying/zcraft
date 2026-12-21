@@ -28,7 +28,7 @@ impl ServerLevel {
     }
 
     async fn process_fluid_tick(&mut self, dim: &str, pos: BlockPos) {
-        let state = self.get_world_block_in(dim, pos).await;
+        let state = self.get_world_block_sync(dim, pos);
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
@@ -37,12 +37,7 @@ impl ServerLevel {
         if !is_water && !is_lava {
             return;
         }
-        let props = crate::core::BlockStateTable::global().properties(state);
-        let level = props
-            .iter()
-            .find(|(k, _)| k == "level")
-            .and_then(|(_, v)| v.parse::<u32>().ok())
-            .unwrap_or(0);
+        let mut level = fluid_level_of(state);
         let max_dist = if is_water {
             7
         } else if dim == "minecraft:the_nether" {
@@ -57,13 +52,77 @@ impl ServerLevel {
                 .unwrap_or(state)
         };
 
+        // 1. Non-source fluid: verify upstream support and drain/recalculate if disconnected.
+        if level > 0 {
+            let above_state = self.get_world_block_sync(dim, pos.relative(Direction::Up));
+            let above_same = GameRegistries::global()
+                .block_name_from_state(above_state)
+                .as_deref()
+                == Some(name.as_str());
+
+            let expected_level: Option<u32> = if above_same {
+                Some(8)
+            } else {
+                let mut min_nb: Option<u32> = None;
+                let mut water_sources = 0u32;
+                for dir in [
+                    Direction::North,
+                    Direction::South,
+                    Direction::West,
+                    Direction::East,
+                ] {
+                    let ns = self.get_world_block_sync(dim, pos.relative(dir));
+                    if GameRegistries::global()
+                        .block_name_from_state(ns)
+                        .as_deref()
+                        == Some(name.as_str())
+                    {
+                        let nlevel = fluid_level_of(ns);
+                        if nlevel == 0 {
+                            water_sources += 1;
+                        }
+                        let eff = if nlevel >= 8 { 0 } else { nlevel };
+                        min_nb = Some(min_nb.map_or(eff, |m| m.min(eff)));
+                    }
+                }
+                if is_water && water_sources >= 2 {
+                    Some(0)
+                } else {
+                    min_nb.and_then(|m| {
+                        let next = m + 1;
+                        (next <= max_dist).then_some(next)
+                    })
+                }
+            };
+
+            match expected_level {
+                None => {
+                    // Drain completely and cascade to neighbors.
+                    self.set_world_block_in(dim, pos, 0).await;
+                    return;
+                }
+                Some(exp) if exp != level => {
+                    level = exp;
+                    self.set_world_block_in(dim, pos, state_with_level(exp))
+                        .await;
+                    // Continue to flow below/outward with updated level.
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Flow downward as falling fluid (`level = 8`, never duplicating a source!).
         let below_pos = pos.relative(Direction::Down);
-        let below_state = self.get_world_block_in(dim, below_pos).await;
+        let below_state = self.get_world_block_sync(dim, below_pos);
         let below_name = GameRegistries::global().block_name_from_state(below_state);
         let is_fluid_block =
             |n: &Option<String>| matches!(n.as_deref(), Some("minecraft:water" | "minecraft:lava"));
-        if below_state == 0 {
-            self.set_world_block_in(dim, below_pos, state).await;
+        if below_state == 0 || is_washable_block(below_state) {
+            if below_state != 0 {
+                self.drop_washed_block(dim, below_pos, below_state);
+            }
+            self.set_world_block_in(dim, below_pos, state_with_level(8))
+                .await;
             return;
         }
         if is_fluid_block(&below_name)
@@ -83,10 +142,13 @@ impl ServerLevel {
         if is_fluid_block(&below_name) {
             return;
         }
-        if level >= max_dist {
+
+        // 3. Flow horizontally (falling fluid `level >= 8` spreads outward at `level = 1`).
+        let eff_level = if level >= 8 { 0 } else { level };
+        if eff_level >= max_dist {
             return;
         }
-        let next_level = level + 1;
+        let next_level = eff_level + 1;
         for dir in [
             Direction::North,
             Direction::South,
@@ -94,9 +156,12 @@ impl ServerLevel {
             Direction::East,
         ] {
             let next_pos = pos.relative(dir);
-            let next_state = self.get_world_block_in(dim, next_pos).await;
+            let next_state = self.get_world_block_sync(dim, next_pos);
             let next_name = GameRegistries::global().block_name_from_state(next_state);
-            if next_state == 0 {
+            if next_state == 0 || is_washable_block(next_state) {
+                if next_state != 0 {
+                    self.drop_washed_block(dim, next_pos, next_state);
+                }
                 let mut lvl = next_level;
                 if is_water && lvl == 1 {
                     let mut sources = 0;
@@ -106,22 +171,14 @@ impl ServerLevel {
                         Direction::West,
                         Direction::East,
                     ] {
-                        let ns = self.get_world_block_in(dim, next_pos.relative(ndir)).await;
+                        let ns = self.get_world_block_sync(dim, next_pos.relative(ndir));
                         if GameRegistries::global()
                             .block_name_from_state(ns)
                             .as_deref()
                             == Some("minecraft:water")
+                            && fluid_level_of(ns) == 0
                         {
-                            let nprops = crate::core::BlockStateTable::global().properties(ns);
-                            if nprops
-                                .iter()
-                                .find(|(k, _)| k == "level")
-                                .and_then(|(_, v)| v.parse::<u32>().ok())
-                                .unwrap_or(0)
-                                == 0
-                            {
-                                sources += 1;
-                            }
+                            sources += 1;
                         }
                     }
                     if sources >= 2 {
@@ -131,21 +188,12 @@ impl ServerLevel {
                 self.set_world_block_in(dim, next_pos, state_with_level(lvl))
                     .await;
             } else if matches!(next_name.as_deref(), Some("minecraft:water")) && is_lava {
-                let solid = if is_lava {
-                    "minecraft:stone"
-                } else {
-                    "minecraft:cobblestone"
-                };
-                if let Some(new_state) = GameRegistries::global().block_state_id(solid) {
+                if let Some(new_state) = GameRegistries::global().block_state_id("minecraft:stone")
+                {
                     self.set_world_block_in(dim, next_pos, new_state).await;
                 }
             } else if matches!(next_name.as_deref(), Some("minecraft:lava")) && is_water {
-                let nprops = crate::core::BlockStateTable::global().properties(next_state);
-                let nlevel = nprops
-                    .iter()
-                    .find(|(k, _)| k == "level")
-                    .and_then(|(_, v)| v.parse::<u32>().ok())
-                    .unwrap_or(1);
+                let nlevel = fluid_level_of(next_state);
                 let solid = if nlevel == 0 {
                     "minecraft:obsidian"
                 } else {
@@ -155,16 +203,11 @@ impl ServerLevel {
                     self.set_world_block_in(dim, next_pos, new_state).await;
                 }
             } else if next_name.as_deref() == Some(name.as_str()) {
-                let nprops = crate::core::BlockStateTable::global().properties(next_state);
-                let nlevel = nprops
-                    .iter()
-                    .find(|(k, _)| k == "level")
-                    .and_then(|(_, v)| v.parse::<u32>().ok())
-                    .unwrap_or(0);
-                if nlevel > next_level {
+                let nlevel = fluid_level_of(next_state);
+                if nlevel > next_level && nlevel < 8 {
                     self.set_world_block_in(dim, next_pos, state_with_level(next_level))
                         .await;
-                } else if is_water && level == 0 && nlevel == 1 {
+                } else if is_water && eff_level == 0 && nlevel == 1 {
                     let mut sources = 0;
                     for ndir in [
                         Direction::North,
@@ -172,22 +215,14 @@ impl ServerLevel {
                         Direction::West,
                         Direction::East,
                     ] {
-                        let ns = self.get_world_block_in(dim, next_pos.relative(ndir)).await;
+                        let ns = self.get_world_block_sync(dim, next_pos.relative(ndir));
                         if GameRegistries::global()
                             .block_name_from_state(ns)
                             .as_deref()
                             == Some("minecraft:water")
+                            && fluid_level_of(ns) == 0
                         {
-                            let props = crate::core::BlockStateTable::global().properties(ns);
-                            if props
-                                .iter()
-                                .find(|(k, _)| k == "level")
-                                .and_then(|(_, v)| v.parse::<u32>().ok())
-                                .unwrap_or(0)
-                                == 0
-                            {
-                                sources += 1;
-                            }
+                            sources += 1;
                         }
                     }
                     if sources >= 2 {
@@ -199,14 +234,248 @@ impl ServerLevel {
         }
     }
 
+    fn drop_washed_block(&mut self, dim: &str, pos: BlockPos, state_id: u32) {
+        if let Some(name) = GameRegistries::global().block_name_from_state(state_id) {
+            let item_name = if name == "minecraft:redstone_wire" {
+                "minecraft:redstone"
+            } else {
+                name.as_str()
+            };
+            if let Some(stack) = crate::entity::ItemStack::from_name(item_name, 1) {
+                let drop_pos = crate::core::Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                );
+                self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+            }
+        }
+    }
+
+    /// Applies gentle flowing-water push velocity to dropped items and mobs immersed in water.
+    pub(in crate::server::level) fn tick_fluid_push(&mut self) {
+        let regs = GameRegistries::global();
+        let candidates: Vec<(i32, String, BlockPos)> = self
+            .entities
+            .values()
+            .filter(|e| {
+                e.active
+                    && matches!(
+                        e.kind,
+                        crate::entity::EntityKind::Item | crate::entity::EntityKind::Mob
+                    )
+            })
+            .map(|e| (e.id, e.dimension.clone(), e.transform.position.block_pos()))
+            .collect();
+
+        for (eid, dim, bp) in candidates {
+            let st = self.get_world_block_sync(&dim, bp);
+            if regs.block_name_from_state(st).as_deref() != Some("minecraft:water") {
+                continue;
+            }
+            let cur_lvl = fluid_level_of(st);
+            let cur_eff = if cur_lvl >= 8 { 0 } else { cur_lvl };
+            let mut push_x = 0.0f64;
+            let mut push_z = 0.0f64;
+            for (dir, dx, dz) in [
+                (Direction::North, 0.0, -1.0),
+                (Direction::South, 0.0, 1.0),
+                (Direction::West, -1.0, 0.0),
+                (Direction::East, 1.0, 0.0),
+            ] {
+                let ns = self.get_world_block_sync(&dim, bp.relative(dir));
+                if regs.block_name_from_state(ns).as_deref() == Some("minecraft:water") {
+                    let nl = fluid_level_of(ns);
+                    let ne = if nl >= 8 { 0 } else { nl };
+                    if ne > cur_eff {
+                        push_x += dx;
+                        push_z += dz;
+                    }
+                }
+            }
+            if (push_x != 0.0 || push_z != 0.0)
+                && let Some(e) = self.entities.get_mut(&eid)
+            {
+                let len = (push_x * push_x + push_z * push_z).sqrt();
+                e.velocity.x += (push_x / len) * 0.014;
+                e.velocity.z += (push_z / len) * 0.014;
+                e.transform.position.x += (push_x / len) * 0.05;
+                e.transform.position.z += (push_z / len) * 0.05;
+                e.dirty_transform = true;
+            }
+        }
+    }
+
     async fn process_redstone_tick(&mut self, dim: &str, pos: BlockPos) {
-        let state = self.get_world_block_in(dim, pos).await;
+        let state = self.get_world_block_sync(dim, pos);
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
         match name.as_str() {
+            "minecraft:piston" | "minecraft:sticky_piston" => {
+                self.update_piston(dim, pos, state, &name).await;
+            }
+            "minecraft:tnt" => {
+                if self.redstone_power_at_sync(dim, pos) > 0 {
+                    self.prime_tnt(dim, pos, None, 80).await;
+                }
+            }
+            "minecraft:comparator" => {
+                let props = crate::core::BlockStateTable::global().properties(state);
+                let facing = props
+                    .iter()
+                    .find(|(k, _)| k == "facing")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| "north".to_owned());
+                let mode = props
+                    .iter()
+                    .find(|(k, _)| k == "mode")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("compare");
+                let (back_dir, side_a, side_b) = match facing.as_str() {
+                    "north" => (Direction::South, Direction::East, Direction::West),
+                    "south" => (Direction::North, Direction::East, Direction::West),
+                    "east" => (Direction::West, Direction::North, Direction::South),
+                    _ => (Direction::East, Direction::North, Direction::South),
+                };
+                let rear_pos = pos.relative(back_dir);
+                let mut rear_signal = self.redstone_power_at_sync(dim, rear_pos);
+                let rear_state = self.get_world_block_sync(dim, rear_pos);
+                if GameRegistries::global()
+                    .block_name_from_state(rear_state)
+                    .as_deref()
+                    == Some("minecraft:composter")
+                {
+                    let lvl = crate::core::BlockStateTable::global()
+                        .properties(rear_state)
+                        .iter()
+                        .find(|(k, _)| k == "level")
+                        .and_then(|(_, v)| v.parse::<u8>().ok())
+                        .unwrap_or(0);
+                    rear_signal = rear_signal.max(lvl);
+                }
+                let chunks = self.chunks_for_dimension(dim);
+                if let Some(handle) = chunks.get_loaded_sync(rear_pos.chunk_pos()) {
+                    let guard = handle.read().expect("chunk lock poisoned");
+                    if let Some(be) = guard.block_entity(rear_pos) {
+                        let (filled, total) = match be {
+                            crate::world::BlockEntity::Chest { items } => {
+                                (items.values().filter(|s| !s.is_empty()).count(), 27)
+                            }
+                            crate::world::BlockEntity::Hopper { items } => (
+                                items.iter().filter(|s| !s.is_empty()).count(),
+                                items.len().max(1),
+                            ),
+                            crate::world::BlockEntity::Furnace { items, .. } => (
+                                items.iter().filter(|s| !s.is_empty()).count(),
+                                items.len().max(1),
+                            ),
+                            _ => (0, 1),
+                        };
+                        if filled > 0 {
+                            let sig = (1 + (filled * 14) / total).min(15) as u8;
+                            rear_signal = rear_signal.max(sig);
+                        }
+                    }
+                }
+                let side_signal = self
+                    .redstone_power_at_sync(dim, pos.relative(side_a))
+                    .max(self.redstone_power_at_sync(dim, pos.relative(side_b)));
+                let output_signal = if mode == "subtract" {
+                    rear_signal.saturating_sub(side_signal)
+                } else if side_signal > rear_signal {
+                    0
+                } else {
+                    rear_signal
+                };
+                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+                let desired = output_signal > 0;
+                if desired != powered {
+                    let mut new_props = props;
+                    super::interactions::set_prop(&mut new_props, "powered", desired.to_string());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &new_props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+            }
+            "minecraft:observer" => {
+                let mut props = crate::core::BlockStateTable::global().properties(state);
+                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+                if !powered {
+                    super::interactions::set_prop(&mut props, "powered", "true".to_owned());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                    self.schedule_dim_tick(dim, pos, TickKind::Block, 2, TickPriority::High);
+                }
+            }
+            "minecraft:dispenser" | "minecraft:dropper" => {
+                let mut props = crate::core::BlockStateTable::global().properties(state);
+                let triggered = props.iter().any(|(k, v)| k == "triggered" && v == "true");
+                let powered = self.redstone_power_at_sync(dim, pos) > 0;
+                if powered && !triggered {
+                    super::interactions::set_prop(&mut props, "triggered", "true".to_owned());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                    let facing = props
+                        .iter()
+                        .find(|(k, _)| k == "facing")
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("north");
+                    self.activate_dispenser(dim, pos, facing, name == "minecraft:dispenser")
+                        .await;
+                } else if !powered && triggered {
+                    super::interactions::set_prop(&mut props, "triggered", "false".to_owned());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+            }
+            "minecraft:note_block" => {
+                let mut props = crate::core::BlockStateTable::global().properties(state);
+                let was_powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
+                let now_powered = self.redstone_power_at_sync(dim, pos) > 0;
+                if now_powered != was_powered {
+                    super::interactions::set_prop(&mut props, "powered", now_powered.to_string());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                    if now_powered {
+                        let note = props
+                            .iter()
+                            .find(|(k, _)| k == "note")
+                            .and_then(|(_, v)| v.parse::<u32>().ok())
+                            .unwrap_or(0);
+                        self.play_note_block_sound(dim, pos, note);
+                    }
+                }
+            }
+            "minecraft:iron_door" | "minecraft:iron_trapdoor" => {
+                let powered = self.redstone_power_at_sync(dim, pos) > 0;
+                let mut props = crate::core::BlockStateTable::global().properties(state);
+                let open = props.iter().any(|(k, v)| k == "open" && v == "true");
+                if powered != open {
+                    super::interactions::set_prop(&mut props, "open", powered.to_string());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+            }
             "minecraft:redstone_wire" => {
-                let power = self.redstone_power_at_in(dim, pos).await;
+                let power = self.redstone_power_at_sync(dim, pos);
                 let props = crate::core::BlockStateTable::global().properties(state);
                 let old_power = props
                     .iter()
@@ -221,7 +490,7 @@ impl ServerLevel {
                 }
             }
             "minecraft:redstone_lamp" => {
-                let power = self.redstone_power_at_in(dim, pos).await;
+                let power = self.redstone_power_at_sync(dim, pos);
                 let lit = power > 0;
                 let current_lit = crate::core::BlockStateTable::global()
                     .properties(state)
@@ -240,9 +509,9 @@ impl ServerLevel {
                 let mut supplied = false;
                 for dir in Direction::ALL {
                     let nb = pos.relative(dir);
-                    let nb_state = self.get_world_block_in(dim, nb).await;
+                    let nb_state = self.get_world_block_sync(dim, nb);
                     if self.sim_blocks.is_power_source(nb_state)
-                        || self.redstone_power_at_in(dim, nb).await > 0
+                        || self.redstone_power_at_sync(dim, nb) > 0
                     {
                         supplied = true;
                         break;
@@ -257,7 +526,7 @@ impl ServerLevel {
                 }
             }
             "minecraft:repeater" => {
-                let props = crate::core::BlockStateTable::global().properties(state);
+                let mut props = crate::core::BlockStateTable::global().properties(state);
                 let facing = props
                     .iter()
                     .find(|(k, _)| k == "facing")
@@ -268,18 +537,45 @@ impl ServerLevel {
                     .find(|(k, _)| k == "delay")
                     .and_then(|(_, v)| v.parse::<u64>().ok())
                     .unwrap_or(1);
-                let input_dir = match facing.as_str() {
-                    "north" => Direction::South,
-                    "south" => Direction::North,
-                    "east" => Direction::West,
-                    _ => Direction::East,
+                let (input_dir, side_a, side_b) = match facing.as_str() {
+                    "north" => (Direction::South, Direction::East, Direction::West),
+                    "south" => (Direction::North, Direction::East, Direction::West),
+                    "east" => (Direction::West, Direction::North, Direction::South),
+                    _ => (Direction::East, Direction::North, Direction::South),
                 };
+                // Side locking by an adjacent powered repeater or comparator.
+                let is_side_diode = |st: u32| {
+                    GameRegistries::global()
+                        .block_name_from_state(st)
+                        .is_some_and(|n| {
+                            matches!(n.as_str(), "minecraft:repeater" | "minecraft:comparator")
+                        })
+                        && crate::core::BlockStateTable::global()
+                            .properties(st)
+                            .iter()
+                            .any(|(k, v)| k == "powered" && v == "true")
+                };
+                let should_lock =
+                    is_side_diode(self.get_world_block_sync(dim, pos.relative(side_a)))
+                        || is_side_diode(self.get_world_block_sync(dim, pos.relative(side_b)));
+                let was_locked = props.iter().any(|(k, v)| k == "locked" && v == "true");
+                if should_lock != was_locked {
+                    super::interactions::set_prop(&mut props, "locked", should_lock.to_string());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+                if should_lock {
+                    return;
+                }
                 let input_pos = pos.relative(input_dir);
-                let input_power = self.redstone_power_at_in(dim, input_pos).await;
+                let input_power = self.redstone_power_at_sync(dim, input_pos);
                 let desired = input_power > 0
                     || self
                         .sim_blocks
-                        .is_power_source(self.get_world_block_in(dim, input_pos).await);
+                        .is_power_source(self.get_world_block_sync(dim, input_pos));
                 let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
                 if desired != powered {
                     self.schedule_dim_tick(
@@ -296,12 +592,75 @@ impl ServerLevel {
     }
 
     async fn process_block_tick(&mut self, dim: &str, pos: BlockPos) {
-        let state = self.get_world_block_in(dim, pos).await;
+        let state = self.get_world_block_sync(dim, pos);
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
+        if super::falling::is_gravity_block(&name) {
+            let _ = self.try_start_falling_block(dim, pos).await;
+            return;
+        }
+        if name.ends_with("_button") {
+            let mut props = crate::core::BlockStateTable::global().properties(state);
+            if props.iter().any(|(k, v)| k == "powered" && v == "true") {
+                super::interactions::set_prop(&mut props, "powered", "false".to_owned());
+                if let Some(new_state) =
+                    crate::core::BlockStateTable::global().state_id(&name, &props)
+                {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            }
+            return;
+        }
+        if name.ends_with("_pressure_plate") {
+            let still_pressed = self
+                .entities
+                .values()
+                .any(|e| e.dimension == dim && e.transform.position.block_pos() == pos);
+            if still_pressed {
+                self.schedule_dim_tick(dim, pos, TickKind::Block, 20, TickPriority::High);
+            } else {
+                let mut props = crate::core::BlockStateTable::global().properties(state);
+                if props.iter().any(|(k, v)| k == "powered" && v == "true") {
+                    super::interactions::set_prop(&mut props, "powered", "false".to_owned());
+                    if let Some(new_state) =
+                        crate::core::BlockStateTable::global().state_id(&name, &props)
+                    {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+            }
+            return;
+        }
+        if name == "minecraft:observer" {
+            let mut props = crate::core::BlockStateTable::global().properties(state);
+            if props.iter().any(|(k, v)| k == "powered" && v == "true") {
+                super::interactions::set_prop(&mut props, "powered", "false".to_owned());
+                if let Some(new_state) =
+                    crate::core::BlockStateTable::global().state_id(&name, &props)
+                {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            }
+            return;
+        }
+        if name == "minecraft:tripwire" || name == "minecraft:tripwire_hook" {
+            let mut props = crate::core::BlockStateTable::global().properties(state);
+            if props.iter().any(|(k, v)| k == "powered" && v == "true") {
+                super::interactions::set_prop(&mut props, "powered", "false".to_owned());
+                if let Some(new_state) =
+                    crate::core::BlockStateTable::global().state_id(&name, &props)
+                {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            }
+            return;
+        }
         if name == "minecraft:repeater" {
-            let props = crate::core::BlockStateTable::global().properties(state);
+            let mut props = crate::core::BlockStateTable::global().properties(state);
+            if props.iter().any(|(k, v)| k == "locked" && v == "true") {
+                return;
+            }
             let facing = props
                 .iter()
                 .find(|(k, _)| k == "facing")
@@ -314,28 +673,174 @@ impl ServerLevel {
                 _ => Direction::East,
             };
             let input_pos = pos.relative(input_dir);
-            let input_state = self.get_world_block_in(dim, input_pos).await;
+            let input_state = self.get_world_block_sync(dim, input_pos);
             let desired = self.sim_blocks.is_power_source(input_state)
-                || self.redstone_power_at_in(dim, input_pos).await > 0;
+                || self.redstone_power_at_sync(dim, input_pos) > 0;
             let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
-            if desired != powered
-                && let Some(new_state) = crate::core::BlockStateTable::global()
-                    .state_id(&name, &[("powered".to_owned(), desired.to_string())])
-            {
-                self.set_world_block_in(dim, pos, new_state).await;
+            if desired != powered {
+                super::interactions::set_prop(&mut props, "powered", desired.to_string());
+                if let Some(new_state) =
+                    crate::core::BlockStateTable::global().state_id(&name, &props)
+                {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
             }
         }
     }
 
-    /// Evaluates redstone signal strength (`0..=15`) at `pos` in a dimension.
-    pub async fn redstone_power_at_in(&self, dim: &str, pos: BlockPos) -> u8 {
+    async fn activate_dispenser(
+        &mut self,
+        dim: &str,
+        pos: BlockPos,
+        facing: &str,
+        is_dispenser: bool,
+    ) {
+        let dir = match facing {
+            "down" => Direction::Down,
+            "up" => Direction::Up,
+            "north" => Direction::North,
+            "south" => Direction::South,
+            "west" => Direction::West,
+            _ => Direction::East,
+        };
+        let Some(crate::world::BlockEntity::Chest { mut items }) =
+            self.read_block_entity(dim, pos).await
+        else {
+            return;
+        };
+        let non_empty: Vec<u8> = items
+            .iter()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(k, _)| *k)
+            .collect();
+        if non_empty.is_empty() {
+            return;
+        }
+        let pick_idx =
+            (crate::world::noise::coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
+                as usize)
+                % non_empty.len();
+        let slot_key = non_empty[pick_idx];
+        let mut dispensed = items
+            .get_mut(&slot_key)
+            .map(|s| s.split(1))
+            .unwrap_or_default();
+        if items.get(&slot_key).is_some_and(|s| s.is_empty()) {
+            items.remove(&slot_key);
+        }
+        self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
+            .await;
+
+        let target_bp = pos.relative(dir);
+        let spawn_pos = crate::core::Vec3::new(
+            f64::from(target_bp.x) + 0.5,
+            f64::from(target_bp.y) + 0.5,
+            f64::from(target_bp.z) + 0.5,
+        );
+        let item_name = GameRegistries::global()
+            .items
+            .get_key_by_id(dispensed.item_id)
+            .map(ToString::to_string)
+            .unwrap_or_default();
+
+        if is_dispenser {
+            match item_name.as_str() {
+                "minecraft:tnt" => {
+                    self.prime_tnt(dim, target_bp, None, 80).await;
+                    return;
+                }
+                "minecraft:water_bucket" => {
+                    if self.get_world_block_sync(dim, target_bp) == 0
+                        && let Some(wst) =
+                            GameRegistries::global().block_state_id("minecraft:water")
+                    {
+                        self.set_world_block_in(dim, target_bp, wst).await;
+                        if let Some(empty) =
+                            crate::entity::ItemStack::from_name("minecraft:bucket", 1)
+                        {
+                            dispensed = empty;
+                        } else {
+                            return;
+                        }
+                    }
+                }
+                "minecraft:lava_bucket" => {
+                    if self.get_world_block_sync(dim, target_bp) == 0
+                        && let Some(lst) = GameRegistries::global().block_state_id("minecraft:lava")
+                    {
+                        self.set_world_block_in(dim, target_bp, lst).await;
+                        if let Some(empty) =
+                            crate::entity::ItemStack::from_name("minecraft:bucket", 1)
+                        {
+                            dispensed = empty;
+                        } else {
+                            return;
+                        }
+                    }
+                }
+                "minecraft:arrow" => {
+                    let (sx, sy, sz) = dir.step();
+                    let vel = crate::core::Vec3::new(
+                        f64::from(sx) * 1.1,
+                        f64::from(sy) * 1.1 + 0.1,
+                        f64::from(sz) * 1.1,
+                    );
+                    self.spawn_projectile_in(
+                        dim,
+                        0,
+                        crate::entity::ProjectileKind::Arrow,
+                        spawn_pos,
+                        vel,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if !dispensed.is_empty() {
+            self.spawn_item_entity_in(dim, dispensed, spawn_pos, 10);
+        }
+    }
+
+    pub(super) fn play_note_block_sound(&self, dim: &str, pos: BlockPos, note: u32) {
+        if let Some(sound_id) =
+            crate::core::GameplayTables::global().sound_event_id("minecraft:block.note_block.harp")
+        {
+            let pitch = 2.0f32.powf((note as f32 - 12.0) / 12.0);
+            self.broadcast_chunk_in_dimension(
+                dim,
+                pos.chunk_pos(),
+                super::super::OutboundPacket::new(
+                    crate::protocol::packets::ids::PLAY_CB_SOUND,
+                    crate::protocol::packets::encode_sound(
+                        sound_id,
+                        0,
+                        crate::core::Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y) + 0.5,
+                            f64::from(pos.z) + 0.5,
+                        ),
+                        3.0,
+                        pitch,
+                        self.current_tick as i64,
+                    ),
+                ),
+            );
+        }
+    }
+
+    /// Synchronously evaluates redstone signal strength (`0..=15`) at `pos` using `TickChunkCache`.
+    pub fn redstone_power_at_sync(&self, dim: &str, pos: BlockPos) -> u8 {
+        let mut chunk_cache = crate::world::TickChunkCache::new(self.chunks_for_dimension(dim));
         let mut cache = HashMap::new();
         for dx in -15..=15 {
-            for dz in -15..=15 {
-                let p = pos.offset(dx, 0, dz);
-                let b = self.get_world_block_in(dim, p).await;
-                if b != 0 {
-                    cache.insert(p, b);
+            for dy in -4..=4 {
+                for dz in -15..=15 {
+                    let p = pos.offset(dx, dy, dz);
+                    let b = chunk_cache.get_block(p);
+                    if b != 0 {
+                        cache.insert(p, b);
+                    }
                 }
             }
         }
@@ -344,8 +849,54 @@ impl ServerLevel {
         })
     }
 
+    /// Evaluates redstone signal strength (`0..=15`) at `pos` in a dimension.
+    pub async fn redstone_power_at_in(&self, dim: &str, pos: BlockPos) -> u8 {
+        self.redstone_power_at_sync(dim, pos)
+    }
+
     /// Evaluates redstone signal strength (`0..=15`) at `pos` using the currently loaded chunks.
     pub async fn redstone_power_at(&self, pos: BlockPos) -> u8 {
         self.redstone_power_at_in(DIM_OVERWORLD, pos).await
     }
+}
+
+fn fluid_level_of(state_id: u32) -> u32 {
+    crate::core::BlockStateTable::global()
+        .properties(state_id)
+        .iter()
+        .find(|(k, _)| k == "level")
+        .and_then(|(_, v)| v.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn is_washable_block(state_id: u32) -> bool {
+    if state_id == 0 {
+        return false;
+    }
+    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "minecraft:torch"
+            | "minecraft:wall_torch"
+            | "minecraft:soul_torch"
+            | "minecraft:redstone_torch"
+            | "minecraft:redstone_wire"
+            | "minecraft:lever"
+            | "minecraft:short_grass"
+            | "minecraft:tall_grass"
+            | "minecraft:fern"
+            | "minecraft:dead_bush"
+            | "minecraft:wheat"
+            | "minecraft:carrots"
+            | "minecraft:potatoes"
+            | "minecraft:beetroots"
+            | "minecraft:brown_mushroom"
+            | "minecraft:red_mushroom"
+            | "minecraft:snow"
+    ) || name.ends_with("_button")
+        || name.ends_with("_sapling")
+        || name.ends_with("_carpet")
+        || name.contains("flower")
 }

@@ -76,6 +76,13 @@ impl ServerLevel {
         tag.insert("XpP", NbtTag::Float(player.xp_progress));
         tag.insert("XpTotal", NbtTag::Int(player.total_xp));
         tag.insert("XpSeed", NbtTag::Int(player.xp_seed));
+        if let Some((ref rdim, rpos, rangle)) = player.respawn_point {
+            tag.insert("SpawnX", NbtTag::Int(rpos.x));
+            tag.insert("SpawnY", NbtTag::Int(rpos.y));
+            tag.insert("SpawnZ", NbtTag::Int(rpos.z));
+            tag.insert("SpawnDimension", NbtTag::String(rdim.clone()));
+            tag.insert("SpawnAngle", NbtTag::Float(rangle));
+        }
         let effects: Vec<NbtTag> = player
             .effects
             .iter()
@@ -113,6 +120,17 @@ impl ServerLevel {
             items.push(NbtTag::Compound(entry));
         }
         tag.insert("Inventory", NbtTag::List(items));
+
+        let mut ender = Vec::new();
+        for (slot, stack) in player.ender_items.iter().enumerate() {
+            if stack.is_empty() {
+                continue;
+            }
+            let mut entry = stack.to_nbt();
+            entry.insert("Slot", NbtTag::Byte(slot as i8));
+            ender.push(NbtTag::Compound(entry));
+        }
+        tag.insert("EnderItems", NbtTag::List(ender));
 
         let Some(dir) = path.parent() else {
             return;
@@ -198,6 +216,18 @@ impl ServerLevel {
         player.xp_progress = root.get_float("XpP").unwrap_or(0.0);
         player.total_xp = root.get_int("XpTotal").unwrap_or(0);
         player.xp_seed = root.get_int("XpSeed").unwrap_or(0);
+        if let (Some(sx), Some(sy), Some(sz)) = (
+            root.get_int("SpawnX"),
+            root.get_int("SpawnY"),
+            root.get_int("SpawnZ"),
+        ) {
+            let sdim = root
+                .get_string("SpawnDimension")
+                .unwrap_or("minecraft:overworld")
+                .to_owned();
+            let sangle = root.get_float("SpawnAngle").unwrap_or(0.0);
+            player.respawn_point = Some((sdim, crate::core::BlockPos::new(sx, sy, sz), sangle));
+        }
         if let Some(list) = root.get_list("active_effects") {
             player.effects.clear();
             for entry in list {
@@ -255,6 +285,27 @@ impl ServerLevel {
                 }
                 if let Some(stack) = ItemStack::from_nbt(c) {
                     player.inventory.set(slot, stack);
+                }
+            }
+        }
+        if let Some(ender_items) = root.get_list("EnderItems") {
+            for slot in 0..27 {
+                player.ender_items[slot] = ItemStack::empty();
+            }
+            for entry in ender_items {
+                let NbtTag::Compound(c) = entry else {
+                    continue;
+                };
+                let Some(slot) = c.get_byte("Slot") else {
+                    continue;
+                };
+                let Ok(slot) = usize::try_from(slot) else {
+                    continue;
+                };
+                if slot < 27
+                    && let Some(stack) = ItemStack::from_nbt(c)
+                {
+                    player.ender_items[slot] = stack;
                 }
             }
         }

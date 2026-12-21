@@ -6,8 +6,9 @@
 //! as players and entities enter or leave tracking range.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-use crate::core::{ChunkPos, Vec3};
+use crate::core::{ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::{Entity, EntityId, EntityKind};
 use crate::protocol::packets::{
     VecDeltaCodec, encode_entity_position_sync, encode_move_entity_pos, encode_move_entity_pos_rot,
@@ -18,6 +19,26 @@ use super::OutboundPacket;
 
 /// Default tracking range in chunks (`4` chunks = `64` blocks).
 pub const DEFAULT_TRACKING_RANGE_CHUNKS: i32 = 4;
+
+/// Extended tracking range for Ender Dragon (`10` chunks = `160` blocks, matching vanilla).
+pub const DRAGON_TRACKING_RANGE_CHUNKS: i32 = 10;
+
+fn ender_dragon_type_id() -> Option<u32> {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    *ID.get_or_init(|| {
+        let ident = Identifier::parse("minecraft:ender_dragon").ok()?;
+        GameRegistries::global().entity_types.id_of(&ident)
+    })
+}
+
+#[inline]
+fn tracking_range_chunks_for(entity: &Entity) -> i32 {
+    if Some(entity.entity_type_id) == ender_dragon_type_id() {
+        DRAGON_TRACKING_RANGE_CHUNKS
+    } else {
+        DEFAULT_TRACKING_RANGE_CHUNKS
+    }
+}
 
 /// Maximum sub-packets allowed inside a single vanilla MC 26.3 bundle (`ClientboundBundlePacket`).
 pub const MAX_BUNDLE_SUBPACKETS: usize = 4096;
@@ -105,6 +126,8 @@ pub struct SpatialEntityTracker {
     tracked: HashMap<EntityId, TrackedEntity>,
     /// Reverse index: `player_id -> set of entity_ids currently observed by that player`.
     observing: HashMap<EntityId, HashSet<EntityId>>,
+    /// Largest tracking range (in chunks) currently present among tracked entities.
+    max_tracking_range_chunks: i32,
 }
 
 impl SpatialEntityTracker {
@@ -209,7 +232,11 @@ impl SpatialEntityTracker {
                     }
                 }
             } else {
-                let entry = TrackedEntity::new(entity, DEFAULT_TRACKING_RANGE_CHUNKS);
+                let range_chunks = tracking_range_chunks_for(entity);
+                if range_chunks > self.max_tracking_range_chunks {
+                    self.max_tracking_range_chunks = range_chunks;
+                }
+                let entry = TrackedEntity::new(entity, range_chunks);
                 self.by_chunk.entry(chunk).or_default().push(entity.id);
                 if is_player {
                     self.player_chunks.entry(chunk).or_default().push(entity.id);
@@ -285,7 +312,10 @@ impl SpatialEntityTracker {
             else {
                 continue;
             };
-            let search_radius = DEFAULT_TRACKING_RANGE_CHUNKS + 1;
+            let search_radius = self
+                .max_tracking_range_chunks
+                .max(DEFAULT_TRACKING_RANGE_CHUNKS)
+                + 1;
             let mut nearby_candidates: Vec<EntityId> = Vec::new();
             for dz in -search_radius..=search_radius {
                 for dx in -search_radius..=search_radius {
@@ -539,5 +569,32 @@ mod tests {
         assert_eq!(bundled[4097].id, ids::PLAY_CB_BUNDLE_DELIMITER);
         assert_eq!(bundled[4098].id, ids::PLAY_CB_BUNDLE_DELIMITER);
         assert_eq!(bundled[5003].id, ids::PLAY_CB_BUNDLE_DELIMITER);
+    }
+
+    #[test]
+    fn ender_dragon_uses_10_chunk_tracking_range() {
+        let mut tracker = SpatialEntityTracker::new();
+        let mut entities = HashMap::new();
+        entities.insert(1, player_at(1, 0.0, 0.0));
+        // 120 blocks away (> 64-block default, < 160-block dragon range)
+        let mut dragon = Entity::new_mob(
+            2,
+            crate::entity::MobKind::Zombie,
+            Vec3::new(120.0, 80.0, 0.0),
+        );
+        dragon.entity_type_id = ender_dragon_type_id().expect("ender_dragon type id");
+        entities.insert(2, dragon);
+        entities.insert(
+            3,
+            Entity::new_mob(
+                3,
+                crate::entity::MobKind::Zombie,
+                Vec3::new(120.0, 64.0, 0.0),
+            ),
+        );
+
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.entered.contains(&(1, 2)));
+        assert!(!diff.entered.contains(&(1, 3)));
     }
 }

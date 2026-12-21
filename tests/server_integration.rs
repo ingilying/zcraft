@@ -545,6 +545,7 @@ fn is_phase5_additive(id: i32) -> bool {
             | ids::PLAY_CB_MOVE_ENTITY_POS
             | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
             | ids::PLAY_CB_MOVE_ENTITY_ROT
+            | ids::PLAY_CB_UPDATE_ATTRIBUTES
     )
 }
 
@@ -786,7 +787,7 @@ async fn end_to_end_chat_and_commands() {
             .starts_with("TPS: 20.0")
     );
 
-    // 3. /gamemode survival -> GameEvent(3, 0.0) + SystemChat
+    // 3. /gamemode survival -> GameEvent(3, 0.0) + PlayerInfoUpdate(UPDATE_GAME_MODE) + SystemChat
     let mut cmd_w = PacketWriter::new();
     cmd_w.write_string("gamemode survival");
     alice_f
@@ -796,9 +797,15 @@ async fn end_to_end_chat_and_commands() {
     let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_GAME_EVENT);
     assert_eq!(body[0], 3);
+    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    assert_eq!(body[0], 0x04); // UPDATE_GAME_MODE
     let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
     assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
     assert!(decode_system_chat(&body).unwrap().0.contains("Survival"));
+    let (id, body) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    assert_eq!(body[0], 0x04); // Bob also receives Alice's UPDATE_GAME_MODE
 
     // 4. /time set noon -> SetTime broadcast to both + SystemChat reply to Alice
     let mut cmd_w = PacketWriter::new();
@@ -956,7 +963,8 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
         .await
         .unwrap();
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) =
+        read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_CONTAINER_SET_SLOT).await;
     assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_SLOT);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_varint().unwrap(), 0); // container_id
@@ -971,6 +979,8 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
         slot: (HOTBAR_START + 5) as i16,
         button: 6,
         mode: click_type::SWAP,
+        changed_slots: Vec::new(),
+        carried_item: None,
     };
     alice_f
         .write_packet(&mut alice_s, ids::PLAY_SB_CONTAINER_CLICK, &click.encode())
@@ -996,7 +1006,8 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
         .await
         .unwrap();
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let (id, body) =
+        read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_CONTAINER_SET_SLOT).await;
     assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_SLOT);
     let mut r = PacketReader::new(&body);
     assert_eq!(r.read_varint().unwrap(), 0);
@@ -1257,7 +1268,13 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
         for _ in 0..5 {
             level.tick().await;
         }
-        assert_eq!(level.get_world_block(BlockPos::new(0, -48, 0)).await, water);
+        let falling_water = zcraft::core::BlockStateTable::global()
+            .state_id("minecraft:water", &[("level".to_owned(), "8".to_owned())])
+            .unwrap();
+        assert_eq!(
+            level.get_world_block(BlockPos::new(0, -48, 0)).await,
+            falling_water
+        );
         for _ in 0..5 {
             level.tick().await;
         }
@@ -1753,4 +1770,219 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     let player = level.entities.get(&1).unwrap();
     assert_eq!(player.dimension, DIM_THE_END);
     assert_eq!(player.transform.position, END_SPAWN_POS);
+}
+
+#[tokio::test]
+async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconnect() {
+    use zcraft::entity::ItemStack;
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    use zcraft::protocol::packets::{
+        ClientInformation, HashedPatchMap, HashedStack, ServerboundContainerClick,
+        ServerboundMovePlayerRot, ServerboundMovePlayerStatusOnly, ServerboundSetCreativeModeSlot,
+        decode_disconnect,
+    };
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        ..Default::default()
+    };
+    let server = ZCraftServer::bind(cfg).await.unwrap();
+    let addr = server.local_addr();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.run(shutdown_rx).await.unwrap() });
+
+    let (mut alice_s, mut alice_f) = join_offline_player(addr, "ParityAlice", 9).await;
+    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
+    let (mut bob_s, mut bob_f) = join_offline_player(addr, "ParityBob", 9).await;
+    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
+    // Alice receives Bob's PlayerInfoUpdate + spawn packets
+    let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+
+    // 1. MovePlayer.Rot (32) + StatusOnly (33): Alice turns in place -> Bob receives MoveEntityRot (57) + RotateHead (85)
+    let rot = ServerboundMovePlayerRot {
+        yaw: 120.0,
+        pitch: -15.0,
+        flags: 1,
+    };
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_MOVE_PLAYER_ROT, &rot.encode())
+        .await
+        .unwrap();
+    let status = ServerboundMovePlayerStatusOnly { flags: 1 };
+    alice_f
+        .write_packet(
+            &mut alice_s,
+            ids::PLAY_SB_MOVE_PLAYER_STATUS_ONLY,
+            &status.encode(),
+        )
+        .await
+        .unwrap();
+
+    let mut saw_move_rot = false;
+    let mut saw_rotate_head = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !(saw_move_rot && saw_rotate_head) && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok((id, _))) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            bob_f.read_packet(&mut bob_s),
+        )
+        .await
+        {
+            if id == ids::PLAY_CB_MOVE_ENTITY_ROT {
+                saw_move_rot = true;
+            } else if id == ids::PLAY_CB_ROTATE_HEAD {
+                saw_rotate_head = true;
+            }
+        }
+    }
+    assert!(
+        saw_move_rot,
+        "Bob should receive MoveEntityRot (57) when Alice turns in place"
+    );
+    assert!(
+        saw_rotate_head,
+        "Bob should receive RotateHead (85) when Alice turns in place"
+    );
+
+    // 2. Play-phase ClientInformation (14) -> updates skin/hand and broadcasts SetEntityData
+    let info = ClientInformation {
+        language: "en_us".to_owned(),
+        view_distance: 1,
+        chat_visibility: 0,
+        chat_colors: true,
+        skin_parts: 0x7F,
+        main_hand: 0,
+        text_filtering: false,
+        allows_listing: true,
+        particle_status: 0,
+    };
+    alice_f
+        .write_packet(
+            &mut alice_s,
+            ids::PLAY_SB_CLIENT_INFORMATION,
+            &info.encode(),
+        )
+        .await
+        .unwrap();
+    let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_SET_ENTITY_DATA).await;
+    assert_eq!(id, ids::PLAY_CB_SET_ENTITY_DATA);
+
+    // 3. Extended ItemComponents in creative armor slot 6 -> echoes ContainerSetSlot + UpdateAttributes (134)
+    let mut chest = ItemStack::from_name("minecraft:leather_chestplate", 1).unwrap();
+    chest.components.lore = vec!["Parity".to_owned()];
+    chest.components.dyed_color = Some(0x3366CC);
+    chest.components.repair_cost = Some(2);
+    let mut custom = NbtCompound::new();
+    custom.insert("zcraft", NbtTag::Int(777));
+    chest.components.custom_data = Some(custom);
+    let creative_pkt = ServerboundSetCreativeModeSlot {
+        slot: 6,
+        stack: chest.clone(),
+    };
+    alice_f
+        .write_packet(
+            &mut alice_s,
+            ids::PLAY_SB_SET_CREATIVE_MODE_SLOT,
+            &creative_pkt.encode(),
+        )
+        .await
+        .unwrap();
+    let mut saw_slot = false;
+    let mut saw_attrs = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !(saw_slot && saw_attrs) && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok((id, body))) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            alice_f.read_packet(&mut alice_s),
+        )
+        .await
+        {
+            if id == ids::PLAY_CB_CONTAINER_SET_SLOT {
+                let mut r = PacketReader::new(&body);
+                let _cid = r.read_varint().unwrap();
+                let _sid = r.read_varint().unwrap();
+                let slot = r.read_i16().unwrap();
+                if slot == 6 {
+                    let decoded = ItemStack::decode_network(&mut r).unwrap();
+                    assert_eq!(decoded.components.dyed_color, Some(0x3366CC));
+                    assert_eq!(decoded.components.lore, vec!["Parity".to_owned()]);
+                    saw_slot = true;
+                }
+            } else if id == ids::PLAY_CB_UPDATE_ATTRIBUTES {
+                saw_attrs = true;
+            }
+        }
+    }
+    assert!(
+        saw_slot,
+        "Alice should receive ContainerSetSlot with extended components"
+    );
+    assert!(
+        saw_attrs,
+        "Alice should receive UpdateAttributes (134) after equipping armor"
+    );
+
+    // 4. ContainerClick with HashedStack + desynced state_id -> server resyncs ContainerSetContent (18)
+    let click = ServerboundContainerClick {
+        container_id: 0,
+        state_id: 999,
+        slot: 36,
+        button: 0,
+        mode: 0,
+        changed_slots: vec![(
+            36,
+            Some(HashedStack {
+                item_id: 1,
+                count: 1,
+                components: HashedPatchMap::default(),
+            }),
+        )],
+        carried_item: None,
+    };
+    alice_f
+        .write_packet(&mut alice_s, ids::PLAY_SB_CONTAINER_CLICK, &click.encode())
+        .await
+        .unwrap();
+    let (id, _) = read_expected(
+        &mut alice_s,
+        &mut alice_f,
+        ids::PLAY_CB_CONTAINER_SET_CONTENT,
+    )
+    .await;
+    assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
+
+    // 5. Server shutdown sends PLAY_CB_DISCONNECT (32) encoded as Network NBT TextComponent
+    let _ = shutdown_tx.send(true);
+    let mut saw_disconnect = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !saw_disconnect && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            alice_f.read_packet(&mut alice_s),
+        )
+        .await
+        {
+            Ok(Ok((ids::PLAY_CB_DISCONNECT, body))) => {
+                let reason = decode_disconnect(&body).expect("decode NBT disconnect");
+                assert_eq!(reason, "Server closed");
+                saw_disconnect = true;
+            }
+            Ok(Ok(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        saw_disconnect,
+        "Alice should receive NBT PLAY_CB_DISCONNECT (32) on shutdown"
+    );
+    handle.await.unwrap();
 }

@@ -4,8 +4,8 @@ use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnE
 use crate::core::{GameRegistries, Identifier, Vec3};
 use crate::entity::{EntityId, GameMode, ItemStack, knockback_velocity};
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, encode_remove_entities, encode_respawn,
-    encode_set_entity_motion, encode_set_health, ids,
+    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_remove_entities,
+    encode_set_entity_motion, encode_set_health, ids, obfuscate_seed,
 };
 use crate::world::noise::coord_hash;
 
@@ -179,6 +179,28 @@ impl ServerLevel {
         if attacker_dim != target_dim || attacker_pos.distance_squared(target_pos) > 36.0 {
             return;
         }
+        // Deflect Ghast large fireball when struck by a player.
+        if self
+            .entities
+            .get(&target_id)
+            .and_then(|e| e.projectile.as_ref())
+            .is_some_and(|p| p.kind == crate::entity::ProjectileKind::LargeFireball)
+        {
+            let (yaw, pitch) = self
+                .entities
+                .get(&attacker_id)
+                .map(|e| (e.transform.yaw, e.transform.pitch))
+                .unwrap_or((0.0, 0.0));
+            let deflected = crate::entity::launch_velocity(yaw, pitch, 1.5);
+            if let Some(fb) = self.entities.get_mut(&target_id) {
+                fb.velocity = deflected;
+                fb.dirty_transform = true;
+                if let Some(p) = fb.projectile.as_mut() {
+                    p.shooter_id = Some(attacker_id);
+                }
+            }
+            return;
+        }
         let tables = crate::core::GameplayTables::global();
         let Some(attacker) = self.entities.get_mut(&attacker_id) else {
             return;
@@ -274,13 +296,26 @@ impl ServerLevel {
     ) -> bool {
         let (can_hurt, victim_pos) = match self.entities.get(&victim_id) {
             Some(e) => {
-                let is_invuln_mode = e.player.as_ref().is_some_and(|p| {
-                    matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                let is_invuln_mode = e.player.as_ref().is_some_and(|p| match kind {
+                    DamageKind::OutOfWorld => p.game_mode == GameMode::Spectator,
+                    _ => matches!(p.game_mode, GameMode::Creative | GameMode::Spectator),
+                });
+                let fire_immune = matches!(
+                    kind,
+                    DamageKind::Lava
+                        | DamageKind::InFire
+                        | DamageKind::OnFire
+                        | DamageKind::HotFloor
+                ) && e.player.as_ref().is_some_and(|p| {
+                    crate::entity::has_effect(&p.effects, "minecraft:fire_resistance")
                 });
                 let living_ok = e
                     .living
                     .is_some_and(|l| !l.dead && l.invulnerable_ticks == 0);
-                (!is_invuln_mode && living_ok, e.transform.position)
+                (
+                    !is_invuln_mode && !fire_immune && living_ok,
+                    e.transform.position,
+                )
             }
             None => return false,
         };
@@ -410,7 +445,14 @@ impl ServerLevel {
             }
         }
         match kind {
-            DamageKind::Melee => {
+            DamageKind::Melee
+            | DamageKind::Lava
+            | DamageKind::InFire
+            | DamageKind::Cactus
+            | DamageKind::SweetBerryBush
+            | DamageKind::HotFloor
+            | DamageKind::Explosion
+            | DamageKind::LightningBolt => {
                 let (armor, toughness, epf, resistance) = match self.entities.get(&victim_id) {
                     Some(entity) => {
                         if let Some(player) = entity.player.as_ref() {
@@ -451,7 +493,11 @@ impl ServerLevel {
                     ev_amount = crate::entity::combat::apply_resistance(after_ench, resistance);
                 }
             }
-            DamageKind::Generic => {
+            DamageKind::Generic
+            | DamageKind::Drown
+            | DamageKind::OnFire
+            | DamageKind::InWall
+            | DamageKind::Freeze => {
                 if let Some(entity) = self.entities.get(&victim_id)
                     && let Some(player) = entity.player.as_ref()
                 {
@@ -460,6 +506,7 @@ impl ServerLevel {
                     ev_amount = crate::entity::combat::apply_resistance(ev_amount, resistance);
                 }
             }
+            DamageKind::OutOfWorld => {}
         }
         if ev_amount <= 0.0 {
             return false;
@@ -478,6 +525,18 @@ impl ServerLevel {
                 }
             }
             DamageKind::Generic => "minecraft:generic",
+            DamageKind::Drown => "minecraft:drown",
+            DamageKind::Lava => "minecraft:lava",
+            DamageKind::InFire => "minecraft:in_fire",
+            DamageKind::OnFire => "minecraft:on_fire",
+            DamageKind::OutOfWorld => "minecraft:out_of_world",
+            DamageKind::InWall => "minecraft:in_wall",
+            DamageKind::Cactus => "minecraft:cactus",
+            DamageKind::SweetBerryBush => "minecraft:sweet_berry_bush",
+            DamageKind::HotFloor => "minecraft:hot_floor",
+            DamageKind::Freeze => "minecraft:freeze",
+            DamageKind::Explosion => "minecraft:explosion",
+            DamageKind::LightningBolt => "minecraft:lightning_bolt",
         };
         let exhaustion = self
             .gameplay_data
@@ -486,6 +545,7 @@ impl ServerLevel {
             .map(|d| d.exhaustion)
             .unwrap_or(0.0);
 
+        let mut totem_used = false;
         let (new_health, food, saturation, died, player_name, entity_type_id) = {
             let Some(entity) = self.entities.get_mut(&victim_id) else {
                 return false;
@@ -500,7 +560,32 @@ impl ServerLevel {
                 living.saturation = (living.saturation - exhaustion).max(0.0);
             }
             living.invulnerable_ticks = 10;
-            let died = living.health <= 0.0;
+            let mut died = living.health <= 0.0;
+            // Totem of Undying check (mainhand or offhand, bypassed only by void damage).
+            if died
+                && kind != DamageKind::OutOfWorld
+                && let Some(player) = entity.player.as_mut()
+            {
+                let main_slot = player.inventory.selected_slot_index();
+                let totem_slot = [main_slot, crate::entity::OFFHAND_SLOT]
+                    .into_iter()
+                    .find(|&s| {
+                        let st = player.inventory.get(s);
+                        !st.is_empty()
+                            && GameRegistries::global()
+                                .items
+                                .get_key_by_id(st.item_id)
+                                .is_some_and(|k| k.to_string() == "minecraft:totem_of_undying")
+                    });
+                if let Some(tslot) = totem_slot {
+                    let mut st = player.inventory.get(tslot).clone();
+                    st.split(1);
+                    player.inventory.set(tslot, st);
+                    living.health = 1.0;
+                    died = false;
+                    totem_used = true;
+                }
+            }
             if died {
                 living.dead = true;
             }
@@ -514,6 +599,22 @@ impl ServerLevel {
                 entity_type_id,
             )
         };
+
+        if totem_used {
+            let dim = self.entity_dimension(victim_id).to_owned();
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(victim_id, 35),
+                ),
+            );
+            self.apply_effect(victim_id, "minecraft:regeneration", 1, 900);
+            self.apply_effect(victim_id, "minecraft:absorption", 1, 100);
+            self.apply_effect(victim_id, "minecraft:fire_resistance", 0, 800);
+            self.sync_inventory(victim_id);
+            self.broadcast_player_equipment(victim_id);
+        }
 
         if player_name.is_some() {
             self.send_to(
@@ -655,6 +756,8 @@ impl ServerLevel {
                     for stack in drops {
                         self.spawn_item_entity_in(&victim_dim, stack, victim_pos, 10);
                     }
+                    // Drop real ExperienceOrb entities on mob death.
+                    self.spawn_experience_orbs(&victim_dim, victim_pos, 5);
                 }
             }
         }
@@ -662,7 +765,7 @@ impl ServerLevel {
         true
     }
 
-    pub(super) fn handle_player_respawn(&mut self, entity_id: EntityId) {
+    pub(super) async fn handle_player_respawn(&mut self, entity_id: EntityId) {
         let is_dead = self
             .entities
             .get(&entity_id)
@@ -672,13 +775,94 @@ impl ServerLevel {
             return;
         }
 
+        // Resolve personal respawn point (bed or charged respawn anchor).
+        let saved_respawn = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .and_then(|p| p.respawn_point.clone());
+        let mut target_dim = "minecraft:overworld".to_owned();
+        let mut target_pos = SPAWN_POS;
+        let mut target_yaw = 0.0f32;
+        if let Some((rdim, rpos, rangle)) = saved_respawn {
+            let state = self.get_world_block_in(&rdim, rpos).await;
+            let bname = GameRegistries::global().block_name_from_state(state);
+            if bname.as_deref().is_some_and(|n| n.ends_with("_bed"))
+                && rdim == crate::world::DIM_OVERWORLD
+            {
+                target_dim = rdim;
+                target_pos = Vec3::new(
+                    f64::from(rpos.x) + 0.5,
+                    f64::from(rpos.y) + 0.6,
+                    f64::from(rpos.z) + 0.5,
+                );
+                target_yaw = rangle;
+            } else if bname.as_deref() == Some("minecraft:respawn_anchor")
+                && rdim == crate::world::DIM_THE_NETHER
+            {
+                let table = crate::core::BlockStateTable::global();
+                let props = table.properties(state);
+                let charges = props
+                    .iter()
+                    .find(|(k, _)| k == "charges")
+                    .and_then(|(_, v)| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if charges > 0 {
+                    if let Some(new_state) = table.state_id(
+                        "minecraft:respawn_anchor",
+                        &[("charges".to_owned(), (charges - 1).to_string())],
+                    ) {
+                        self.set_world_block_in(&rdim, rpos, new_state).await;
+                    }
+                    target_dim = rdim;
+                    target_pos = Vec3::new(
+                        f64::from(rpos.x) + 0.5,
+                        f64::from(rpos.y) + 1.0,
+                        f64::from(rpos.z) + 0.5,
+                    );
+                    target_yaw = rangle;
+                } else {
+                    if let Some(p) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                    {
+                        p.respawn_point = None;
+                    }
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_GAME_EVENT,
+                            crate::protocol::packets::encode_game_event(0, 0.0),
+                        ),
+                    );
+                }
+            } else {
+                // Bed or anchor was destroyed: notify client and fall back to world spawn.
+                if let Some(p) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                {
+                    p.respawn_point = None;
+                }
+                self.send_to(
+                    entity_id,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_GAME_EVENT,
+                        crate::protocol::packets::encode_game_event(0, 0.0),
+                    ),
+                );
+            }
+        }
+
         let mut ev = PlayerRespawnEvent {
             entity_id,
-            respawn_pos: SPAWN_POS,
+            respawn_pos: target_pos,
         };
         self.events.dispatch(&mut ev);
 
-        let game_mode_id = {
+        let (game_mode_id, portal_cooldown) = {
             let Some(entity) = self.entities.get_mut(&entity_id) else {
                 return;
             };
@@ -689,23 +873,56 @@ impl ServerLevel {
                 living.fall_distance = 0.0;
                 living.invulnerable_ticks = 0;
                 living.dead = false;
+                living.air_supply = 300;
+                living.fire_ticks = 0;
+                living.ticks_frozen = 0;
+                living.drown_timer = 0;
+                living.void_timer = 0;
+                living.suffocate_timer = 0;
+                living.freeze_timer = 0;
             }
-            entity.dimension = "minecraft:overworld".to_owned();
+            if let Some(p) = entity.player.as_mut() {
+                p.sleeping_pos = None;
+                p.sleep_ticks = 0;
+                p.fall_flying = false;
+                p.fall_flying_ticks = 0;
+            }
+            entity.dimension = target_dim.clone();
             entity.velocity = Vec3::ZERO;
-            entity
+            let gm = entity
                 .player
                 .as_ref()
                 .map(|p| p.game_mode as u8)
-                .unwrap_or(0)
+                .unwrap_or(0);
+            let cd = entity
+                .player
+                .as_ref()
+                .map(|p| p.portal_cooldown as i32)
+                .unwrap_or(0);
+            (gm, cd)
         };
 
-        if let Ok(overworld) = Identifier::parse("minecraft:overworld") {
+        if let Ok(dim_ident) = Identifier::parse(&target_dim) {
+            let (dimension_type_id, sea_level, is_flat) = self
+                .dimensions
+                .get(&target_dim)
+                .map(|d| (d.dimension_type_id, d.sea_level, d.is_flat))
+                .unwrap_or((0, 63, false));
+            let respawn = ClientboundRespawnPacket {
+                dimension_type_id,
+                dimension: dim_ident,
+                hashed_seed: obfuscate_seed(self.level_data.seed),
+                game_type: game_mode_id,
+                previous_game_type: game_mode_id as i8,
+                is_debug: false,
+                is_flat,
+                portal_cooldown,
+                sea_level,
+                data_to_keep: 0,
+            };
             self.send_to(
                 entity_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_RESPAWN,
-                    encode_respawn(&overworld, game_mode_id, 0),
-                ),
+                OutboundPacket::new(ids::PLAY_CB_RESPAWN, respawn.encode()),
             );
         }
         self.send_to(
@@ -735,7 +952,7 @@ impl ServerLevel {
             teleport_id: tp_id,
             position: ev.respawn_pos,
             delta_movement: Vec3::ZERO,
-            yaw: 0.0,
+            yaw: target_yaw,
             pitch: 0.0,
             relative_flags: 0,
         };
@@ -743,6 +960,6 @@ impl ServerLevel {
             entity_id,
             OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pos_pkt.encode()),
         );
-        self.handle_player_move(entity_id, ev.respawn_pos, Some(0.0), Some(0.0), true);
+        self.handle_player_move(entity_id, ev.respawn_pos, Some(target_yaw), Some(0.0), true);
     }
 }

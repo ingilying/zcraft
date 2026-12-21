@@ -338,7 +338,12 @@ impl RegionScheduler {
                             .push((ent.id, new_pos, new_vel, false));
                     }
                 }
-                EntityKind::Item | EntityKind::Player => {}
+                EntityKind::Item
+                | EntityKind::Player
+                | EntityKind::FallingBlock
+                | EntityKind::PrimedTnt
+                | EntityKind::ExperienceOrb
+                | EntityKind::Vehicle => {}
             }
         }
 
@@ -359,8 +364,13 @@ impl RegionScheduler {
         items.par_iter().map(Self::tick_single_region).collect()
     }
 
-    /// Barrier commit: applies all `deltas` onto `entities` in deterministic `region_id` order.
-    pub fn commit(deltas: &[RegionTickDelta], entities: &mut HashMap<EntityId, Entity>) {
+    /// Barrier commit: applies all `deltas` onto `entities` in deterministic `region_id` order
+    /// and returns all projectile block hits `(entity_id, hit_pos)` for caller cleanup/effects.
+    pub fn commit(
+        deltas: &[RegionTickDelta],
+        entities: &mut HashMap<EntityId, Entity>,
+    ) -> Vec<(EntityId, Vec3)> {
+        let mut block_hits = Vec::new();
         for delta in deltas {
             for &(eid, new_pos, new_vel, on_ground) in &delta.transform_updates {
                 if let Some(ent) = entities.get_mut(&eid) {
@@ -368,7 +378,15 @@ impl RegionScheduler {
                     ent.set_transform(new_pos, None, None, on_ground);
                 }
             }
+            for &(eid, hit_pos) in &delta.projectile_block_hits {
+                if let Some(ent) = entities.get_mut(&eid) {
+                    ent.velocity = Vec3::ZERO;
+                    ent.set_transform(hit_pos, None, None, true);
+                }
+                block_hits.push((eid, hit_pos));
+            }
         }
+        block_hits
     }
 }
 

@@ -25,6 +25,10 @@ pub struct LevelData {
     pub hardcore: bool,
     pub last_played_ms: i64,
     pub dragon_killed: bool,
+    pub raining: bool,
+    pub rain_time: i32,
+    pub thundering: bool,
+    pub thunder_time: i32,
 }
 
 impl Default for LevelData {
@@ -40,6 +44,10 @@ impl Default for LevelData {
             hardcore: false,
             last_played_ms: current_epoch_millis(),
             dragon_killed: false,
+            raining: false,
+            rain_time: 24000,
+            thundering: false,
+            thunder_time: 36000,
         }
     }
 }
@@ -72,8 +80,10 @@ impl LevelData {
         data.insert("SpawnZ", NbtTag::Int(self.spawn_pos.z));
         data.insert("SpawnAngle", NbtTag::Float(self.spawn_angle));
         data.insert("hardcore", NbtTag::Byte(i8::from(self.hardcore)));
-        data.insert("raining", NbtTag::Byte(0));
-        data.insert("thundering", NbtTag::Byte(0));
+        data.insert("raining", NbtTag::Byte(i8::from(self.raining)));
+        data.insert("rainTime", NbtTag::Int(self.rain_time));
+        data.insert("thundering", NbtTag::Byte(i8::from(self.thundering)));
+        data.insert("thunderTime", NbtTag::Int(self.thunder_time));
         data.insert("WorldGenSettings", NbtTag::Compound(world_gen));
         let mut dragon_fight = NbtCompound::new();
         dragon_fight.insert("DragonKilled", NbtTag::Byte(i8::from(self.dragon_killed)));
@@ -122,6 +132,10 @@ impl LevelData {
                 .and_then(|df| df.get_byte("DragonKilled"))
                 .unwrap_or(0)
                 != 0,
+            raining: data.get_byte("raining").unwrap_or(0) != 0,
+            rain_time: data.get_int("rainTime").unwrap_or(defaults.rain_time),
+            thundering: data.get_byte("thundering").unwrap_or(0) != 0,
+            thunder_time: data.get_int("thunderTime").unwrap_or(defaults.thunder_time),
         })
     }
 
@@ -202,6 +216,7 @@ mod tests {
             hardcore: true,
             last_played_ms: 0,
             dragon_killed: true,
+            ..LevelData::default()
         };
         original.save(&path).unwrap();
         assert!(path.exists());

@@ -8,7 +8,7 @@ use crate::nbt::{NbtCompound, NbtTag};
 pub const DEFAULT_MAX_STACK: u8 = 64;
 
 /// Lightweight per-stack data components (`net.minecraft.core.component.DataComponentPatch`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemComponents {
     pub damage: Option<i32>,
     pub max_damage: Option<i32>,
@@ -18,6 +18,23 @@ pub struct ItemComponents {
     pub enchantments: Vec<(u16, u8)>,
     /// Optional primary potion registry ID name (e.g. `minecraft:water`).
     pub potion_id: Option<String>,
+    /// Plain-text lore lines (`minecraft:lore`).
+    pub lore: Vec<String>,
+    /// Stored enchantments on enchanted books (`minecraft:stored_enchantments`), sorted by id.
+    pub stored_enchantments: Vec<(u16, u8)>,
+    /// Dyed leather armor RGB color (`minecraft:dyed_color`).
+    pub dyed_color: Option<i32>,
+    /// Arbitrary custom NBT compound (`minecraft:custom_data`).
+    pub custom_data: Option<NbtCompound>,
+    /// Overridden max stack size (`minecraft:max_stack_size`, 1..=99).
+    pub max_stack_size: Option<i32>,
+    /// Anvil repair cost (`minecraft:repair_cost`).
+    pub repair_cost: Option<i32>,
+    /// Explicitly removed default component registry IDs (`DataComponentPatch` negative entries).
+    pub removed_components: Vec<u32>,
+    /// Lossless passthrough for unrecognized components received from untrusted/delimited codecs:
+    /// `(component_type_id, raw_stream_codec_bytes)`.
+    pub raw_unknown: Vec<(u32, Vec<u8>)>,
 }
 
 impl ItemComponents {
@@ -28,10 +45,24 @@ impl ItemComponents {
             && self.custom_name.is_none()
             && self.enchantments.is_empty()
             && self.potion_id.is_none()
+            && self.lore.is_empty()
+            && self.stored_enchantments.is_empty()
+            && self.dyed_color.is_none()
+            && self.custom_data.is_none()
+            && self.max_stack_size.is_none()
+            && self.repair_cost.is_none()
+            && self.removed_components.is_empty()
+            && self.raw_unknown.is_empty()
     }
 
     pub fn sorted_enchantments(&self) -> Vec<(u16, u8)> {
         let mut list = self.enchantments.clone();
+        list.sort_by_key(|(id, _)| *id);
+        list
+    }
+
+    pub fn sorted_stored_enchantments(&self) -> Vec<(u16, u8)> {
+        let mut list = self.stored_enchantments.clone();
         list.sort_by_key(|(id, _)| *id);
         list
     }
@@ -78,6 +109,45 @@ impl ItemComponents {
         if let Some(potion) = &self.potion_id {
             tag.insert("minecraft:potion_contents", NbtTag::String(potion.clone()));
         }
+        if !self.lore.is_empty() {
+            let lines: Vec<NbtTag> = self
+                .lore
+                .iter()
+                .map(|line| {
+                    let mut comp = NbtCompound::new();
+                    comp.insert("text", NbtTag::String(line.clone()));
+                    NbtTag::Compound(comp)
+                })
+                .collect();
+            tag.insert("minecraft:lore", NbtTag::List(lines));
+        }
+        if !self.stored_enchantments.is_empty() {
+            let mut levels = NbtCompound::new();
+            let tables = GameplayTables::global();
+            for (id, level) in self.sorted_stored_enchantments() {
+                if let Some(name) = tables.enchantment_name(id as u32) {
+                    levels.insert(name, NbtTag::Int(i32::from(level)));
+                }
+            }
+            tag.insert("minecraft:stored_enchantments", NbtTag::Compound(levels));
+        }
+        if let Some(rgb) = self.dyed_color {
+            tag.insert("minecraft:dyed_color", NbtTag::Int(rgb));
+        }
+        if let Some(custom) = &self.custom_data {
+            tag.insert("minecraft:custom_data", NbtTag::Compound(custom.clone()));
+        }
+        if let Some(max_stack) = self.max_stack_size {
+            tag.insert("minecraft:max_stack_size", NbtTag::Int(max_stack));
+        }
+        if let Some(cost) = self.repair_cost {
+            tag.insert("minecraft:repair_cost", NbtTag::Int(cost));
+        }
+        for &removed_id in &self.removed_components {
+            if let Some(name) = GameplayTables::global().data_component_type_name(removed_id) {
+                tag.insert(format!("!{name}"), NbtTag::Compound(NbtCompound::new()));
+            }
+        }
         Some(tag)
     }
 
@@ -101,23 +171,28 @@ impl ItemComponents {
                     .or_else(|| compound.get_string("value").map(ToOwned::to_owned)),
                 _ => None,
             });
-        let mut enchantments = Vec::new();
         let tables = GameplayTables::global();
-        if let Some(levels) = tag
-            .get_compound("minecraft:enchantments")
-            .map(|c| c.get_compound("levels").unwrap_or(c))
-        {
-            let mut ids: Vec<(u32, u8)> = Vec::new();
-            for (name, value) in levels.iter() {
-                if let Some(id) = tables.enchantment_id(name) {
-                    if let NbtTag::Int(level) = value {
-                        ids.push((id, (*level).clamp(0, 255) as u8));
+        let parse_enchantments = |key: &str| -> Vec<(u16, u8)> {
+            if let Some(levels) = tag
+                .get_compound(key)
+                .map(|c| c.get_compound("levels").unwrap_or(c))
+            {
+                let mut ids: Vec<(u32, u8)> = Vec::new();
+                for (name, value) in levels.iter() {
+                    if let Some(id) = tables.enchantment_id(name) {
+                        if let NbtTag::Int(level) = value {
+                            ids.push((id, (*level).clamp(0, 255) as u8));
+                        }
                     }
                 }
+                ids.sort_by_key(|(id, _)| *id);
+                ids.into_iter().map(|(id, l)| (id as u16, l)).collect()
+            } else {
+                Vec::new()
             }
-            ids.sort_by_key(|(id, _)| *id);
-            enchantments = ids.into_iter().map(|(id, l)| (id as u16, l)).collect();
-        }
+        };
+        let enchantments = parse_enchantments("minecraft:enchantments");
+        let stored_enchantments = parse_enchantments("minecraft:stored_enchantments");
         let potion_id = tag
             .get("minecraft:potion_contents")
             .and_then(|value| match value {
@@ -125,6 +200,37 @@ impl ItemComponents {
                 NbtTag::Compound(c) => c.get_string("potion").map(ToOwned::to_owned),
                 _ => None,
             });
+        let lore = match tag.get("minecraft:lore") {
+            Some(NbtTag::List(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    NbtTag::String(s) => Some(s.clone()),
+                    NbtTag::Compound(c) => c
+                        .get_string("text")
+                        .map(ToOwned::to_owned)
+                        .or_else(|| c.get_string("value").map(ToOwned::to_owned)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let dyed_color = tag.get("minecraft:dyed_color").and_then(|v| match v {
+            NbtTag::Int(rgb) => Some(*rgb),
+            NbtTag::Compound(c) => c.get_int("rgb"),
+            _ => None,
+        });
+        let custom_data = tag.get_compound("minecraft:custom_data").cloned();
+        let max_stack_size = tag.get_int("minecraft:max_stack_size");
+        let repair_cost = tag.get_int("minecraft:repair_cost");
+        let mut removed_components = Vec::new();
+        for (key, _) in tag.iter() {
+            if let Some(comp_name) = key.strip_prefix('!') {
+                if let Some(id) = tables.data_component_type_id(comp_name) {
+                    removed_components.push(id);
+                }
+            }
+        }
+        removed_components.sort_unstable();
         Self {
             damage,
             max_damage,
@@ -132,12 +238,20 @@ impl ItemComponents {
             custom_name,
             enchantments,
             potion_id,
+            lore,
+            stored_enchantments,
+            dyed_color,
+            custom_data,
+            max_stack_size,
+            repair_cost,
+            removed_components,
+            raw_unknown: Vec::new(),
         }
     }
 }
 
 /// An item stack (`net.minecraft.world.item.ItemStack`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemStack {
     pub item_id: u32,
     pub count: u8,
@@ -162,6 +276,14 @@ impl ItemStack {
                 custom_name: None,
                 enchantments: Vec::new(),
                 potion_id: None,
+                lore: Vec::new(),
+                stored_enchantments: Vec::new(),
+                dyed_color: None,
+                custom_data: None,
+                max_stack_size: None,
+                repair_cost: None,
+                removed_components: Vec::new(),
+                raw_unknown: Vec::new(),
             },
         }
     }
@@ -190,6 +312,9 @@ impl ItemStack {
 
     /// Stack limit resolving component overrides first, then the generated gameplay table.
     pub fn max_stack_size(&self) -> u8 {
+        if let Some(override_max) = self.components.max_stack_size {
+            return override_max.clamp(1, 99) as u8;
+        }
         if self.components.max_damage.is_some_and(|d| d > 0) {
             return 1;
         }

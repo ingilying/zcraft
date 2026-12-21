@@ -1,0 +1,393 @@
+//! Chunk Random Tick scheduler (Phase 8 Step 4).
+//!
+//! Drives crop growth, sugar cane / cactus upward growth, sapling tree growth,
+//! farmland hydration/drying, grass spread/decay, leaf decay, fire spread/extinguish,
+//! and ice melting.
+
+use crate::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
+use crate::entity::ItemStack;
+use crate::world::noise::coord_hash;
+
+use super::super::ServerLevel;
+use super::interactions::set_prop;
+
+/// Vanilla default `randomTickSpeed` game rule value.
+pub const DEFAULT_RANDOM_TICK_SPEED: usize = 3;
+
+impl ServerLevel {
+    /// Runs `DEFAULT_RANDOM_TICK_SPEED` random block ticks per chunk section in loaded chunks
+    /// near online players (or all loaded chunks when small).
+    pub(in crate::server::level) async fn tick_random_blocks(&mut self) {
+        let dims: Vec<String> = self.dimensions.keys().cloned().collect();
+        let tick = self.current_tick as i64;
+        let mut work: Vec<(String, BlockPos)> = Vec::new();
+
+        for dim in dims {
+            let Some(dim_world) = self.dimensions.get(&dim) else {
+                continue;
+            };
+            let min_y = dim_world.dimension_type.min_y;
+            let height = dim_world.dimension_type.height;
+            let sections = (height / 16).max(1);
+            let loaded = dim_world.chunks.loaded_positions_sync();
+            // Cap per-tick scan to keep tick time fast even in huge test worlds.
+            for chunk_pos in loaded.into_iter().take(64) {
+                for sec in 0..sections {
+                    let base_y = min_y + sec * 16;
+                    for i in 0..DEFAULT_RANDOM_TICK_SPEED {
+                        let h = coord_hash(
+                            tick,
+                            chunk_pos.x * 31 + sec,
+                            chunk_pos.z * 17 + i as i32,
+                            i as i32,
+                        );
+                        let lx = (h & 0xF) as i32;
+                        let ly = ((h >> 4) & 0xF) as i32;
+                        let lz = ((h >> 8) & 0xF) as i32;
+                        let pos = BlockPos::new(
+                            chunk_pos.x * 16 + lx,
+                            base_y + ly,
+                            chunk_pos.z * 16 + lz,
+                        );
+                        let st = self.get_world_block_sync(&dim, pos);
+                        if st != 0 && is_random_tickable(st) {
+                            work.push((dim.clone(), pos));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (dim, pos) in work {
+            self.random_tick_block(&dim, pos).await;
+        }
+    }
+
+    /// Executes one random tick on the block at `(dim, pos)`.
+    pub async fn random_tick_block(&mut self, dim: &str, pos: BlockPos) {
+        let state = self.get_world_block_sync(dim, pos);
+        if state == 0 {
+            return;
+        }
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let Some(name) = regs.block_name_from_state(state) else {
+            return;
+        };
+        let hash = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
+
+        // 1. Crops (wheat, carrots, potatoes, beetroots, nether_wart)
+        let crop_max_age = match name.as_str() {
+            "minecraft:wheat" | "minecraft:carrots" | "minecraft:potatoes" => Some(7u32),
+            "minecraft:beetroots" | "minecraft:nether_wart" => Some(3u32),
+            _ => None,
+        };
+        if let Some(max_age) = crop_max_age {
+            if name != "minecraft:nether_wart" && self.light_level_at_sync(dim, pos) < 9 {
+                return;
+            }
+            let mut props = table.properties(state);
+            let age = props
+                .iter()
+                .find(|(k, _)| k == "age")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if age < max_age {
+                set_prop(&mut props, "age", (age + 1).to_string());
+                if let Some(new_state) = table.state_id(&name, &props) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            }
+            return;
+        }
+
+        // 2. Sugar cane & cactus: grow upward up to height 3.
+        if matches!(name.as_str(), "minecraft:sugar_cane" | "minecraft:cactus") {
+            let above = pos.offset(0, 1, 0);
+            if self.get_world_block_sync(dim, above) == 0 {
+                let mut h = 1;
+                while h < 3
+                    && regs
+                        .block_name_from_state(self.get_world_block_sync(dim, pos.offset(0, -h, 0)))
+                        .as_deref()
+                        == Some(name.as_str())
+                {
+                    h += 1;
+                }
+                if h < 3 {
+                    if let Some(st) = regs.block_state_id(&name) {
+                        self.set_world_block_in(dim, above, st).await;
+                    }
+                }
+            }
+            return;
+        }
+
+        // 3. Saplings: stage 0 -> 1 -> tree.
+        if name.ends_with("_sapling") {
+            let mut props = table.properties(state);
+            let stage = props
+                .iter()
+                .find(|(k, _)| k == "stage")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if stage == 0 {
+                set_prop(&mut props, "stage", "1".to_owned());
+                if let Some(new_state) = table.state_id(&name, &props) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            } else {
+                self.grow_simple_tree(dim, pos, &name).await;
+            }
+            return;
+        }
+
+        // 4. Farmland hydration & drying.
+        if name == "minecraft:farmland" {
+            let mut has_water = false;
+            'water_scan: for dx in -4..=4 {
+                for dy in 0..=1 {
+                    for dz in -4..=4 {
+                        let st = self.get_world_block_sync(dim, pos.offset(dx, dy, dz));
+                        if regs.block_name_from_state(st).as_deref() == Some("minecraft:water") {
+                            has_water = true;
+                            break 'water_scan;
+                        }
+                    }
+                }
+            }
+            let mut props = table.properties(state);
+            let moisture = props
+                .iter()
+                .find(|(k, _)| k == "moisture")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if has_water {
+                if moisture < 7 {
+                    set_prop(&mut props, "moisture", "7".to_owned());
+                    if let Some(new_state) = table.state_id(&name, &props) {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
+                }
+            } else if moisture > 0 {
+                set_prop(&mut props, "moisture", (moisture - 1).to_string());
+                if let Some(new_state) = table.state_id(&name, &props) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            } else {
+                let above = self.get_world_block_sync(dim, pos.offset(0, 1, 0));
+                if above == 0
+                    && let Some(dirt) = regs.block_state_id("minecraft:dirt")
+                {
+                    self.set_world_block_in(dim, pos, dirt).await;
+                }
+            }
+            return;
+        }
+
+        // 5. Grass block & mycelium spread / decay.
+        if matches!(
+            name.as_str(),
+            "minecraft:grass_block" | "minecraft:mycelium"
+        ) {
+            let above_pos = pos.offset(0, 1, 0);
+            let above = self.get_world_block_sync(dim, above_pos);
+            let above_light = self.light_level_at_sync(dim, above_pos);
+            if above != 0
+                && above_light < 4
+                && regs.block_name_from_state(above).is_some_and(|n| {
+                    !n.contains("grass") && !n.contains("flower") && n != "minecraft:snow"
+                })
+            {
+                if let Some(dirt) = regs.block_state_id("minecraft:dirt") {
+                    self.set_world_block_in(dim, pos, dirt).await;
+                }
+                return;
+            }
+            if above_light < 9 {
+                return;
+            }
+            let dx = (hash % 3) as i32 - 1;
+            let dy = ((hash >> 3) % 5) as i32 - 3;
+            let dz = ((hash >> 6) % 3) as i32 - 1;
+            let target = pos.offset(dx, dy, dz);
+            let target_st = self.get_world_block_sync(dim, target);
+            if regs.block_name_from_state(target_st).as_deref() == Some("minecraft:dirt")
+                && self.get_world_block_sync(dim, target.offset(0, 1, 0)) == 0
+                && let Some(spread_st) = regs.block_state_id(&name)
+            {
+                self.set_world_block_in(dim, target, spread_st).await;
+            }
+            return;
+        }
+
+        // 6. Leaf decay: persistent=false && distance==7.
+        if name.ends_with("_leaves") {
+            let props = table.properties(state);
+            let persistent = props.iter().any(|(k, v)| k == "persistent" && v == "true");
+            let distance = props
+                .iter()
+                .find(|(k, _)| k == "distance")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(1);
+            if !persistent && distance >= 7 {
+                self.set_world_block_in(dim, pos, 0).await;
+                let wood = name
+                    .strip_prefix("minecraft:")
+                    .and_then(|s| s.strip_suffix("_leaves"))
+                    .unwrap_or("oak");
+                let drop_pos = Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                );
+                if hash.is_multiple_of(20) {
+                    let sapling = format!("minecraft:{wood}_sapling");
+                    if let Some(stack) = ItemStack::from_name(&sapling, 1) {
+                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                    }
+                } else if hash.is_multiple_of(50)
+                    && let Some(stack) = ItemStack::from_name("minecraft:stick", 1)
+                {
+                    self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                }
+            }
+            return;
+        }
+
+        // 7. Fire aging / extinguish & spread to adjacent flammable blocks.
+        if name == "minecraft:fire" {
+            let mut props = table.properties(state);
+            let age = props
+                .iter()
+                .find(|(k, _)| k == "age")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if age >= 15 {
+                self.set_world_block_in(dim, pos, 0).await;
+            } else {
+                // Attempt to spread fire to an adjacent flammable block.
+                if hash.is_multiple_of(3) {
+                    let spread_target = pos.offset(
+                        (hash % 3) as i32 - 1,
+                        ((hash >> 3) % 3) as i32 - 1,
+                        ((hash >> 6) % 3) as i32 - 1,
+                    );
+                    if spread_target != pos
+                        && self.get_world_block_sync(dim, spread_target) == 0
+                        && self.has_flammable_neighbor(dim, spread_target)
+                        && let Some(fire_st) = regs.block_state_id("minecraft:fire")
+                    {
+                        self.set_world_block_in(dim, spread_target, fire_st).await;
+                    }
+                }
+                set_prop(&mut props, "age", (age + 1).to_string());
+                if let Some(new_state) = table.state_id(&name, &props) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                }
+            }
+            return;
+        }
+
+        // 8. Ice melting (Nether or high block light > 11).
+        if name == "minecraft:ice" {
+            if dim == crate::world::DIM_THE_NETHER {
+                self.set_world_block_in(dim, pos, 0).await;
+            } else if self.block_light_at_sync(dim, pos) > 11
+                && let Some(water_st) = regs.block_state_id("minecraft:water")
+            {
+                self.set_world_block_in(dim, pos, water_st).await;
+            }
+        }
+    }
+
+    fn light_level_at_sync(&self, dim: &str, pos: BlockPos) -> u8 {
+        let chunks = self.chunks_for_dimension(dim);
+        let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
+            return 15;
+        };
+        let guard = handle.read().expect("chunk lock poisoned");
+        let min_y = guard.min_y();
+        let rel_y = pos.y - min_y;
+        if rel_y < 0 {
+            return 0;
+        }
+        let sec_idx = (rel_y / 16) as usize;
+        let lx = pos.x.rem_euclid(16) as usize;
+        let ly = rel_y.rem_euclid(16) as usize;
+        let lz = pos.z.rem_euclid(16) as usize;
+        let sky = guard
+            .sky_light()
+            .and_then(|layers| layers.get(sec_idx + 1))
+            .map(|l| l.get(lx, ly, lz))
+            .unwrap_or(15);
+        let block = guard
+            .block_light()
+            .and_then(|layers| layers.get(sec_idx + 1))
+            .map(|l| l.get(lx, ly, lz))
+            .unwrap_or(0);
+        sky.max(block)
+    }
+
+    fn block_light_at_sync(&self, dim: &str, pos: BlockPos) -> u8 {
+        let chunks = self.chunks_for_dimension(dim);
+        let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
+            return 0;
+        };
+        let guard = handle.read().expect("chunk lock poisoned");
+        let min_y = guard.min_y();
+        let rel_y = pos.y - min_y;
+        if rel_y < 0 {
+            return 0;
+        }
+        let sec_idx = (rel_y / 16) as usize;
+        let lx = pos.x.rem_euclid(16) as usize;
+        let ly = rel_y.rem_euclid(16) as usize;
+        let lz = pos.z.rem_euclid(16) as usize;
+        guard
+            .block_light()
+            .and_then(|layers| layers.get(sec_idx + 1))
+            .map(|l| l.get(lx, ly, lz))
+            .unwrap_or(0)
+    }
+
+    fn has_flammable_neighbor(&self, dim: &str, pos: BlockPos) -> bool {
+        let regs = GameRegistries::global();
+        for dir in crate::core::Direction::ALL {
+            let st = self.get_world_block_sync(dim, pos.relative(dir));
+            if let Some(n) = regs.block_name_from_state(st)
+                && (n.ends_with("_planks")
+                    || n.ends_with("_log")
+                    || n.ends_with("_wood")
+                    || n.ends_with("_leaves")
+                    || n.ends_with("_wool")
+                    || matches!(n.as_str(), "minecraft:hay_block" | "minecraft:tnt"))
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_random_tickable(state_id: u32) -> bool {
+    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "minecraft:wheat"
+            | "minecraft:carrots"
+            | "minecraft:potatoes"
+            | "minecraft:beetroots"
+            | "minecraft:nether_wart"
+            | "minecraft:sugar_cane"
+            | "minecraft:cactus"
+            | "minecraft:farmland"
+            | "minecraft:grass_block"
+            | "minecraft:mycelium"
+            | "minecraft:fire"
+            | "minecraft:ice"
+    ) || name.ends_with("_sapling")
+        || name.ends_with("_leaves")
+}

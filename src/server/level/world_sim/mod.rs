@@ -2,9 +2,13 @@
 //! World block access, neighbor tick scheduling, block entity sync, mining, placement,
 //! and fluid/redstone simulation for `ServerLevel`.
 
+mod falling;
 mod fluid_redstone;
+mod interactions;
 mod mining;
+mod piston_tnt;
 mod placement;
+mod random_tick;
 
 use crate::core::{BlockPos, Direction, GameRegistries};
 use crate::protocol::packets::{encode_block_update, ids};
@@ -153,24 +157,72 @@ impl ServerLevel {
         let delay = self.fluid_delay_in(dim, block_state_id);
         if let Some(delay) = delay {
             self.schedule_dim_tick(dim, pos, TickKind::Fluid, delay, TickPriority::Normal);
-        } else if block_state_id == 0 {
+        }
+        // Always wake adjacent fluids on any block change (handles both opening space and plugging sources).
+        for dir in Direction::ALL {
+            let nb = pos.relative(dir);
+            let nb_id = self.get_world_block_in(dim, nb).await;
+            if let Some(nb_delay) = self.fluid_delay_in(dim, nb_id) {
+                self.schedule_dim_tick(dim, nb, TickKind::Fluid, nb_delay, TickPriority::Normal);
+            }
+        }
+
+        let is_observer = GameRegistries::global()
+            .block_name_from_state(block_state_id)
+            .as_deref()
+            == Some("minecraft:observer");
+        if self.sim_blocks.is_redstone_component(block_state_id) || block_state_id == 0 {
+            if !is_observer {
+                self.schedule_dim_tick(dim, pos, TickKind::Redstone, 1, TickPriority::High);
+            }
             for dir in Direction::ALL {
                 let nb = pos.relative(dir);
                 let nb_id = self.get_world_block_in(dim, nb).await;
-                if let Some(delay) = self.fluid_delay_in(dim, nb_id) {
-                    self.schedule_dim_tick(dim, nb, TickKind::Fluid, delay, TickPriority::Normal);
+                if self.sim_blocks.is_redstone_component(nb_id)
+                    && GameRegistries::global()
+                        .block_name_from_state(nb_id)
+                        .as_deref()
+                        != Some("minecraft:observer")
+                {
+                    self.schedule_dim_tick(dim, nb, TickKind::Redstone, 1, TickPriority::High);
                 }
             }
         }
 
-        if self.sim_blocks.is_redstone_component(block_state_id) || block_state_id == 0 {
-            self.schedule_dim_tick(dim, pos, TickKind::Redstone, 1, TickPriority::High);
-            for dir in Direction::ALL {
-                let nb = pos.relative(dir);
-                let nb_id = self.get_world_block_in(dim, nb).await;
-                if self.sim_blocks.is_redstone_component(nb_id) {
+        // Notify any adjacent Observer whose `facing` face looks directly at `pos`.
+        for dir in Direction::ALL {
+            let nb = pos.relative(dir);
+            let nb_id = self.get_world_block_sync(dim, nb);
+            if GameRegistries::global()
+                .block_name_from_state(nb_id)
+                .as_deref()
+                == Some("minecraft:observer")
+            {
+                let facing_matches = crate::core::BlockStateTable::global()
+                    .properties(nb_id)
+                    .iter()
+                    .find(|(k, _)| k == "facing")
+                    .is_some_and(|(_, f)| match dir.opposite() {
+                        Direction::Down => f == "down",
+                        Direction::Up => f == "up",
+                        Direction::North => f == "north",
+                        Direction::South => f == "south",
+                        Direction::West => f == "west",
+                        Direction::East => f == "east",
+                    });
+                if facing_matches {
                     self.schedule_dim_tick(dim, nb, TickKind::Redstone, 1, TickPriority::High);
                 }
+            }
+        }
+
+        // Schedule gravity check on this block and the block directly above it.
+        for check_pos in [pos, pos.offset(0, 1, 0)] {
+            let st = self.get_world_block_sync(dim, check_pos);
+            if let Some(name) = GameRegistries::global().block_name_from_state(st)
+                && falling::is_gravity_block(&name)
+            {
+                self.schedule_dim_tick(dim, check_pos, TickKind::Block, 2, TickPriority::Normal);
             }
         }
     }
@@ -206,9 +258,27 @@ fn sync_block_entity_for_block(
         name.ends_with("_sign")
     };
     match name.as_str() {
-        "minecraft:chest" | "minecraft:trapped_chest" => {
+        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => {
             if !matches!(chunk.block_entity(pos), Some(BlockEntity::Chest { .. })) {
                 chunk.set_block_entity(pos, BlockEntity::new_chest());
+            }
+        }
+        _ if name.ends_with("shulker_box") => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Chest { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_chest());
+            }
+        }
+        "minecraft:brewing_stand" => {
+            if !matches!(
+                chunk.block_entity(pos),
+                Some(BlockEntity::BrewingStand { .. })
+            ) {
+                chunk.set_block_entity(pos, BlockEntity::new_brewing_stand());
+            }
+        }
+        "minecraft:beacon" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Beacon { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::new_beacon());
             }
         }
         "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {

@@ -204,6 +204,18 @@ pub enum DamageKind {
     Fall,
     Melee,
     Generic,
+    Drown,
+    Lava,
+    InFire,
+    OnFire,
+    OutOfWorld,
+    InWall,
+    Cactus,
+    SweetBerryBush,
+    HotFloor,
+    Freeze,
+    Explosion,
+    LightningBolt,
 }
 
 /// Fired before damage is applied to a living entity. Listeners may alter `amount` or cancel.

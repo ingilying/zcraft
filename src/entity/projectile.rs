@@ -11,6 +11,9 @@ pub enum ProjectileKind {
     EnderPearl,
     SplashPotion,
     SmallFireball,
+    LargeFireball,
+    FishingBobber,
+    Trident,
 }
 
 impl ProjectileKind {
@@ -22,15 +25,18 @@ impl ProjectileKind {
             Self::EnderPearl => "minecraft:ender_pearl",
             Self::SplashPotion => "minecraft:splash_potion",
             Self::SmallFireball => "minecraft:small_fireball",
+            Self::LargeFireball => "minecraft:fireball",
+            Self::FishingBobber => "minecraft:fishing_bobber",
+            Self::Trident => "minecraft:trident",
         }
     }
 
     pub fn gravity(self) -> f64 {
         match self {
-            Self::Arrow => 0.05,
-            Self::Snowball | Self::Egg | Self::EnderPearl => 0.03,
+            Self::Arrow | Self::Trident => 0.05,
+            Self::Snowball | Self::Egg | Self::EnderPearl | Self::FishingBobber => 0.03,
             Self::SplashPotion => 0.05,
-            Self::SmallFireball => 0.0,
+            Self::SmallFireball | Self::LargeFireball => 0.0,
         }
     }
 }

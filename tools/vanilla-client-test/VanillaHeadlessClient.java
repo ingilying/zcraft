@@ -37,6 +37,7 @@ import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
 import net.minecraft.network.protocol.common.ClientboundKeepAlivePacket;
 import net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket;
+import net.minecraft.network.protocol.common.ServerboundClientInformationPacket;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.configuration.ClientConfigurationPacketListener;
 import net.minecraft.network.protocol.configuration.ClientboundFinishConfigurationPacket;
@@ -59,6 +60,7 @@ import net.minecraft.network.protocol.game.ClientboundChunkBatchStartPacket;
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
@@ -79,9 +81,11 @@ import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPac
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -689,6 +693,10 @@ public final class VanillaHeadlessClient {
         java.util.concurrent.LinkedBlockingQueue<ClientboundMoveEntityPacket> moveEntities = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundEntityPositionSyncPacket> posSyncs = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.LinkedBlockingQueue<ClientboundRemoveEntitiesPacket> removeEntities = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundPlayerInfoUpdatePacket> playerInfos = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundContainerSetSlotPacket> slotUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundContainerSetContentPacket> contentUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.LinkedBlockingQueue<ClientboundUpdateAttributesPacket> attrUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
@@ -769,9 +777,17 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) activeBatchFinishedRef.get().complete(p);
                         else if (pkt instanceof ClientboundRespawnPacket p) respawnFut.complete(p);
                         else if (pkt instanceof ClientboundCommandsPacket p) commandsFut.complete(p);
-                        else if (pkt instanceof ClientboundContainerSetContentPacket p) inventoryFut.complete(p);
+                        else if (pkt instanceof ClientboundContainerSetContentPacket p) {
+                            inventoryFut.complete(p);
+                            contentUpdates.add(p);
+                        }
+                        else if (pkt instanceof ClientboundContainerSetSlotPacket p) slotUpdates.add(p);
                         else if (pkt instanceof ClientboundSetTimePacket p) timeFut.complete(p);
-                        else if (pkt instanceof ClientboundPlayerInfoUpdatePacket p) playerInfoFut.complete(p);
+                        else if (pkt instanceof ClientboundPlayerInfoUpdatePacket p) {
+                            playerInfoFut.complete(p);
+                            playerInfos.add(p);
+                        }
+                        else if (pkt instanceof ClientboundUpdateAttributesPacket p) attrUpdates.add(p);
                         else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdates.add(p);
                         else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAcks.add(p);
                         else if (pkt instanceof ClientboundSystemChatPacket p) chats.add(p);
@@ -1064,10 +1080,11 @@ public final class VanillaHeadlessClient {
             boolean sawBundle = false;
             boolean sawMovePos = false;
             boolean sawMovePosRot = false;
+            boolean sawMoveRot = false;
             boolean sawPosSync = false;
             boolean sawRemove = false;
             while (System.currentTimeMillis() < deadline
-                && !(sawBundle && sawMovePos && sawMovePosRot && sawPosSync && sawRemove)) {
+                && !(sawBundle && sawMovePos && sawMovePosRot && sawMoveRot && sawPosSync && sawRemove)) {
                 if (disconnectErr.isDone()) {
                     throw new AssertionError("Packet decode error during phase7", disconnectErr.get());
                 }
@@ -1075,15 +1092,17 @@ public final class VanillaHeadlessClient {
                 ClientboundMoveEntityPacket mv = moveEntities.poll();
                 if (mv instanceof ClientboundMoveEntityPacket.Pos) sawMovePos = true;
                 if (mv instanceof ClientboundMoveEntityPacket.PosRot) sawMovePosRot = true;
+                if (mv instanceof ClientboundMoveEntityPacket.Rot) sawMoveRot = true;
                 if (posSyncs.poll() != null) sawPosSync = true;
                 if (removeEntities.poll() != null) sawRemove = true;
                 Thread.sleep(20);
             }
-            if (!(sawBundle && sawMovePos && sawMovePosRot && sawPosSync && sawRemove)) {
+            if (!(sawBundle && sawMovePos && sawMovePosRot && sawMoveRot && sawPosSync && sawRemove)) {
                 throw new AssertionError(
                     "Phase 7 interop missing packets: bundle=" + sawBundle
                         + " movePos=" + sawMovePos
                         + " movePosRot=" + sawMovePosRot
+                        + " moveRot=" + sawMoveRot
                         + " posSync=" + sawPosSync
                         + " remove=" + sawRemove
                 );
@@ -1091,8 +1110,224 @@ public final class VanillaHeadlessClient {
             if (disconnectErr.isDone()) {
                 throw new AssertionError("Unexpected disconnect in phase7", disconnectErr.get());
             }
-            System.out.println("[Phase7/Interop] OK: vanilla 26.3 decoded Bundle, MoveEntity.Pos, MoveEntity.PosRot, EntityPositionSync, RemoveEntities with 0 errors");
+            System.out.println("[Phase7/Interop] OK: vanilla 26.3 decoded Bundle, MoveEntity.Pos, MoveEntity.PosRot, MoveEntity.Rot, EntityPositionSync, RemoveEntities with 0 errors");
             conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 7 test complete"));
+            return;
+        }
+
+        if (scenario.equals("protocol_parity")) {
+            // 1. Verify initial PlayerInfoUpdate contains ADD_PLAYER | UPDATE_GAME_MODE | UPDATE_LISTED
+            ClientboundPlayerInfoUpdatePacket initialInfo = playerInfoFut.get(5, TimeUnit.SECONDS);
+            if (!initialInfo.actions().contains(ClientboundPlayerInfoUpdatePacket.Action.ADD_PLAYER)
+                || !initialInfo.actions().contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE)
+                || !initialInfo.actions().contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_LISTED)) {
+                throw new AssertionError("Initial PlayerInfoUpdate missing expected actions: " + initialInfo.actions());
+            }
+
+            // 2. Send ServerboundMovePlayerPacket.Rot (32) and StatusOnly (33)
+            conn.send(new ServerboundMovePlayerPacket.Rot(135.0f, -20.0f, true, false));
+            conn.send(new ServerboundMovePlayerPacket.StatusOnly(true, false));
+
+            // 3. Send Play-phase ServerboundClientInformationPacket (14) with 9 fields
+            conn.send(new ServerboundClientInformationPacket(
+                new net.minecraft.server.level.ClientInformation(
+                    "en_us",
+                    2,
+                    net.minecraft.world.entity.player.ChatVisiblity.FULL,
+                    true,
+                    0x7F,
+                    net.minecraft.world.entity.HumanoidArm.LEFT,
+                    false,
+                    true,
+                    net.minecraft.server.level.ParticleStatus.ALL
+                )
+            ));
+
+            // 4. Send extended ItemComponents on Leather Chestplate into armor slot 6 -> triggers ContainerSetSlot + UpdateAttributes (134)
+            net.minecraft.world.item.ItemStack chest = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.LEATHER_CHESTPLATE);
+            chest.set(
+                net.minecraft.core.component.DataComponents.LORE,
+                new net.minecraft.world.item.component.ItemLore(List.of(net.minecraft.network.chat.Component.literal("ZCraft Parity")))
+            );
+            chest.set(
+                net.minecraft.core.component.DataComponents.DYED_COLOR,
+                new net.minecraft.world.item.component.DyedItemColor(0x3366CC)
+            );
+            chest.set(net.minecraft.core.component.DataComponents.REPAIR_COST, 3);
+            net.minecraft.nbt.CompoundTag customTag = new net.minecraft.nbt.CompoundTag();
+            customTag.putInt("zcraft_proto", 777);
+            chest.set(
+                net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                net.minecraft.world.item.component.CustomData.of(customTag)
+            );
+            slotUpdates.clear();
+            attrUpdates.clear();
+            conn.send(new ServerboundSetCreativeModeSlotPacket(6, chest));
+
+            ClientboundContainerSetSlotPacket slotEcho = slotUpdates.poll(5, TimeUnit.SECONDS);
+            if (slotEcho == null || slotEcho.getSlot() != 6) {
+                throw new AssertionError("Did not receive echoed slot 6 update");
+            }
+            var dyed = slotEcho.getItem().get(net.minecraft.core.component.DataComponents.DYED_COLOR);
+            if (dyed == null || dyed.rgb() != 0x3366CC) {
+                throw new AssertionError("DyedItemColor did not round-trip: " + dyed);
+            }
+            var lore = slotEcho.getItem().get(net.minecraft.core.component.DataComponents.LORE);
+            if (lore == null || lore.lines().isEmpty()) {
+                throw new AssertionError("ItemLore did not round-trip");
+            }
+
+            ClientboundUpdateAttributesPacket attrPkt = attrUpdates.poll(5, TimeUnit.SECONDS);
+            if (attrPkt == null || attrPkt.getValues().isEmpty()) {
+                throw new AssertionError("Did not receive ClientboundUpdateAttributesPacket (134) after equipping armor");
+            }
+
+            // 5. Send ServerboundContainerClickPacket (18) with HashedStack
+            contentUpdates.clear();
+            it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<net.minecraft.network.HashedStack> changed =
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+            changed.put(36, net.minecraft.network.HashedStack.EMPTY);
+            conn.send(new ServerboundContainerClickPacket(
+                0,
+                999, // intentionally desynced state_id to verify server resync
+                (short) 36,
+                (byte) 0,
+                net.minecraft.world.inventory.ContainerInput.PICKUP,
+                changed,
+                net.minecraft.network.HashedStack.EMPTY
+            ));
+            ClientboundContainerSetContentPacket resync = contentUpdates.poll(5, TimeUnit.SECONDS);
+            if (resync == null) {
+                throw new AssertionError("Did not receive ContainerSetContent resync after ContainerClick");
+            }
+
+            // 6. Switch gamemode -> verify PlayerInfoUpdate (UPDATE_GAME_MODE)
+            playerInfos.clear();
+            conn.send(new ServerboundChatCommandPacket("gamemode spectator"));
+            boolean sawGmUpdate = false;
+            long gmDeadline = System.currentTimeMillis() + 5000L;
+            while (System.currentTimeMillis() < gmDeadline) {
+                ClientboundPlayerInfoUpdatePacket p = playerInfos.poll(200, TimeUnit.MILLISECONDS);
+                if (p != null && p.actions().contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE)) {
+                    sawGmUpdate = true;
+                    break;
+                }
+            }
+            if (!sawGmUpdate) {
+                throw new AssertionError("Did not receive UPDATE_GAME_MODE PlayerInfoUpdate after /gamemode spectator");
+            }
+
+            // 7. Cross-dimension transfer -> verify Respawn CommonPlayerSpawnInfo matches Login seed & non-flat Overworld
+            receivedChunks.clear();
+            CompletableFuture<ClientboundChunkBatchFinishedPacket> netherBatch = new CompletableFuture<>();
+            activeBatchFinishedRef.set(netherBatch);
+            conn.send(new ServerboundChatCommandPacket("tp minecraft:the_nether 0 64 0"));
+            ClientboundRespawnPacket respawn = respawnFut.get(5, TimeUnit.SECONDS);
+            if (respawn.commonPlayerSpawnInfo().seed() != loginPkt.commonPlayerSpawnInfo().seed()) {
+                throw new AssertionError("Respawn hashed seed mismatch vs Login");
+            }
+            if (respawn.commonPlayerSpawnInfo().isFlat()) {
+                throw new AssertionError("Expected non-flat Nether respawn in Noise world");
+            }
+
+            if (disconnectErr.isDone()) {
+                throw new AssertionError("Packet decode error during protocol_parity", disconnectErr.get());
+            }
+            System.out.println("[ProtocolParity] OK: all MC 26.3 parity packets decoded with 0 errors");
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Protocol parity test complete"));
+            return;
+        }
+
+        if (scenario.equals("phase8_gameplay")) {
+            // 1. Place and open Anvil -> send ServerboundRenameItemPacket (49) -> expect OpenScreen + ContainerSetData
+            openScreens.clear();
+            conn.send(new ServerboundSetCreativeModeSlotPacket(
+                36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ANVIL)
+            ));
+            BlockPos anvilPos = new BlockPos(2, -48, 2);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(2.5, -48.0, 2.5), Direction.UP, new BlockPos(2, -49, 2), false),
+                101
+            ));
+            Thread.sleep(200);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(2.5, -47.5, 2.5), Direction.UP, anvilPos, false),
+                102
+            ));
+            ClientboundOpenScreenPacket anvilScreen = openScreens.poll(5, TimeUnit.SECONDS);
+            if (anvilScreen == null) {
+                throw new AssertionError("Did not receive OpenScreen for Anvil");
+            }
+            conn.send(new net.minecraft.network.protocol.game.ServerboundRenameItemPacket("ZCraftBlade"));
+            Thread.sleep(150);
+            conn.send(new ServerboundContainerClosePacket(anvilScreen.getContainerId()));
+
+            // 2. Place and open Brewing Stand
+            openScreens.clear();
+            conn.send(new ServerboundSetCreativeModeSlotPacket(
+                36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BREWING_STAND)
+            ));
+            BlockPos brewPos = new BlockPos(3, -48, 2);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(3.5, -48.0, 2.5), Direction.UP, new BlockPos(3, -49, 2), false),
+                103
+            ));
+            Thread.sleep(200);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(3.5, -47.5, 2.5), Direction.UP, brewPos, false),
+                104
+            ));
+            ClientboundOpenScreenPacket brewScreen = openScreens.poll(5, TimeUnit.SECONDS);
+            if (brewScreen == null) {
+                throw new AssertionError("Did not receive OpenScreen for Brewing Stand");
+            }
+            conn.send(new ServerboundContainerClosePacket(brewScreen.getContainerId()));
+
+            // 3. Place and open Ender Chest
+            openScreens.clear();
+            conn.send(new ServerboundSetCreativeModeSlotPacket(
+                36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_CHEST)
+            ));
+            BlockPos echestPos = new BlockPos(4, -48, 2);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(4.5, -48.0, 2.5), Direction.UP, new BlockPos(4, -49, 2), false),
+                105
+            ));
+            Thread.sleep(200);
+            conn.send(new ServerboundUseItemOnPacket(
+                net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(
+                    new net.minecraft.world.phys.Vec3(4.5, -47.5, 2.5), Direction.UP, echestPos, false),
+                106
+            ));
+            ClientboundOpenScreenPacket echestScreen = openScreens.poll(5, TimeUnit.SECONDS);
+            if (echestScreen == null) {
+                throw new AssertionError("Did not receive OpenScreen for Ender Chest");
+            }
+            conn.send(new ServerboundContainerClosePacket(echestScreen.getContainerId()));
+
+            // 4. Exercise Phase 8 SB packets (PaddleBoat, SelectTrade, SetBeacon)
+            conn.send(new net.minecraft.network.protocol.game.ServerboundPaddleBoatPacket(true, false));
+            conn.send(new net.minecraft.network.protocol.game.ServerboundSelectTradePacket(0));
+            conn.send(new net.minecraft.network.protocol.game.ServerboundSetBeaconPacket(
+                java.util.Optional.empty(), java.util.Optional.empty()));
+            Thread.sleep(200);
+
+            if (disconnectErr.isDone()) {
+                throw new AssertionError("Packet decode error during phase8_gameplay", disconnectErr.get());
+            }
+            System.out.println("[Phase8Gameplay] OK: workstations and Phase 8 packets decoded with 0 errors");
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 8 gameplay test complete"));
             return;
         }
 

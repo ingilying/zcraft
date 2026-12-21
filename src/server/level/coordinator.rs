@@ -21,7 +21,7 @@ use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty,
     encode_chunk_batch_finished, encode_game_event, encode_player_info_add,
     encode_player_info_remove, encode_remove_entities, encode_set_chunk_cache_center,
-    encode_set_default_spawn_position, encode_set_time, encode_system_chat, ids,
+    encode_set_default_spawn_position, encode_set_time, encode_system_chat, ids, obfuscate_seed,
 };
 use crate::world::{
     DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, chunk_view_diff, normalize_dimension_id,
@@ -328,6 +328,7 @@ impl DimensionActor {
             }
         }
 
+        self.level.save_all_players();
         self.level.save_level_data();
         let _ = self.level.save_local_dimensions().await;
         self.level.shutdown_all_dimensions();
@@ -387,7 +388,7 @@ impl DimensionActor {
                         let respawn = ClientboundRespawnPacket {
                             dimension_type_id: dim_type_id,
                             dimension: dim_ident.clone(),
-                            hashed_seed: 0,
+                            hashed_seed: obfuscate_seed(self.level.level_data.seed),
                             game_type: game_mode as u8,
                             previous_game_type: game_mode as i8,
                             is_debug: false,
@@ -487,6 +488,10 @@ impl DimensionActor {
                             ),
                         ),
                     );
+                    self.level.sync_inventory(id);
+                    if self.dim_id == DIM_THE_END {
+                        self.level.sync_dragon_fight_to_player(id);
+                    }
                 }
 
                 self.level.sync_dimension_tracker(&self.dim_id);

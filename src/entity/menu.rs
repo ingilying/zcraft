@@ -41,6 +41,42 @@ pub enum OpenMenuKind {
         seed: i32,
         costs: [i16; 3],
     },
+    Anvil {
+        pos: BlockPos,
+        slots: [ItemStack; 3],
+        rename_text: String,
+        repair_cost: i16,
+    },
+    BrewingStand {
+        pos: BlockPos,
+    },
+    Stonecutter {
+        pos: BlockPos,
+        slots: [ItemStack; 2],
+        selected: i32,
+    },
+    Smithing {
+        pos: BlockPos,
+        slots: [ItemStack; 4],
+    },
+    Grindstone {
+        pos: BlockPos,
+        slots: [ItemStack; 3],
+    },
+    EnderChest {
+        pos: BlockPos,
+    },
+    Beacon {
+        pos: BlockPos,
+        payment: ItemStack,
+        primary: Option<i32>,
+        secondary: Option<i32>,
+    },
+    Merchant {
+        villager_id: i32,
+        slots: [ItemStack; 3],
+        selected_trade: usize,
+    },
 }
 
 impl OpenMenu {
@@ -67,6 +103,30 @@ impl OpenMenu {
             OpenMenuKind::Enchanting { .. } => crate::core::GameplayTables::global()
                 .menu_type_id("minecraft:enchantment")
                 .unwrap_or(13),
+            OpenMenuKind::Anvil { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:anvil")
+                .unwrap_or(8),
+            OpenMenuKind::BrewingStand { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:brewing_stand")
+                .unwrap_or(11),
+            OpenMenuKind::Stonecutter { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:stonecutter")
+                .unwrap_or(24),
+            OpenMenuKind::Smithing { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:smithing")
+                .unwrap_or(22),
+            OpenMenuKind::Grindstone { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:grindstone")
+                .unwrap_or(15),
+            OpenMenuKind::EnderChest { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:generic_9x3")
+                .unwrap_or(2),
+            OpenMenuKind::Beacon { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:beacon")
+                .unwrap_or(9),
+            OpenMenuKind::Merchant { .. } => crate::core::GameplayTables::global()
+                .menu_type_id("minecraft:merchant")
+                .unwrap_or(19),
         }
     }
 
@@ -84,6 +144,14 @@ impl OpenMenu {
                 _ => "Furnace",
             },
             OpenMenuKind::Enchanting { .. } => "Enchant",
+            OpenMenuKind::Anvil { .. } => "Repair & Name",
+            OpenMenuKind::BrewingStand { .. } => "Brewing Stand",
+            OpenMenuKind::Stonecutter { .. } => "Stonecutter",
+            OpenMenuKind::Smithing { .. } => "Upgrade Gear",
+            OpenMenuKind::Grindstone { .. } => "Repair & Disenchant",
+            OpenMenuKind::EnderChest { .. } => "Ender Chest",
+            OpenMenuKind::Beacon { .. } => "Beacon",
+            OpenMenuKind::Merchant { .. } => "Villager",
         }
     }
 
@@ -107,6 +175,14 @@ impl OpenMenu {
             OpenMenuKind::Chest { .. } => self.chest_slots() + 36,
             OpenMenuKind::Furnace { .. } => 39, // input + fuel + output + 36 player
             OpenMenuKind::Enchanting { .. } => 38, // item + lapis + 36 player
+            OpenMenuKind::Anvil { .. } => 39,   // left + right + out + 36 player
+            OpenMenuKind::BrewingStand { .. } => 41, // 3 bottles + ing + fuel + 36 player
+            OpenMenuKind::Stonecutter { .. } => 38, // input + out + 36 player
+            OpenMenuKind::Smithing { .. } => 40, // template + base + add + out + 36 player
+            OpenMenuKind::Grindstone { .. } => 39, // top + bot + out + 36 player
+            OpenMenuKind::EnderChest { .. } => 63, // 27 + 36 player
+            OpenMenuKind::Beacon { .. } => 37,  // payment + 36 player
+            OpenMenuKind::Merchant { .. } => 39, // payA + payB + out + 36 player
         }
     }
 
@@ -114,7 +190,9 @@ impl OpenMenu {
     pub fn is_block_backed(&self) -> bool {
         matches!(
             self.kind,
-            OpenMenuKind::Chest { .. } | OpenMenuKind::Furnace { .. }
+            OpenMenuKind::Chest { .. }
+                | OpenMenuKind::Furnace { .. }
+                | OpenMenuKind::BrewingStand { .. }
         )
     }
 }
@@ -261,9 +339,21 @@ pub fn click_menu_slots(
 
 /// Consumes one item from every non-empty crafting grid slot.
 pub fn consume_crafting_grid(grid: &mut [ItemStack]) {
+    let regs = crate::core::GameRegistries::global();
     for cell in grid.iter_mut() {
         if !cell.is_empty() {
+            let rem = regs
+                .items
+                .get_key_by_id(cell.item_id)
+                .map(ToString::to_string)
+                .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
             cell.split(1);
+            if cell.is_empty()
+                && let Some(rem_name) = rem
+                && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
+            {
+                *cell = rem_stack;
+            }
         }
     }
 }

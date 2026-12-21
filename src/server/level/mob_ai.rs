@@ -456,8 +456,42 @@ impl ServerLevel {
                 }
             }
 
-            // 3. RangedBowGoal (Skeleton) & Blaze fireball
-            if matches!(mob_kind, MobKind::Skeleton | MobKind::Blaze) {
+            // 2b. Sitting pets stay put; leashed mobs follow their holder.
+            let (is_sitting, leashed_to) = self
+                .entities
+                .get(&mob_id)
+                .and_then(|e| e.mob.as_ref())
+                .map(|m| (m.sitting, m.leashed_to))
+                .unwrap_or((false, None));
+            if is_sitting {
+                continue;
+            }
+            if let Some(holder_id) = leashed_to
+                && let Some(hpos) = self.entities.get(&holder_id).map(|e| e.transform.position)
+            {
+                let dsq = mob_pos.distance_squared(hpos);
+                if dsq > 16.0 && dsq < 100.0 {
+                    let dx = hpos.x - mob_pos.x;
+                    let dz = hpos.z - mob_pos.z;
+                    let len = dx.hypot(dz).max(1e-6);
+                    let next_pos = Vec3::new(
+                        mob_pos.x + dx / len * 0.25,
+                        mob_pos.y,
+                        mob_pos.z + dz / len * 0.25,
+                    );
+                    if let Some(e) = self.entities.get_mut(&mob_id) {
+                        e.transform.position = next_pos;
+                        e.dirty_transform = true;
+                    }
+                    continue;
+                }
+            }
+
+            // 3. RangedBowGoal (Skeleton, Blaze, Ghast, Witch)
+            if matches!(
+                mob_kind,
+                MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch
+            ) {
                 if let Some((_, target_pos, _)) = nearest {
                     let dist_sq = mob_pos.distance_squared(target_pos);
                     if (25.0..=225.0).contains(&dist_sq) {
@@ -489,10 +523,10 @@ impl ServerLevel {
                                 .max(1e-6);
                             let vel =
                                 Vec3::new(aim.x / len * 1.4, aim.y / len * 1.4, aim.z / len * 1.4);
-                            let proj_kind = if mob_kind == MobKind::Blaze {
-                                ProjectileKind::SmallFireball
-                            } else {
-                                ProjectileKind::Arrow
+                            let proj_kind = match mob_kind {
+                                MobKind::Blaze => ProjectileKind::SmallFireball,
+                                MobKind::Ghast => ProjectileKind::LargeFireball,
+                                _ => ProjectileKind::Arrow,
                             };
                             ranged_shots.push((dim_id.clone(), mob_id, origin, vel, proj_kind));
                         }
@@ -512,7 +546,14 @@ impl ServerLevel {
                 | MobKind::Chicken
                 | MobKind::Bat
                 | MobKind::GlowSquid
-                | MobKind::Villager => false,
+                | MobKind::Villager
+                | MobKind::Cat
+                | MobKind::IronGolem => false,
+                MobKind::Wolf => self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .is_some_and(|m| m.owner_uuid.is_none() && m.angry_ticks > 0),
                 MobKind::Piglin => nearest.is_some_and(|(_, _, gold)| !gold),
                 MobKind::ZombifiedPiglin | MobKind::Enderman => self
                     .entities
@@ -720,7 +761,14 @@ impl ServerLevel {
             );
         }
         for (mob_id, target_id, dmg) in melee_attacks {
-            self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg);
+            let is_wither_skeleton = self
+                .entities
+                .get(&mob_id)
+                .and_then(|e| e.mob.as_ref())
+                .is_some_and(|m| m.mob_kind == MobKind::WitherSkeleton);
+            if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) && is_wither_skeleton {
+                self.apply_effect(target_id, "minecraft:wither", 0, 200);
+            }
         }
         for eid in fire_damage {
             self.hurt(eid, None, DamageKind::Generic, 1.0);

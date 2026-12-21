@@ -76,7 +76,12 @@ fn activation_range(cfg: Option<&EntityActivationConfig>, entity: &Entity) -> Op
     let cfg = cfg?;
     let blocks = match entity.kind {
         EntityKind::Player => return None,
-        EntityKind::Item | EntityKind::Projectile => cfg.items,
+        EntityKind::Item
+        | EntityKind::Projectile
+        | EntityKind::FallingBlock
+        | EntityKind::PrimedTnt
+        | EntityKind::ExperienceOrb
+        | EntityKind::Vehicle => cfg.items,
         EntityKind::Mob => {
             if entity.mob.as_ref().is_some_and(|m| m.mob_kind.is_hostile()) {
                 cfg.monsters

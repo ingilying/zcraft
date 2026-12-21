@@ -18,21 +18,23 @@ use crate::core::{
     ChunkPos, Identifier, MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, Vec3,
 };
 use crate::protocol::packets::{
-    ClientIntent, ClientIntentionPacket, ClientboundHelloPacket, ClientboundLoginFinishedPacket,
-    ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket, KnownPack, ProfileProperty,
-    ServerStatusPayload, ServerboundContainerButtonClick, ServerboundContainerClick,
-    ServerboundHelloPacket, ServerboundInteract, ServerboundKeyPacket, ServerboundMovePlayerPos,
-    ServerboundMovePlayerPosRot, ServerboundPlaceRecipe, ServerboundPlayerAction,
+    ClientInformation, ClientIntent, ClientIntentionPacket, ClientboundHelloPacket,
+    ClientboundLoginFinishedPacket, ClientboundPlayLoginPacket, ClientboundPlayerPositionPacket,
+    KnownPack, ProfileProperty, ServerStatusPayload, ServerboundContainerButtonClick,
+    ServerboundContainerClick, ServerboundHelloPacket, ServerboundInteract, ServerboundKeyPacket,
+    ServerboundMovePlayerPos, ServerboundMovePlayerPosRot, ServerboundMovePlayerRot,
+    ServerboundMovePlayerStatusOnly, ServerboundPlaceRecipe, ServerboundPlayerAction,
     ServerboundPlayerCommand, ServerboundPlayerInput, ServerboundSetCreativeModeSlot,
     ServerboundSignUpdate, ServerboundUseItem, ServerboundUseItemOn, StatusDescription,
     StatusPlayers, StatusVersion, decode_attack, decode_chat_command, decode_chat_message,
     decode_client_command, decode_client_information, decode_container_close, decode_keep_alive,
-    decode_ping_request, decode_player_abilities, decode_punch, decode_set_carried_item,
-    encode_brand_payload, encode_chunk_batch_finished, encode_game_event, encode_keep_alive,
-    encode_login_compression, encode_login_disconnect, encode_player_abilities,
-    encode_pong_response, encode_registry_data, encode_select_known_packs,
+    decode_move_vehicle, decode_paddle_boat, decode_ping_request, decode_player_abilities,
+    decode_punch, decode_rename_item, decode_select_trade, decode_set_beacon,
+    decode_set_carried_item, encode_brand_payload, encode_chunk_batch_finished, encode_disconnect,
+    encode_game_event, encode_keep_alive, encode_login_compression, encode_login_disconnect,
+    encode_player_abilities, encode_pong_response, encode_registry_data, encode_select_known_packs,
     encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
-    encode_update_enabled_features, encode_update_tags, ids,
+    encode_update_enabled_features, encode_update_tags, ids, obfuscate_seed,
 };
 use crate::protocol::{
     PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -117,12 +119,31 @@ pub async fn handle_connection(
         HandshakeOutcome::Login => {
             match handle_login(&mut stream, &mut framer, peer, &shared).await {
                 Ok(Some(player)) => {
-                    let (skin_parts, main_hand) =
-                        handle_configuration(&mut stream, &mut framer, peer, &shared).await?;
-                    handle_play(
-                        stream, framer, peer, &shared, &player, skin_parts, main_hand, shutdown,
-                    )
-                    .await
+                    match handle_configuration(&mut stream, &mut framer, peer, &shared).await {
+                        Ok(client_info) => {
+                            handle_play(
+                                stream,
+                                framer,
+                                peer,
+                                &shared,
+                                &player,
+                                client_info,
+                                shutdown,
+                            )
+                            .await
+                        }
+                        Err(e) => {
+                            if !matches!(e, ProtocolError::ConnectionClosed | ProtocolError::Io(_))
+                                && let Ok(body) =
+                                    encode_disconnect(&format!("Configuration error: {e}"))
+                            {
+                                let _ = framer
+                                    .write_packet(&mut stream, ids::CONFIG_CB_DISCONNECT, &body)
+                                    .await;
+                            }
+                            Err(e)
+                        }
+                    }
                 }
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
@@ -363,7 +384,7 @@ async fn handle_configuration(
     framer: &mut PacketFramer,
     peer: SocketAddr,
     shared: &SharedServerState,
-) -> Result<(u8, u8)> {
+) -> Result<ClientInformation> {
     let brand = encode_brand_payload("ZCraft")?;
     framer
         .write_packet(stream, ids::CONFIG_CB_CUSTOM_PAYLOAD, &brand)
@@ -391,15 +412,13 @@ async fn handle_configuration(
         )
         .await?;
 
-    let mut skin_parts = 0u8;
-    let mut main_hand = 1u8;
+    let mut client_info = ClientInformation::default();
     loop {
         let (cfg_id, cfg_body) = framer.read_packet(stream).await?;
         match cfg_id {
             ids::CONFIG_SB_CLIENT_INFO => {
-                if let Ok((skin, hand)) = decode_client_information(&cfg_body) {
-                    skin_parts = skin;
-                    main_hand = hand;
+                if let Ok(info) = decode_client_information(&cfg_body) {
+                    client_info = info;
                 }
             }
             ids::CONFIG_SB_CUSTOM_PAYLOAD | ids::CONFIG_SB_KEEP_ALIVE => {}
@@ -429,7 +448,7 @@ async fn handle_configuration(
                     .write_packet(stream, ids::CONFIG_CB_FINISH, &[])
                     .await?;
             }
-            ids::CONFIG_SB_FINISH => return Ok((skin_parts, main_hand)),
+            ids::CONFIG_SB_FINISH => return Ok(client_info),
             other => {
                 debug!(%peer, packet_id = other, "ignoring optional configuration packet");
             }
@@ -444,8 +463,7 @@ async fn handle_play(
     peer: SocketAddr,
     shared: &SharedServerState,
     player: &AuthenticatedPlayer,
-    skin_parts: u8,
-    main_hand: u8,
+    client_info: ClientInformation,
     shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     shared.online_players.fetch_add(1, Ordering::Relaxed);
@@ -455,7 +473,10 @@ async fn handle_play(
     let (out_tx, out_rx) = mpsc::unbounded_channel::<OutboundPacket>();
     let play_res = async {
         let spawn_chunk = SPAWN_POS.block_pos().chunk_pos();
-        let radius = shared.config.view_distance.clamp(0, 16);
+        let server_radius = shared.config.view_distance.clamp(0, 16);
+        let radius = i32::from(client_info.view_distance)
+            .clamp(0, 16)
+            .min(server_radius);
         send_initial_play_state(
             &mut stream,
             &mut framer,
@@ -476,8 +497,9 @@ async fn handle_play(
         });
         shared.level.send(LevelAction::PlayerClientInfo {
             entity_id,
-            skin_parts,
-            main_hand,
+            skin_parts: client_info.skin_parts,
+            main_hand: client_info.main_hand,
+            view_distance: None,
         });
 
         run_play_loop(
@@ -486,6 +508,7 @@ async fn handle_play(
             peer,
             &shared.level,
             entity_id,
+            server_radius,
             out_rx,
             shutdown,
         )
@@ -524,7 +547,7 @@ async fn send_initial_play_state(
             .synchronized_data
             .dimension_type_id("minecraft:overworld"),
         dimension: overworld.clone(),
-        hashed_seed: 0,
+        hashed_seed: obfuscate_seed(shared.config.seed),
         game_type: 1, // Creative
         previous_game_type: -1,
         is_debug: false,
@@ -618,18 +641,21 @@ const MAX_WRITE_BATCH_PACKETS: usize = 64;
 /// Maximum wire bytes buffered before flushing a coalesced write batch.
 const MAX_WRITE_BATCH_BYTES: usize = 256 * 1024;
 
+#[allow(clippy::too_many_arguments)]
 async fn run_play_loop(
     stream: TcpStream,
     framer: PacketFramer,
     peer: SocketAddr,
     level: &LevelHandle,
     entity_id: i32,
+    server_view_distance: i32,
     mut out_rx: mpsc::UnboundedReceiver<OutboundPacket>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let (mut read_half, mut write_half) = stream.into_split();
     let (mut pkt_reader, mut pkt_writer) = framer.into_split();
     let mut writer_shutdown = shutdown.clone();
+    let (disconnect_tx, mut disconnect_rx) = tokio::sync::oneshot::channel::<String>();
 
     let mut writer_task = tokio::spawn(async move {
         let mut keepalive_timer = interval(Duration::from_secs(15));
@@ -665,8 +691,21 @@ async fn run_play_loop(
                         .write_packet(&mut write_half, ids::PLAY_CB_KEEP_ALIVE, &encode_keep_alive(ts))
                         .await?;
                 }
+                Ok(reason) = &mut disconnect_rx => {
+                    if let Ok(body) = encode_disconnect(&reason) {
+                        let _ = pkt_writer
+                            .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
+                            .await;
+                    }
+                    return Ok(());
+                }
                 changed = writer_shutdown.changed() => {
                     if changed.is_err() || *writer_shutdown.borrow() {
+                        if let Ok(body) = encode_disconnect("Server closed") {
+                            let _ = pkt_writer
+                                .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
+                                .await;
+                        }
                         return Ok(());
                     }
                 }
@@ -679,9 +718,28 @@ async fn run_play_loop(
             pkt = pkt_reader.read_packet(&mut read_half) => {
                 let (pkt_id, body) = match pkt {
                     Ok(v) => v,
-                    Err(e) => break Err(e),
+                    Err(e) => {
+                        if !matches!(e, ProtocolError::ConnectionClosed | ProtocolError::Io(_)) {
+                            let _ = disconnect_tx.send(format!("Protocol error: {e}"));
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(100),
+                                &mut writer_task,
+                            )
+                            .await;
+                        }
+                        break Err(e);
+                    }
                 };
-                if let Err(e) = dispatch_play_packet(peer, level, entity_id, pkt_id, &body) {
+                if let Err(e) = dispatch_play_packet(
+                    peer,
+                    level,
+                    entity_id,
+                    server_view_distance,
+                    pkt_id,
+                    &body,
+                ) {
+                    let _ = disconnect_tx.send(format!("Protocol error: {e}"));
+                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut writer_task).await;
                     break Err(e);
                 }
             }
@@ -693,6 +751,7 @@ async fn run_play_loop(
             }
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
+                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut writer_task).await;
                     break Ok(());
                 }
             }
@@ -707,6 +766,7 @@ fn dispatch_play_packet(
     peer: SocketAddr,
     level: &LevelHandle,
     entity_id: i32,
+    server_view_distance: i32,
     pkt_id: i32,
     body: &[u8],
 ) -> Result<()> {
@@ -727,6 +787,18 @@ fn dispatch_play_packet(
                 // PERFORM_RESPAWN
                 level.send(LevelAction::PlayerRespawn { entity_id });
             }
+        }
+        ids::PLAY_SB_CLIENT_INFORMATION => {
+            let info = decode_client_information(body)?;
+            let effective_vd = i32::from(info.view_distance)
+                .clamp(0, 16)
+                .min(server_view_distance);
+            level.send(LevelAction::PlayerClientInfo {
+                entity_id,
+                skin_parts: info.skin_parts,
+                main_hand: info.main_hand,
+                view_distance: Some(effective_vd),
+            });
         }
         ids::PLAY_SB_CHAT => {
             let message = decode_chat_message(body)?;
@@ -753,6 +825,24 @@ fn dispatch_play_packet(
                 position: mv.position,
                 yaw: Some(mv.yaw),
                 pitch: Some(mv.pitch),
+                on_ground: (mv.flags & 1) != 0,
+            });
+        }
+        ids::PLAY_SB_MOVE_PLAYER_ROT => {
+            let mv = ServerboundMovePlayerRot::decode(body)?;
+            level.send(LevelAction::PlayerMoveStatus {
+                entity_id,
+                yaw: Some(mv.yaw),
+                pitch: Some(mv.pitch),
+                on_ground: (mv.flags & 1) != 0,
+            });
+        }
+        ids::PLAY_SB_MOVE_PLAYER_STATUS_ONLY => {
+            let mv = ServerboundMovePlayerStatusOnly::decode(body)?;
+            level.send(LevelAction::PlayerMoveStatus {
+                entity_id,
+                yaw: None,
+                pitch: None,
                 on_ground: (mv.flags & 1) != 0,
             });
         }
@@ -863,6 +953,40 @@ fn dispatch_play_packet(
                 lines: sign.lines,
             });
         }
+        ids::PLAY_SB_RENAME_ITEM => {
+            let name = decode_rename_item(body)?;
+            level.send(LevelAction::PlayerRenameItem { entity_id, name });
+        }
+        ids::PLAY_SB_SET_BEACON => {
+            let (primary, secondary) = decode_set_beacon(body)?;
+            level.send(LevelAction::PlayerSetBeacon {
+                entity_id,
+                primary,
+                secondary,
+            });
+        }
+        ids::PLAY_SB_SELECT_TRADE => {
+            let slot = decode_select_trade(body)?;
+            level.send(LevelAction::PlayerSelectTrade { entity_id, slot });
+        }
+        ids::PLAY_SB_MOVE_VEHICLE => {
+            let (position, yaw, pitch, on_ground) = decode_move_vehicle(body)?;
+            level.send(LevelAction::PlayerMoveVehicle {
+                entity_id,
+                position,
+                yaw,
+                pitch,
+                on_ground,
+            });
+        }
+        ids::PLAY_SB_PADDLE_BOAT => {
+            let (left, right) = decode_paddle_boat(body)?;
+            level.send(LevelAction::PlayerPaddleBoat {
+                entity_id,
+                left,
+                right,
+            });
+        }
         ids::PLAY_SB_CONTAINER_BUTTON_CLICK => {
             let click = ServerboundContainerButtonClick::decode(body)?;
             level.send(LevelAction::PlayerContainerButtonClick {
@@ -896,14 +1020,13 @@ fn dispatch_play_packet(
             level.send(LevelAction::PlayerContainerClick {
                 entity_id,
                 container_id: click.container_id,
+                state_id: click.state_id,
                 slot: click.slot,
                 button: click.button,
                 mode: click.mode,
             });
         }
-        ids::PLAY_SB_ACCEPT_TELEPORTATION
-        | ids::PLAY_SB_CHUNK_BATCH_RECEIVED
-        | ids::PLAY_SB_MOVE_PLAYER_ROT => {}
+        ids::PLAY_SB_ACCEPT_TELEPORTATION | ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {}
         other => {
             debug!(%peer, packet_id = other, "play packet received");
         }

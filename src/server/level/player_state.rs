@@ -3,7 +3,7 @@
 use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
 use crate::protocol::entity_data::{
     DATA_MAIN_HAND, DATA_POSE, DATA_SHARED_FLAGS, DATA_SKIN_PARTS, EntityDataValue,
-    encode_set_entity_data, encode_set_equipment, player_pose, shared_flags,
+    encode_set_entity_data, encode_set_equipment, player_pose,
 };
 use crate::protocol::packets::{encode_swing_animation, ids};
 
@@ -186,16 +186,28 @@ impl ServerLevel {
     }
 
     fn player_pose_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {
-        let player = self.entities.get(&entity_id)?.player.as_ref()?;
+        let entity = self.entities.get(&entity_id)?;
+        let player = entity.player.as_ref()?;
+        let on_fire = entity.living.is_some_and(|l| l.fire_ticks > 0);
+        let pose = if player.sleeping_pos.is_some() {
+            crate::protocol::entity_data::POSE_SLEEPING
+        } else if player.fall_flying {
+            crate::protocol::entity_data::POSE_FALL_FLYING
+        } else {
+            player_pose(player.sneaking)
+        };
         Some(vec![
             (
                 DATA_SHARED_FLAGS,
-                EntityDataValue::Byte(shared_flags(false, player.sneaking, player.sprinting)),
+                EntityDataValue::Byte(crate::protocol::entity_data::shared_flags_full(
+                    on_fire,
+                    player.sneaking,
+                    player.sprinting,
+                    false,
+                    player.fall_flying,
+                )),
             ),
-            (
-                DATA_POSE,
-                EntityDataValue::Pose(player_pose(player.sneaking)),
-            ),
+            (DATA_POSE, EntityDataValue::Pose(pose)),
         ])
     }
 
@@ -204,16 +216,30 @@ impl ServerLevel {
         entity_id: EntityId,
         skin_parts: u8,
         main_hand: u8,
+        view_distance: Option<i32>,
     ) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
-            return;
+        let view_update = {
+            let Some(entity) = self.entities.get_mut(&entity_id) else {
+                return;
+            };
+            let Some(player) = entity.player.as_mut() else {
+                return;
+            };
+            player.skin_parts = skin_parts;
+            player.main_hand = main_hand;
+            let dim = entity.dimension.clone();
+            let cur_chunk = player.current_chunk;
+            view_distance.and_then(|new_vd| {
+                let clamped = new_vd.clamp(0, 16);
+                if clamped != player.view_distance {
+                    let old_vd = player.view_distance;
+                    player.view_distance = clamped;
+                    Some((dim, cur_chunk, old_vd, clamped))
+                } else {
+                    None
+                }
+            })
         };
-        player.skin_parts = skin_parts;
-        player.main_hand = main_hand;
         self.broadcast_player_metadata(
             entity_id,
             &[
@@ -222,6 +248,52 @@ impl ServerLevel {
             ],
         );
         self.broadcast_player_equipment_to_others(entity_id);
+
+        if let Some((dim_id, center, old_vd, new_vd)) = view_update
+            && let Some(tx) = self.net.get(entity_id).cloned()
+        {
+            // Stream newly visible chunks if expanded, or forget chunks outside the shrunk radius.
+            let old_set: std::collections::HashSet<_> =
+                crate::world::chunk_view_diff(None, center, old_vd)
+                    .0
+                    .into_iter()
+                    .collect();
+            let new_list = crate::world::chunk_view_diff(None, center, new_vd).0;
+            let new_set: std::collections::HashSet<_> = new_list.iter().copied().collect();
+            for pos in old_set.difference(&new_set) {
+                let _ = tx.send(OutboundPacket::new(
+                    ids::PLAY_CB_FORGET_LEVEL_CHUNK,
+                    crate::protocol::packets::encode_forget_level_chunk(*pos),
+                ));
+            }
+            let to_load: Vec<_> = new_list
+                .into_iter()
+                .filter(|pos| !old_set.contains(pos))
+                .collect();
+            if !to_load.is_empty() {
+                let chunks = self.chunks_for_dimension(&dim_id);
+                tokio::spawn(async move {
+                    let _ = tx.send(OutboundPacket::new(
+                        ids::PLAY_CB_CHUNK_BATCH_START,
+                        Vec::new(),
+                    ));
+                    let mut sent = 0;
+                    for pos in to_load {
+                        if let Ok(body) = chunks.encode_chunk_cached(pos).await {
+                            let _ = tx.send(OutboundPacket::new(
+                                ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT,
+                                body,
+                            ));
+                            sent += 1;
+                        }
+                    }
+                    let _ = tx.send(OutboundPacket::new(
+                        ids::PLAY_CB_CHUNK_BATCH_FINISHED,
+                        crate::protocol::packets::encode_chunk_batch_finished(sent),
+                    ));
+                });
+            }
+        }
     }
 
     pub(super) fn handle_player_input(&mut self, entity_id: EntityId, flags: u8) {
@@ -234,6 +306,16 @@ impl ServerLevel {
         };
         let sneaking = flags & 0x20 != 0;
         let sprinting = flags & 0x40 != 0;
+        if sneaking && player.riding_vehicle_id.is_some() {
+            self.dismount_vehicle(entity_id);
+        }
+        let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        else {
+            return;
+        };
         if player.sneaking == sneaking && player.sprinting == sprinting {
             return;
         }
@@ -250,21 +332,66 @@ impl ServerLevel {
         action: i32,
         data: i32,
     ) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
-            return;
-        };
-        match action {
-            1 => player.sprinting = true,
-            2 => player.sprinting = false,
-            6 => {
-                let _ = data;
-                player.flying = true;
+        let mut wake_up = false;
+        {
+            let Some(entity) = self.entities.get_mut(&entity_id) else {
+                return;
+            };
+            let on_ground = entity.transform.on_ground;
+            let Some(player) = entity.player.as_mut() else {
+                return;
+            };
+            match action {
+                0 => {
+                    // STOP_SLEEPING
+                    if player.sleeping_pos.take().is_some() {
+                        player.sleep_ticks = 0;
+                        wake_up = true;
+                    }
+                }
+                1 => player.sprinting = true,
+                2 => player.sprinting = false,
+                6 => {
+                    // START_FALL_FLYING: validate elytra in chest slot (6) with durability > 1.
+                    let _ = data;
+                    if !on_ground && !player.flying {
+                        let chest = player.inventory.get(6);
+                        let is_elytra = !chest.is_empty()
+                            && crate::core::GameRegistries::global()
+                                .items
+                                .get_key_by_id(chest.item_id)
+                                .is_some_and(|k| k.to_string() == "minecraft:elytra");
+                        if is_elytra {
+                            let max_dmg = chest
+                                .components
+                                .max_damage
+                                .or_else(|| chest.max_damage())
+                                .unwrap_or(432);
+                            let cur_dmg = chest.components.damage.unwrap_or(0);
+                            if cur_dmg < max_dmg - 1 {
+                                player.fall_flying = true;
+                                player.fall_flying_ticks = 0;
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if wake_up {
+            let dim = self.entity_dimension(entity_id).to_owned();
+            if let Ok(body) = encode_set_entity_data(
+                entity_id,
+                &[(
+                    crate::protocol::entity_data::DATA_SLEEPING_POS,
+                    EntityDataValue::OptionalBlockPos(None),
+                )],
+            ) {
+                self.broadcast_in_dimension(
+                    &dim,
+                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                );
+            }
         }
         if let Some(entries) = self.player_pose_entries(entity_id) {
             self.broadcast_player_metadata(entity_id, &entries);
@@ -349,6 +476,65 @@ impl ServerLevel {
             .get_key_by_id(stack.item_id)
             .map(ToString::to_string)
             .unwrap_or_default();
+        if name == "minecraft:fishing_rod" {
+            self.handle_fishing_rod_use(entity_id, slot);
+            return;
+        }
+        // Loaded crossbow fires immediately on right-click and clears charged state.
+        if name == "minecraft:crossbow"
+            && stack
+                .components
+                .custom_data
+                .as_ref()
+                .and_then(|c| c.get_byte("charged"))
+                .is_some_and(|b| b != 0)
+        {
+            let mut updated = stack.clone();
+            if let Some(c) = updated.components.custom_data.as_mut() {
+                c.insert("charged", crate::nbt::NbtTag::Byte(0));
+            }
+            if let Some(p) = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.player.as_mut())
+            {
+                p.inventory.set(slot, updated);
+            }
+            self.sync_inventory(entity_id);
+            self.spawn_projectile(
+                Some(entity_id),
+                crate::entity::ProjectileKind::Arrow,
+                3.15,
+                9.0,
+                None,
+            );
+            return;
+        }
+        if name == "minecraft:firework_rocket" && player.fall_flying {
+            let yaw_rad = f64::from(entity.transform.yaw).to_radians();
+            let pitch_rad = f64::from(entity.transform.pitch).to_radians();
+            let look = crate::core::Vec3::new(
+                -yaw_rad.sin() * pitch_rad.cos(),
+                -pitch_rad.sin(),
+                yaw_rad.cos() * pitch_rad.cos(),
+            );
+            let boost = crate::core::Vec3::new(look.x * 1.5, look.y * 1.5, look.z * 1.5);
+            entity.velocity = boost;
+            if player.game_mode == GameMode::Survival {
+                let mut new_stack = stack.clone();
+                new_stack.split(1);
+                player.inventory.set(slot, new_stack);
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_ENTITY_MOTION,
+                    crate::protocol::packets::encode_set_entity_motion(entity_id, boost),
+                ),
+            );
+            self.sync_inventory(entity_id);
+            return;
+        }
         let props = crate::core::GameplayTables::global().item_props(stack.item_id);
         let throwable = match name.as_str() {
             "minecraft:snowball" => Some(crate::entity::ProjectileKind::Snowball),
@@ -385,7 +571,12 @@ impl ServerLevel {
             || props.nutrition > 0
             || matches!(
                 name.as_str(),
-                "minecraft:shield" | "minecraft:bow" | "minecraft:potion"
+                "minecraft:shield"
+                    | "minecraft:bow"
+                    | "minecraft:crossbow"
+                    | "minecraft:trident"
+                    | "minecraft:potion"
+                    | "minecraft:milk_bucket"
             );
         if !usable {
             return;
@@ -437,8 +628,55 @@ impl ServerLevel {
                 .unwrap_or_default();
             if name == "minecraft:bow" && using.ticks >= 3 {
                 let charge = (using.ticks.min(20) as f32) / 20.0;
-                let _ = using.hand;
                 self.fire_bow_arrow(entity_id, charge, using.hand);
+            } else if name == "minecraft:crossbow" && using.ticks >= 5 {
+                // Mark crossbow as loaded so next right-click fires it immediately.
+                if let Some(p) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                {
+                    let mut xbow = p.inventory.get(using.slot).clone();
+                    let mut custom = xbow.components.custom_data.clone().unwrap_or_default();
+                    custom.insert("charged", crate::nbt::NbtTag::Byte(1));
+                    xbow.components.custom_data = Some(custom);
+                    p.inventory.set(using.slot, xbow);
+                }
+                self.sync_inventory(entity_id);
+            } else if name == "minecraft:trident" && using.ticks >= 10 {
+                let has_loyalty = self
+                    .entities
+                    .get(&entity_id)
+                    .and_then(|e| e.player.as_ref())
+                    .map(|p| {
+                        crate::entity::mining::enchantment_level(
+                            p.inventory.get(using.slot),
+                            "minecraft:loyalty",
+                        )
+                        .unwrap_or(0)
+                            > 0
+                    })
+                    .unwrap_or(false);
+                self.spawn_projectile(
+                    Some(entity_id),
+                    crate::entity::ProjectileKind::Trident,
+                    2.5,
+                    8.0,
+                    None,
+                );
+                // Without loyalty, survival players consume the thrown trident.
+                if !has_loyalty
+                    && let Some(p) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                    && p.game_mode == GameMode::Survival
+                {
+                    let mut st = p.inventory.get(using.slot).clone();
+                    st.split(1);
+                    p.inventory.set(using.slot, st);
+                    self.sync_inventory(entity_id);
+                }
             }
         }
     }
@@ -527,16 +765,53 @@ impl ServerLevel {
         let mut completed_use: Vec<(EntityId, usize, Vec<u8>)> = Vec::new();
         let mut potion_uses: Vec<(EntityId, Option<String>)> = Vec::new();
         let mut periodic_effects: Vec<(EntityId, String, i32)> = Vec::new();
+        let mut elytra_damage_ids: Vec<EntityId> = Vec::new();
+        let mut overworld_players = 0usize;
+        let mut overworld_sleeping_ready = 0usize;
+        let mut sleeping_ids: Vec<EntityId> = Vec::new();
 
         for id in ids {
             let Some(entity) = self.entities.get_mut(&id) else {
                 continue;
             };
+            let is_overworld = entity.dimension == crate::world::DIM_OVERWORLD;
+            let on_ground = entity.transform.on_ground;
             let Some(player) = entity.player.as_mut() else {
                 continue;
             };
             player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);
             player.shield_cooldown_ticks = player.shield_cooldown_ticks.saturating_sub(1);
+
+            // Sleep progression
+            if is_overworld {
+                overworld_players += 1;
+                if player.sleeping_pos.is_some() {
+                    player.sleep_ticks = player.sleep_ticks.saturating_add(1);
+                    sleeping_ids.push(id);
+                    if player.sleep_ticks >= 100 {
+                        overworld_sleeping_ready += 1;
+                    }
+                }
+            }
+
+            // Elytra gliding physics & durability tick
+            if player.fall_flying {
+                if on_ground || player.flying {
+                    player.fall_flying = false;
+                    player.fall_flying_ticks = 0;
+                    pose_updates.push(id);
+                } else {
+                    player.fall_flying_ticks = player.fall_flying_ticks.saturating_add(1);
+                    if player.fall_flying_ticks.is_multiple_of(20)
+                        && matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                    {
+                        elytra_damage_ids.push(id);
+                    }
+                    if let Some(living) = entity.living.as_mut() {
+                        living.fall_distance = 0.0;
+                    }
+                }
+            }
 
             // Status effect duration countdown.
             let mut retained: Vec<ActiveEffect> = Vec::with_capacity(player.effects.len());
@@ -571,10 +846,32 @@ impl ServerLevel {
                         .get_key_by_id(stack.item_id)
                         .map(ToString::to_string)
                         .unwrap_or_default();
-                    let finish = (props.nutrition > 0 || name.contains("potion"))
+                    let finish = ((props.nutrition > 0 || name.contains("potion"))
                         && props.eat_ticks > 0
-                        && using.ticks >= u32::from(props.eat_ticks);
+                        && using.ticks >= u32::from(props.eat_ticks))
+                        || (name == "minecraft:milk_bucket" && using.ticks >= 32);
                     if finish {
+                        if name == "minecraft:milk_bucket" {
+                            let cleared: Vec<u32> =
+                                player.effects.drain(..).map(|ef| ef.effect_id).collect();
+                            for eid in cleared {
+                                expired_effects.push((id, eid));
+                            }
+                            if matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                                && let Some(bucket) = ItemStack::from_name("minecraft:bucket", 1)
+                            {
+                                player.inventory.set(using.slot, bucket.clone());
+                                let state_id = player.inventory.next_state_id();
+                                let slot_pkt = crate::protocol::packets::encode_container_set_slot(
+                                    0,
+                                    state_id,
+                                    using.slot as i16,
+                                    &bucket,
+                                );
+                                completed_use.push((id, using.slot, slot_pkt));
+                            }
+                            continue;
+                        }
                         let living = entity.living.get_or_insert_with(Default::default);
                         if props.nutrition > 0 {
                             hunger::eat_food(living, props.nutrition, props.saturation);
@@ -785,16 +1082,112 @@ impl ServerLevel {
                 self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
             }
         }
+        for id in elytra_damage_ids {
+            self.damage_inventory_slot(id, Some(6), 1);
+            let broken_or_low = self
+                .entities
+                .get(&id)
+                .and_then(|e| e.player.as_ref())
+                .is_none_or(|p| {
+                    let chest = p.inventory.get(6);
+                    if chest.is_empty() {
+                        return true;
+                    }
+                    let max_dmg = chest
+                        .components
+                        .max_damage
+                        .or_else(|| chest.max_damage())
+                        .unwrap_or(432);
+                    chest.components.damage.unwrap_or(0) >= max_dmg - 1
+                });
+            if broken_or_low {
+                if let Some(p) = self.entities.get_mut(&id).and_then(|e| e.player.as_mut()) {
+                    p.fall_flying = false;
+                    p.fall_flying_ticks = 0;
+                }
+                if let Some(entries) = self.player_pose_entries(id) {
+                    let body = crate::protocol::entity_data::encode_set_entity_data(id, &entries)
+                        .unwrap_or_default();
+                    self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+                }
+            }
+        }
+        // Night skip when all overworld players have slept >= 100 ticks.
+        if overworld_players > 0 && overworld_sleeping_ready == overworld_players {
+            let next_morning = ((self.day_time / 24000) + 1) * 24000;
+            self.day_time = next_morning;
+            if self.level_data.raining {
+                self.set_weather(false, false, 24000);
+            }
+            self.broadcast_in_dimension(
+                crate::world::DIM_OVERWORLD,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_TIME,
+                    crate::protocol::packets::encode_set_time(
+                        self.current_tick as i64,
+                        self.day_time,
+                        1.0,
+                    ),
+                ),
+            );
+            for sid in sleeping_ids {
+                if let Some(p) = self.entities.get_mut(&sid).and_then(|e| e.player.as_mut()) {
+                    p.sleeping_pos = None;
+                    p.sleep_ticks = 0;
+                }
+                if let Ok(body) = encode_set_entity_data(
+                    sid,
+                    &[(
+                        crate::protocol::entity_data::DATA_SLEEPING_POS,
+                        EntityDataValue::OptionalBlockPos(None),
+                    )],
+                ) {
+                    self.broadcast_in_dimension(
+                        crate::world::DIM_OVERWORLD,
+                        OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                    );
+                }
+                if let Some(entries) = self.player_pose_entries(sid) {
+                    if let Ok(body) = encode_set_entity_data(sid, &entries) {
+                        self.broadcast_in_dimension(
+                            crate::world::DIM_OVERWORLD,
+                            OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                        );
+                    }
+                }
+            }
+        }
     }
 
-    pub(super) fn handle_player_interact(
+    pub(super) async fn handle_player_interact(
         &mut self,
         entity_id: EntityId,
         target_id: EntityId,
         hand: i32,
     ) {
         use crate::core::GameRegistries;
-        use crate::entity::{ItemStack, MobKind};
+        use crate::entity::{EntityKind, ItemStack, MobKind};
+
+        // 0a. Right-clicking a rideable vehicle mounts it.
+        if self
+            .entities
+            .get(&target_id)
+            .is_some_and(|e| e.kind == EntityKind::Vehicle)
+        {
+            self.mount_vehicle(entity_id, target_id);
+            return;
+        }
+
+        // 0b. Right-clicking a Villager opens MerchantMenu trading GUI.
+        if self
+            .entities
+            .get(&target_id)
+            .and_then(|e| e.mob.as_ref())
+            .is_some_and(|m| m.mob_kind == MobKind::Villager)
+        {
+            self.open_villager_merchant(entity_id, target_id).await;
+            return;
+        }
 
         let held_info = self
             .entities
@@ -833,11 +1226,65 @@ impl ServerLevel {
             return;
         };
 
+        // 0c. Tamed Wolf/Cat sitting toggle (empty hand or non-taming item by owner).
+        let player_uuid = self.entities.get(&entity_id).map(|e| e.uuid);
+        if let Some(puuid) = player_uuid
+            && let Some(mob) = self
+                .entities
+                .get_mut(&target_id)
+                .and_then(|e| e.mob.as_mut())
+            && matches!(mob.mob_kind, MobKind::Wolf | MobKind::Cat)
+            && mob.owner_uuid == Some(puuid)
+        {
+            mob.sitting = !mob.sitting;
+            return;
+        }
+
         // 1. Piglin bartering with gold_ingot -> drops ender_pearl
         if mob_kind == MobKind::Piglin && item_name == "minecraft:gold_ingot" {
             self.consume_held_item(entity_id, held_slot);
             if let Some(pearl_id) = regs.item_id("minecraft:ender_pearl") {
                 self.spawn_item_entity_in(&target_dim, ItemStack::new(pearl_id, 1), target_pos, 10);
+            }
+            return;
+        }
+
+        // 1b. Taming Wolf with bone / Cat with raw fish.
+        if (mob_kind == MobKind::Wolf && item_name == "minecraft:bone")
+            || (mob_kind == MobKind::Cat
+                && matches!(item_name, "minecraft:cod" | "minecraft:salmon"))
+        {
+            self.consume_held_item(entity_id, held_slot);
+            if let Some(puuid) = player_uuid
+                && let Some(mob) = self
+                    .entities
+                    .get_mut(&target_id)
+                    .and_then(|e| e.mob.as_mut())
+            {
+                mob.owner_uuid = Some(puuid);
+                mob.persistence_required = true;
+            }
+            return;
+        }
+
+        // 1c. Attaching/detaching Lead on a passive or tameable mob.
+        if item_name == "minecraft:lead" {
+            let mut consume = false;
+            if let Some(mob) = self
+                .entities
+                .get_mut(&target_id)
+                .and_then(|e| e.mob.as_mut())
+            {
+                if mob.leashed_to == Some(entity_id) {
+                    mob.leashed_to = None;
+                } else {
+                    mob.leashed_to = Some(entity_id);
+                    mob.persistence_required = true;
+                    consume = true;
+                }
+            }
+            if consume {
+                self.consume_held_item(entity_id, held_slot);
             }
             return;
         }
@@ -893,6 +1340,7 @@ impl ServerLevel {
                     m.love_ticks = 0;
                 }
                 self.spawn_baby_mob(&target_dim, mob_kind, target_pos);
+                self.spawn_experience_orbs(&target_dim, target_pos, 3);
             }
         }
     }

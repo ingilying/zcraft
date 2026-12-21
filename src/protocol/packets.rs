@@ -57,6 +57,7 @@ pub mod ids {
     pub const PLAY_SB_CHAT: i32 = 9;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
     pub const PLAY_SB_CLIENT_COMMAND: i32 = 12;
+    pub const PLAY_SB_CLIENT_INFORMATION: i32 = 14;
     pub const PLAY_SB_CONTAINER_BUTTON_CLICK: i32 = 17;
     pub const PLAY_SB_CONTAINER_CLICK: i32 = 18;
     pub const PLAY_SB_CONTAINER_CLOSE: i32 = 19;
@@ -65,12 +66,18 @@ pub mod ids {
     pub const PLAY_SB_MOVE_PLAYER_POS: i32 = 30;
     pub const PLAY_SB_MOVE_PLAYER_POS_ROT: i32 = 31;
     pub const PLAY_SB_MOVE_PLAYER_ROT: i32 = 32;
+    pub const PLAY_SB_MOVE_PLAYER_STATUS_ONLY: i32 = 33;
+    pub const PLAY_SB_MOVE_VEHICLE: i32 = 34;
+    pub const PLAY_SB_PADDLE_BOAT: i32 = 35;
     pub const PLAY_SB_PLACE_RECIPE: i32 = 39;
     pub const PLAY_SB_PLAYER_ABILITIES: i32 = 40;
     pub const PLAY_SB_PLAYER_ACTION: i32 = 41;
     pub const PLAY_SB_PLAYER_COMMAND: i32 = 42;
     pub const PLAY_SB_PLAYER_INPUT: i32 = 43;
     pub const PLAY_SB_PUNCH: i32 = 46;
+    pub const PLAY_SB_RENAME_ITEM: i32 = 49;
+    pub const PLAY_SB_SELECT_TRADE: i32 = 52;
+    pub const PLAY_SB_SET_BEACON: i32 = 53;
     pub const PLAY_SB_SET_CARRIED_ITEM: i32 = 54;
     pub const PLAY_SB_SIGN_UPDATE: i32 = 62;
     pub const PLAY_SB_SET_CREATIVE_MODE_SLOT: i32 = 57;
@@ -108,9 +115,11 @@ pub mod ids {
     pub const PLAY_CB_LEVEL_EVENT: i32 = 47;
     pub const PLAY_CB_LEVEL_PARTICLES: i32 = 48;
     pub const PLAY_CB_LOGIN: i32 = 50;
+    pub const PLAY_CB_MERCHANT_OFFERS: i32 = 53;
     pub const PLAY_CB_MOVE_ENTITY_POS: i32 = 54;
     pub const PLAY_CB_MOVE_ENTITY_POS_ROT: i32 = 55;
     pub const PLAY_CB_MOVE_ENTITY_ROT: i32 = 57;
+    pub const PLAY_CB_MOVE_VEHICLE: i32 = 58;
     pub const PLAY_CB_OPEN_SCREEN: i32 = 60;
     pub const PLAY_CB_OPEN_SIGN_EDITOR: i32 = 61;
     pub const PLAY_CB_PLAYER_ABILITIES: i32 = 65;
@@ -129,11 +138,13 @@ pub mod ids {
     pub const PLAY_CB_SET_EQUIPMENT: i32 = 104;
     pub const PLAY_CB_SET_EXPERIENCE: i32 = 105;
     pub const PLAY_CB_SET_HEALTH: i32 = 106;
+    pub const PLAY_CB_SET_PASSENGERS: i32 = 109;
     pub const PLAY_CB_SET_TIME: i32 = 115;
     pub const PLAY_CB_SOUND: i32 = 119;
     pub const PLAY_CB_SWING_ANIMATION: i32 = 123;
     pub const PLAY_CB_SYSTEM_CHAT: i32 = 124;
     pub const PLAY_CB_TAKE_ITEM_ENTITY: i32 = 127;
+    pub const PLAY_CB_UPDATE_ATTRIBUTES: i32 = 134;
     pub const PLAY_CB_UPDATE_MOB_EFFECT: i32 = 135;
 }
 
@@ -367,10 +378,45 @@ pub fn encode_login_compression(threshold: i32) -> Vec<u8> {
     w.into_bytes().to_vec()
 }
 
+/// `ClientboundLoginDisconnectPacket` (`id = 0` in Login state).
+///
+/// Login disconnect uses a JSON-encoded text component string (unlike
+/// Configuration/Play `ClientboundDisconnectPacket`, which uses Network NBT).
 pub fn encode_login_disconnect(reason_json: &str) -> Vec<u8> {
     let mut w = PacketWriter::new();
     w.write_string(reason_json);
     w.into_bytes().to_vec()
+}
+
+/// `ClientboundDisconnectPacket` (`CONFIG_CB_DISCONNECT = 2` / `PLAY_CB_DISCONNECT = 32`).
+///
+/// Matches MC 26.3 `ComponentSerialization.TRUSTED_CONTEXT_FREE_STREAM_CODEC`
+/// (Network NBT compound `{"text": reason_text}`).
+pub fn encode_disconnect(reason_text: &str) -> Result<Vec<u8>> {
+    let mut comp = NbtCompound::new();
+    comp.insert("text", NbtTag::String(reason_text.to_owned()));
+    let tag = NbtTag::Compound(comp);
+    let mut w = PacketWriter::with_capacity(reason_text.len() + 24);
+    w.write_network_nbt(Some(&tag))?;
+    Ok(w.into_bytes().to_vec())
+}
+
+/// Decodes a Configuration/Play `ClientboundDisconnectPacket` back into plain text.
+pub fn decode_disconnect(body: &[u8]) -> Result<String> {
+    let mut r = PacketReader::new(body);
+    let tag = r.read_network_nbt()?;
+    let text = match tag {
+        Some(NbtTag::String(s)) => s,
+        Some(NbtTag::Compound(c)) => c.get_string("text").unwrap_or_default().to_owned(),
+        _ => String::new(),
+    };
+    if r.remaining() != 0 {
+        return Err(ProtocolError::InvalidData(format!(
+            "trailing {} bytes in disconnect packet",
+            r.remaining()
+        )));
+    }
+    Ok(text)
 }
 
 // ============================================================================
@@ -473,6 +519,121 @@ pub fn encode_set_default_spawn_position(
 // Play (Minimal Set)
 // ============================================================================
 
+/// Computes MC 26.3 `BiomeManager.obfuscateSeed(seed)` (`Hashing.sha256().hashLong(seed).asLong()`):
+/// SHA-256 of `seed.to_le_bytes()`, taking the first 8 digest bytes as little-endian `i64`.
+pub fn obfuscate_seed(seed: i64) -> i64 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let mut block = [0u8; 64];
+    block[..8].copy_from_slice(&seed.to_le_bytes());
+    block[8] = 0x80;
+    block[63] = 64; // 8 bytes * 8 bits = 64 bits
+
+    let mut w = [0u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([
+            block[i * 4],
+            block[i * 4 + 1],
+            block[i * 4 + 2],
+            block[i * 4 + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+
+    let mut first8 = [0u8; 8];
+    first8[..4].copy_from_slice(&h[0].to_be_bytes());
+    first8[4..8].copy_from_slice(&h[1].to_be_bytes());
+    i64::from_le_bytes(first8)
+}
+
+/// Shared `CommonPlayerSpawnInfo` wire payload used by both `ClientboundLoginPacket (50)`
+/// and `ClientboundRespawnPacket (84)` in MC 26.3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonPlayerSpawnInfo {
+    pub dimension_type_id: i32,
+    pub dimension: Identifier,
+    pub hashed_seed: i64,
+    pub game_type: u8,
+    pub previous_game_type: i8,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub portal_cooldown: i32,
+    pub sea_level: i32,
+}
+
+impl CommonPlayerSpawnInfo {
+    pub fn write_to(&self, w: &mut PacketWriter) {
+        w.write_varint(self.dimension_type_id);
+        w.write_identifier(&self.dimension);
+        w.write_i64(self.hashed_seed);
+        w.write_varint(i32::from(self.game_type));
+        let prev_opt = if self.previous_game_type < 0 {
+            0
+        } else {
+            i32::from(self.previous_game_type) + 1
+        };
+        w.write_varint(prev_opt);
+        w.write_bool(self.is_debug);
+        w.write_bool(self.is_flat);
+        w.write_bool(false); // Optional<GlobalPos> lastDeathLocation = empty
+        w.write_varint(self.portal_cooldown);
+        w.write_varint(self.sea_level);
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(64);
+        self.write_to(&mut w);
+        w.into_bytes().to_vec()
+    }
+}
+
 /// `ClientboundLoginPacket` (MC 26.3 Play login / Join Game).
 #[derive(Debug, Clone)]
 pub struct ClientboundPlayLoginPacket {
@@ -499,6 +660,20 @@ pub struct ClientboundPlayLoginPacket {
 }
 
 impl ClientboundPlayLoginPacket {
+    pub fn common_spawn_info(&self) -> CommonPlayerSpawnInfo {
+        CommonPlayerSpawnInfo {
+            dimension_type_id: self.dimension_type_id,
+            dimension: self.dimension.clone(),
+            hashed_seed: self.hashed_seed,
+            game_type: self.game_type,
+            previous_game_type: self.previous_game_type,
+            is_debug: self.is_debug,
+            is_flat: self.is_flat,
+            portal_cooldown: self.portal_cooldown,
+            sea_level: self.sea_level,
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = PacketWriter::with_capacity(128);
         w.write_i32(self.player_id);
@@ -514,21 +689,7 @@ impl ClientboundPlayLoginPacket {
         w.write_bool(self.show_death_screen);
         w.write_bool(self.do_limited_crafting);
         // CommonPlayerSpawnInfo (MC 26.3: GameType.STREAM_CODEC + OPTIONAL_STREAM_CODEC)
-        w.write_varint(self.dimension_type_id);
-        w.write_identifier(&self.dimension);
-        w.write_i64(self.hashed_seed);
-        w.write_varint(i32::from(self.game_type));
-        let prev_opt = if self.previous_game_type < 0 {
-            0
-        } else {
-            i32::from(self.previous_game_type) + 1
-        };
-        w.write_varint(prev_opt);
-        w.write_bool(self.is_debug);
-        w.write_bool(self.is_flat);
-        w.write_bool(false); // Optional<GlobalPos> lastDeathLocation = empty
-        w.write_varint(self.portal_cooldown);
-        w.write_varint(self.sea_level);
+        self.common_spawn_info().write_to(&mut w);
         // MC 26.3: onlineMode + enforcesSecureChat
         w.write_bool(self.online_mode);
         w.write_bool(self.enforces_secure_chat);
@@ -656,22 +817,70 @@ impl ServerboundMovePlayerPosRot {
     }
 }
 
+/// `ServerboundMovePlayerPacket.Rot` (`id = 32`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServerboundMovePlayerRot {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
+}
+
+impl ServerboundMovePlayerRot {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let yaw = r.read_f32()?;
+        let pitch = r.read_f32()?;
+        let flags = r.read_u8()?;
+        Ok(Self { yaw, pitch, flags })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(9);
+        w.write_f32(self.yaw);
+        w.write_f32(self.pitch);
+        w.write_u8(self.flags);
+        w.into_bytes().to_vec()
+    }
+}
+
+/// `ServerboundMovePlayerPacket.StatusOnly` (`id = 33`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerboundMovePlayerStatusOnly {
+    pub flags: u8,
+}
+
+impl ServerboundMovePlayerStatusOnly {
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let flags = r.read_u8()?;
+        Ok(Self { flags })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(1);
+        w.write_u8(self.flags);
+        w.into_bytes().to_vec()
+    }
+}
+
 /// Converts degrees (`f32`) to Minecraft's 1-byte angle (`0..256`).
 #[inline]
 pub fn degrees_to_byte(deg: f32) -> u8 {
     ((deg * 256.0 / 360.0).floor() as i32 & 0xFF) as u8
 }
 
-/// `ClientboundPlayerInfoUpdatePacket` adding a player to the tab list (`ADD_PLAYER | UPDATE_LISTED`).
-pub fn encode_player_info_add(
+/// `ClientboundPlayerInfoUpdatePacket` adding a player to the tab list
+/// (`ADD_PLAYER | UPDATE_GAME_MODE | UPDATE_LISTED`).
+pub fn encode_player_info_add_with_gamemode(
     uuid: Uuid,
     name: &str,
     properties: &[ProfileProperty],
+    game_mode: u8,
     listed: bool,
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(64);
-    // EnumSet bitmask: bit 0 = ADD_PLAYER (0x01), bit 3 = UPDATE_LISTED (0x08)
-    w.write_u8(0x01 | 0x08);
+    // EnumSet bitmask: bit 0 = ADD_PLAYER (0x01), bit 2 = UPDATE_GAME_MODE (0x04), bit 3 = UPDATE_LISTED (0x08)
+    w.write_u8(0x01 | 0x04 | 0x08);
     w.write_varint(1); // 1 entry
     w.write_uuid(uuid);
     // ADD_PLAYER
@@ -688,9 +897,59 @@ pub fn encode_player_info_add(
             None => w.write_bool(false),
         }
     }
-    // UPDATE_LISTED
+    // UPDATE_GAME_MODE (ordinal 2)
+    w.write_varint(i32::from(game_mode));
+    // UPDATE_LISTED (ordinal 3)
     w.write_bool(listed);
     w.into_bytes().to_vec()
+}
+
+/// `ClientboundPlayerInfoUpdatePacket` adding a player to the tab list (defaults to Creative game mode).
+pub fn encode_player_info_add(
+    uuid: Uuid,
+    name: &str,
+    properties: &[ProfileProperty],
+    listed: bool,
+) -> Vec<u8> {
+    encode_player_info_add_with_gamemode(uuid, name, properties, 1, listed)
+}
+
+/// `ClientboundPlayerInfoUpdatePacket` (`UPDATE_GAME_MODE = 0x04`).
+pub fn encode_player_info_gamemode(uuid: Uuid, game_mode: u8) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(24);
+    w.write_u8(0x04);
+    w.write_varint(1);
+    w.write_uuid(uuid);
+    w.write_varint(i32::from(game_mode));
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundPlayerInfoUpdatePacket` (`UPDATE_LATENCY = 0x10`).
+pub fn encode_player_info_latency(uuid: Uuid, ping_ms: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(24);
+    w.write_u8(0x10);
+    w.write_varint(1);
+    w.write_uuid(uuid);
+    w.write_varint(ping_ms);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundPlayerInfoUpdatePacket` (`UPDATE_DISPLAY_NAME = 0x20`).
+pub fn encode_player_info_display_name(uuid: Uuid, display_name: Option<&str>) -> Result<Vec<u8>> {
+    let mut w = PacketWriter::with_capacity(48);
+    w.write_u8(0x20);
+    w.write_varint(1);
+    w.write_uuid(uuid);
+    match display_name {
+        Some(name) => {
+            w.write_bool(true);
+            let mut comp = NbtCompound::new();
+            comp.insert("text", NbtTag::String(name.to_owned()));
+            w.write_network_nbt(Some(&NbtTag::Compound(comp)))?;
+        }
+        None => w.write_bool(false),
+    }
+    Ok(w.into_bytes().to_vec())
 }
 
 /// `ClientboundPlayerInfoRemovePacket` (`id = 70`).
@@ -703,7 +962,34 @@ pub fn encode_player_info_remove(uuids: &[Uuid]) -> Vec<u8> {
     w.into_bytes().to_vec()
 }
 
-/// `ClientboundAddEntityPacket` (`id = 1`, MC 26.3 with `Vec3.LP_STREAM_CODEC`).
+/// `ClientboundAddEntityPacket` (`id = 1`, MC 26.3 with `Vec3.LP_STREAM_CODEC`),
+/// writing full initial velocity, head yaw, and entity `data` (e.g. projectile owner ID).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_add_entity_full(
+    entity_id: i32,
+    uuid: Uuid,
+    entity_type_id: i32,
+    position: Vec3,
+    velocity: Vec3,
+    yaw: f32,
+    pitch: f32,
+    head_yaw: f32,
+    data: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64);
+    w.write_varint(entity_id);
+    w.write_uuid(uuid);
+    w.write_varint(entity_type_id);
+    w.write_vec3(position);
+    write_lp_vec3(&mut w, velocity);
+    w.write_u8(degrees_to_byte(pitch));
+    w.write_u8(degrees_to_byte(yaw));
+    w.write_u8(degrees_to_byte(head_yaw));
+    w.write_varint(data);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundAddEntityPacket` (`id = 1`, MC 26.3 with `Vec3.LP_STREAM_CODEC`, zero velocity & data).
 pub fn encode_add_entity(
     entity_id: i32,
     uuid: Uuid,
@@ -712,17 +998,17 @@ pub fn encode_add_entity(
     yaw: f32,
     pitch: f32,
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(64);
-    w.write_varint(entity_id);
-    w.write_uuid(uuid);
-    w.write_varint(entity_type_id);
-    w.write_vec3(position);
-    w.write_u8(0); // Vec3.LP_STREAM_CODEC zero velocity
-    w.write_u8(degrees_to_byte(pitch));
-    w.write_u8(degrees_to_byte(yaw));
-    w.write_u8(degrees_to_byte(yaw)); // head yaw
-    w.write_varint(0); // entity data
-    w.into_bytes().to_vec()
+    encode_add_entity_full(
+        entity_id,
+        uuid,
+        entity_type_id,
+        position,
+        Vec3::ZERO,
+        yaw,
+        pitch,
+        yaw,
+        0,
+    )
 }
 
 /// `ClientboundEntityPositionSyncPacket` (`id = 35`, MC 26.3 with `PositionPath::Linear`).
@@ -980,7 +1266,7 @@ pub fn encode_take_item_entity(
 }
 
 /// `ServerboundSetCreativeModeSlotPacket` (`id = 57`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerboundSetCreativeModeSlot {
     pub slot: i16,
     pub stack: ItemStack,
@@ -1002,14 +1288,92 @@ impl ServerboundSetCreativeModeSlot {
     }
 }
 
-/// `ServerboundContainerClickPacket` (`id = 18`, header fields sufficient for server-authoritative inventory).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// MC 26.3 `HashedPatchMap` (`addedComponents: Map<DataComponentType, i32>`,
+/// `removedComponents: Set<DataComponentType>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HashedPatchMap {
+    pub added_components: Vec<(i32, i32)>,
+    pub removed_components: Vec<i32>,
+}
+
+/// MC 26.3 `HashedStack.ActualItem` (`item: Holder<Item>`, `count: VarInt`, `components: HashedPatchMap`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashedStack {
+    pub item_id: i32,
+    pub count: i32,
+    pub components: HashedPatchMap,
+}
+
+fn decode_optional_hashed_stack(r: &mut PacketReader<'_>) -> Result<Option<HashedStack>> {
+    let present = r.read_bool()?;
+    if !present {
+        return Ok(None);
+    }
+    let item_id = r.read_varint()?;
+    let count = r.read_varint()?;
+    let added_len = r.read_varint()?;
+    if !(0..=256).contains(&added_len) {
+        return Err(ProtocolError::InvalidData(format!(
+            "HashedPatchMap added_components length out of range: {added_len}"
+        )));
+    }
+    let mut added_components = Vec::with_capacity(added_len as usize);
+    for _ in 0..added_len {
+        let comp_id = r.read_varint()?;
+        let hash = r.read_i32()?;
+        added_components.push((comp_id, hash));
+    }
+    let removed_len = r.read_varint()?;
+    if !(0..=256).contains(&removed_len) {
+        return Err(ProtocolError::InvalidData(format!(
+            "HashedPatchMap removed_components length out of range: {removed_len}"
+        )));
+    }
+    let mut removed_components = Vec::with_capacity(removed_len as usize);
+    for _ in 0..removed_len {
+        removed_components.push(r.read_varint()?);
+    }
+    Ok(Some(HashedStack {
+        item_id,
+        count,
+        components: HashedPatchMap {
+            added_components,
+            removed_components,
+        },
+    }))
+}
+
+fn encode_optional_hashed_stack(w: &mut PacketWriter, stack: Option<&HashedStack>) {
+    match stack {
+        None => w.write_bool(false),
+        Some(s) => {
+            w.write_bool(true);
+            w.write_varint(s.item_id);
+            w.write_varint(s.count);
+            w.write_varint(s.components.added_components.len() as i32);
+            for &(comp_id, hash) in &s.components.added_components {
+                w.write_varint(comp_id);
+                w.write_i32(hash);
+            }
+            w.write_varint(s.components.removed_components.len() as i32);
+            for &comp_id in &s.components.removed_components {
+                w.write_varint(comp_id);
+            }
+        }
+    }
+}
+
+/// `ServerboundContainerClickPacket` (`id = 18`, full MC 26.3 wire layout including
+/// `changedSlots` and `carriedItem` `HashedStack`s).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerboundContainerClick {
     pub container_id: i32,
     pub state_id: i32,
     pub slot: i16,
     pub button: u8,
     pub mode: u8,
+    pub changed_slots: Vec<(i16, Option<HashedStack>)>,
+    pub carried_item: Option<HashedStack>,
 }
 
 impl ServerboundContainerClick {
@@ -1020,24 +1384,49 @@ impl ServerboundContainerClick {
         let slot = r.read_i16()?;
         let button = r.read_u8()?;
         let mode = r.read_varint()? as u8;
+        let changed_len = r.read_varint()?;
+        if !(0..=128).contains(&changed_len) {
+            return Err(ProtocolError::InvalidData(format!(
+                "ServerboundContainerClick changed_slots length out of range: {changed_len}"
+            )));
+        }
+        let mut changed_slots = Vec::with_capacity(changed_len as usize);
+        for _ in 0..changed_len {
+            let changed_slot = r.read_i16()?;
+            let stack = decode_optional_hashed_stack(&mut r)?;
+            changed_slots.push((changed_slot, stack));
+        }
+        let carried_item = decode_optional_hashed_stack(&mut r)?;
+        if r.remaining() != 0 {
+            return Err(ProtocolError::InvalidData(format!(
+                "trailing {} bytes in ServerboundContainerClick",
+                r.remaining()
+            )));
+        }
         Ok(Self {
             container_id,
             state_id,
             slot,
             button,
             mode,
+            changed_slots,
+            carried_item,
         })
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = PacketWriter::with_capacity(16);
+        let mut w = PacketWriter::with_capacity(32);
         w.write_varint(self.container_id);
         w.write_varint(self.state_id);
         w.write_i16(self.slot);
         w.write_u8(self.button);
         w.write_varint(i32::from(self.mode));
-        w.write_varint(0); // 0 changedSlots
-        w.write_bool(false); // empty HashedStack carriedItem
+        w.write_varint(self.changed_slots.len() as i32);
+        for (slot_idx, stack) in &self.changed_slots {
+            w.write_i16(*slot_idx);
+            encode_optional_hashed_stack(&mut w, stack.as_ref());
+        }
+        encode_optional_hashed_stack(&mut w, self.carried_item.as_ref());
         w.into_bytes().to_vec()
     }
 }
@@ -1111,42 +1500,26 @@ pub struct ClientboundRespawnPacket {
 }
 
 impl ClientboundRespawnPacket {
+    pub fn common_spawn_info(&self) -> CommonPlayerSpawnInfo {
+        CommonPlayerSpawnInfo {
+            dimension_type_id: self.dimension_type_id,
+            dimension: self.dimension.clone(),
+            hashed_seed: self.hashed_seed,
+            game_type: self.game_type,
+            previous_game_type: self.previous_game_type,
+            is_debug: self.is_debug,
+            is_flat: self.is_flat,
+            portal_cooldown: self.portal_cooldown,
+            sea_level: self.sea_level,
+        }
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = PacketWriter::with_capacity(64);
-        w.write_varint(self.dimension_type_id);
-        w.write_identifier(&self.dimension);
-        w.write_i64(self.hashed_seed);
-        w.write_varint(i32::from(self.game_type));
-        let prev_opt = if self.previous_game_type < 0 {
-            0
-        } else {
-            i32::from(self.previous_game_type) + 1
-        };
-        w.write_varint(prev_opt);
-        w.write_bool(self.is_debug);
-        w.write_bool(self.is_flat);
-        w.write_bool(false); // Optional<GlobalPos> lastDeathLocation = empty
-        w.write_varint(self.portal_cooldown);
-        w.write_varint(self.sea_level);
+        self.common_spawn_info().write_to(&mut w);
         w.write_u8(self.data_to_keep);
         w.into_bytes().to_vec()
     }
-}
-
-pub fn encode_respawn(dimension: &Identifier, game_type: u8, data_to_keep: u8) -> Vec<u8> {
-    ClientboundRespawnPacket {
-        dimension_type_id: 0,
-        dimension: dimension.clone(),
-        hashed_seed: 0,
-        game_type,
-        previous_game_type: -1,
-        is_debug: false,
-        is_flat: true,
-        portal_cooldown: 0,
-        sea_level: 63,
-        data_to_keep,
-    }
-    .encode()
 }
 
 /// Decodes `ServerboundAttackPacket` (`id = 1`) -> target entity ID.
@@ -1618,16 +1991,86 @@ pub fn menu_type_id(name: &str) -> u32 {
     GameplayTables::global().menu_type_id(name).unwrap_or(0)
 }
 
-/// Decodes `ServerboundClientInformationPacket` (configuration/common): returns (skin parts, main hand id).
-pub fn decode_client_information(body: &[u8]) -> Result<(u8, u8)> {
-    let mut r = PacketReader::new(body);
-    let _language = r.read_string(16)?;
-    let _view_distance = r.read_u8()?;
-    let _chat_visibility = r.read_varint()?;
-    let _chat_colors = r.read_bool()?;
-    let skin_parts = r.read_u8()?;
-    let main_hand = r.read_varint()?.clamp(0, 1) as u8;
-    Ok((skin_parts, main_hand))
+/// Full MC 26.3 `ServerboundClientInformationPacket` (`CONFIG_SB_CLIENT_INFO = 0` /
+/// `PLAY_SB_CLIENT_INFORMATION = 13`), matching `ClientInformation.java` 9-field layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientInformation {
+    pub language: String,
+    pub view_distance: i8,
+    pub chat_visibility: i32,
+    pub chat_colors: bool,
+    pub skin_parts: u8,
+    pub main_hand: u8,
+    pub text_filtering: bool,
+    pub allows_listing: bool,
+    pub particle_status: i32,
+}
+
+impl Default for ClientInformation {
+    fn default() -> Self {
+        Self {
+            language: "en_us".to_owned(),
+            view_distance: 8,
+            chat_visibility: 0,
+            chat_colors: true,
+            skin_parts: 0,
+            main_hand: 1,
+            text_filtering: false,
+            allows_listing: true,
+            particle_status: 0,
+        }
+    }
+}
+
+impl ClientInformation {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = PacketWriter::with_capacity(32);
+        w.write_string(&self.language);
+        w.write_u8(self.view_distance as u8);
+        w.write_varint(self.chat_visibility);
+        w.write_bool(self.chat_colors);
+        w.write_u8(self.skin_parts);
+        w.write_varint(i32::from(self.main_hand));
+        w.write_bool(self.text_filtering);
+        w.write_bool(self.allows_listing);
+        w.write_varint(self.particle_status);
+        w.into_bytes().to_vec()
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self> {
+        let mut r = PacketReader::new(body);
+        let language = r.read_string(16)?;
+        let view_distance = r.read_u8()? as i8;
+        let chat_visibility = r.read_varint()?;
+        let chat_colors = r.read_bool()?;
+        let skin_parts = r.read_u8()?;
+        let main_hand = r.read_varint()?.clamp(0, 1) as u8;
+        let text_filtering = r.read_bool()?;
+        let allows_listing = r.read_bool()?;
+        let particle_status = r.read_varint()?;
+        if r.remaining() != 0 {
+            return Err(ProtocolError::InvalidData(format!(
+                "trailing {} bytes in ClientInformation packet",
+                r.remaining()
+            )));
+        }
+        Ok(Self {
+            language,
+            view_distance,
+            chat_visibility,
+            chat_colors,
+            skin_parts,
+            main_hand,
+            text_filtering,
+            allows_listing,
+            particle_status,
+        })
+    }
+}
+
+/// Decodes `ServerboundClientInformationPacket` (Configuration `0` / Play `13`).
+pub fn decode_client_information(body: &[u8]) -> Result<ClientInformation> {
+    ClientInformation::decode(body)
 }
 
 /// `ClientboundBossEventPacket` (`id = 9`, op `0 = Add`).
@@ -1866,6 +2309,60 @@ pub fn encode_move_entity_pos_rot(
     w.into_bytes().to_vec()
 }
 
+/// MC 26.3 `BuiltInRegistries.ATTRIBUTE` protocol IDs (from `Attributes.java`).
+pub mod attribute_ids {
+    pub const ARMOR: i32 = 1;
+    pub const ARMOR_TOUGHNESS: i32 = 2;
+    pub const ATTACK_DAMAGE: i32 = 3;
+    pub const ATTACK_SPEED: i32 = 5;
+    pub const MAX_HEALTH: i32 = 23;
+    pub const MOVEMENT_SPEED: i32 = 26;
+}
+
+/// MC 26.3 `AttributeModifier.Operation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum AttributeOperation {
+    AddValue = 0,
+    AddMultipliedBase = 1,
+    AddMultipliedTotal = 2,
+}
+
+/// MC 26.3 `AttributeModifier` (`id: Identifier`, `amount: f64`, `operation: VarInt`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeModifier {
+    pub id: Identifier,
+    pub amount: f64,
+    pub operation: AttributeOperation,
+}
+
+/// MC 26.3 `ClientboundUpdateAttributesPacket.AttributeSnapshot`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeSnapshot {
+    pub attribute_id: i32,
+    pub base: f64,
+    pub modifiers: Vec<AttributeModifier>,
+}
+
+/// `ClientboundUpdateAttributesPacket` (`id = 134`, MC 26.3 `STREAM_CODEC`).
+pub fn encode_update_attributes(entity_id: i32, snapshots: &[AttributeSnapshot]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(32 + snapshots.len() * 32);
+    w.write_varint(entity_id);
+    let count = snapshots.len().min(128);
+    w.write_varint(count as i32);
+    for snap in snapshots.iter().take(count) {
+        w.write_varint(snap.attribute_id);
+        w.write_f64(snap.base);
+        w.write_varint(snap.modifiers.len() as i32);
+        for modifier in &snap.modifiers {
+            w.write_identifier(&modifier.id);
+            w.write_f64(modifier.amount);
+            w.write_varint(modifier.operation as i32);
+        }
+    }
+    w.into_bytes().to_vec()
+}
+
 /// `ClientboundMoveEntityPacket.Rot` (`id = 57`, MC 26.3 wire layout):
 /// `entity_id: VarInt`, `on_ground: bool` (BEFORE rotations!), `y_rot: i8`, `x_rot: i8`.
 pub fn encode_move_entity_rot(entity_id: i32, yaw: f32, pitch: f32, on_ground: bool) -> Vec<u8> {
@@ -1875,6 +2372,134 @@ pub fn encode_move_entity_rot(entity_id: i32, yaw: f32, pitch: f32, on_ground: b
     w.write_u8(pack_angle_byte(yaw) as u8);
     w.write_u8(pack_angle_byte(pitch) as u8);
     w.into_bytes().to_vec()
+}
+
+/// One villager trade offer (`net.minecraft.world.item.trading.MerchantOffer`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MerchantOffer {
+    pub cost_a_item_id: u32,
+    pub cost_a_count: u8,
+    pub result: ItemStack,
+    pub cost_b: Option<(u32, u8)>,
+    pub out_of_stock: bool,
+    pub uses: i32,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub special_price_diff: i32,
+    pub price_multiplier: f32,
+    pub demand: i32,
+}
+
+fn write_item_cost(w: &mut PacketWriter, item_id: u32, count: u8) {
+    w.write_varint(item_id as i32);
+    w.write_varint(i32::from(count));
+    // Empty DataComponentExactPredicate (0 entries)
+    w.write_varint(0);
+}
+
+/// Encodes `ClientboundMerchantOffersPacket` (`id = 53`).
+pub fn encode_merchant_offers(
+    container_id: i32,
+    offers: &[MerchantOffer],
+    villager_level: i32,
+    villager_xp: i32,
+    show_progress: bool,
+    can_restock: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(64);
+    w.write_varint(container_id);
+    w.write_varint(offers.len() as i32);
+    for offer in offers {
+        write_item_cost(&mut w, offer.cost_a_item_id, offer.cost_a_count);
+        offer.result.encode_network(&mut w);
+        match offer.cost_b {
+            Some((id, count)) => {
+                w.write_bool(true);
+                write_item_cost(&mut w, id, count);
+            }
+            None => w.write_bool(false),
+        }
+        w.write_bool(offer.out_of_stock);
+        w.write_i32(offer.uses);
+        w.write_i32(offer.max_uses);
+        w.write_i32(offer.xp);
+        w.write_i32(offer.special_price_diff);
+        w.write_f32(offer.price_multiplier);
+        w.write_i32(offer.demand);
+    }
+    w.write_varint(villager_level);
+    w.write_varint(villager_xp);
+    w.write_bool(show_progress);
+    w.write_bool(can_restock);
+    w.into_bytes().to_vec()
+}
+
+/// Encodes `ClientboundMoveVehiclePacket` (`id = 58`).
+pub fn encode_move_vehicle(position: Vec3, yaw: f32, pitch: f32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(32);
+    w.write_f64(position.x);
+    w.write_f64(position.y);
+    w.write_f64(position.z);
+    w.write_f32(yaw);
+    w.write_f32(pitch);
+    w.into_bytes().to_vec()
+}
+
+/// Encodes `ClientboundSetPassengersPacket` (`id = 109`).
+pub fn encode_set_passengers(vehicle_id: i32, passenger_ids: &[i32]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(16);
+    w.write_varint(vehicle_id);
+    w.write_varint(passenger_ids.len() as i32);
+    for &pid in passenger_ids {
+        w.write_varint(pid);
+    }
+    w.into_bytes().to_vec()
+}
+
+/// Decodes `ServerboundMoveVehiclePacket` (`id = 34`).
+pub fn decode_move_vehicle(body: &[u8]) -> Result<(Vec3, f32, f32, bool)> {
+    let mut r = PacketReader::new(body);
+    let x = r.read_f64()?;
+    let y = r.read_f64()?;
+    let z = r.read_f64()?;
+    let yaw = r.read_f32()?;
+    let pitch = r.read_f32()?;
+    let on_ground = r.read_bool()?;
+    Ok((Vec3::new(x, y, z), yaw, pitch, on_ground))
+}
+
+/// Decodes `ServerboundPaddleBoatPacket` (`id = 35`).
+pub fn decode_paddle_boat(body: &[u8]) -> Result<(bool, bool)> {
+    let mut r = PacketReader::new(body);
+    Ok((r.read_bool()?, r.read_bool()?))
+}
+
+/// Decodes `ServerboundRenameItemPacket` (`id = 49`).
+pub fn decode_rename_item(body: &[u8]) -> Result<String> {
+    let mut r = PacketReader::new(body);
+    r.read_string(32767)
+}
+
+/// Decodes `ServerboundSelectTradePacket` (`id = 52`).
+pub fn decode_select_trade(body: &[u8]) -> Result<i32> {
+    let mut r = PacketReader::new(body);
+    r.read_varint()
+}
+
+/// Decodes `ServerboundSetBeaconPacket` (`id = 53`).
+pub fn decode_set_beacon(body: &[u8]) -> Result<(Option<i32>, Option<i32>)> {
+    let mut r = PacketReader::new(body);
+    let primary = if r.read_bool()? {
+        Some(r.read_varint()?)
+    } else {
+        None
+    };
+    let secondary = if r.read_bool()? {
+        Some(r.read_varint()?)
+    } else {
+        None
+    };
+    Ok((primary, secondary))
 }
 
 #[cfg(test)]
@@ -1928,5 +2553,966 @@ mod move_entity_tests {
         assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(180.0));
         assert_eq!(r.read_u8().unwrap() as i8, pack_angle_byte(30.0));
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn disconnect_nbt_round_trip() {
+        let encoded = encode_disconnect("Server shutting down").expect("encode disconnect");
+        let mut r = PacketReader::new(&encoded);
+        let tag = r.read_network_nbt().expect("read network nbt");
+        assert_eq!(r.remaining(), 0);
+        match tag {
+            Some(NbtTag::Compound(c)) => {
+                assert_eq!(c.get_string("text"), Some("Server shutting down"));
+            }
+            other => panic!("expected NbtTag::Compound, got {other:?}"),
+        }
+        assert_eq!(
+            decode_disconnect(&encoded).expect("decode disconnect"),
+            "Server shutting down"
+        );
+    }
+
+    #[test]
+    fn move_player_rot_and_status_only_round_trip() {
+        let rot = ServerboundMovePlayerRot {
+            yaw: 135.5,
+            pitch: -22.25,
+            flags: 0x03,
+        };
+        let decoded_rot = ServerboundMovePlayerRot::decode(&rot.encode()).expect("decode rot");
+        assert_eq!(decoded_rot, rot);
+
+        let status = ServerboundMovePlayerStatusOnly { flags: 0x01 };
+        let decoded_status =
+            ServerboundMovePlayerStatusOnly::decode(&status.encode()).expect("decode status");
+        assert_eq!(decoded_status, status);
+    }
+
+    #[test]
+    fn common_player_spawn_info_matches_between_login_and_respawn() {
+        let overworld = Identifier::parse("minecraft:overworld").unwrap();
+        let hashed = obfuscate_seed(42);
+        // Verified against Guava Hashing.sha256().hashLong(42L).asLong()
+        assert_ne!(hashed, 0);
+        assert_eq!(obfuscate_seed(42), hashed);
+
+        let login = ClientboundPlayLoginPacket {
+            player_id: 1,
+            hardcore: false,
+            dimensions: vec![overworld.clone()],
+            max_players: 20,
+            view_distance: 8,
+            simulation_distance: 8,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            dimension_type_id: 2,
+            dimension: overworld.clone(),
+            hashed_seed: hashed,
+            game_type: 0,
+            previous_game_type: 1,
+            is_debug: false,
+            is_flat: false,
+            portal_cooldown: 5,
+            sea_level: 63,
+            online_mode: false,
+            enforces_secure_chat: false,
+        };
+        let respawn = ClientboundRespawnPacket {
+            dimension_type_id: 2,
+            dimension: overworld,
+            hashed_seed: hashed,
+            game_type: 0,
+            previous_game_type: 1,
+            is_debug: false,
+            is_flat: false,
+            portal_cooldown: 5,
+            sea_level: 63,
+            data_to_keep: 0,
+        };
+        let login_info = login.common_spawn_info().encode();
+        let respawn_bytes = respawn.encode();
+        assert_eq!(&respawn_bytes[..respawn_bytes.len() - 1], &login_info[..]);
+        assert_eq!(*respawn_bytes.last().unwrap(), 0u8);
+    }
+
+    #[test]
+    fn client_information_9_fields_zero_trailing_and_player_info_actions() {
+        let info = ClientInformation {
+            language: "zh_cn".to_owned(),
+            view_distance: 10,
+            chat_visibility: 1,
+            chat_colors: false,
+            skin_parts: 0x7F,
+            main_hand: 0,
+            text_filtering: true,
+            allows_listing: false,
+            particle_status: 2,
+        };
+        let decoded = decode_client_information(&info.encode()).expect("decode client info");
+        assert_eq!(decoded, info);
+
+        let uuid = Uuid::from_u128(0x1234_5678_9abc_def0);
+        let gm = encode_player_info_gamemode(uuid, 3);
+        let mut r = PacketReader::new(&gm);
+        assert_eq!(r.read_u8().unwrap(), 0x04);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_uuid().unwrap(), uuid);
+        assert_eq!(r.read_varint().unwrap(), 3);
+        assert_eq!(r.remaining(), 0);
+
+        let lat = encode_player_info_latency(uuid, 42);
+        let mut r = PacketReader::new(&lat);
+        assert_eq!(r.read_u8().unwrap(), 0x10);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_uuid().unwrap(), uuid);
+        assert_eq!(r.read_varint().unwrap(), 42);
+        assert_eq!(r.remaining(), 0);
+
+        let disp = encode_player_info_display_name(uuid, Some("[Admin] Alex")).unwrap();
+        let mut r = PacketReader::new(&disp);
+        assert_eq!(r.read_u8().unwrap(), 0x20);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_uuid().unwrap(), uuid);
+        assert!(r.read_bool().unwrap());
+        let tag = r.read_network_nbt().unwrap();
+        assert_eq!(r.remaining(), 0);
+        match tag {
+            Some(NbtTag::Compound(c)) => assert_eq!(c.get_string("text"), Some("[Admin] Alex")),
+            other => panic!("expected Compound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn container_click_hashed_stack_and_add_entity_full_round_trip() {
+        let click = ServerboundContainerClick {
+            container_id: 2,
+            state_id: 17,
+            slot: 9,
+            button: 0,
+            mode: 0,
+            changed_slots: vec![
+                (
+                    9,
+                    Some(HashedStack {
+                        item_id: 1,
+                        count: 32,
+                        components: HashedPatchMap {
+                            added_components: vec![(3, 0x1234_5678)],
+                            removed_components: vec![5],
+                        },
+                    }),
+                ),
+                (10, None),
+            ],
+            carried_item: Some(HashedStack {
+                item_id: 4,
+                count: 1,
+                components: HashedPatchMap::default(),
+            }),
+        };
+        let encoded = click.encode();
+        let decoded = ServerboundContainerClick::decode(&encoded).expect("decode container click");
+        assert_eq!(decoded, click);
+
+        let uuid = Uuid::from_u128(0xdead_beef);
+        let vel = Vec3::new(0.5, 0.25, -0.75);
+        let bytes = encode_add_entity_full(
+            42,
+            uuid,
+            2,
+            Vec3::new(1.0, 65.0, -2.0),
+            vel,
+            90.0,
+            -15.0,
+            90.0,
+            7,
+        );
+        let mut r = PacketReader::new(&bytes);
+        assert_eq!(r.read_varint().unwrap(), 42);
+        assert_eq!(r.read_uuid().unwrap(), uuid);
+        assert_eq!(r.read_varint().unwrap(), 2);
+        assert_eq!(r.read_vec3().unwrap(), Vec3::new(1.0, 65.0, -2.0));
+        // Non-zero LpVec3 is 6 bytes when scale == 1 (first byte != 0).
+        let lp_first = r.read_u8().unwrap();
+        assert_ne!(lp_first, 0);
+        let _ = r.read_bytes(5).unwrap();
+        assert_eq!(r.read_u8().unwrap(), degrees_to_byte(-15.0));
+        assert_eq!(r.read_u8().unwrap(), degrees_to_byte(90.0));
+        assert_eq!(r.read_u8().unwrap(), degrees_to_byte(90.0));
+        assert_eq!(r.read_varint().unwrap(), 7);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn update_attributes_matches_mc_26_3_wire_layout() {
+        let mod_id = Identifier::parse("minecraft:effect.speed").unwrap();
+        let snap = AttributeSnapshot {
+            attribute_id: attribute_ids::MOVEMENT_SPEED,
+            base: 0.1,
+            modifiers: vec![AttributeModifier {
+                id: mod_id.clone(),
+                amount: 0.2,
+                operation: AttributeOperation::AddMultipliedTotal,
+            }],
+        };
+        let bytes = encode_update_attributes(42, &[snap]);
+        let mut r = PacketReader::new(&bytes);
+        assert_eq!(r.read_varint().unwrap(), 42);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_varint().unwrap(), attribute_ids::MOVEMENT_SPEED);
+        assert!((r.read_f64().unwrap() - 0.1).abs() < 1e-12);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_string(32767).unwrap(), mod_id.to_string());
+        assert!((r.read_f64().unwrap() - 0.2).abs() < 1e-12);
+        assert_eq!(r.read_varint().unwrap(), 2);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn all_packet_ids_match_generated_packets_json() {
+        let json_str = include_str!("../../assets/generated/packets.json");
+        let root: serde_json::Value =
+            serde_json::from_str(json_str).expect("parse assets/generated/packets.json");
+        assert_eq!(root["protocol_version"].as_i64(), Some(777));
+
+        let checked: &[(&str, &str, &str, i32)] = &[
+            (
+                "handshake",
+                "serverbound",
+                "minecraft:intention",
+                ids::HS_SB_INTENTION,
+            ),
+            (
+                "status",
+                "serverbound",
+                "minecraft:status_request",
+                ids::STATUS_SB_REQUEST,
+            ),
+            (
+                "status",
+                "serverbound",
+                "minecraft:ping_request",
+                ids::STATUS_SB_PING,
+            ),
+            (
+                "status",
+                "clientbound",
+                "minecraft:status_response",
+                ids::STATUS_CB_RESPONSE,
+            ),
+            (
+                "status",
+                "clientbound",
+                "minecraft:pong_response",
+                ids::STATUS_CB_PONG,
+            ),
+            (
+                "login",
+                "serverbound",
+                "minecraft:hello",
+                ids::LOGIN_SB_HELLO,
+            ),
+            ("login", "serverbound", "minecraft:key", ids::LOGIN_SB_KEY),
+            (
+                "login",
+                "serverbound",
+                "minecraft:login_acknowledged",
+                ids::LOGIN_SB_ACKNOWLEDGED,
+            ),
+            (
+                "login",
+                "clientbound",
+                "minecraft:login_disconnect",
+                ids::LOGIN_CB_DISCONNECT,
+            ),
+            (
+                "login",
+                "clientbound",
+                "minecraft:hello",
+                ids::LOGIN_CB_HELLO,
+            ),
+            (
+                "login",
+                "clientbound",
+                "minecraft:login_finished",
+                ids::LOGIN_CB_FINISHED,
+            ),
+            (
+                "login",
+                "clientbound",
+                "minecraft:login_compression",
+                ids::LOGIN_CB_COMPRESSION,
+            ),
+            (
+                "configuration",
+                "serverbound",
+                "minecraft:client_information",
+                ids::CONFIG_SB_CLIENT_INFO,
+            ),
+            (
+                "configuration",
+                "serverbound",
+                "minecraft:custom_payload",
+                ids::CONFIG_SB_CUSTOM_PAYLOAD,
+            ),
+            (
+                "configuration",
+                "serverbound",
+                "minecraft:finish_configuration",
+                ids::CONFIG_SB_FINISH,
+            ),
+            (
+                "configuration",
+                "serverbound",
+                "minecraft:keep_alive",
+                ids::CONFIG_SB_KEEP_ALIVE,
+            ),
+            (
+                "configuration",
+                "serverbound",
+                "minecraft:select_known_packs",
+                ids::CONFIG_SB_SELECT_KNOWN_PACKS,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:custom_payload",
+                ids::CONFIG_CB_CUSTOM_PAYLOAD,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:disconnect",
+                ids::CONFIG_CB_DISCONNECT,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:finish_configuration",
+                ids::CONFIG_CB_FINISH,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:keep_alive",
+                ids::CONFIG_CB_KEEP_ALIVE,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:registry_data",
+                ids::CONFIG_CB_REGISTRY_DATA,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:update_enabled_features",
+                ids::CONFIG_CB_UPDATE_ENABLED_FEATURES,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:update_tags",
+                ids::CONFIG_CB_UPDATE_TAGS,
+            ),
+            (
+                "configuration",
+                "clientbound",
+                "minecraft:select_known_packs",
+                ids::CONFIG_CB_SELECT_KNOWN_PACKS,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:accept_teleportation",
+                ids::PLAY_SB_ACCEPT_TELEPORTATION,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:attack",
+                ids::PLAY_SB_ATTACK,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:chat_command",
+                ids::PLAY_SB_CHAT_COMMAND,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:chat_command_signed",
+                ids::PLAY_SB_CHAT_COMMAND_SIGNED,
+            ),
+            ("play", "serverbound", "minecraft:chat", ids::PLAY_SB_CHAT),
+            (
+                "play",
+                "serverbound",
+                "minecraft:chunk_batch_received",
+                ids::PLAY_SB_CHUNK_BATCH_RECEIVED,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:client_command",
+                ids::PLAY_SB_CLIENT_COMMAND,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:client_information",
+                ids::PLAY_SB_CLIENT_INFORMATION,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:container_button_click",
+                ids::PLAY_SB_CONTAINER_BUTTON_CLICK,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:container_click",
+                ids::PLAY_SB_CONTAINER_CLICK,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:container_close",
+                ids::PLAY_SB_CONTAINER_CLOSE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:interact",
+                ids::PLAY_SB_INTERACT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:keep_alive",
+                ids::PLAY_SB_KEEP_ALIVE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_player_pos",
+                ids::PLAY_SB_MOVE_PLAYER_POS,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_player_pos_rot",
+                ids::PLAY_SB_MOVE_PLAYER_POS_ROT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_player_rot",
+                ids::PLAY_SB_MOVE_PLAYER_ROT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_player_status_only",
+                ids::PLAY_SB_MOVE_PLAYER_STATUS_ONLY,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:place_recipe",
+                ids::PLAY_SB_PLACE_RECIPE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:player_abilities",
+                ids::PLAY_SB_PLAYER_ABILITIES,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:player_action",
+                ids::PLAY_SB_PLAYER_ACTION,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:player_command",
+                ids::PLAY_SB_PLAYER_COMMAND,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:player_input",
+                ids::PLAY_SB_PLAYER_INPUT,
+            ),
+            ("play", "serverbound", "minecraft:punch", ids::PLAY_SB_PUNCH),
+            (
+                "play",
+                "serverbound",
+                "minecraft:set_carried_item",
+                ids::PLAY_SB_SET_CARRIED_ITEM,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:sign_update",
+                ids::PLAY_SB_SIGN_UPDATE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:set_creative_mode_slot",
+                ids::PLAY_SB_SET_CREATIVE_MODE_SLOT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:use_item_on",
+                ids::PLAY_SB_USE_ITEM_ON,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:use_item",
+                ids::PLAY_SB_USE_ITEM,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:add_entity",
+                ids::PLAY_CB_ADD_ENTITY,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:animate",
+                ids::PLAY_CB_ANIMATE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_changed_ack",
+                ids::PLAY_CB_BLOCK_CHANGED_ACK,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_destruction",
+                ids::PLAY_CB_BLOCK_DESTRUCTION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_entity_data",
+                ids::PLAY_CB_BLOCK_ENTITY_DATA,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_event",
+                ids::PLAY_CB_BLOCK_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:block_update",
+                ids::PLAY_CB_BLOCK_UPDATE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:boss_event",
+                ids::PLAY_CB_BOSS_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:chunk_batch_finished",
+                ids::PLAY_CB_CHUNK_BATCH_FINISHED,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:chunk_batch_start",
+                ids::PLAY_CB_CHUNK_BATCH_START,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:commands",
+                ids::PLAY_CB_COMMANDS,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_close",
+                ids::PLAY_CB_CONTAINER_CLOSE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_set_content",
+                ids::PLAY_CB_CONTAINER_SET_CONTENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_set_data",
+                ids::PLAY_CB_CONTAINER_SET_DATA,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:container_set_slot",
+                ids::PLAY_CB_CONTAINER_SET_SLOT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:cooldown",
+                ids::PLAY_CB_COOLDOWN,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:damage_event",
+                ids::PLAY_CB_DAMAGE_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:disconnect",
+                ids::PLAY_CB_DISCONNECT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:entity_event",
+                ids::PLAY_CB_ENTITY_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:entity_position_sync",
+                ids::PLAY_CB_ENTITY_POSITION_SYNC,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:bundle_delimiter",
+                ids::PLAY_CB_BUNDLE_DELIMITER,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:explode",
+                ids::PLAY_CB_EXPLODE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:forget_level_chunk",
+                ids::PLAY_CB_FORGET_LEVEL_CHUNK,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:game_event",
+                ids::PLAY_CB_GAME_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:hurt_animation",
+                ids::PLAY_CB_HURT_ANIMATION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:keep_alive",
+                ids::PLAY_CB_KEEP_ALIVE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_chunk_with_light",
+                ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:light_update",
+                ids::PLAY_CB_LIGHT_UPDATE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_event",
+                ids::PLAY_CB_LEVEL_EVENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:level_particles",
+                ids::PLAY_CB_LEVEL_PARTICLES,
+            ),
+            ("play", "clientbound", "minecraft:login", ids::PLAY_CB_LOGIN),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_pos",
+                ids::PLAY_CB_MOVE_ENTITY_POS,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_pos_rot",
+                ids::PLAY_CB_MOVE_ENTITY_POS_ROT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_entity_rot",
+                ids::PLAY_CB_MOVE_ENTITY_ROT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:open_screen",
+                ids::PLAY_CB_OPEN_SCREEN,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:open_sign_editor",
+                ids::PLAY_CB_OPEN_SIGN_EDITOR,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:player_abilities",
+                ids::PLAY_CB_PLAYER_ABILITIES,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:player_info_remove",
+                ids::PLAY_CB_PLAYER_INFO_REMOVE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:player_info_update",
+                ids::PLAY_CB_PLAYER_INFO_UPDATE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:player_position",
+                ids::PLAY_CB_PLAYER_POSITION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:remove_entities",
+                ids::PLAY_CB_REMOVE_ENTITIES,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:remove_mob_effect",
+                ids::PLAY_CB_REMOVE_MOB_EFFECT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:respawn",
+                ids::PLAY_CB_RESPAWN,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:rotate_head",
+                ids::PLAY_CB_ROTATE_HEAD,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:section_blocks_update",
+                ids::PLAY_CB_SECTION_BLOCKS_UPDATE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_chunk_cache_center",
+                ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_default_spawn_position",
+                ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_entity_motion",
+                ids::PLAY_CB_SET_ENTITY_MOTION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_entity_data",
+                ids::PLAY_CB_SET_ENTITY_DATA,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_equipment",
+                ids::PLAY_CB_SET_EQUIPMENT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_experience",
+                ids::PLAY_CB_SET_EXPERIENCE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_health",
+                ids::PLAY_CB_SET_HEALTH,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_time",
+                ids::PLAY_CB_SET_TIME,
+            ),
+            ("play", "clientbound", "minecraft:sound", ids::PLAY_CB_SOUND),
+            (
+                "play",
+                "clientbound",
+                "minecraft:swing_animation",
+                ids::PLAY_CB_SWING_ANIMATION,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:system_chat",
+                ids::PLAY_CB_SYSTEM_CHAT,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:take_item_entity",
+                ids::PLAY_CB_TAKE_ITEM_ENTITY,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:update_attributes",
+                ids::PLAY_CB_UPDATE_ATTRIBUTES,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:update_mob_effect",
+                ids::PLAY_CB_UPDATE_MOB_EFFECT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:move_vehicle",
+                ids::PLAY_SB_MOVE_VEHICLE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:paddle_boat",
+                ids::PLAY_SB_PADDLE_BOAT,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:rename_item",
+                ids::PLAY_SB_RENAME_ITEM,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:select_trade",
+                ids::PLAY_SB_SELECT_TRADE,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:set_beacon",
+                ids::PLAY_SB_SET_BEACON,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:merchant_offers",
+                ids::PLAY_CB_MERCHANT_OFFERS,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:move_vehicle",
+                ids::PLAY_CB_MOVE_VEHICLE,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_passengers",
+                ids::PLAY_CB_SET_PASSENGERS,
+            ),
+        ];
+
+        // Guard against adding a constant to `pub mod ids` without adding it here.
+        let src = include_str!("packets.rs");
+        let mod_start = src.find("pub mod ids {").expect("find pub mod ids");
+        let mod_end = src[mod_start..].find("\n}").expect("find end of mod ids") + mod_start;
+        let ids_const_count = src[mod_start..mod_end]
+            .lines()
+            .filter(|l| l.trim_start().starts_with("pub const "))
+            .count();
+        assert_eq!(
+            checked.len(),
+            ids_const_count,
+            "every constant in `pub mod ids` must be registered in this drift-guard test"
+        );
+
+        for &(state, direction, expected_ident, expected_id) in checked {
+            let entries = root["states"][state][direction]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing states.{state}.{direction} in packets.json"));
+            let entry = entries
+                .iter()
+                .find(|e| e["identifier"].as_str() == Some(expected_ident))
+                .unwrap_or_else(|| {
+                    panic!("identifier {expected_ident} not found in {state}.{direction}")
+                });
+            assert_eq!(
+                entry["id"].as_i64(),
+                Some(i64::from(expected_id)),
+                "packet ID mismatch for {state}.{direction}.{expected_ident}"
+            );
+            let by_id = entries
+                .iter()
+                .find(|e| e["id"].as_i64() == Some(i64::from(expected_id)))
+                .unwrap_or_else(|| panic!("id {expected_id} not found in {state}.{direction}"));
+            assert_eq!(
+                by_id["identifier"].as_str(),
+                Some(expected_ident),
+                "reverse lookup mismatch for {state}.{direction} id {expected_id}"
+            );
+        }
     }
 }

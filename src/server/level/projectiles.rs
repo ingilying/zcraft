@@ -7,7 +7,7 @@ use crate::entity::{
     Entity, EntityId, EntityKind, ProjectileKind, launch_velocity, segment_aabb_intersect,
 };
 use crate::protocol::packets::{
-    encode_add_entity, encode_remove_entities, encode_set_entity_motion, ids,
+    encode_add_entity_full, encode_remove_entities, encode_set_entity_motion, ids,
 };
 
 use super::{OutboundPacket, ServerLevel};
@@ -47,7 +47,17 @@ impl ServerLevel {
         let type_id = self.entities[&id].entity_type_id as i32;
         self.broadcast(OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(id, uuid, type_id, pos, yaw, pitch),
+            encode_add_entity_full(
+                id,
+                uuid,
+                type_id,
+                pos,
+                velocity,
+                yaw,
+                pitch,
+                yaw,
+                shooter_id.unwrap_or(0),
+            ),
         ));
         self.broadcast(OutboundPacket::new(
             ids::PLAY_CB_SET_ENTITY_MOTION,
@@ -76,7 +86,9 @@ impl ServerLevel {
             dim_id,
             OutboundPacket::new(
                 ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity(id, uuid, type_id, origin, 0.0, 0.0),
+                encode_add_entity_full(
+                    id, uuid, type_id, origin, velocity, 0.0, 0.0, 0.0, shooter_id,
+                ),
             ),
         );
         self.broadcast_in_dimension(
@@ -274,14 +286,39 @@ impl ServerLevel {
             }
             ProjectileKind::SmallFireball => {
                 if let Some(target) = target {
+                    if let Some(living) = self
+                        .entities
+                        .get_mut(&target)
+                        .and_then(|e| e.living.as_mut())
+                    {
+                        living.fire_ticks = living.fire_ticks.max(100);
+                    }
+                    self.hurt(target, data.shooter_id, crate::api::DamageKind::InFire, 5.0);
+                }
+            }
+            ProjectileKind::LargeFireball => {
+                if let Some(target) = target {
                     self.hurt(
                         target,
                         data.shooter_id,
-                        crate::api::DamageKind::Generic,
-                        5.0,
+                        crate::api::DamageKind::Explosion,
+                        6.0,
+                    );
+                }
+                self.trigger_explosion(&dim, data.shooter_id, position, 1.0, true)
+                    .await;
+            }
+            ProjectileKind::Trident => {
+                if let Some(target) = target {
+                    self.hurt(
+                        target,
+                        data.shooter_id,
+                        crate::api::DamageKind::Melee,
+                        data.damage.max(8.0),
                     );
                 }
             }
+            ProjectileKind::FishingBobber => {}
             ProjectileKind::Snowball | ProjectileKind::Egg => {
                 if let Some(target) = target {
                     self.hurt(

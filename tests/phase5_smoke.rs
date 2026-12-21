@@ -79,6 +79,7 @@ async fn crafting_2x2_and_workbench_window() {
         handle.send(LevelAction::PlayerContainerClick {
             entity_id: 1,
             container_id: 0,
+            state_id: 0,
             slot: 9,
             button: 0,
             mode: 0,
@@ -86,6 +87,7 @@ async fn crafting_2x2_and_workbench_window() {
         handle.send(LevelAction::PlayerContainerClick {
             entity_id: 1,
             container_id: 0,
+            state_id: 0,
             slot,
             button: 0,
             mode: 0,
@@ -104,6 +106,7 @@ async fn crafting_2x2_and_workbench_window() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: 0,
+        state_id: 0,
         slot: 0,
         button: 0,
         mode: 0,
@@ -158,6 +161,7 @@ async fn crafting_2x2_and_workbench_window() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
+        state_id: 0,
         slot: 1,
         button: 0,
         mode: 0,
@@ -260,6 +264,7 @@ async fn chest_shared_and_furnace_smelts() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid1,
+        state_id: 0,
         slot: 0,
         button: 0,
         mode: 0,
@@ -331,6 +336,7 @@ async fn chest_shared_and_furnace_smelts() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
+        state_id: 0,
         slot: 0,
         button: 0,
         mode: 0,
@@ -344,6 +350,7 @@ async fn chest_shared_and_furnace_smelts() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
+        state_id: 0,
         slot: 1,
         button: 0,
         mode: 0,
@@ -528,6 +535,7 @@ async fn enchanting_and_arrow_projectile() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
+        state_id: 0,
         slot: 0,
         button: 0,
         mode: 0,
@@ -540,6 +548,7 @@ async fn enchanting_and_arrow_projectile() {
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
+        state_id: 0,
         slot: 1,
         button: 0,
         mode: 0,

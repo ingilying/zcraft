@@ -25,6 +25,67 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Probes for a working JDK (`javac` + `java`):
+/// 1. `JAVA_HOME/bin`
+/// 2. `PATH` (verified via `javac -version` so macOS stub binaries don't pass)
+/// 3. Common Homebrew and macOS JVM install directories.
+fn resolve_jdk_bins() -> Option<(PathBuf, PathBuf)> {
+    let is_valid = |javac: &Path, java: &Path| -> bool {
+        javac.is_file()
+            && java.is_file()
+            && Command::new(javac)
+                .arg("-version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+    };
+
+    if let Ok(java_home) = std::env::var("JAVA_HOME") {
+        let bin = PathBuf::from(java_home).join("bin");
+        let javac = bin.join("javac");
+        let java = bin.join("java");
+        if is_valid(&javac, &java) {
+            return Some((javac, java));
+        }
+    }
+
+    if Command::new("javac")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+        && Command::new("java")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return Some((PathBuf::from("javac"), PathBuf::from("java")));
+    }
+
+    let mut candidate_bins = Vec::new();
+    for root in [
+        "/opt/homebrew/opt",
+        "/usr/local/opt",
+        "/Library/Java/JavaVirtualMachines",
+    ] {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            candidate_bins.push(p.join("bin"));
+            candidate_bins.push(p.join("libexec/openjdk.jdk/Contents/Home/bin"));
+            candidate_bins.push(p.join("Contents/Home/bin"));
+        }
+    }
+    for bin in candidate_bins {
+        let javac = bin.join("javac");
+        let java = bin.join("java");
+        if is_valid(&javac, &java) {
+            return Some((javac, java));
+        }
+    }
+    None
+}
+
 #[tokio::test]
 async fn vanilla_minecraft_classes_headless_client_full_session() {
     run_vanilla_client_against(
@@ -101,6 +162,33 @@ async fn vanilla_minecraft_classes_phase6_protocol_and_end_dragon() {
 }
 
 #[tokio::test]
+async fn vanilla_minecraft_classes_protocol_parity() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
+        generator: zcraft::server::GeneratorKind::Noise,
+        seed: 1337,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:bedrock", "protocol_parity").await;
+}
+
+#[tokio::test]
+async fn vanilla_minecraft_classes_phase8_gameplay() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:stone", "phase8_gameplay").await;
+}
+
+#[tokio::test]
 async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
@@ -111,6 +199,12 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
         eprintln!("Skipping vanilla phase7 test (Paper cache not found)");
         return;
     }
+    let Some((javac_bin, java_bin)) = resolve_jdk_bins() else {
+        eprintln!(
+            "Skipping vanilla phase7 test (no working JDK found; install e.g. `brew install openjdk@21` or set JAVA_HOME)"
+        );
+        return;
+    };
 
     let mut cp_entries = vec![mc_jar, paperweight.join("mache/base/resources")];
     collect_jars(&libs_dir, &mut cp_entries);
@@ -127,7 +221,7 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&build_dir).unwrap();
-    let javac = Command::new("javac")
+    let javac = Command::new(&javac_bin)
         .arg("-cp")
         .arg(&compile_cp)
         .arg("-d")
@@ -239,6 +333,21 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
                 .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS_ROT, &p2.encode())
                 .await;
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // 2b. Rotation-only update at same position -> MoveEntityRot (57)
+            let p2_rot = ServerboundMovePlayerPosRot {
+                position: Vec3::new(3.5, -48.0, 3.0),
+                yaw: (iter as f32) * 35.0 + 45.0,
+                pitch: (iter as f32) * 5.0 - 10.0,
+                flags: 1,
+            };
+            let _ = framer
+                .write_packet(
+                    &mut stream,
+                    ids::PLAY_SB_MOVE_PLAYER_POS_ROT,
+                    &p2_rot.encode(),
+                )
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             // 3. Large jump (>8 blocks, still inside 64-block view) -> EntityPositionSync (35)
             let p3 = ServerboundMovePlayerPos {
                 position: Vec3::new(25.5, -48.0, 3.0),
@@ -271,7 +380,7 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
     let run_cp = format!("{}{sep}{compile_cp}", build_dir.display());
     let vanilla_data_dir = manifest_dir.join("assets/vanilla/26.3/data");
     let output = tokio::task::spawn_blocking(move || {
-        Command::new("java")
+        Command::new(&java_bin)
             .arg("-cp")
             .arg(&run_cp)
             .arg("VanillaHeadlessClient")
@@ -337,6 +446,12 @@ async fn run_vanilla_client_against(
         );
         return;
     }
+    let Some((javac_bin, java_bin)) = resolve_jdk_bins() else {
+        eprintln!(
+            "Skipping vanilla headless client test (no working JDK found; install e.g. `brew install openjdk@21` or set JAVA_HOME)"
+        );
+        return;
+    };
 
     // Build JVM classpath: Mojang MC 26.3 classes + 39 vanilla dependency jars + base resources
     let mut cp_entries = vec![mc_jar, paperweight.join("mache/base/resources")];
@@ -355,7 +470,7 @@ async fn run_vanilla_client_against(
     ));
     std::fs::create_dir_all(&build_dir).unwrap();
 
-    let javac = Command::new("javac")
+    let javac = Command::new(&javac_bin)
         .arg("-cp")
         .arg(&compile_cp)
         .arg("-d")
@@ -380,7 +495,7 @@ async fn run_vanilla_client_against(
     let run_cp = format!("{}{sep}{compile_cp}", build_dir.display());
     let vanilla_data_dir = manifest_dir.join("assets/vanilla/26.3/data");
     let output = tokio::task::spawn_blocking(move || {
-        Command::new("java")
+        Command::new(&java_bin)
             .arg("-cp")
             .arg(&run_cp)
             .arg("VanillaHeadlessClient")

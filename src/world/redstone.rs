@@ -93,8 +93,14 @@ impl SimulationBlocks {
             "minecraft:redstone_torch" | "minecraft:redstone_wall_torch" => {
                 Self::prop_is_true(block_id, "lit")
             }
-            "minecraft:lever" => Self::prop_is_true(block_id, "powered"),
-            "minecraft:repeater" => Self::prop_is_true(block_id, "powered"),
+            "minecraft:lever"
+            | "minecraft:repeater"
+            | "minecraft:comparator"
+            | "minecraft:observer"
+            | "minecraft:tripwire_hook" => Self::prop_is_true(block_id, "powered"),
+            _ if name.ends_with("_button") || name.ends_with("_pressure_plate") => {
+                Self::prop_is_true(block_id, "powered")
+            }
             _ => false,
         }
     }
@@ -115,12 +121,25 @@ impl SimulationBlocks {
             name.as_str(),
             "minecraft:redstone_block"
                 | "minecraft:redstone_torch"
+                | "minecraft:redstone_wall_torch"
                 | "minecraft:lever"
                 | "minecraft:redstone_wire"
                 | "minecraft:redstone_lamp"
                 | "minecraft:repeater"
                 | "minecraft:comparator"
-        )
+                | "minecraft:observer"
+                | "minecraft:piston"
+                | "minecraft:sticky_piston"
+                | "minecraft:tnt"
+                | "minecraft:dispenser"
+                | "minecraft:dropper"
+                | "minecraft:note_block"
+                | "minecraft:tripwire_hook"
+                | "minecraft:iron_door"
+                | "minecraft:iron_trapdoor"
+        ) || name.ends_with("_button")
+            || name.ends_with("_pressure_plate")
+            || name.ends_with("_fence_gate")
     }
 }
 
@@ -177,6 +196,7 @@ where
         if dist >= MAX_REDSTONE_POWER {
             continue;
         }
+        let above_blocked = get_block(pos.offset(0, 1, 0)) != 0;
         for dir in Direction::ALL {
             let next = pos.relative(dir);
             let next_dist = dist + 1;
@@ -185,13 +205,50 @@ where
             }
             let bid = get_block(next);
             if blocks.is_power_source(bid) {
-                // Direct neighbor of source gets 15; each wire hop decays by 1
                 let power = MAX_REDSTONE_POWER.saturating_sub(dist);
                 max_power = max_power.max(power);
                 visited.insert(next, next_dist);
             } else if blocks.is_redstone_wire(bid) {
                 visited.insert(next, next_dist);
                 queue.push_back((next, next_dist));
+            } else if bid != 0 && dist == 0 {
+                // Strong-powered solid block conducts signal from adjacent power sources.
+                for sdir in Direction::ALL {
+                    let sbid = get_block(next.relative(sdir));
+                    if blocks.is_power_source(sbid) {
+                        max_power = MAX_REDSTONE_POWER;
+                    }
+                }
+            }
+        }
+        // 3D redstone wire stair-climbing (up/down 1 block along horizontal axes).
+        for hdir in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let horiz = pos.relative(hdir);
+            let next_dist = dist + 1;
+            if !above_blocked {
+                let up = horiz.offset(0, 1, 0);
+                if !visited.get(&up).is_some_and(|&d| d <= next_dist) {
+                    let ubid = get_block(up);
+                    if blocks.is_redstone_wire(ubid) {
+                        visited.insert(up, next_dist);
+                        queue.push_back((up, next_dist));
+                    }
+                }
+            }
+            if get_block(horiz) == 0 {
+                let down = horiz.offset(0, -1, 0);
+                if !visited.get(&down).is_some_and(|&d| d <= next_dist) {
+                    let dbid = get_block(down);
+                    if blocks.is_redstone_wire(dbid) {
+                        visited.insert(down, next_dist);
+                        queue.push_back((down, next_dist));
+                    }
+                }
             }
         }
     }

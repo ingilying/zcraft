@@ -31,7 +31,40 @@ fn decode_custom_name(r: &mut PacketReader<'_>) -> Result<Option<String>> {
     }))
 }
 
+const KNOWN_COMPONENTS: &[&str] = &[
+    "minecraft:damage",
+    "minecraft:max_damage",
+    "minecraft:unbreakable",
+    "minecraft:custom_name",
+    "minecraft:enchantments",
+    "minecraft:potion_contents",
+    "minecraft:lore",
+    "minecraft:stored_enchantments",
+    "minecraft:dyed_color",
+    "minecraft:custom_data",
+    "minecraft:max_stack_size",
+    "minecraft:repair_cost",
+];
+
 impl ItemComponents {
+    fn has_named_component(&self, name: &str) -> bool {
+        match name {
+            "minecraft:damage" => self.damage.is_some(),
+            "minecraft:max_damage" => self.max_damage.is_some(),
+            "minecraft:unbreakable" => self.unbreakable,
+            "minecraft:custom_name" => self.custom_name.is_some(),
+            "minecraft:enchantments" => !self.enchantments.is_empty(),
+            "minecraft:potion_contents" => self.potion_id.is_some(),
+            "minecraft:lore" => !self.lore.is_empty(),
+            "minecraft:stored_enchantments" => !self.stored_enchantments.is_empty(),
+            "minecraft:dyed_color" => self.dyed_color.is_some(),
+            "minecraft:custom_data" => self.custom_data.is_some(),
+            "minecraft:max_stack_size" => self.max_stack_size.is_some(),
+            "minecraft:repair_cost" => self.repair_cost.is_some(),
+            _ => false,
+        }
+    }
+
     fn encode_component_value(&self, name: &str, w: &mut PacketWriter) -> Result<bool> {
         match name {
             "minecraft:damage" => {
@@ -89,35 +122,84 @@ impl ItemComponents {
                     Ok(false)
                 }
             }
+            "minecraft:lore" => {
+                if self.lore.is_empty() {
+                    Ok(false)
+                } else {
+                    w.write_varint(self.lore.len().min(256) as i32);
+                    for line in self.lore.iter().take(256) {
+                        encode_custom_name(w, line)?;
+                    }
+                    Ok(true)
+                }
+            }
+            "minecraft:stored_enchantments" => {
+                if self.stored_enchantments.is_empty() {
+                    Ok(false)
+                } else {
+                    let sorted = self.sorted_stored_enchantments();
+                    w.write_varint(sorted.len() as i32);
+                    for (id, level) in sorted {
+                        w.write_varint(i32::from(id));
+                        w.write_varint(i32::from(level));
+                    }
+                    Ok(true)
+                }
+            }
+            "minecraft:dyed_color" => {
+                if let Some(rgb) = self.dyed_color {
+                    w.write_i32(rgb);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            "minecraft:custom_data" => {
+                if let Some(custom) = &self.custom_data {
+                    w.write_network_nbt(Some(&NbtTag::Compound(custom.clone())))?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            "minecraft:max_stack_size" => {
+                if let Some(max_stack) = self.max_stack_size {
+                    w.write_varint(max_stack.clamp(1, 99));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            "minecraft:repair_cost" => {
+                if let Some(cost) = self.repair_cost {
+                    w.write_varint(cost.max(0));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
             _ => Ok(false),
         }
     }
 
     fn encode_components(&self, w: &mut PacketWriter) -> Result<()> {
-        let present: Vec<&str> = [
-            "minecraft:damage",
-            "minecraft:max_damage",
-            "minecraft:unbreakable",
-            "minecraft:custom_name",
-            "minecraft:enchantments",
-            "minecraft:potion_contents",
-        ]
-        .into_iter()
-        .filter(|name| match *name {
-            "minecraft:damage" => self.damage.is_some(),
-            "minecraft:max_damage" => self.max_damage.is_some(),
-            "minecraft:unbreakable" => self.unbreakable,
-            "minecraft:custom_name" => self.custom_name.is_some(),
-            "minecraft:enchantments" => !self.enchantments.is_empty(),
-            "minecraft:potion_contents" => self.potion_id.is_some(),
-            _ => false,
-        })
-        .collect();
-        w.write_varint(present.len() as i32);
-        w.write_varint(0); // removed components
+        let present: Vec<&str> = KNOWN_COMPONENTS
+            .iter()
+            .copied()
+            .filter(|name| self.has_named_component(name))
+            .collect();
+        w.write_varint((present.len() + self.raw_unknown.len()) as i32);
+        w.write_varint(self.removed_components.len() as i32);
         for name in present {
             w.write_varint(component_id(name) as i32);
             self.encode_component_value(name, w)?;
+        }
+        for (type_id, raw_bytes) in &self.raw_unknown {
+            w.write_varint(*type_id as i32);
+            w.write_raw_bytes(raw_bytes);
+        }
+        for &removed_id in &self.removed_components {
+            w.write_varint(removed_id as i32);
         }
         Ok(())
     }
@@ -177,6 +259,39 @@ impl ItemComponents {
                 }
                 self.potion_id = potion;
             }
+            "minecraft:lore" => {
+                let count = r.read_varint()?.clamp(0, 256) as usize;
+                let mut lines = Vec::with_capacity(count);
+                for _ in 0..count {
+                    lines.push(decode_custom_name(r)?.unwrap_or_default());
+                }
+                self.lore = lines;
+            }
+            "minecraft:stored_enchantments" => {
+                let count = r.read_varint()?.max(0) as usize;
+                let mut list = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    let id = r.read_varint()?.clamp(0, u16::MAX as i32) as u16;
+                    let level = r.read_varint()?.clamp(0, u8::MAX as i32) as u8;
+                    list.push((id, level));
+                }
+                list.sort_by_key(|(id, _)| *id);
+                self.stored_enchantments = list;
+            }
+            "minecraft:dyed_color" => {
+                self.dyed_color = Some(r.read_i32()?);
+            }
+            "minecraft:custom_data" => {
+                if let Some(NbtTag::Compound(comp)) = r.read_network_nbt()? {
+                    self.custom_data = Some(comp);
+                }
+            }
+            "minecraft:max_stack_size" => {
+                self.max_stack_size = Some(r.read_varint()?);
+            }
+            "minecraft:repair_cost" => {
+                self.repair_cost = Some(r.read_varint()?);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -205,32 +320,25 @@ impl ItemStack {
         w.write_varint(i32::from(self.count));
         w.write_varint(self.item_id as i32);
         let tables = GameplayTables::global();
-        let present: Vec<&str> = [
-            "minecraft:damage",
-            "minecraft:max_damage",
-            "minecraft:unbreakable",
-            "minecraft:custom_name",
-            "minecraft:enchantments",
-            "minecraft:potion_contents",
-        ]
-        .into_iter()
-        .filter(|name| match *name {
-            "minecraft:damage" => self.components.damage.is_some(),
-            "minecraft:max_damage" => self.components.max_damage.is_some(),
-            "minecraft:unbreakable" => self.components.unbreakable,
-            "minecraft:custom_name" => self.components.custom_name.is_some(),
-            "minecraft:enchantments" => !self.components.enchantments.is_empty(),
-            "minecraft:potion_contents" => self.components.potion_id.is_some(),
-            _ => false,
-        })
-        .collect();
-        w.write_varint(present.len() as i32);
-        w.write_varint(0);
+        let present: Vec<&str> = KNOWN_COMPONENTS
+            .iter()
+            .copied()
+            .filter(|name| self.components.has_named_component(name))
+            .collect();
+        w.write_varint((present.len() + self.components.raw_unknown.len()) as i32);
+        w.write_varint(self.components.removed_components.len() as i32);
         for name in present {
             let mut tmp = PacketWriter::new();
             let _ = self.components.encode_component_value(name, &mut tmp);
             w.write_varint(tables.data_component_type_id(name).unwrap_or(0) as i32);
             w.write_byte_array(tmp.as_slice());
+        }
+        for (type_id, raw_bytes) in &self.components.raw_unknown {
+            w.write_varint(*type_id as i32);
+            w.write_byte_array(raw_bytes);
+        }
+        for &removed_id in &self.components.removed_components {
+            w.write_varint(removed_id as i32);
         }
     }
 
@@ -258,13 +366,14 @@ impl ItemStack {
             }
         }
         for _ in 0..negative {
-            let _type_id = r.read_varint()?;
+            let type_id = r.read_varint()? as u32;
+            stack.components.removed_components.push(type_id);
         }
         Ok(stack)
     }
 
     /// Decodes the delimited untrusted variant used by `ServerboundSetCreativeModeSlot`.
-    /// Unknown components are skipped by their byte-length prefix.
+    /// Unknown components are preserved verbatim in `raw_unknown` for lossless passthrough.
     pub fn decode_network_untrusted(r: &mut PacketReader<'_>) -> Result<Self> {
         let count = r.read_varint()?;
         if count <= 0 {
@@ -283,14 +392,17 @@ impl ItemStack {
             }
             let bytes = r.read_bytes(len as usize)?;
             let Some(name) = tables.data_component_type_name(type_id) else {
+                stack.components.raw_unknown.push((type_id, bytes));
                 continue;
             };
             let mut sub = PacketReader::new(&bytes);
-            let _ = stack.components.decode_component_value(name, &mut sub)?;
+            if !stack.components.decode_component_value(name, &mut sub)? {
+                stack.components.raw_unknown.push((type_id, bytes));
+            }
         }
         for _ in 0..negative {
-            let _type_id = r.read_varint()?;
-            // Removed component IDs have no length prefix.
+            let type_id = r.read_varint()? as u32;
+            stack.components.removed_components.push(type_id);
         }
         Ok(stack)
     }
@@ -355,14 +467,14 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_skips_unknown_delimited_component() {
+    fn untrusted_preserves_unknown_delimited_component_losslessly() {
         let sword = complex_sword();
         let mut w = PacketWriter::new();
-        // count, item_id, positive=2, negative=0
+        // count, item_id, positive=2, negative=1
         w.write_varint(1);
         w.write_varint(sword.item_id as i32);
         w.write_varint(2);
-        w.write_varint(0);
+        w.write_varint(1);
         // Unknown future component with 3 byte payload
         w.write_varint(9999);
         w.write_byte_array(&[1, 2, 3]);
@@ -371,10 +483,54 @@ mod tests {
         encode_custom_name(&mut tmp, "Excalibur").unwrap();
         w.write_varint(component_id("minecraft:custom_name") as i32);
         w.write_byte_array(tmp.as_slice());
+        // Removed component id
+        let lore_id = component_id("minecraft:lore");
+        w.write_varint(lore_id as i32);
 
         let mut r = PacketReader::new(w.as_slice());
         let decoded = ItemStack::decode_network_untrusted(&mut r).unwrap();
         assert_eq!(decoded.components.custom_name.as_deref(), Some("Excalibur"));
+        assert_eq!(decoded.components.raw_unknown, vec![(9999, vec![1, 2, 3])]);
+        assert_eq!(decoded.components.removed_components, vec![lore_id]);
         assert_eq!(r.remaining(), 0);
+
+        // Re-encoding untrusted preserves both unknown bytes and removed components.
+        let mut w2 = PacketWriter::new();
+        decoded.encode_network_untrusted(&mut w2);
+        let mut r2 = PacketReader::new(w2.as_slice());
+        let decoded2 = ItemStack::decode_network_untrusted(&mut r2).unwrap();
+        assert_eq!(decoded2, decoded);
+        assert_eq!(r2.remaining(), 0);
+    }
+
+    #[test]
+    fn extended_components_roundtrip_trusted_untrusted_and_nbt() {
+        let mut book = ItemStack::from_name("minecraft:leather_chestplate", 1).unwrap();
+        let tables = GameplayTables::global();
+        let mending = tables.enchantment_id("minecraft:mending").unwrap() as u16;
+        book.components.lore = vec!["Forged in ZCraft".to_owned(), "MC 26.3".to_owned()];
+        book.components.stored_enchantments = vec![(mending, 1)];
+        book.components.dyed_color = Some(0x3366CC);
+        let mut custom = NbtCompound::new();
+        custom.insert("zcraft_tag", NbtTag::Int(777));
+        book.components.custom_data = Some(custom);
+        book.components.max_stack_size = Some(16);
+        book.components.repair_cost = Some(3);
+        book.components.removed_components = vec![component_id("minecraft:attribute_modifiers")];
+
+        let mut w = PacketWriter::new();
+        book.encode_network(&mut w);
+        let mut r = PacketReader::new(w.as_slice());
+        assert_eq!(ItemStack::decode_network_trusted(&mut r).unwrap(), book);
+        assert_eq!(r.remaining(), 0);
+
+        let mut w = PacketWriter::new();
+        book.encode_network_untrusted(&mut w);
+        let mut r = PacketReader::new(w.as_slice());
+        assert_eq!(ItemStack::decode_network_untrusted(&mut r).unwrap(), book);
+        assert_eq!(r.remaining(), 0);
+
+        let nbt = book.to_nbt();
+        assert_eq!(ItemStack::from_nbt(&nbt).unwrap(), book);
     }
 }

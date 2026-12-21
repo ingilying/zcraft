@@ -22,16 +22,37 @@ pub mod click_type {
     pub const PICKUP: u8 = 0;
     pub const QUICK_MOVE: u8 = 1;
     pub const SWAP: u8 = 2;
+    pub const CLONE: u8 = 3;
     pub const THROW: u8 = 4;
+    pub const QUICK_CRAFT: u8 = 5;
+    pub const PICKUP_ALL: u8 = 6;
 }
 
-/// 46-slot player inventory with carried cursor stack and container `state_id` counter.
+/// Returns the crafting remainder item name for container-bearing ingredients
+/// (e.g. `minecraft:milk_bucket` -> `minecraft:bucket`).
+pub fn crafting_remainder(item_name: &str) -> Option<&'static str> {
+    match item_name {
+        "minecraft:milk_bucket"
+        | "minecraft:water_bucket"
+        | "minecraft:lava_bucket"
+        | "minecraft:powder_snow_bucket" => Some("minecraft:bucket"),
+        "minecraft:honey_bottle" | "minecraft:dragon_breath" => Some("minecraft:glass_bottle"),
+        "minecraft:mushroom_stew" | "minecraft:beetroot_soup" | "minecraft:rabbit_stew" => {
+            Some("minecraft:bowl")
+        }
+        _ => None,
+    }
+}
+
+/// 46-slot player inventory with carried cursor stack, drag session state, and `state_id` counter.
 #[derive(Debug, Clone)]
 pub struct Inventory {
     slots: [ItemStack; PLAYER_INVENTORY_SLOTS],
     pub carried: ItemStack,
     pub selected_hotbar: u8,
     state_id: i32,
+    drag_mode: Option<u8>,
+    drag_slots: Vec<usize>,
 }
 
 impl Default for Inventory {
@@ -47,6 +68,8 @@ impl Inventory {
             carried: ItemStack::empty(),
             selected_hotbar: 0,
             state_id: 1,
+            drag_mode: None,
+            drag_slots: Vec::new(),
         }
     }
 
@@ -155,9 +178,116 @@ impl Inventory {
         }
     }
 
-    /// Applies a player inventory click (`PICKUP`, `QUICK_MOVE`, `SWAP`, `THROW`),
-    /// returning any item stack dropped into the world.
+    /// Applies a player inventory click (`PICKUP`, `QUICK_MOVE`, `SWAP`, `CLONE`, `THROW`,
+    /// `QUICK_CRAFT`, `PICKUP_ALL`), returning any item stack dropped into the world.
     pub fn click_slot(&mut self, slot_num: i16, button: u8, mode: u8) -> ItemStack {
+        self.click_slot_with_creative(slot_num, button, mode, false)
+    }
+
+    /// Applies a player inventory click with explicit creative-mode flag for `CLONE` / middle-drag.
+    pub fn click_slot_with_creative(
+        &mut self,
+        slot_num: i16,
+        button: u8,
+        mode: u8,
+        creative: bool,
+    ) -> ItemStack {
+        if mode == click_type::QUICK_CRAFT {
+            let phase = button % 4;
+            let drag_type = button / 4; // 0 = Equal (left), 1 = Single (right), 2 = Clone (middle)
+            match phase {
+                0 => {
+                    self.drag_mode = Some(drag_type);
+                    self.drag_slots.clear();
+                }
+                1 => {
+                    if self.drag_mode.is_some()
+                        && slot_num >= 0
+                        && (slot_num as usize) < PLAYER_INVENTORY_SLOTS
+                    {
+                        let idx = slot_num as usize;
+                        if !self.drag_slots.contains(&idx)
+                            && (self.slots[idx].is_empty()
+                                || self.slots[idx].can_stack_with(&self.carried))
+                        {
+                            self.drag_slots.push(idx);
+                        }
+                    }
+                }
+                2 => {
+                    if let Some(dtype) = self.drag_mode.take()
+                        && !self.carried.is_empty()
+                        && !self.drag_slots.is_empty()
+                    {
+                        let slots = std::mem::take(&mut self.drag_slots);
+                        match dtype {
+                            0 => {
+                                // Left drag: split evenly across slots
+                                let per_slot = (self.carried.count as usize / slots.len()) as u8;
+                                if per_slot > 0 {
+                                    for idx in slots {
+                                        if self.carried.is_empty() {
+                                            break;
+                                        }
+                                        let target = &mut self.slots[idx];
+                                        if target.is_empty() {
+                                            let take = per_slot
+                                                .min(self.carried.count)
+                                                .min(self.carried.max_stack_size());
+                                            *target = self.carried.split(take);
+                                        } else if target.can_stack_with(&self.carried) {
+                                            let space = target
+                                                .max_stack_size()
+                                                .saturating_sub(target.count);
+                                            let take = per_slot.min(space).min(self.carried.count);
+                                            target.count += take;
+                                            self.carried.split(take);
+                                        }
+                                    }
+                                }
+                            }
+                            1 => {
+                                // Right drag: place 1 in each slot
+                                for idx in slots {
+                                    if self.carried.is_empty() {
+                                        break;
+                                    }
+                                    let target = &mut self.slots[idx];
+                                    if target.is_empty() {
+                                        *target = self.carried.split(1);
+                                    } else if target.can_stack_with(&self.carried)
+                                        && target.count < target.max_stack_size()
+                                    {
+                                        target.count += 1;
+                                        self.carried.split(1);
+                                    }
+                                }
+                            }
+                            2 if creative => {
+                                // Middle drag (Creative): full stack copy into each slot
+                                let max_stack = self.carried.max_stack_size();
+                                for idx in slots {
+                                    if self.slots[idx].is_empty() {
+                                        let mut copy = self.carried.clone();
+                                        copy.count = max_stack;
+                                        self.slots[idx] = copy;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.drag_slots.clear();
+                    }
+                }
+                _ => {
+                    self.drag_mode = None;
+                    self.drag_slots.clear();
+                }
+            }
+            return ItemStack::empty();
+        }
+
         if slot_num < 0 || (slot_num as usize) >= PLAYER_INVENTORY_SLOTS {
             // Clicking outside window (-999) drops carried cursor stack
             if slot_num == -999 && mode == click_type::PICKUP && !self.carried.is_empty() {
@@ -172,6 +302,31 @@ impl Inventory {
 
         let idx = slot_num as usize;
         match mode {
+            click_type::CLONE => {
+                if creative && self.carried.is_empty() && !self.slots[idx].is_empty() {
+                    let mut copy = self.slots[idx].clone();
+                    copy.count = copy.max_stack_size();
+                    self.carried = copy;
+                }
+                ItemStack::empty()
+            }
+            click_type::PICKUP_ALL => {
+                if !self.carried.is_empty() && self.carried.count < self.carried.max_stack_size() {
+                    let max_stack = self.carried.max_stack_size();
+                    for scan in MAIN_INVENTORY_START..HOTBAR_END {
+                        if self.carried.count >= max_stack {
+                            break;
+                        }
+                        if self.slots[scan].can_stack_with(&self.carried) {
+                            let need = max_stack - self.carried.count;
+                            let take = need.min(self.slots[scan].count);
+                            self.slots[scan].split(take);
+                            self.carried.count += take;
+                        }
+                    }
+                }
+                ItemStack::empty()
+            }
             click_type::PICKUP => {
                 if button == 0 {
                     // Left click: stack or swap with cursor

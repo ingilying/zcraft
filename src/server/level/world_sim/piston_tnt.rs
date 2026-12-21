@@ -1,0 +1,378 @@
+//! Pistons, sticky pistons (12-block push limit), and Primed TNT entities (Phase 8 Step 7).
+
+use uuid::Uuid;
+
+use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
+use crate::entity::{Entity, EntityId, EntityKind, PrimedTntData, Transform};
+use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
+
+use super::super::{OutboundPacket, ServerLevel};
+use super::interactions::set_prop;
+
+/// Vanilla piston push limit.
+pub const MAX_PISTON_PUSH_BLOCKS: usize = 12;
+
+fn parse_direction(s: &str) -> Direction {
+    match s {
+        "down" => Direction::Down,
+        "up" => Direction::Up,
+        "north" => Direction::North,
+        "south" => Direction::South,
+        "west" => Direction::West,
+        _ => Direction::East,
+    }
+}
+
+fn is_immovable_block(state_id: u32) -> bool {
+    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
+        return false;
+    };
+    if matches!(
+        name.as_str(),
+        "minecraft:bedrock"
+            | "minecraft:obsidian"
+            | "minecraft:crying_obsidian"
+            | "minecraft:respawn_anchor"
+            | "minecraft:reinforced_deepslate"
+            | "minecraft:end_portal_frame"
+            | "minecraft:end_portal"
+            | "minecraft:nether_portal"
+            | "minecraft:command_block"
+            | "minecraft:barrier"
+            | "minecraft:chest"
+            | "minecraft:trapped_chest"
+            | "minecraft:ender_chest"
+            | "minecraft:furnace"
+            | "minecraft:blast_furnace"
+            | "minecraft:smoker"
+            | "minecraft:hopper"
+            | "minecraft:dispenser"
+            | "minecraft:dropper"
+            | "minecraft:beacon"
+            | "minecraft:enchanting_table"
+            | "minecraft:brewing_stand"
+            | "minecraft:piston_head"
+    ) {
+        return true;
+    }
+    if matches!(
+        name.as_str(),
+        "minecraft:piston" | "minecraft:sticky_piston"
+    ) {
+        let props = BlockStateTable::global().properties(state_id);
+        if props.iter().any(|(k, v)| k == "extended" && v == "true") {
+            return true;
+        }
+    }
+    false
+}
+
+impl ServerLevel {
+    /// Evaluates and updates a `minecraft:piston` or `minecraft:sticky_piston` at `pos`.
+    pub(super) async fn update_piston(&mut self, dim: &str, pos: BlockPos, state: u32, name: &str) {
+        let table = BlockStateTable::global();
+        let mut props = table.properties(state);
+        let facing_str = props
+            .iter()
+            .find(|(k, _)| k == "facing")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "north".to_owned());
+        let extended = props.iter().any(|(k, v)| k == "extended" && v == "true");
+        let dir = parse_direction(&facing_str);
+        let is_sticky = name == "minecraft:sticky_piston";
+
+        // Check if powered from any side other than the piston face (or quasi-powered).
+        let powered = self.redstone_power_at_sync(dim, pos) > 0;
+
+        if powered && !extended {
+            // Collect push structure (line + attached slime/honey blocks) up to MAX_PISTON_PUSH_BLOCKS.
+            let Some(moved) = self.collect_piston_push_blocks(dim, pos.relative(dir), dir) else {
+                return;
+            };
+            // Clear old positions first, then write shifted positions.
+            for &(bpos, _) in &moved {
+                self.set_world_block_in(dim, bpos, 0).await;
+            }
+            for (bpos, bst) in moved {
+                self.set_world_block_in(dim, bpos.relative(dir), bst).await;
+            }
+
+            // Place piston_head and mark piston extended.
+            let head_type = if is_sticky { "sticky" } else { "normal" };
+            if let Some(head_state) = table.state_id(
+                "minecraft:piston_head",
+                &[
+                    ("facing".to_owned(), facing_str),
+                    ("type".to_owned(), head_type.to_owned()),
+                    ("short".to_owned(), "false".to_owned()),
+                ],
+            ) {
+                self.set_world_block_in(dim, pos.relative(dir), head_state)
+                    .await;
+            }
+            set_prop(&mut props, "extended", "true".to_owned());
+            if let Some(new_piston) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_piston).await;
+            }
+        } else if !powered && extended {
+            // Retract piston_head.
+            let head_pos = pos.relative(dir);
+            let head_state = self.get_world_block_sync(dim, head_pos);
+            if GameRegistries::global()
+                .block_name_from_state(head_state)
+                .as_deref()
+                == Some("minecraft:piston_head")
+            {
+                self.set_world_block_in(dim, head_pos, 0).await;
+            }
+            // Sticky piston pulls the block (and attached slime/honey structure) in front of the head.
+            if is_sticky {
+                let pull_pos = head_pos.relative(dir);
+                let pull_dir = dir.opposite();
+                let pull_state = self.get_world_block_sync(dim, pull_pos);
+                if pull_state != 0 && !is_immovable_block(pull_state) {
+                    if let Some(pulled) = self.collect_piston_push_blocks(dim, pull_pos, pull_dir) {
+                        for &(bpos, _) in &pulled {
+                            self.set_world_block_in(dim, bpos, 0).await;
+                        }
+                        for (bpos, bst) in pulled {
+                            self.set_world_block_in(dim, bpos.relative(pull_dir), bst)
+                                .await;
+                        }
+                    }
+                }
+            }
+            set_prop(&mut props, "extended", "false".to_owned());
+            if let Some(new_piston) = table.state_id(name, &props) {
+                self.set_world_block_in(dim, pos, new_piston).await;
+            }
+        }
+    }
+
+    /// Collects all blocks moved by a piston push/pull starting at `start` along `dir`,
+    /// supporting `slime_block` and `honey_block` sticky clusters up to `MAX_PISTON_PUSH_BLOCKS`.
+    fn collect_piston_push_blocks(
+        &self,
+        dim: &str,
+        start: BlockPos,
+        dir: Direction,
+    ) -> Option<Vec<(BlockPos, u32)>> {
+        let mut collected: Vec<(BlockPos, u32)> = Vec::new();
+        let mut visited: std::collections::HashSet<BlockPos> = std::collections::HashSet::new();
+        let mut queue: std::collections::VecDeque<BlockPos> = std::collections::VecDeque::new();
+
+        let start_st = self.get_world_block_sync(dim, start);
+        if start_st == 0 {
+            return Some(collected);
+        }
+        queue.push_back(start);
+
+        while let Some(pos) = queue.pop_front() {
+            if !visited.insert(pos) {
+                continue;
+            }
+            let st = self.get_world_block_sync(dim, pos);
+            if st == 0 {
+                continue;
+            }
+            if is_immovable_block(st) || collected.len() >= MAX_PISTON_PUSH_BLOCKS {
+                return None;
+            }
+            collected.push((pos, st));
+
+            // Next block in push direction must also be pushed if non-air.
+            let forward = pos.relative(dir);
+            if self.get_world_block_sync(dim, forward) != 0 && !visited.contains(&forward) {
+                queue.push_back(forward);
+            }
+
+            // Slime and honey blocks stick to all 6 neighbors (except slime <-> honey).
+            let name = GameRegistries::global().block_name_from_state(st);
+            let is_slime = name.as_deref() == Some("minecraft:slime_block");
+            let is_honey = name.as_deref() == Some("minecraft:honey_block");
+            if is_slime || is_honey {
+                for ndir in Direction::ALL {
+                    let nb = pos.relative(ndir);
+                    if visited.contains(&nb) {
+                        continue;
+                    }
+                    let nst = self.get_world_block_sync(dim, nb);
+                    if nst == 0 {
+                        continue;
+                    }
+                    let nname = GameRegistries::global().block_name_from_state(nst);
+                    if (is_slime && nname.as_deref() == Some("minecraft:honey_block"))
+                        || (is_honey && nname.as_deref() == Some("minecraft:slime_block"))
+                    {
+                        continue;
+                    }
+                    queue.push_back(nb);
+                }
+            }
+        }
+        Some(collected)
+    }
+
+    /// Converts a TNT block at `pos` into a `PrimedTnt` entity with `fuse_ticks` countdown.
+    pub async fn prime_tnt(
+        &mut self,
+        dim: &str,
+        pos: BlockPos,
+        source_id: Option<EntityId>,
+        fuse_ticks: u16,
+    ) -> EntityId {
+        self.set_world_block_in(dim, pos, 0).await;
+        let eid = self
+            .next_entity_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let regs = GameRegistries::global();
+        let entity_type_id = Identifier::parse("minecraft:tnt")
+            .ok()
+            .and_then(|id| regs.entity_types.id_of(&id))
+            .unwrap_or(0);
+        let spawn_pos = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y),
+            f64::from(pos.z) + 0.5,
+        );
+        let vel = Vec3::new(0.0, 0.2, 0.0);
+        let uuid = Uuid::new_v4();
+        let entity = Entity {
+            id: eid,
+            uuid,
+            entity_type_id,
+            kind: EntityKind::PrimedTnt,
+            dimension: dim.to_owned(),
+            transform: Transform::new(spawn_pos, 0.0, 0.0, false),
+            velocity: vel,
+            half_width: 0.49,
+            height: 0.98,
+            living: None,
+            player: None,
+            item: None,
+            mob: None,
+            projectile: None,
+            falling_block: None,
+            primed_tnt: Some(PrimedTntData {
+                fuse_ticks,
+                source_id,
+            }),
+            xp_orb: None,
+            vehicle: None,
+            dirty_transform: false,
+            active: true,
+            active_until_tick: 0,
+            activation_dirty: true,
+        };
+        self.entities.insert(eid, entity);
+        self.broadcast_in_dimension(
+            dim,
+            OutboundPacket::new(
+                ids::PLAY_CB_ADD_ENTITY,
+                encode_add_entity_full(
+                    eid,
+                    uuid,
+                    entity_type_id as i32,
+                    spawn_pos,
+                    vel,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                ),
+            ),
+        );
+        eid
+    }
+
+    /// Ticks all active `PrimedTnt` entities (gravity, fuse countdown, explosion + chain ignition).
+    pub(in crate::server::level) async fn tick_primed_tnt(&mut self) {
+        let tnt_ids: Vec<EntityId> = self
+            .entities
+            .values()
+            .filter(|e| e.kind == EntityKind::PrimedTnt)
+            .map(|e| e.id)
+            .collect();
+
+        let mut detonations: Vec<(EntityId, String, Vec3, Option<EntityId>)> = Vec::new();
+
+        for eid in tnt_ids {
+            let Some((dim, pos, mut vel)) = self
+                .entities
+                .get(&eid)
+                .map(|e| (e.dimension.clone(), e.transform.position, e.velocity))
+            else {
+                continue;
+            };
+            vel.y = (vel.y - 0.04) * 0.98;
+            let next_y = pos.y + vel.y;
+            let below = self.get_world_block_sync(
+                &dim,
+                BlockPos::new(
+                    pos.x.floor() as i32,
+                    next_y.floor() as i32,
+                    pos.z.floor() as i32,
+                ),
+            );
+            let new_pos = if below != 0 && vel.y < 0.0 {
+                vel.y = 0.0;
+                Vec3::new(pos.x, next_y.floor() + 1.0, pos.z)
+            } else {
+                Vec3::new(pos.x, next_y, pos.z)
+            };
+
+            let explode = if let Some(e) = self.entities.get_mut(&eid) {
+                e.transform.position = new_pos;
+                e.velocity = vel;
+                e.dirty_transform = true;
+                if let Some(tnt) = e.primed_tnt.as_mut() {
+                    if tnt.fuse_ticks <= 1 {
+                        Some(tnt.source_id)
+                    } else {
+                        tnt.fuse_ticks -= 1;
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(source_id) = explode {
+                detonations.push((eid, dim, new_pos, source_id));
+            }
+        }
+
+        for (eid, dim, pos, source_id) in detonations {
+            self.entities.remove(&eid);
+            self.broadcast_in_dimension(
+                &dim,
+                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
+            );
+            // Chain-ignite nearby TNT blocks before explosion removes them.
+            let center_bp = pos.block_pos();
+            let mut chain_tnt: Vec<BlockPos> = Vec::new();
+            for dx in -4..=4 {
+                for dy in -4..=4 {
+                    for dz in -4..=4 {
+                        let p = center_bp.offset(dx, dy, dz);
+                        let st = self.get_world_block_sync(&dim, p);
+                        if GameRegistries::global()
+                            .block_name_from_state(st)
+                            .as_deref()
+                            == Some("minecraft:tnt")
+                        {
+                            chain_tnt.push(p);
+                        }
+                    }
+                }
+            }
+            for p in chain_tnt {
+                self.prime_tnt(&dim, p, source_id, 15).await;
+            }
+            self.trigger_explosion(&dim, source_id, pos, 4.0, true)
+                .await;
+        }
+    }
+}

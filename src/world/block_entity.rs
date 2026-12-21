@@ -9,7 +9,7 @@ use crate::entity::ItemStack;
 use crate::nbt::{NbtCompound, NbtTag};
 
 /// Core block entity variants persisted in Anvil `block_entities` lists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BlockEntity {
     Chest {
         /// Sparse slot map (`0..27`) -> `ItemStack`.
@@ -27,6 +27,16 @@ pub enum BlockEntity {
     },
     Hopper {
         items: [ItemStack; 5],
+    },
+    BrewingStand {
+        brew_time: i16,
+        fuel: u8,
+        /// `0..=2` bottles, `3` ingredient, `4` blaze powder fuel.
+        items: [ItemStack; 5],
+    },
+    Beacon {
+        primary_effect: Option<i32>,
+        secondary_effect: Option<i32>,
     },
 }
 
@@ -58,12 +68,29 @@ impl BlockEntity {
         }
     }
 
+    pub fn new_brewing_stand() -> Self {
+        Self::BrewingStand {
+            brew_time: 0,
+            fuel: 0,
+            items: std::array::from_fn(|_| ItemStack::empty()),
+        }
+    }
+
+    pub fn new_beacon() -> Self {
+        Self::Beacon {
+            primary_effect: None,
+            secondary_effect: None,
+        }
+    }
+
     pub fn id(&self) -> &'static str {
         match self {
             Self::Chest { .. } => "minecraft:chest",
             Self::Sign { .. } => "minecraft:sign",
             Self::Furnace { .. } => "minecraft:furnace",
             Self::Hopper { .. } => "minecraft:hopper",
+            Self::BrewingStand { .. } => "minecraft:brewing_stand",
+            Self::Beacon { .. } => "minecraft:beacon",
         }
     }
 
@@ -117,6 +144,32 @@ impl BlockEntity {
                     .map(|(slot, stack)| NbtTag::Compound(item_slot_to_nbt(slot as u8, stack)))
                     .collect();
                 tag.insert("Items", NbtTag::List(list));
+            }
+            Self::BrewingStand {
+                brew_time,
+                fuel,
+                items,
+            } => {
+                tag.insert("BrewTime", NbtTag::Short(*brew_time));
+                tag.insert("Fuel", NbtTag::Byte(*fuel as i8));
+                let list = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.is_empty())
+                    .map(|(slot, stack)| NbtTag::Compound(item_slot_to_nbt(slot as u8, stack)))
+                    .collect();
+                tag.insert("Items", NbtTag::List(list));
+            }
+            Self::Beacon {
+                primary_effect,
+                secondary_effect,
+            } => {
+                if let Some(p) = primary_effect {
+                    tag.insert("primary_effect", NbtTag::Int(*p));
+                }
+                if let Some(s) = secondary_effect {
+                    tag.insert("secondary_effect", NbtTag::Int(*s));
+                }
             }
         }
         tag
@@ -189,6 +242,30 @@ impl BlockEntity {
                 }
                 Self::Hopper { items }
             }
+            "minecraft:brewing_stand" => {
+                let brew_time = tag.get_short("BrewTime").unwrap_or(0);
+                let fuel = tag.get_byte("Fuel").unwrap_or(0) as u8;
+                let mut items: [ItemStack; 5] = std::array::from_fn(|_| ItemStack::empty());
+                if let Some(list) = tag.get_list("Items") {
+                    for entry in list {
+                        if let NbtTag::Compound(c) = entry
+                            && let Some((slot, stack)) = item_slot_from_nbt(c)
+                            && (slot as usize) < 5
+                        {
+                            items[slot as usize] = stack;
+                        }
+                    }
+                }
+                Self::BrewingStand {
+                    brew_time,
+                    fuel,
+                    items,
+                }
+            }
+            "minecraft:beacon" => Self::Beacon {
+                primary_effect: tag.get_int("primary_effect"),
+                secondary_effect: tag.get_int("secondary_effect"),
+            },
             _ => return None,
         };
 

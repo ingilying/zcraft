@@ -11,6 +11,7 @@ mod coordinator;
 mod dimension;
 mod dragon;
 mod effects;
+mod environment;
 mod inventory;
 mod mob_ai;
 mod net;
@@ -20,7 +21,11 @@ mod projectiles;
 mod region;
 mod spawner;
 mod tracker;
+mod vehicle;
+mod villager;
+mod weather;
 mod world_sim;
+mod xp_orb;
 
 pub use coordinator::{
     CoordinatorEvent, CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage,
@@ -56,7 +61,7 @@ use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
 use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity,
-    encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add,
+    encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add_with_gamemode,
     encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
 };
@@ -128,6 +133,12 @@ pub enum LevelAction {
         pitch: Option<f32>,
         on_ground: bool,
     },
+    PlayerMoveStatus {
+        entity_id: EntityId,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        on_ground: bool,
+    },
     PlayerSelectSlot {
         entity_id: EntityId,
         slot: u8,
@@ -140,6 +151,7 @@ pub enum LevelAction {
     PlayerContainerClick {
         entity_id: EntityId,
         container_id: i32,
+        state_id: i32,
         slot: i16,
         button: u8,
         mode: u8,
@@ -176,6 +188,7 @@ pub enum LevelAction {
         entity_id: EntityId,
         skin_parts: u8,
         main_hand: u8,
+        view_distance: Option<i32>,
     },
     PlayerInput {
         entity_id: EntityId,
@@ -225,6 +238,31 @@ pub enum LevelAction {
     PlayerReleaseUse {
         entity_id: EntityId,
     },
+    PlayerRenameItem {
+        entity_id: EntityId,
+        name: String,
+    },
+    PlayerSetBeacon {
+        entity_id: EntityId,
+        primary: Option<i32>,
+        secondary: Option<i32>,
+    },
+    PlayerSelectTrade {
+        entity_id: EntityId,
+        slot: i32,
+    },
+    PlayerMoveVehicle {
+        entity_id: EntityId,
+        position: Vec3,
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
+    PlayerPaddleBoat {
+        entity_id: EntityId,
+        left: bool,
+        right: bool,
+    },
     PlayerChat {
         entity_id: EntityId,
         message: String,
@@ -249,6 +287,7 @@ impl LevelAction {
             Self::PlayerJoin { entity_id, .. }
             | Self::PlayerLeave { entity_id }
             | Self::PlayerMove { entity_id, .. }
+            | Self::PlayerMoveStatus { entity_id, .. }
             | Self::PlayerSelectSlot { entity_id, .. }
             | Self::PlayerSetCreativeSlot { entity_id, .. }
             | Self::PlayerContainerClick { entity_id, .. }
@@ -268,6 +307,11 @@ impl LevelAction {
             | Self::PlayerInteract { entity_id, .. }
             | Self::PlayerSwapHands { entity_id }
             | Self::PlayerReleaseUse { entity_id }
+            | Self::PlayerRenameItem { entity_id, .. }
+            | Self::PlayerSetBeacon { entity_id, .. }
+            | Self::PlayerSelectTrade { entity_id, .. }
+            | Self::PlayerMoveVehicle { entity_id, .. }
+            | Self::PlayerPaddleBoat { entity_id, .. }
             | Self::PlayerChat { entity_id, .. }
             | Self::PlayerCommand { entity_id, .. }
             | Self::PlayerRespawn { entity_id } => entity_id,
@@ -553,7 +597,13 @@ impl ServerLevel {
         self.day_time += 1;
         self.sync_dimension_entity_partitions();
         self.process_scheduled_ticks().await;
+        self.tick_pressure_plates().await;
+        self.tick_random_blocks().await;
+        self.tick_falling_blocks().await;
+        self.tick_primed_tnt().await;
+        self.tick_weather().await;
         self.tick_active_furnaces().await;
+        self.tick_workstations().await;
         self.tick_hoppers().await;
 
         for entity in self.entities.values_mut() {
@@ -567,8 +617,13 @@ impl ServerLevel {
 
         self.tick_player_mining();
         self.tick_player_survival();
+        self.tick_environment();
         self.update_entity_activation();
         self.tick_item_entities();
+        self.tick_experience_orbs();
+        self.tick_fluid_push();
+        self.tick_vehicles();
+        self.tick_villager_restock();
         self.tick_mobs().await;
         self.tick_natural_spawning().await;
         self.tick_dragon_fight().await;
@@ -612,6 +667,14 @@ impl ServerLevel {
                 self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground)
                     .await;
             }
+            LevelAction::PlayerMoveStatus {
+                entity_id,
+                yaw,
+                pitch,
+                on_ground,
+            } => {
+                self.handle_player_move_status(entity_id, yaw, pitch, on_ground);
+            }
             LevelAction::PlayerSelectSlot { entity_id, slot } => {
                 self.handle_select_slot(entity_id, slot);
             }
@@ -623,11 +686,12 @@ impl ServerLevel {
             LevelAction::PlayerContainerClick {
                 entity_id,
                 container_id,
+                state_id,
                 slot,
                 button,
                 mode,
             } => {
-                self.handle_container_click(entity_id, container_id, slot, button, mode)
+                self.handle_container_click(entity_id, container_id, state_id, slot, button, mode)
                     .await
             }
             LevelAction::PlayerDropItem { entity_id, all } => self.handle_drop_item(entity_id, all),
@@ -676,12 +740,13 @@ impl ServerLevel {
                 attacker_id,
                 target_id,
             } => self.handle_player_attack(attacker_id, target_id).await,
-            LevelAction::PlayerRespawn { entity_id } => self.handle_player_respawn(entity_id),
+            LevelAction::PlayerRespawn { entity_id } => self.handle_player_respawn(entity_id).await,
             LevelAction::PlayerClientInfo {
                 entity_id,
                 skin_parts,
                 main_hand,
-            } => self.handle_client_info(entity_id, skin_parts, main_hand),
+                view_distance,
+            } => self.handle_client_info(entity_id, skin_parts, main_hand, view_distance),
             LevelAction::PlayerInput { entity_id, flags } => {
                 self.handle_player_input(entity_id, flags)
             }
@@ -728,9 +793,41 @@ impl ServerLevel {
                 entity_id,
                 target_id,
                 hand,
-            } => self.handle_player_interact(entity_id, target_id, hand),
+            } => {
+                self.handle_player_interact(entity_id, target_id, hand)
+                    .await
+            }
             LevelAction::PlayerSwapHands { entity_id } => self.handle_swap_hands(entity_id),
             LevelAction::PlayerReleaseUse { entity_id } => self.handle_release_use(entity_id),
+            LevelAction::PlayerRenameItem { entity_id, name } => {
+                self.handle_rename_item(entity_id, name).await;
+            }
+            LevelAction::PlayerSetBeacon {
+                entity_id,
+                primary,
+                secondary,
+            } => {
+                self.handle_set_beacon(entity_id, primary, secondary).await;
+            }
+            LevelAction::PlayerSelectTrade { entity_id, slot } => {
+                self.handle_select_trade(entity_id, slot).await;
+            }
+            LevelAction::PlayerMoveVehicle {
+                entity_id,
+                position,
+                yaw,
+                pitch,
+                on_ground,
+            } => {
+                self.handle_move_vehicle(entity_id, position, yaw, pitch, on_ground);
+            }
+            LevelAction::PlayerPaddleBoat {
+                entity_id,
+                left,
+                right,
+            } => {
+                self.handle_paddle_boat(entity_id, left, right);
+            }
         }
     }
 
@@ -753,14 +850,19 @@ impl ServerLevel {
         );
         self.load_player(&mut entity);
 
+        let join_game_mode = entity
+            .player
+            .as_ref()
+            .map(|p| p.game_mode as u8)
+            .unwrap_or(1);
         let _ = tx.send(OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
-            encode_player_info_add(uuid, &name, &properties, true),
+            encode_player_info_add_with_gamemode(uuid, &name, &properties, join_game_mode, true),
         ));
 
         let newcomer_info = OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
-            encode_player_info_add(uuid, &name, &properties, true),
+            encode_player_info_add_with_gamemode(uuid, &name, &properties, join_game_mode, true),
         );
 
         // Exchange global tab-list entries (`PlayerInfoUpdate`) with all online players.
@@ -768,7 +870,13 @@ impl ServerLevel {
             if let Some(p) = &existing.player {
                 let _ = tx.send(OutboundPacket::new(
                     ids::PLAY_CB_PLAYER_INFO_UPDATE,
-                    encode_player_info_add(existing.uuid, &p.name, &p.properties, true),
+                    encode_player_info_add_with_gamemode(
+                        existing.uuid,
+                        &p.name,
+                        &p.properties,
+                        p.game_mode as u8,
+                        true,
+                    ),
                 ));
                 if let Some(other_tx) = self.net.get(existing.id) {
                     let _ = other_tx.send(newcomer_info.clone());
@@ -804,6 +912,7 @@ impl ServerLevel {
             ),
         );
         self.sync_restored_player_state(entity_id);
+        self.sync_weather_to_player(entity_id);
 
         let mut ev = PlayerJoinEvent {
             entity_id,
@@ -914,16 +1023,52 @@ impl ServerLevel {
 
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
 
-        let flying = self
+        let (flying, sprinting, is_survival) = self
             .entities
             .get(&entity_id)
             .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.flying);
+            .map(|p| {
+                (
+                    p.flying || p.fall_flying,
+                    p.sprinting,
+                    matches!(
+                        p.game_mode,
+                        crate::entity::GameMode::Survival | crate::entity::GameMode::Adventure
+                    ),
+                )
+            })
+            .unwrap_or((false, false, false));
+        let in_water = {
+            let dim_str = self
+                .entities
+                .get(&entity_id)
+                .map(|e| e.dimension.clone())
+                .unwrap_or_else(|| crate::world::DIM_OVERWORLD.to_owned());
+            let st = self.get_world_block_sync(&dim_str, ev.to.block_pos());
+            crate::core::GameRegistries::global()
+                .block_name_from_state(st)
+                .as_deref()
+                == Some("minecraft:water")
+        };
         let fall_damage = if let Some(living) = self
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.living.as_mut())
         {
+            if is_survival {
+                let horiz_dist = ((ev.to.x - from.x).powi(2) + (ev.to.z - from.z).powi(2)).sqrt();
+                if sprinting && horiz_dist > 0.01 {
+                    let _ = crate::entity::hunger::add_exhaustion(living, 0.1 * horiz_dist as f32);
+                } else if in_water && horiz_dist > 0.01 {
+                    let _ = crate::entity::hunger::add_exhaustion(living, 0.01 * horiz_dist as f32);
+                }
+                if ev.to.y - from.y > 0.2 && !on_ground {
+                    let _ = crate::entity::hunger::add_exhaustion(
+                        living,
+                        if sprinting { 0.2 } else { 0.05 },
+                    );
+                }
+            }
             if flying {
                 living.fall_distance = 0.0;
                 0.0
@@ -952,6 +1097,42 @@ impl ServerLevel {
         }
 
         self.check_player_portal_trigger(entity_id).await;
+    }
+
+    /// Applies a rotation and/or `on_ground` status update without changing position
+    /// (`ServerboundMovePlayerPacket.Rot` / `StatusOnly`).
+    pub fn handle_player_move_status(
+        &mut self,
+        entity_id: EntityId,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        on_ground: bool,
+    ) {
+        let Some(entity) = self.entities.get_mut(&entity_id) else {
+            return;
+        };
+        let pos = entity.transform.position;
+        entity.set_transform(pos, yaw, pitch, on_ground);
+
+        let flying = entity.player.as_ref().is_some_and(|p| p.flying);
+        let fall_damage = if let Some(living) = entity.living.as_mut() {
+            if flying {
+                living.fall_distance = 0.0;
+                0.0
+            } else if on_ground {
+                let dmg = calculate_fall_damage(living.fall_distance);
+                living.fall_distance = 0.0;
+                dmg
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        if fall_damage > 0.0 {
+            self.hurt(entity_id, None, DamageKind::Fall, fall_damage);
+        }
     }
 
     /// Applies a player position update without firing `PlayerMoveEvent` (used by `/tp` & post-event move).
@@ -1146,15 +1327,11 @@ impl ServerLevel {
         }
     }
 
-    /// Tick-end diff sync: reconciles spatial visibility buckets and broadcasts minimal
-    /// MC 26.3 delta movement packets (`MoveEntityPos`/`PosRot`/`Rot` or `EntityPositionSync`)
-    /// exclusively to each entity's local `observers`.
+    /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
+    /// observers (advancing each entity's `synced_base` to its current position), then
+    /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
+    /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
-        let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();
-        for dim_id in &dim_ids {
-            self.sync_dimension_tracker(dim_id);
-        }
-
         let mut dirty_ids: Vec<(EntityId, String)> = Vec::new();
         for entity in self.entities.values_mut() {
             if entity.dirty_transform {
@@ -1174,6 +1351,11 @@ impl ServerLevel {
             if let Some((observers, pkts)) = update {
                 self.net.send_slice_to_many(observers, &pkts);
             }
+        }
+
+        let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();
+        for dim_id in &dim_ids {
+            self.sync_dimension_tracker(dim_id);
         }
     }
 }

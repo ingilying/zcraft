@@ -232,7 +232,8 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     assert!(!pkts_a.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
     assert!(!pkts_b.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
 
-    // A walks within 50 blocks of B -> both receive BundleDelimiter-wrapped AddEntity + equipment
+    // A walks within 50 blocks of B -> both receive BundleDelimiter-wrapped AddEntity + equipment,
+    // and MUST NOT receive a duplicate same-tick MoveEntityPos/PosRot delta that would cause client drift.
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
         position: Vec3::new(40.5, -48.0, 0.5),
@@ -247,6 +248,16 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     assert!(pkts_a.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
     assert!(pkts_b.iter().any(|p| p.id == ids::PLAY_CB_BUNDLE_DELIMITER));
     assert!(pkts_b.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
+    assert!(
+        !pkts_b.iter().any(|p| matches!(
+            p.id,
+            ids::PLAY_CB_MOVE_ENTITY_POS
+                | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
+                | ids::PLAY_CB_MOVE_ENTITY_ROT
+                | ids::PLAY_CB_ENTITY_POSITION_SYNC
+        )),
+        "newly-entered observer must not receive a duplicate same-tick delta after AddEntity"
+    );
 
     // Compare compact delta movement bytes vs legacy EntityPositionSync + RotateHead across 50 small steps
     let mut delta_bytes = 0usize;
