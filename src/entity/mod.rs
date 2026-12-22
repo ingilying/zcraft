@@ -640,6 +640,26 @@ impl Entity {
         )
     }
 
+    /// Whether this entity obstructs block placement (`Entity.blocksBuilding` in Paper/Vanilla).
+    ///
+    /// Spectators, dead entities, dropped items, XP orbs, and projectiles do not block building.
+    pub fn blocks_building(&self) -> bool {
+        if self.living.as_ref().is_some_and(|l| l.dead) {
+            return false;
+        }
+        match self.kind {
+            EntityKind::Player => self
+                .player
+                .as_ref()
+                .is_none_or(|p| p.game_mode != GameMode::Spectator),
+            EntityKind::Mob
+            | EntityKind::Vehicle
+            | EntityKind::FallingBlock
+            | EntityKind::PrimedTnt => true,
+            EntityKind::Item | EntityKind::ExperienceOrb | EntityKind::Projectile => false,
+        }
+    }
+
     pub fn set_transform(
         &mut self,
         position: Vec3,

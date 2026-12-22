@@ -25,16 +25,84 @@ impl ServerLevel {
         inside: bool,
         sequence: i32,
     ) {
-        let _ = (hand, click_x, click_y, click_z, inside);
+        let _ = inside;
+        if !click_x.is_finite() || !click_y.is_finite() || !click_z.is_finite() {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         let dim = self.entity_dimension(entity_id).to_owned();
-        let sneaking = self
+        let (min_y, max_y) = self
+            .dimensions
+            .get(&dim)
+            .map(|d| {
+                (
+                    d.dimension_type.min_y,
+                    d.dimension_type.min_y + d.dimension_type.height,
+                )
+            })
+            .unwrap_or((-64, 320));
+        let (sneaking, game_mode, is_dead) = self
             .entities
             .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.sneaking);
+            .map(|e| {
+                let dead = e.living.as_ref().is_some_and(|l| l.dead);
+                let (sneak, gm) = e
+                    .player
+                    .as_ref()
+                    .map(|p| (p.sneaking, p.game_mode))
+                    .unwrap_or((false, GameMode::Survival));
+                (sneak, gm, dead)
+            })
+            .unwrap_or((false, GameMode::Survival, false));
+        if is_dead || !is_in_world_bounds(pos, min_y, max_y) {
+            self.reject_block_placement(
+                entity_id, hand, &dim, pos, None, None, min_y, max_y, sequence,
+            )
+            .await;
+            return;
+        }
         if !sneaking {
             let clicked = self.get_world_block_in(&dim, pos).await;
             if let Some(name) = GameRegistries::global().block_name_from_state(clicked) {
+                let is_container_menu = matches!(
+                    name.as_str(),
+                    "minecraft:crafting_table"
+                        | "minecraft:chest"
+                        | "minecraft:trapped_chest"
+                        | "minecraft:barrel"
+                        | "minecraft:furnace"
+                        | "minecraft:blast_furnace"
+                        | "minecraft:smoker"
+                        | "minecraft:enchanting_table"
+                        | "minecraft:anvil"
+                        | "minecraft:chipped_anvil"
+                        | "minecraft:damaged_anvil"
+                        | "minecraft:brewing_stand"
+                        | "minecraft:stonecutter"
+                        | "minecraft:smithing_table"
+                        | "minecraft:grindstone"
+                        | "minecraft:ender_chest"
+                        | "minecraft:beacon"
+                ) || name.ends_with("shulker_box");
+                if game_mode == GameMode::Spectator {
+                    if is_container_menu {
+                        self.open_block_menu(entity_id, pos, &name).await;
+                    }
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 if name == "minecraft:repeater" {
                     let table = crate::core::BlockStateTable::global();
                     let props = table.properties(clicked);
@@ -320,6 +388,21 @@ impl ServerLevel {
                 }
             }
         }
+        if matches!(game_mode, GameMode::Spectator | GameMode::Adventure) {
+            self.reject_block_placement(
+                entity_id,
+                hand,
+                &dim,
+                pos,
+                Some(pos.relative(direction)),
+                None,
+                min_y,
+                max_y,
+                sequence,
+            )
+            .await;
+            return;
+        }
         let held_stack = self
             .entities
             .get(&entity_id)
@@ -390,35 +473,75 @@ impl ServerLevel {
             .block_name_from_state(default_state)
             .unwrap_or_else(|| "minecraft:air".to_owned());
         let clicked_state = self.get_world_block_in(&dim, pos).await;
-        let clicked_name = GameRegistries::global().block_name_from_state(clicked_state);
-        let clicked_replaceable = matches!(
-            clicked_name.as_deref(),
-            Some(
-                "minecraft:air"
-                    | "minecraft:water"
-                    | "minecraft:lava"
-                    | "minecraft:short_grass"
-                    | "minecraft:tall_grass"
-            )
+        let clicked_replaceable = crate::world::placement::can_be_replaced(
+            clicked_state,
+            &block_name,
+            direction,
+            click_y,
+            true,
         );
-        let mut merge_double = false;
+        let clicked_slab_merge = crate::world::placement::is_slab_merge(
+            clicked_state,
+            &block_name,
+            direction,
+            click_y,
+            true,
+        );
         let target = if clicked_replaceable {
             pos
-        } else if clicked_name.as_deref() == Some(block_name.as_str())
-            && block_name.ends_with("_slab")
-        {
-            let props = crate::core::BlockStateTable::global().properties(clicked_state);
-            let is_double = props.iter().any(|(k, v)| k == "type" && v == "double");
-            if !is_double {
-                merge_double = true;
-                pos
-            } else {
-                pos.relative(direction)
-            }
         } else {
             pos.relative(direction)
         };
+        if !is_in_world_bounds(target, min_y, max_y) {
+            self.reject_block_placement(
+                entity_id,
+                hand,
+                &dim,
+                pos,
+                Some(target),
+                None,
+                min_y,
+                max_y,
+                sequence,
+            )
+            .await;
+            return;
+        }
         let target_existing = self.get_world_block_in(&dim, target).await;
+        // `BlockPlaceContext.canPlace()`: if not replacing the clicked block itself, the adjacent
+        // target block MUST be replaceable (air, fluid, grass, matching slab merge, etc.).
+        if !clicked_replaceable
+            && !crate::world::placement::can_be_replaced(
+                target_existing,
+                &block_name,
+                direction,
+                click_y,
+                false,
+            )
+        {
+            self.reject_block_placement(
+                entity_id,
+                hand,
+                &dim,
+                pos,
+                Some(target),
+                None,
+                min_y,
+                max_y,
+                sequence,
+            )
+            .await;
+            return;
+        }
+        let target_slab_merge = !clicked_replaceable
+            && crate::world::placement::is_slab_merge(
+                target_existing,
+                &block_name,
+                direction,
+                click_y,
+                false,
+            );
+        let merge_double = clicked_slab_merge || target_slab_merge;
         let in_water = GameRegistries::global()
             .block_name_from_state(target_existing)
             .is_some_and(|n| n == "minecraft:water");
@@ -450,10 +573,46 @@ impl ServerLevel {
             in_water,
             merge_double,
             replace_clicked: clicked_replaceable,
-            target_state: 0,
+            target_state: target_existing,
             neighbor_states: &neighbors,
         };
+        let mut effective_block_name = block_name.clone();
         let mut resolved = crate::world::placement::resolve_placement_state(&ctx);
+
+        // `StandingAndWallBlockItem.getPlacementState`: try wall variant when clicking a side face.
+        if bucket_fluid.is_none()
+            && let Some((wall_name, wall_state)) =
+                crate::world::placement::wall_variant_for_face(&block_name, direction)
+            && crate::world::placement::can_survive(wall_name, wall_state, target, |p| {
+                self.get_world_block_sync(&dim, p)
+            })
+        {
+            effective_block_name = wall_name.to_owned();
+            resolved = wall_state;
+        }
+
+        // `SnowLayerBlock.getStateForPlacement`: stack snow layers up to 8.
+        if effective_block_name == "minecraft:snow"
+            && GameRegistries::global()
+                .block_name_from_state(target_existing)
+                .as_deref()
+                == Some("minecraft:snow")
+        {
+            let table = crate::core::BlockStateTable::global();
+            let props = table.properties(target_existing);
+            let layers = props
+                .iter()
+                .find(|(k, _)| k == "layers")
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(1);
+            let next_layers = (layers + 1).min(8);
+            if let Some(stacked) = table.state_id(
+                "minecraft:snow",
+                &[("layers".to_owned(), next_layers.to_string())],
+            ) {
+                resolved = stacked;
+            }
+        }
         let mut chest_partner_update: Option<(BlockPos, u32)> = None;
         if matches!(
             block_name.as_str(),
@@ -538,45 +697,49 @@ impl ServerLevel {
 
         // Door / bed two-block placement validation.
         let companion_pos =
-            crate::world::placement::companion_offset(&block_name, player_yaw, direction)
+            crate::world::placement::companion_offset(&effective_block_name, player_yaw, direction)
                 .map(|(dx, dy, dz)| target.offset(dx, dy, dz));
         let companion_state = if let Some(cpos) = companion_pos {
-            let existing = self.get_world_block_in(&dim, cpos).await;
-            let existing_name = GameRegistries::global().block_name_from_state(existing);
-            if !matches!(
-                existing_name.as_deref(),
-                Some("minecraft:air" | "minecraft:water")
-            ) {
+            if !is_in_world_bounds(cpos, min_y, max_y) {
                 None
             } else {
-                let table = crate::core::BlockStateTable::global();
-                let mut props = table.properties(resolved);
-                if block_name.ends_with("_door") {
-                    if let Some(slot) = props.iter_mut().find(|(k, _)| k == "half") {
-                        slot.1 = "lower".to_owned();
-                    } else {
-                        props.push(("half".to_owned(), "lower".to_owned()));
+                let existing = self.get_world_block_in(&dim, cpos).await;
+                if !crate::world::placement::is_replaceable_for_companion(existing) {
+                    None
+                } else {
+                    let table = crate::core::BlockStateTable::global();
+                    let mut props = table.properties(resolved);
+                    if effective_block_name.ends_with("_door") {
+                        if let Some(slot) = props.iter_mut().find(|(k, _)| k == "half") {
+                            slot.1 = "lower".to_owned();
+                        } else {
+                            props.push(("half".to_owned(), "lower".to_owned()));
+                        }
+                    } else if effective_block_name.ends_with("_bed") {
+                        if let Some(slot) = props.iter_mut().find(|(k, _)| k == "part") {
+                            slot.1 = "foot".to_owned();
+                        } else {
+                            props.push(("part".to_owned(), "foot".to_owned()));
+                        }
                     }
-                } else if block_name.ends_with("_bed") {
-                    if let Some(slot) = props.iter_mut().find(|(k, _)| k == "part") {
-                        slot.1 = "foot".to_owned();
-                    } else {
-                        props.push(("part".to_owned(), "foot".to_owned()));
+                    let primary = table
+                        .state_id(&effective_block_name, &props)
+                        .unwrap_or(resolved);
+                    let mut cprops = props.clone();
+                    if effective_block_name.ends_with("_door") {
+                        if let Some(slot) = cprops.iter_mut().find(|(k, _)| k == "half") {
+                            slot.1 = "upper".to_owned();
+                        }
+                    } else if effective_block_name.ends_with("_bed") {
+                        if let Some(slot) = cprops.iter_mut().find(|(k, _)| k == "part") {
+                            slot.1 = "head".to_owned();
+                        }
                     }
+                    let comp = table
+                        .state_id(&effective_block_name, &cprops)
+                        .unwrap_or(primary);
+                    Some((primary, comp))
                 }
-                let primary = table.state_id(&block_name, &props).unwrap_or(resolved);
-                let mut cprops = props.clone();
-                if block_name.ends_with("_door") {
-                    if let Some(slot) = cprops.iter_mut().find(|(k, _)| k == "half") {
-                        slot.1 = "upper".to_owned();
-                    }
-                } else if block_name.ends_with("_bed") {
-                    if let Some(slot) = cprops.iter_mut().find(|(k, _)| k == "part") {
-                        slot.1 = "head".to_owned();
-                    }
-                }
-                let comp = table.state_id(&block_name, &cprops).unwrap_or(primary);
-                Some((primary, comp))
             }
         } else {
             None
@@ -584,6 +747,41 @@ impl ServerLevel {
         let block_state_id = companion_state
             .map(|(primary, _)| primary)
             .unwrap_or(resolved);
+
+        // `BlockItem.canPlace`: validate `canSurvive` and entity collision (`checkEntityCollision`),
+        // plus companion block availability and collision.
+        let companion_invalid = companion_pos.is_some() && companion_state.is_none();
+        let can_survive = bucket_fluid.is_some()
+            || crate::world::placement::can_survive(
+                &effective_block_name,
+                block_state_id,
+                target,
+                |p| self.get_world_block_sync(&dim, p),
+            );
+        let unobstructed =
+            self.is_placement_unobstructed(&dim, &effective_block_name, block_state_id, target)
+                && match (companion_pos, companion_state) {
+                    (Some(cpos), Some((_, comp))) => {
+                        self.is_placement_unobstructed(&dim, &effective_block_name, comp, cpos)
+                    }
+                    _ => true,
+                };
+
+        if companion_invalid || !can_survive || !unobstructed {
+            self.reject_block_placement(
+                entity_id,
+                hand,
+                &dim,
+                pos,
+                Some(target),
+                companion_pos,
+                min_y,
+                max_y,
+                sequence,
+            )
+            .await;
+            return;
+        }
 
         let mut ev = BlockPlaceEvent {
             entity_id,
@@ -594,14 +792,20 @@ impl ServerLevel {
         };
         self.events.dispatch(&mut ev);
 
-        if ev.cancelled || companion_pos.is_some() && companion_state.is_none() {
-            self.send_to(
+        if ev.cancelled {
+            self.reject_block_placement(
                 entity_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_BLOCK_UPDATE,
-                    encode_block_update(target, previous_block as i32),
-                ),
-            );
+                hand,
+                &dim,
+                pos,
+                Some(target),
+                companion_pos,
+                min_y,
+                max_y,
+                sequence,
+            )
+            .await;
+            return;
         } else {
             self.set_world_block_in(&dim, target, ev.block_state_id)
                 .await;
@@ -706,4 +910,121 @@ impl ServerLevel {
             ),
         );
     }
+
+    /// Checks `Level.checkEntityCollision` / `CollisionGetter.isUnobstructed` for placing
+    /// `block_name` (`state_id`) at `pos`.
+    fn is_placement_unobstructed(
+        &self,
+        dim: &str,
+        block_name: &str,
+        state_id: u32,
+        pos: BlockPos,
+    ) -> bool {
+        let Some(block_aabb) =
+            crate::world::placement::block_collision_aabb(block_name, state_id, pos)
+        else {
+            return true;
+        };
+        for entity in self.entities.values() {
+            if entity.dimension != dim || !entity.blocks_building() {
+                continue;
+            }
+            if crate::world::placement::aabbs_intersect_strict(block_aabb, entity.bounding_box()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Reverts client-predicted block placement by sending authoritative `BlockUpdate` packets,
+    /// resyncing the player's held slot, and acknowledging `sequence`.
+    async fn reject_block_placement(
+        &mut self,
+        entity_id: EntityId,
+        hand: i32,
+        dim: &str,
+        pos: BlockPos,
+        target: Option<BlockPos>,
+        companion_pos: Option<BlockPos>,
+        min_y: i32,
+        max_y: i32,
+        sequence: i32,
+    ) {
+        if is_in_world_bounds(pos, min_y, max_y) {
+            let state = self.get_world_block_in(dim, pos).await;
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(pos, state as i32),
+                ),
+            );
+        }
+        if let Some(tpos) = target
+            && tpos != pos
+            && is_in_world_bounds(tpos, min_y, max_y)
+        {
+            let state = self.get_world_block_in(dim, tpos).await;
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(tpos, state as i32),
+                ),
+            );
+        }
+        if let Some(cpos) = companion_pos
+            && cpos != pos
+            && Some(cpos) != target
+            && is_in_world_bounds(cpos, min_y, max_y)
+        {
+            let state = self.get_world_block_in(dim, cpos).await;
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_UPDATE,
+                    encode_block_update(cpos, state as i32),
+                ),
+            );
+        }
+        if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            let idx = if hand == 1 {
+                crate::entity::OFFHAND_SLOT
+            } else {
+                player.inventory.selected_slot_index()
+            };
+            let stack = player.inventory.get(idx).clone();
+            let state_id = player.inventory.next_state_id();
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_CONTAINER_SET_SLOT,
+                    crate::protocol::packets::encode_container_set_slot(
+                        0, state_id, idx as i16, &stack,
+                    ),
+                ),
+            );
+        }
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                encode_block_changed_ack(sequence),
+            ),
+        );
+    }
+}
+
+fn is_in_world_bounds(pos: BlockPos, min_y: i32, max_y: i32) -> bool {
+    const MAX_HORIZ: i32 = 30_000_000;
+    pos.y >= min_y
+        && pos.y < max_y
+        && pos.x >= -MAX_HORIZ
+        && pos.x < MAX_HORIZ
+        && pos.z >= -MAX_HORIZ
+        && pos.z < MAX_HORIZ
 }

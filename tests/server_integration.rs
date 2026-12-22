@@ -648,7 +648,8 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_MOVE_ENTITY_POS).await;
     assert_eq!(id, ids::PLAY_CB_MOVE_ENTITY_POS);
 
-    // 4. Alice selects hotbar slot 1 (grass_block = 9) and places on top of (0, -49, 0) -> (0, -48, 0)
+    // 4. Alice selects hotbar slot 1 (grass_block = 9) and places on top of (2, -49, 0) -> (2, -48, 0)
+    //    (Bob is standing at (0.5, -48.0, 0.5), so (2, -48, 0) is unobstructed.)
     alice_f
         .write_packet(
             &mut alice_s,
@@ -659,7 +660,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
         .unwrap();
     let place = ServerboundUseItemOn {
         hand: 0,
-        pos: BlockPos::new(0, -49, 0),
+        pos: BlockPos::new(2, -49, 0),
         direction: Direction::Up,
         click_x: 0.5,
         click_y: 1.0,
@@ -673,31 +674,31 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
         .await
         .unwrap();
 
-    // Alice receives BlockUpdate((0, -48, 0), grass_id) + BlockChangedAck(7)
+    // Alice receives BlockUpdate((2, -48, 0), grass_id) + BlockChangedAck(7)
     let grass_id = zcraft::core::GameRegistries::global()
         .block_state_id("minecraft:grass_block")
         .unwrap() as i32;
     let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
-    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(2, -48, 0));
     assert_eq!(r.read_varint().unwrap(), grass_id);
     let (id, body) =
         read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_CHANGED_ACK).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
     assert_eq!(PacketReader::new(&body).read_varint().unwrap(), 7);
 
-    // Bob also receives BlockUpdate((0, -48, 0), grass_id)
+    // Bob also receives BlockUpdate((2, -48, 0), grass_id)
     let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
-    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(2, -48, 0));
     assert_eq!(r.read_varint().unwrap(), grass_id);
 
-    // 5. Bob breaks (0, -48, 0) -> both receive BlockUpdate(..., 0), Bob also receives BlockChangedAck(8)
+    // 5. Bob breaks (2, -48, 0) -> both receive BlockUpdate(..., 0), Bob also receives BlockChangedAck(8)
     let dig = ServerboundPlayerAction {
         action: ServerboundPlayerAction::START_DESTROY_BLOCK,
-        pos: BlockPos::new(0, -48, 0),
+        pos: BlockPos::new(2, -48, 0),
         direction: Direction::Up,
         sequence: 8,
     };
@@ -709,7 +710,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
-    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(2, -48, 0));
     assert_eq!(r.read_varint().unwrap(), 0);
     let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_BLOCK_CHANGED_ACK).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_CHANGED_ACK);
@@ -718,7 +719,7 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_BLOCK_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_BLOCK_UPDATE);
     let mut r = PacketReader::new(&body);
-    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(0, -48, 0));
+    assert_eq!(r.read_block_pos().unwrap(), BlockPos::new(2, -48, 0));
     assert_eq!(r.read_varint().unwrap(), 0);
 
     // 6. Alice disconnects -> Bob receives RemoveEntities + PlayerInfoRemove
