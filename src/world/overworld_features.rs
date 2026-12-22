@@ -776,6 +776,7 @@ pub fn apply_overworld_step9_features(
     let mut has_lush = false;
     let mut has_dark_forest = false;
     let mut has_forest = false;
+    let mut has_river = false;
     for c in grid.iter() {
         for sec in c.sections() {
             for by in 0..4 {
@@ -788,13 +789,15 @@ pub fn apply_overworld_step9_features(
                             has_dark_forest = true;
                         } else if bid == tb.forest_biome {
                             has_forest = true;
+                        } else if bid == tb.river_biome {
+                            has_river = true;
                         }
                     }
                 }
             }
         }
     }
-    if !has_lush && !has_dark_forest && !has_forest {
+    if !has_lush && !has_dark_forest && !has_forest && !has_river {
         return;
     }
 
@@ -1061,6 +1064,36 @@ pub fn apply_overworld_step9_features(
                     }
                 }
             }
+
+            // Step 9, index 93: minecraft:seagrass_river
+            if has_river {
+                rng.set_feature_seed(dec_seed, 93, 9);
+                let bx = origin_x + rng.next_u32_bounded(16) as i32;
+                let bz = origin_z + rng.next_u32_bounded(16) as i32;
+                for _ in 0..48 {
+                    let ox = bx + sample_trapezoid(&mut rng, -7, 7, 0);
+                    let _oy_off = sample_trapezoid(&mut rng, 0, 0, 0);
+                    let oz = bz + sample_trapezoid(&mut rng, -7, 7, 0);
+                    let oy = world.ocean_floor_y(ox, oz, &b, &tb);
+                    if world.in_bounds(ox, oy, oz)
+                        && world.get(ox, oy, oz) == b.water
+                        && world.get_biome(ox, oy, oz) == tb.river_biome
+                    {
+                        let pick = rng.next_u32_bounded(100);
+                        let below = world.get(ox, oy - 1, oz);
+                        if b.is_solid(below) && below != tb.magma_block {
+                            if pick < 40 {
+                                if world.get(ox, oy + 1, oz) == b.water {
+                                    world.set(ox, oy, oz, tb.tall_seagrass_lower);
+                                    world.set(ox, oy + 1, oz, tb.tall_seagrass_upper);
+                                }
+                            } else {
+                                world.set(ox, oy, oz, tb.seagrass);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1100,8 +1133,13 @@ struct TreeBlocks {
     red_mushroom_cap: [u32; 32],
     /// `brown_mushroom_block` with `up=true, down=false`, indexed by `(west<<3)|(east<<2)|(north<<1)|south`
     brown_mushroom_cap: [u32; 16],
+    seagrass: u32,
+    tall_seagrass_lower: u32,
+    tall_seagrass_upper: u32,
+    magma_block: u32,
     dark_forest_biome: u32,
     forest_biome: u32,
+    river_biome: u32,
 }
 
 impl TreeBlocks {
@@ -1201,8 +1239,13 @@ impl TreeBlocks {
             mushroom_stem,
             red_mushroom_cap,
             brown_mushroom_cap,
+            seagrass: st("minecraft:seagrass"),
+            tall_seagrass_lower: st_props("minecraft:tall_seagrass", &[("half", "lower")]),
+            tall_seagrass_upper: st_props("minecraft:tall_seagrass", &[("half", "upper")]),
+            magma_block: st("minecraft:magma_block"),
             dark_forest_biome: biome_id("minecraft:dark_forest"),
             forest_biome: biome_id("minecraft:forest"),
+            river_biome: biome_id("minecraft:river"),
         }
     }
 
@@ -1327,6 +1370,9 @@ impl<'a> OwGrid<'a> {
             if !b.is_air(s)
                 && !regs.is_fluid_state(s)
                 && !tb.is_leaf_litter(s)
+                && s != tb.seagrass
+                && s != tb.tall_seagrass_lower
+                && s != tb.tall_seagrass_upper
                 && !b.non_solid_plants.contains(&s)
             {
                 return y + 1;
@@ -1682,6 +1728,7 @@ fn apply_leaf_litter_decorators(
         if b.is_air(world.get(px, above_y, pz))
             && b.is_solid(world.get(px, py, pz))
             && !tb.is_leaves(world.get(px, py, pz))
+            && !tb.is_leaf_litter(world.get(px, py, pz))
             && world.motion_blocking_no_leaves_y(px, pz, b, tb) <= above_y
         {
             let ll = tb.leaf_litter_1_3[rng.next_u32_bounded(12) as usize];
@@ -1697,6 +1744,7 @@ fn apply_leaf_litter_decorators(
         if b.is_air(world.get(px, above_y, pz))
             && b.is_solid(world.get(px, py, pz))
             && !tb.is_leaves(world.get(px, py, pz))
+            && !tb.is_leaf_litter(world.get(px, py, pz))
             && world.motion_blocking_no_leaves_y(px, pz, b, tb) <= above_y
         {
             let ll = tb.leaf_litter_1_4[rng.next_u32_bounded(16) as usize];

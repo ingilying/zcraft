@@ -19,6 +19,7 @@ pub mod light;
 pub mod loot_table;
 pub mod manager;
 pub mod material_rule;
+pub mod mineshaft;
 pub mod nether_end_gen;
 pub mod nether_fortress;
 pub mod nether_vegetation;

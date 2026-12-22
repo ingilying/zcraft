@@ -586,6 +586,14 @@ impl NoiseChunkGenerator {
                 }
             }
         }
+        super::mineshaft::apply_overworld_mineshafts(
+            self.seed,
+            pos,
+            self.min_y,
+            height,
+            self.sea_level,
+            &mut ore_grid,
+        );
         pipe.ore_features
             .apply_overworld_ores(self.seed, pos, self.min_y, height, &mut ore_grid);
         super::overworld_features::apply_overworld_step9_features(
