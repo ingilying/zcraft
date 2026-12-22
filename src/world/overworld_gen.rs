@@ -13,7 +13,8 @@ use super::density::{BeardifierBox, ChunkDensityContext, DensityArena, DensityDa
 use super::generator::ChunkGenerator;
 use super::jigsaw::{BoundingBox, JigsawPack, StructureStart};
 use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
-use super::noise::{OctaveNoise, coord_hash};
+use super::noise::{OctaveNoise, XoroshiroPositionalRandomFactory, coord_hash};
+use super::ore_feature::OreFeaturePack;
 use super::structure::{StructureRegistry, StructureRotation};
 use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
 
@@ -34,6 +35,7 @@ pub struct VanillaOverworldPipeline {
     aquifer: Option<AquiferConfig>,
     material_rules: CompiledMaterialRules,
     jigsaw_pack: Arc<JigsawPack>,
+    ore_features: Arc<OreFeaturePack>,
 }
 
 impl VanillaOverworldPipeline {
@@ -83,6 +85,7 @@ impl VanillaOverworldPipeline {
             seed, -64, 320, rule_id, &mat_pack, &df_pack, &mut arena,
         )?;
         let jigsaw_pack = Arc::new(JigsawPack::load_from_datapack(data_dir));
+        let ore_features = Arc::new(OreFeaturePack::load_from_datapack(data_dir));
 
         Ok(Self {
             arena: Arc::new(arena),
@@ -99,6 +102,7 @@ impl VanillaOverworldPipeline {
             aquifer,
             material_rules,
             jigsaw_pack,
+            ore_features,
         })
     }
 }
@@ -202,12 +206,298 @@ impl NoiseChunkGenerator {
     /// Attaches the full MC 26.3 vanilla `DensityFunction` + `ClimateRTree` + `Aquifer` +
     /// `MaterialRule` 3D pipeline loaded from `data_dir` (e.g. `assets/vanilla/26.3/data`).
     pub fn with_vanilla_density_pipeline(mut self, data_dir: &Path) -> Self {
-        if let Ok(pipeline) = VanillaOverworldPipeline::load(self.seed, data_dir) {
-            self.vanilla_pipeline = Some(Arc::new(pipeline));
+        match VanillaOverworldPipeline::load(self.seed, data_dir) {
+            Ok(pipeline) => self.vanilla_pipeline = Some(Arc::new(pipeline)),
+            Err(err) => tracing::warn!(
+                path = %data_dir.display(),
+                error = %err,
+                "failed to load vanilla 3D density pipeline; falling back to 2D noise generator"
+            ),
         }
         self
     }
 
+    /// Samples the 3D vanilla terrain surface Y at `(wx, wz)` using `preliminary_surface`
+    /// and a coarse-to-fine `final_density` scan.
+    fn sample_vanilla_surface_y(&self, pipe: &VanillaOverworldPipeline, wx: i32, wz: i32) -> i32 {
+        let height = (self.section_count * 16) as i32;
+        let max_y = self.min_y + height - 1;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx, self.min_y, height, wz);
+        let prelim = ctx.eval(pipe.preliminary_surface, wx, 0, wz).floor() as i32;
+        let scan_top = (prelim + 48).clamp(self.min_y, max_y);
+        let mut y = scan_top;
+        while y >= self.min_y {
+            if ctx.eval(pipe.final_density, wx, y, wz) > 0.0 {
+                // Refine upward up to 3 blocks to find the exact top solid block
+                let mut top = y;
+                for up in (y + 1)..=(y + 3).min(scan_top) {
+                    if ctx.eval(pipe.final_density, wx, up, wz) > 0.0 {
+                        top = up;
+                    } else {
+                        break;
+                    }
+                }
+                return top;
+            }
+            y -= 4;
+        }
+        prelim.clamp(self.min_y, max_y)
+    }
+
+    /// Samples the 3D vanilla biome ID string at `(wx, wy, wz)` via `ClimateRTree`.
+    fn sample_vanilla_biome_name(
+        &self,
+        pipe: &VanillaOverworldPipeline,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+    ) -> String {
+        let height = (self.section_count * 16) as i32;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx, self.min_y, height, wz);
+        let pt = ClimatePoint::from_floats(
+            ctx.eval(pipe.temperature, wx, wy, wz) as f32,
+            ctx.eval(pipe.vegetation, wx, wy, wz) as f32,
+            ctx.eval(pipe.continents, wx, wy, wz) as f32,
+            ctx.eval(pipe.erosion, wx, wy, wz) as f32,
+            ctx.eval(pipe.depth, wx, wy, wz) as f32,
+            ctx.eval(pipe.ridges, wx, wy, wz) as f32,
+        );
+        let biome_id = ClimateRTree::overworld().sample(pt);
+        GameRegistries::global()
+            .biome_name(biome_id)
+            .unwrap_or_else(|| "minecraft:plains".to_owned())
+    }
+
+    /// Generates ONLY the base terrain (biomes + 3D density + aquifer + material surface rules,
+    /// without trees/structures/features) for 1:1 parity testing against Paper 26.3's
+    /// `NoiseBasedChunkGenerator` (`fillBiomesFromNoise` + `doFill` + `buildSurface`).
+    pub fn generate_terrain_chunk(&self, pos: ChunkPos) -> Chunk {
+        let Some(pipe) = &self.vanilla_pipeline else {
+            return self.generate_chunk(pos);
+        };
+        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        let base_wx = pos.x * 16;
+        let base_wz = pos.z * 16;
+        let height = (self.section_count * 16) as i32;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, base_wx, self.min_y, height, base_wz);
+        self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, false);
+        chunk
+    }
+
+    /// Runs Paper 26.3's exact terrain pipeline (`fillBiomesFromNoise`, `doFill` with
+    /// `NoiseBasedAquifer`, `MaterialSystem.buildSurface`, and optional `generateCarvers`) into `chunk`.
+    fn fill_vanilla_terrain(
+        &self,
+        pos: ChunkPos,
+        pipe: &VanillaOverworldPipeline,
+        chunk: &mut Chunk,
+        ctx: &mut ChunkDensityContext<'_>,
+        place_ores: bool,
+        run_carvers: bool,
+    ) -> ([[i32; 16]; 16], [[usize; 16]; 16]) {
+        let base_wx = pos.x * 16;
+        let base_wz = pos.z * 16;
+        let height = (self.section_count * 16) as i32;
+        let max_y = self.min_y + height - 1;
+        let height_usize = height as usize;
+
+        // 1. Sample 3D biomes into each section's 4x4x4 container via 6D ClimateRTree
+        let climate = ClimateRTree::overworld();
+        for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
+            let sec_base_y = self.min_y + (sec_idx as i32) * 16;
+            for by in 0..4 {
+                let wy = sec_base_y + (by as i32) * 4;
+                for bz in 0..4 {
+                    let wz = base_wz + (bz as i32) * 4;
+                    for bx in 0..4 {
+                        let wx = base_wx + (bx as i32) * 4;
+                        let pt = ClimatePoint::from_floats(
+                            ctx.eval(pipe.temperature, wx, wy, wz) as f32,
+                            ctx.eval(pipe.vegetation, wx, wy, wz) as f32,
+                            ctx.eval(pipe.continents, wx, wy, wz) as f32,
+                            ctx.eval(pipe.erosion, wx, wy, wz) as f32,
+                            ctx.eval(pipe.depth, wx, wy, wz) as f32,
+                            ctx.eval(pipe.ridges, wx, wy, wz) as f32,
+                        );
+                        section.set_biome(bx, by, bz, climate.sample(pt));
+                    }
+                }
+            }
+        }
+
+        // 2. Pass 1 (`doFill`): 3D final_density + exact Paper 26.3 NoiseBasedAquifer
+        let mut aquifer = pipe.aquifer.as_ref().map(|aq| {
+            aq.create_for_volume(
+                self.seed,
+                ctx,
+                base_wx,
+                self.min_y,
+                base_wz,
+                base_wx + 15,
+                max_y,
+                base_wz + 15,
+            )
+        });
+        let mut world_surface = [[self.min_y; 16]; 16];
+        for lz in 0..16usize {
+            let wz = base_wz + lz as i32;
+            for lx in 0..16usize {
+                let wx = base_wx + lx as i32;
+                for dy in (0..height_usize).rev() {
+                    let y = self.min_y + dy as i32;
+                    let density = ctx.eval(pipe.final_density, wx, y, wz);
+                    let state = match &mut aquifer {
+                        Some(aq) => aq
+                            .compute_substance(ctx, wx, y, wz, density)
+                            .unwrap_or(self.default_block),
+                        None => {
+                            if density > 0.0 {
+                                self.default_block
+                            } else if y < self.sea_level {
+                                self.default_fluid
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    if state != 0 {
+                        chunk.set_block(lx, y, lz, state);
+                        if world_surface[lz][lx] == self.min_y {
+                            world_surface[lz][lx] = y;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Pass 2 (`MaterialSystem.buildSurface`): apply material rules on top of doFill blocks
+        let regs = GameRegistries::global();
+        let noise_random = XoroshiroPositionalRandomFactory::from_world_seed(self.seed);
+        let mut heights = [[self.min_y; 16]; 16];
+        let mut biome_indices = [[self.plains_idx; 16]; 16];
+        let mut stone_depth_below_col = vec![0i32; height_usize];
+
+        for lz in 0..16usize {
+            let wz = base_wz + lz as i32;
+            for lx in 0..16usize {
+                let wx = base_wx + lx as i32;
+                let prelim = ctx.eval(pipe.preliminary_surface, wx, 0, wz).floor() as i32;
+
+                // Surface gradient (steepness) from WORLD_SURFACE_WG matching MaterialSystem
+                let h_n = world_surface[lz.saturating_sub(1)][lx];
+                let h_s = world_surface[(lz + 1).min(15)][lx];
+                let h_w = world_surface[lz][lx.saturating_sub(1)];
+                let h_e = world_surface[lz][(lx + 1).min(15)];
+                let steep = (h_s - h_n).abs() >= 4 || (h_e - h_w).abs() >= 4;
+
+                let surface_noise_val = pipe.arena.noises[pipe.surface_noise as usize].sample(
+                    f64::from(wx),
+                    0.0,
+                    f64::from(wz),
+                );
+                let surface_depth = (surface_noise_val * 2.75
+                    + 3.0
+                    + noise_random.at(wx, 0, wz).next_f64() * 0.25)
+                    as i32;
+                let surface_secondary = pipe.arena.noises[pipe.surface_secondary_noise as usize]
+                    .sample(f64::from(wx), 0.0, f64::from(wz));
+
+                // Precompute stone_depth_below from actual doFill blocks (includes aquifer barriers!)
+                let mut below_run = 0i32;
+                for dy in 0..height_usize {
+                    let y = self.min_y + dy as i32;
+                    let st = chunk.get_block(lx, y, lz);
+                    let is_solid = st != 0 && !regs.is_fluid_state(st);
+                    if is_solid {
+                        below_run += 1;
+                        stone_depth_below_col[dy] = below_run;
+                    } else {
+                        below_run = 0;
+                        stone_depth_below_col[dy] = 0;
+                    }
+                }
+
+                let mut stone_depth_above = 0i32;
+                let mut water_height = i32::MIN;
+                let mut top_solid_y = self.min_y;
+
+                for dy in (0..height_usize).rev() {
+                    let y = self.min_y + dy as i32;
+                    let old = chunk.get_block(lx, y, lz);
+                    if old == 0 {
+                        stone_depth_above = 0;
+                        water_height = i32::MIN;
+                    } else if regs.is_fluid_state(old) {
+                        if water_height == i32::MIN {
+                            water_height = y + 1;
+                        }
+                    } else {
+                        stone_depth_above += 1;
+                        if top_solid_y == self.min_y {
+                            top_solid_y = y;
+                        }
+                        let sec_idx = dy >> 4;
+                        let biome_id =
+                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
+                        let surf_ctx = SurfaceContext {
+                            x: wx,
+                            y,
+                            z: wz,
+                            stone_depth_above,
+                            stone_depth_below: stone_depth_below_col[dy],
+                            water_height,
+                            surface_depth,
+                            surface_secondary,
+                            preliminary_surface: prelim,
+                            steep,
+                            biome_id,
+                        };
+                        let evaluated = pipe.material_rules.evaluate(&surf_ctx, ctx);
+                        let new_state = match evaluated {
+                            Some(st) => st,
+                            None if place_ores => self.pick_underground_block(wx, y, wz),
+                            None => old,
+                        };
+                        if new_state != old {
+                            chunk.set_block(lx, y, lz, new_state);
+                        }
+                    }
+                }
+
+                heights[lz][lx] = top_solid_y;
+                let rel_y = (top_solid_y - self.min_y).max(0);
+                let sec_idx = (rel_y >> 4).min((self.section_count - 1) as i32) as usize;
+                let top_biome_id = chunk.sections()[sec_idx].get_biome(
+                    lx >> 2,
+                    ((rel_y & 15) >> 2) as usize,
+                    lz >> 2,
+                );
+                biome_indices[lz][lx] = self
+                    .biomes
+                    .iter()
+                    .position(|b| b.biome_id == top_biome_id)
+                    .unwrap_or(self.plains_idx);
+            }
+        }
+
+        if run_carvers {
+            super::carver::apply_overworld_carvers(
+                self.seed,
+                pos,
+                self.min_y,
+                height,
+                self.sea_level,
+                self.default_fluid,
+                chunk,
+                ctx,
+                aquifer.as_mut(),
+            );
+        }
+
+        (heights, biome_indices)
+    }
+
+    /// Generates a full chunk using the vanilla 3D density/aquifer/material pipeline.
     fn generate_chunk_vanilla_3d(&self, pos: ChunkPos, pipe: &VanillaOverworldPipeline) -> Chunk {
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         let base_wx = pos.x * 16;
@@ -244,9 +534,10 @@ impl NoiseChunkGenerator {
                     }
                     let origin_wx = struct_chunk.x * 16 + 8;
                     let origin_wz = struct_chunk.z * 16 + 8;
-                    let (surface_y, biome_idx) = self.sample_column(origin_wx, origin_wz);
-                    let biome_id = &self.biomes[biome_idx].id;
-                    if surface_y <= self.sea_level + 1 || !rule.matches_biome(biome_id) {
+                    let surface_y = self.sample_vanilla_surface_y(pipe, origin_wx, origin_wz);
+                    let biome_id =
+                        self.sample_vanilla_biome_name(pipe, origin_wx, surface_y, origin_wz);
+                    if surface_y <= self.sea_level + 1 || !rule.matches_biome(&biome_id) {
                         continue;
                     }
                     let start_pos = BlockPos::new(origin_wx, surface_y, origin_wz);
@@ -256,7 +547,7 @@ impl NoiseChunkGenerator {
                         cx,
                         cz,
                         start_pos,
-                        |wx, wz| self.sample_column(wx, wz).0,
+                        |wx, wz| self.sample_vanilla_surface_y(pipe, wx, wz),
                     ) && start.bbox.intersects(&chunk_bb)
                     {
                         beardifiers.extend(start.beardifier_boxes());
@@ -269,149 +560,43 @@ impl NoiseChunkGenerator {
             ctx.set_beardifiers(beardifiers);
         }
 
-        // 1. Sample 3D biomes into each section's 4x4x4 container via 6D ClimateRTree
-        let climate = ClimateRTree::overworld();
-        for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
-            let sec_base_y = self.min_y + (sec_idx as i32) * 16;
-            for by in 0..4 {
-                let wy = sec_base_y + (by as i32) * 4 + 2;
-                for bz in 0..4 {
-                    let wz = base_wz + (bz as i32) * 4 + 2;
-                    for bx in 0..4 {
-                        let wx = base_wx + (bx as i32) * 4 + 2;
-                        let pt = ClimatePoint::from_floats(
-                            ctx.eval(pipe.temperature, wx, wy, wz) as f32,
-                            ctx.eval(pipe.vegetation, wx, wy, wz) as f32,
-                            ctx.eval(pipe.continents, wx, wy, wz) as f32,
-                            ctx.eval(pipe.erosion, wx, wy, wz) as f32,
-                            ctx.eval(pipe.depth, wx, wy, wz) as f32,
-                            ctx.eval(pipe.ridges, wx, wy, wz) as f32,
-                        );
-                        section.set_biome(bx, by, bz, climate.sample(pt));
-                    }
+        let (_heights, _biome_indices) =
+            self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, true);
+
+        // Apply Paper 26.3 step 6/8/9 features across a 5x5 terrain grid so each of the
+        // 3x3 decorated chunks around `pos` has a full 3x3 WorldGenRegion.
+        let mut ore_grid: Vec<Chunk> = Vec::with_capacity(25);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if dx == 0 && dz == 0 {
+                    ore_grid.push(chunk);
+                    chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+                } else {
+                    let npos = ChunkPos::new(pos.x + dx, pos.z + dz);
+                    let mut nc = Chunk::new_empty(npos, self.min_y, self.section_count);
+                    let mut nctx = ChunkDensityContext::new(
+                        &pipe.arena,
+                        npos.x * 16,
+                        self.min_y,
+                        height,
+                        npos.z * 16,
+                    );
+                    self.fill_vanilla_terrain(npos, pipe, &mut nc, &mut nctx, false, true);
+                    ore_grid.push(nc);
                 }
             }
         }
+        pipe.ore_features
+            .apply_overworld_ores(self.seed, pos, self.min_y, height, &mut ore_grid);
+        super::overworld_features::apply_overworld_step9_features(
+            self.seed,
+            pos,
+            self.min_y,
+            height,
+            &mut ore_grid,
+        );
+        chunk = ore_grid.swap_remove(12);
 
-        // 2. Evaluate 3D final_density + Aquifer cavities + MaterialRule surface layers
-        let mut heights = [[self.min_y; 16]; 16];
-        let mut biome_indices = [[self.plains_idx; 16]; 16];
-        let mut prelim_surfaces = [[self.sea_level; 16]; 16];
-        for (lz, row) in prelim_surfaces.iter_mut().enumerate() {
-            for (lx, cell) in row.iter_mut().enumerate() {
-                let wx = base_wx + lx as i32;
-                let wz = base_wz + lz as i32;
-                *cell = ctx.eval(pipe.preliminary_surface, wx, 0, wz).round() as i32;
-            }
-        }
-
-        let height_usize = height as usize;
-        let mut solid_col = vec![false; height_usize];
-        let mut stone_depth_below_col = vec![0i32; height_usize];
-
-        for lz in 0..16 {
-            for lx in 0..16 {
-                let wx = base_wx + lx as i32;
-                let wz = base_wz + lz as i32;
-                let prelim = prelim_surfaces[lz][lx];
-                let steep = (lx > 0 && (prelim - prelim_surfaces[lz][lx - 1]).abs() >= 4)
-                    || (lz > 0 && (prelim - prelim_surfaces[lz - 1][lx]).abs() >= 4);
-
-                let surf_n = pipe.arena.noises[pipe.surface_noise as usize].sample(
-                    f64::from(wx),
-                    0.0,
-                    f64::from(wz),
-                );
-                let jitter = ((coord_hash(self.seed, wx, 0, wz) & 0xFF) as f64 / 255.0) * 0.25;
-                let surface_depth = (surf_n * 2.75 + 3.0 + jitter).floor() as i32;
-                let surface_secondary = pipe.arena.noises[pipe.surface_secondary_noise as usize]
-                    .sample(f64::from(wx), 0.0, f64::from(wz));
-
-                // Pre-scan bottom -> top to classify solid blocks and compute exact stone_depth_below
-                let mut below_run = 0i32;
-                for dy in 0..height_usize {
-                    let y = self.min_y + dy as i32;
-                    let is_solid = ctx.eval(pipe.final_density, wx, y, wz) > 0.0;
-                    solid_col[dy] = is_solid;
-                    if is_solid {
-                        below_run += 1;
-                        stone_depth_below_col[dy] = below_run;
-                    } else {
-                        below_run = 0;
-                        stone_depth_below_col[dy] = 0;
-                    }
-                }
-
-                let mut stone_depth_above = 0i32;
-                let mut water_height = i32::MIN;
-                let mut top_solid_y = self.min_y;
-
-                // Scan top -> bottom for accurate stone_depth_above and water_height
-                for dy in (0..height_usize).rev() {
-                    let y = self.min_y + dy as i32;
-                    if solid_col[dy] {
-                        stone_depth_above += 1;
-                        if top_solid_y == self.min_y {
-                            top_solid_y = y;
-                        }
-                        let sec_idx = dy >> 4;
-                        let biome_id =
-                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
-                        let surf_ctx = SurfaceContext {
-                            x: wx,
-                            y,
-                            z: wz,
-                            stone_depth_above,
-                            stone_depth_below: stone_depth_below_col[dy],
-                            water_height,
-                            surface_depth,
-                            surface_secondary,
-                            preliminary_surface: prelim,
-                            steep,
-                            biome_id,
-                        };
-                        let state = pipe
-                            .material_rules
-                            .evaluate(&surf_ctx, &mut ctx)
-                            .unwrap_or_else(|| self.pick_underground_block(wx, y, wz));
-                        if state != 0 {
-                            chunk.set_block(lx, y, lz, state);
-                        }
-                    } else {
-                        stone_depth_above = 0;
-                        let fluid = match &pipe.aquifer {
-                            Some(aq) => {
-                                aq.compute_fluid_or_barrier(self.seed, &mut ctx, wx, y, wz, prelim)
-                            }
-                            None => {
-                                if y < self.sea_level {
-                                    self.default_fluid
-                                } else {
-                                    0
-                                }
-                            }
-                        };
-                        if fluid == self.default_fluid && water_height == i32::MIN {
-                            water_height = y;
-                        }
-                        if fluid != 0 {
-                            chunk.set_block(lx, y, lz, fluid);
-                        }
-                    }
-                }
-                heights[lz][lx] = top_solid_y;
-                let sec_idx = ((top_solid_y - self.min_y).max(0) >> 4)
-                    .min((self.section_count - 1) as i32) as usize;
-                let top_biome_id = chunk.sections()[sec_idx].get_biome(lx >> 2, 0, lz >> 2);
-                biome_indices[lz][lx] = self
-                    .biomes
-                    .iter()
-                    .position(|b| b.biome_id == top_biome_id)
-                    .unwrap_or(self.plains_idx);
-            }
-        }
-
-        self.place_trees(&mut chunk, &heights, &biome_indices);
         for (struct_id, anchor_chunk, start) in &active_jigsaws {
             start.stamp_into_chunk(
                 &mut chunk,
@@ -867,5 +1052,42 @@ mod tests {
         // Must encode cleanly as a full MC 26.3 chunk packet with 3D biomes and Starlight light
         let packet = chunk.encode_chunk_with_light_packet();
         assert!(packet.len() > 256);
+
+        // Verify terrain quality metrics: solid ground exists, not Swiss-cheese flooded,
+        // and fluid_count is tracked accurately on every section.
+        let mut solid_blocks = 0usize;
+        let mut dry_underground_air = 0usize;
+        let mut water_blocks = 0usize;
+        let water_id = regs.block_state_id("minecraft:water").unwrap();
+        for (sec_idx, section) in chunk.sections().iter().enumerate() {
+            let mut expected_fluids = 0u16;
+            for ly in 0..16 {
+                let y = -64 + (sec_idx as i32) * 16 + ly as i32;
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        let st = section.get_block(lx, ly, lz);
+                        if regs.is_fluid_state(st) {
+                            expected_fluids += 1;
+                        }
+                        if st == water_id {
+                            water_blocks += 1;
+                        } else if st == 0 && y < 40 && y > -54 {
+                            dry_underground_air += 1;
+                        } else if st != 0 {
+                            solid_blocks += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                section.fluid_count(),
+                expected_fluids,
+                "ChunkSection::fluid_count must match actual fluid blocks in section {sec_idx}"
+            );
+        }
+        assert!(
+            solid_blocks > 20_000,
+            "chunk (0,0) should be predominantly solid underground, got only {solid_blocks} solid blocks (water={water_blocks}, dry_cave_air={dry_underground_air})"
+        );
     }
 }
