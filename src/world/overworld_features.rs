@@ -121,6 +121,20 @@ impl JavaBlockPosSet {
     fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// Removes and returns the first element in `java.util.HashSet` bucket iteration order.
+    fn pop_first(&mut self) -> Option<(i32, i32, i32)> {
+        if self.len == 0 {
+            return None;
+        }
+        for b in &mut self.buckets {
+            if !b.is_empty() {
+                self.len -= 1;
+                return Some(b.remove(0));
+            }
+        }
+        None
+    }
 }
 
 struct OwGrid<'a> {
@@ -131,20 +145,83 @@ struct OwGrid<'a> {
     max_y: i32,
     zoom_seed: i64,
     grid: &'a mut [Chunk],
+    /// Snapshot of `WORLD_SURFACE_WG` (`y + 1` of highest non-air block) taken before decoration.
+    world_surface_wg: Vec<i32>,
+    /// Snapshot of `OCEAN_FLOOR_WG` (`y + 1` of highest non-air non-fluid block) taken before decoration.
+    ocean_floor_wg: Vec<i32>,
+}
+
+/// Snapshots `WORLD_SURFACE_WG` (`y + 1` of highest non-air block) across a square terrain grid.
+pub fn snapshot_world_surface_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec<i32> {
+    let dim = (grid.len() as f64).sqrt().round() as usize;
+    let max_y = min_y + height - 1;
+    let air = st("minecraft:air");
+    let cave_air = st("minecraft:cave_air");
+    let void_air = st("minecraft:void_air");
+    let side = dim * 16;
+    let mut world_surface_wg = vec![min_y; side * side];
+    for cz in 0..dim {
+        for cx in 0..dim {
+            let c = &grid[cz * dim + cx];
+            for lz in 0..16usize {
+                for lx in 0..16usize {
+                    let mut top = min_y;
+                    for y in (min_y..=max_y).rev() {
+                        let s = c.get_block(lx, y, lz);
+                        if s != air && s != cave_air && s != void_air {
+                            top = y + 1;
+                            break;
+                        }
+                    }
+                    world_surface_wg[(cz * 16 + lz) * side + (cx * 16 + lx)] = top;
+                }
+            }
+        }
+    }
+    world_surface_wg
 }
 
 impl<'a> OwGrid<'a> {
-    fn new(seed: i64, center: ChunkPos, min_y: i32, height: i32, grid: &'a mut [Chunk]) -> Self {
+    fn from_snapshots(
+        seed: i64,
+        center: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &'a mut [Chunk],
+        world_surface_wg: Vec<i32>,
+        ocean_floor_wg: Vec<i32>,
+    ) -> Self {
         let dim = (grid.len() as f64).sqrt().round() as i32;
         let half = dim / 2;
+        let max_y = min_y + height - 1;
         Self {
             dim,
             min_cx: center.x - half,
             min_cz: center.z - half,
             min_y,
-            max_y: min_y + height - 1,
+            max_y,
             zoom_seed: obfuscate_seed_sha256(seed),
             grid,
+            world_surface_wg,
+            ocean_floor_wg,
+        }
+    }
+
+    fn new(seed: i64, center: ChunkPos, min_y: i32, height: i32, grid: &'a mut [Chunk]) -> Self {
+        let ws = snapshot_world_surface_wg(min_y, height, grid);
+        let of = super::ore_feature::snapshot_ocean_floor_wg(min_y, height, grid);
+        Self::from_snapshots(seed, center, min_y, height, grid, ws, of)
+    }
+
+    #[inline]
+    fn ocean_floor_wg_y(&self, wx: i32, wz: i32) -> i32 {
+        let side = self.dim * 16;
+        let gx = wx - self.min_cx * 16;
+        let gz = wz - self.min_cz * 16;
+        if (0..side).contains(&gx) && (0..side).contains(&gz) {
+            self.ocean_floor_wg[(gz as usize) * (side as usize) + (gx as usize)]
+        } else {
+            self.min_y
         }
     }
 
@@ -336,6 +413,19 @@ impl LushBlocks {
             spore_blossom,
             cave_vines_plant,
             cave_vines_plant_berries,
+            st_props("minecraft:vine", &[("up", "true")]),
+            st_props("minecraft:vine", &[("north", "true")]),
+            st_props("minecraft:vine", &[("south", "true")]),
+            st_props("minecraft:vine", &[("west", "true")]),
+            st_props("minecraft:vine", &[("east", "true")]),
+            st("minecraft:brown_mushroom"),
+            st("minecraft:red_mushroom"),
+            st("minecraft:torch"),
+            st_props("minecraft:wall_torch", &[("facing", "north")]),
+            st_props("minecraft:wall_torch", &[("facing", "south")]),
+            st_props("minecraft:wall_torch", &[("facing", "west")]),
+            st_props("minecraft:wall_torch", &[("facing", "east")]),
+            st("minecraft:cobweb"),
         ];
         for b in &cave_vines_head {
             non_solid_plants.extend_from_slice(b);
@@ -350,6 +440,34 @@ impl LushBlocks {
         }
         for d in &big_dripleaf {
             non_solid_plants.extend_from_slice(d);
+        }
+        // Include all 128 glow_lichen states as non-solid (does not block motion)
+        let bools = ["false", "true"];
+        for d in 0..2 {
+            for u in 0..2 {
+                for n in 0..2 {
+                    for s in 0..2 {
+                        for w in 0..2 {
+                            for e in 0..2 {
+                                for wl in 0..2 {
+                                    non_solid_plants.push(st_props(
+                                        "minecraft:glow_lichen",
+                                        &[
+                                            ("down", bools[d]),
+                                            ("east", bools[e]),
+                                            ("north", bools[n]),
+                                            ("south", bools[s]),
+                                            ("up", bools[u]),
+                                            ("waterlogged", bools[wl]),
+                                            ("west", bools[w]),
+                                        ],
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Self {
@@ -389,6 +507,14 @@ impl LushBlocks {
         !self.is_air(s)
             && !GameRegistries::global().is_fluid_state(s)
             && !self.non_solid_plants.contains(&s)
+    }
+
+    #[inline]
+    fn is_face_sturdy(&self, s: u32, face_up: bool) -> bool {
+        if face_up && (s == self.azalea || s == self.flowering_azalea) {
+            return true;
+        }
+        self.is_solid(s)
     }
 
     #[inline]
@@ -680,7 +806,7 @@ fn place_vegetation_patch(
 
                 let by = py + inwards;
                 let below_state = world.get(px, by, pz);
-                if b.is_air(world.get(px, py, pz)) && b.is_solid(below_state) {
+                if b.is_air(world.get(px, py, pz)) && b.is_face_sturdy(below_state, !ceiling) {
                     let mut depth = next_inclusive(rng, depth_min, depth_max);
                     if extra_bottom_chance > 0.0 && rng.next_f32() < extra_bottom_chance {
                         depth += 1;
@@ -762,17 +888,22 @@ fn place_vegetation_patch(
     }
 }
 
-    /// Applies Overworld step 9 Lush Caves + Dark Forest / Forest trees & ground patches
-/// over a 3x3 chunk grid.
-pub fn apply_overworld_step9_features(
+/// Applies Overworld step 9 features for a single chunk `(cx, cz)` using pre-decoration heightmap snapshots.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_overworld_step9_chunk(
     seed: i64,
     center_pos: ChunkPos,
     min_y: i32,
     height: i32,
     grid: &mut [Chunk],
+    world_surface_wg: &[i32],
+    ocean_floor_wg: &[i32],
+    cx: i32,
+    cz: i32,
 ) {
     let b = LushBlocks::load();
     let tb = TreeBlocks::load();
+    let gl = GlowLichenBlocks::load();
     let mut has_lush = false;
     let mut has_dark_forest = false;
     let mut has_forest = false;
@@ -797,37 +928,172 @@ pub fn apply_overworld_step9_features(
             }
         }
     }
-    if !has_lush && !has_dark_forest && !has_forest && !has_river {
-        return;
-    }
+    let mut world = OwGrid::from_snapshots(
+        seed,
+        center_pos,
+        min_y,
+        height,
+        grid,
+        world_surface_wg.to_vec(),
+        ocean_floor_wg.to_vec(),
+    );
+    apply_step9_for_chunk(
+        &mut world,
+        seed,
+        min_y,
+        cx,
+        cz,
+        &b,
+        &tb,
+        &gl,
+        has_lush,
+        has_dark_forest,
+        has_forest,
+        has_river,
+    );
+}
 
+/// Applies Overworld step 9 Lush Caves + Dark Forest / Forest trees & ground patches
+/// over a 3x3 chunk grid.
+pub fn apply_overworld_step9_features(
+    seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+) {
+    let b = LushBlocks::load();
+    let tb = TreeBlocks::load();
+    let gl = GlowLichenBlocks::load();
+    let mut has_lush = false;
+    let mut has_dark_forest = false;
+    let mut has_forest = false;
+    let mut has_river = false;
+    for c in grid.iter() {
+        for sec in c.sections() {
+            for by in 0..4 {
+                for bz in 0..4 {
+                    for bx in 0..4 {
+                        let bid = sec.get_biome(bx, by, bz);
+                        if bid == b.lush_caves_biome {
+                            has_lush = true;
+                        } else if bid == tb.dark_forest_biome {
+                            has_dark_forest = true;
+                        } else if bid == tb.forest_biome {
+                            has_forest = true;
+                        } else if bid == tb.river_biome {
+                            has_river = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut world = OwGrid::new(seed, center_pos, min_y, height, grid);
     let min_cx = center_pos.x - 1;
     let min_cz = center_pos.z - 1;
-
     for dz in 0..3 {
         for dx in 0..3 {
-            let cx = min_cx + dx;
-            let cz = min_cz + dz;
-            let origin_x = cx * 16;
-            let origin_z = cz * 16;
-            let mut rng = WorldgenRandom::new_xoroshiro(0);
-            let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+            apply_step9_for_chunk(
+                &mut world,
+                seed,
+                min_y,
+                min_cx + dx,
+                min_cz + dz,
+                &b,
+                &tb,
+                &gl,
+                has_lush,
+                has_dark_forest,
+                has_forest,
+                has_river,
+            );
+        }
+    }
+}
 
-            // Step 9, index 20: minecraft:dark_forest_vegetation
-            if has_dark_forest {
-                rng.set_feature_seed(dec_seed, 20, 9);
-                for _ in 0..16 {
+#[allow(clippy::too_many_arguments)]
+fn apply_step9_for_chunk(
+    world: &mut OwGrid<'_>,
+    seed: i64,
+    min_y: i32,
+    cx: i32,
+    cz: i32,
+    b: &LushBlocks,
+    tb: &TreeBlocks,
+    gl: &GlowLichenBlocks,
+    has_lush: bool,
+    has_dark_forest: bool,
+    has_forest: bool,
+    has_river: bool,
+) {
+    let origin_x = cx * 16;
+    let origin_z = cz * 16;
+    let mut rng = WorldgenRandom::new_xoroshiro(0);
+    let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+
+    // Step 9, index 0: minecraft:glow_lichen (present in all Overworld biomes)
+    {
+        rng.set_feature_seed(dec_seed, 0, 9);
+        let count = next_inclusive(&mut rng, 104, 157);
+        for _ in 0..count {
+            let y = next_inclusive(&mut rng, min_y, 256);
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            if y <= world.ocean_floor_wg_y(x, z) - 13 {
+                place_glow_lichen(world, &mut rng, b, tb, gl, x, y, z);
+            }
+        }
+    }
+
+    // Step 9, index 20: minecraft:dark_forest_vegetation
+    if has_dark_forest {
+        rng.set_feature_seed(dec_seed, 20, 9);
+        for _ in 0..16 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let surface_y = world.world_surface_y(x, z, b);
+            let ocean_y = world.ocean_floor_y(x, z, b, tb);
+            if surface_y - ocean_y > 0 {
+                continue;
+            }
+            let y = ocean_y;
+            if world.get_biome(x, y, z) == tb.dark_forest_biome {
+                place_dark_forest_vegetation(world, &mut rng, b, tb, x, y, z);
+            }
+        }
+    }
+
+            // Step 9, index 24: minecraft:forest_flowers
+            if has_dark_forest || has_forest {
+                rng.set_feature_seed(dec_seed, 24, 9);
+                if rng.next_f32() < 1.0_f32 / 7.0_f32 {
                     let x = origin_x + rng.next_u32_bounded(16) as i32;
                     let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let surface_y = world.world_surface_wg_y(x, z, &b);
-                    let ocean_y = world.ocean_floor_y(x, z, &b, &tb);
-                    if surface_y - ocean_y > 0 {
-                        continue;
-                    }
-                    let y = ocean_y;
-                    if world.get_biome(x, y, z) == tb.dark_forest_biome {
-                        place_dark_forest_vegetation(&mut world, &mut rng, &b, &tb, x, y, z);
+                    let y = world.motion_blocking_y(x, z, b, tb);
+                    let cnt = next_inclusive(&mut rng, -3, 1).clamp(0, 1);
+                    for _ in 0..cnt {
+                        let bid = world.get_biome(x, y, z);
+                        if bid == tb.dark_forest_biome || bid == tb.forest_biome {
+                            let kind = rng.next_u32_bounded(4);
+                            for _ in 0..96 {
+                                let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                                let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                                let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                                if world.in_bounds(ox, oy, oz)
+                                    && b.is_air(world.get(ox, oy, oz))
+                                    && tb.is_dirt_like(world.get(ox, oy - 1, oz))
+                                {
+                                    if kind == 3 {
+                                        world.set(ox, oy, oz, tb.lily_of_the_valley);
+                                    } else if b.is_air(world.get(ox, oy + 1, oz)) {
+                                        let (lo, hi) = tb.tall_flowers[kind as usize];
+                                        world.set(ox, oy, oz, lo);
+                                        world.set(ox, oy + 1, oz, hi);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -839,14 +1105,14 @@ pub fn apply_overworld_step9_features(
                 for _ in 0..count {
                     let x = origin_x + rng.next_u32_bounded(16) as i32;
                     let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let surface_y = world.world_surface_wg_y(x, z, &b);
-                    let ocean_y = world.ocean_floor_y(x, z, &b, &tb);
+                    let surface_y = world.world_surface_y(x, z, b);
+                    let ocean_y = world.ocean_floor_y(x, z, b, tb);
                     if surface_y - ocean_y > 0 {
                         continue;
                     }
                     let y = ocean_y;
                     if world.get_biome(x, y, z) == tb.forest_biome {
-                        place_forest_tree(&mut world, &mut rng, &b, &tb, x, y, z);
+                        place_forest_tree(world, &mut rng, b, tb, x, y, z);
                     }
                 }
             }
@@ -860,13 +1126,13 @@ pub fn apply_overworld_step9_features(
                 let x = origin_x + rng.next_u32_bounded(16) as i32;
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(&world, &b, x, y, z, 1, 12) {
+                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
                     let py = hit_y - 1;
                     if world.get_biome(x, py, z) == b.lush_caves_biome {
                         place_vegetation_patch(
-                            &mut world,
+                            world,
                             &mut rng,
-                            &b,
+                            b,
                             x,
                             py,
                             z,
@@ -894,10 +1160,10 @@ pub fn apply_overworld_step9_features(
                 let x = origin_x + rng.next_u32_bounded(16) as i32;
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(&world, &b, x, y, z, 1, 12) {
+                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
                     let py = hit_y - 1;
                     if world.get_biome(x, py, z) == b.lush_caves_biome {
-                        place_cave_vine_column(&mut world, &mut rng, &b, x, py, z, false);
+                        place_cave_vine_column(world, &mut rng, b, x, py, z, false);
                     }
                 }
             }
@@ -908,16 +1174,16 @@ pub fn apply_overworld_step9_features(
                 let x = origin_x + rng.next_u32_bounded(16) as i32;
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(&world, &b, x, y, z, -1, 12) {
+                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
                     let py = hit_y + 1;
                     if world.get_biome(x, py, z) == b.lush_caves_biome {
                         let use_true = rng.next_bool();
                         if use_true {
                             // clay_with_dripleaves
                             place_vegetation_patch(
-                                &mut world,
+                                world,
                                 &mut rng,
-                                &b,
+                                b,
                                 x,
                                 py,
                                 z,
@@ -938,9 +1204,9 @@ pub fn apply_overworld_step9_features(
                         } else {
                             // clay_pool_with_dripleaves
                             place_vegetation_patch(
-                                &mut world,
+                                world,
                                 &mut rng,
-                                &b,
+                                b,
                                 x,
                                 py,
                                 z,
@@ -969,13 +1235,13 @@ pub fn apply_overworld_step9_features(
                 let x = origin_x + rng.next_u32_bounded(16) as i32;
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(&world, &b, x, y, z, -1, 12) {
+                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
                     let py = hit_y + 1;
                     if world.get_biome(x, py, z) == b.lush_caves_biome {
                         place_vegetation_patch(
-                            &mut world,
+                            world,
                             &mut rng,
-                            &b,
+                            b,
                             x,
                             py,
                             z,
@@ -1003,7 +1269,7 @@ pub fn apply_overworld_step9_features(
                 let x = origin_x + rng.next_u32_bounded(16) as i32;
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(&world, &b, x, y, z, 1, 12) {
+                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
                     let py = hit_y - 1;
                     if world.get_biome(x, py, z) == b.lush_caves_biome
                         && world.in_bounds(x, py, z)
@@ -1014,7 +1280,64 @@ pub fn apply_overworld_step9_features(
                     }
                 }
             }
+
+            // Step 9, index 36: minecraft:classic_vines_cave_feature
+            rng.set_feature_seed(dec_seed, 36, 9);
+            for _ in 0..256 {
+                let x = origin_x + rng.next_u32_bounded(16) as i32;
+                let z = origin_z + rng.next_u32_bounded(16) as i32;
+                let y = next_inclusive(&mut rng, min_y, 256);
+                if world.get_biome(x, y, z) == b.lush_caves_biome
+                    && world.in_bounds(x, y, z)
+                    && b.is_air(world.get(x, y, z))
+                {
+                    // VinesFeature: Direction.values() excluding DOWN -> UP, NORTH, SOUTH, WEST, EAST
+                    let vine_dirs = [
+                        (0, 1, 0, tb.vine_up),
+                        (0, 0, -1, tb.vine_north),
+                        (0, 0, 1, tb.vine_south),
+                        (-1, 0, 0, tb.vine_west),
+                        (1, 0, 0, tb.vine_east),
+                    ];
+                    for (dx, dy, dz, vst) in vine_dirs {
+                        let nb = world.get(x + dx, y + dy, z + dz);
+                        if b.is_solid(nb) && !tb.is_leaves(nb) && !tb.is_non_solid_decor(nb) {
+                            world.set(x, y, z, vst);
+                            break;
+                        }
+                    }
+                }
+            }
             } // end if has_lush
+
+            // Step 9, index 60: minecraft:flower_default
+            if has_forest || has_dark_forest {
+                rng.set_feature_seed(dec_seed, 60, 9);
+                if rng.next_f32() < 1.0_f32 / 32.0_f32 {
+                    let x = origin_x + rng.next_u32_bounded(16) as i32;
+                    let z = origin_z + rng.next_u32_bounded(16) as i32;
+                    let y = world.motion_blocking_y(x, z, b, tb);
+                    let bid = world.get_biome(x, y, z);
+                    if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                        for _ in 0..64 {
+                            let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                            let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                            let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                            if world.in_bounds(ox, oy, oz)
+                                && b.is_air(world.get(ox, oy, oz))
+                                && tb.is_dirt_like(world.get(ox, oy - 1, oz))
+                            {
+                                let f = if rng.next_u32_bounded(3) < 2 {
+                                    tb.poppy
+                                } else {
+                                    tb.dandelion
+                                };
+                                world.set(ox, oy, oz, f);
+                            }
+                        }
+                    }
+                }
+            }
 
             // Step 9, index 62: minecraft:patch_grass_forest
             if has_forest || has_dark_forest {
@@ -1022,7 +1345,7 @@ pub fn apply_overworld_step9_features(
                 for _ in 0..2 {
                     let x = origin_x + rng.next_u32_bounded(16) as i32;
                     let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.world_surface_wg_y(x, z, &b);
+                    let y = world.world_surface_wg_y(x, z, b);
                     let bid = world.get_biome(x, y, z);
                     if bid == tb.forest_biome || bid == tb.dark_forest_biome {
                         for _ in 0..32 {
@@ -1040,13 +1363,46 @@ pub fn apply_overworld_step9_features(
                 }
             }
 
+            // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
+            // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
+            if has_forest || has_dark_forest {
+                for &(fidx, chance, m_state) in &[
+                    (76i32, 256.0_f32, tb.brown_mushroom),
+                    (77i32, 512.0_f32, tb.red_mushroom),
+                ] {
+                    rng.set_feature_seed(dec_seed, fidx, 9);
+                    if rng.next_f32() < 1.0_f32 / chance {
+                        let x = origin_x + rng.next_u32_bounded(16) as i32;
+                        let z = origin_z + rng.next_u32_bounded(16) as i32;
+                        let y = world.motion_blocking_y(x, z, b, tb);
+                        let bid = world.get_biome(x, y, z);
+                        if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                            for _ in 0..96 {
+                                let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                                let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                                let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                                if world.in_bounds(ox, oy, oz) && b.is_air(world.get(ox, oy, oz)) {
+                                    let below = world.get(ox, oy - 1, oz);
+                                    if b.is_solid(below)
+                                        && !tb.is_leaves(below)
+                                        && !tb.is_non_solid_decor(below)
+                                    {
+                                        world.set(ox, oy, oz, m_state);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Step 9, index 80: minecraft:patch_leaf_litter
             if has_forest || has_dark_forest {
                 rng.set_feature_seed(dec_seed, 80, 9);
                 for _ in 0..2 {
                     let x = origin_x + rng.next_u32_bounded(16) as i32;
                     let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.world_surface_wg_y(x, z, &b);
+                    let y = world.world_surface_wg_y(x, z, b);
                     let bid = world.get_biome(x, y, z);
                     if bid == tb.forest_biome || bid == tb.dark_forest_biome {
                         for _ in 0..32 {
@@ -1074,7 +1430,7 @@ pub fn apply_overworld_step9_features(
                     let ox = bx + sample_trapezoid(&mut rng, -7, 7, 0);
                     let _oy_off = sample_trapezoid(&mut rng, 0, 0, 0);
                     let oz = bz + sample_trapezoid(&mut rng, -7, 7, 0);
-                    let oy = world.ocean_floor_y(ox, oz, &b, &tb);
+                    let oy = world.ocean_floor_y(ox, oz, b, tb);
                     if world.in_bounds(ox, oy, oz)
                         && world.get(ox, oy, oz) == b.water
                         && world.get_biome(ox, oy, oz) == tb.river_biome
@@ -1094,8 +1450,6 @@ pub fn apply_overworld_step9_features(
                     }
                 }
             }
-        }
-    }
 }
 
 struct TreeBlocks {
@@ -1116,6 +1470,7 @@ struct TreeBlocks {
     birch_log_z: u32,
     red_mushroom: u32,
     brown_mushroom: u32,
+    vine_up: u32,
     vine_east: u32,
     vine_west: u32,
     vine_south: u32,
@@ -1137,6 +1492,11 @@ struct TreeBlocks {
     tall_seagrass_lower: u32,
     tall_seagrass_upper: u32,
     magma_block: u32,
+    poppy: u32,
+    dandelion: u32,
+    lily_of_the_valley: u32,
+    /// `[lilac, rose_bush, peony]` as `(lower, upper)`
+    tall_flowers: [(u32, u32); 3],
     dark_forest_biome: u32,
     forest_biome: u32,
     river_biome: u32,
@@ -1227,6 +1587,7 @@ impl TreeBlocks {
             birch_log_z: st_props("minecraft:birch_log", &[("axis", "z")]),
             red_mushroom: st("minecraft:red_mushroom"),
             brown_mushroom: st("minecraft:brown_mushroom"),
+            vine_up: st_props("minecraft:vine", &[("up", "true")]),
             vine_east: st_props("minecraft:vine", &[("east", "true")]),
             vine_west: st_props("minecraft:vine", &[("west", "true")]),
             vine_south: st_props("minecraft:vine", &[("south", "true")]),
@@ -1243,6 +1604,23 @@ impl TreeBlocks {
             tall_seagrass_lower: st_props("minecraft:tall_seagrass", &[("half", "lower")]),
             tall_seagrass_upper: st_props("minecraft:tall_seagrass", &[("half", "upper")]),
             magma_block: st("minecraft:magma_block"),
+            poppy: st("minecraft:poppy"),
+            dandelion: st("minecraft:dandelion"),
+            lily_of_the_valley: st("minecraft:lily_of_the_valley"),
+            tall_flowers: [
+                (
+                    st_props("minecraft:lilac", &[("half", "lower")]),
+                    st_props("minecraft:lilac", &[("half", "upper")]),
+                ),
+                (
+                    st_props("minecraft:rose_bush", &[("half", "lower")]),
+                    st_props("minecraft:rose_bush", &[("half", "upper")]),
+                ),
+                (
+                    st_props("minecraft:peony", &[("half", "lower")]),
+                    st_props("minecraft:peony", &[("half", "upper")]),
+                ),
+            ],
             dark_forest_biome: biome_id("minecraft:dark_forest"),
             forest_biome: biome_id("minecraft:forest"),
             river_biome: biome_id("minecraft:river"),
@@ -1298,10 +1676,29 @@ impl TreeBlocks {
     }
 
     #[inline]
+    fn is_non_solid_decor(&self, s: u32) -> bool {
+        self.is_leaf_litter(s)
+            || s == self.seagrass
+            || s == self.tall_seagrass_lower
+            || s == self.tall_seagrass_upper
+            || s == self.poppy
+            || s == self.dandelion
+            || s == self.lily_of_the_valley
+            || self.tall_flowers.iter().any(|&(lo, hi)| s == lo || s == hi)
+            || s == self.red_mushroom
+            || s == self.brown_mushroom
+            || s == self.vine_up
+            || s == self.vine_east
+            || s == self.vine_west
+            || s == self.vine_south
+            || s == self.vine_north
+    }
+
+    #[inline]
     fn is_replaceable_by_trees(&self, b: &LushBlocks, s: u32) -> bool {
         b.is_air(s)
             || self.is_leaves(s)
-            || self.is_leaf_litter(s)
+            || self.is_non_solid_decor(s)
             || s == b.short_grass
             || s == b.tall_grass_lower
             || s == b.tall_grass_upper
@@ -1352,14 +1749,26 @@ impl TreeBlocks {
 }
 
 impl<'a> OwGrid<'a> {
-    /// `WORLD_SURFACE_WG`: `y + 1` of highest non-air block.
-    fn world_surface_wg_y(&self, wx: i32, wz: i32, b: &LushBlocks) -> i32 {
+    /// Live `WORLD_SURFACE`: `y + 1` of highest non-air block.
+    fn world_surface_y(&self, wx: i32, wz: i32, b: &LushBlocks) -> i32 {
         for y in (self.min_y..=self.max_y).rev() {
             if !b.is_air(self.get(wx, y, wz)) {
                 return y + 1;
             }
         }
         self.min_y
+    }
+
+    /// Cached `WORLD_SURFACE_WG` (from before step 9 features).
+    fn world_surface_wg_y(&self, wx: i32, wz: i32, _b: &LushBlocks) -> i32 {
+        let side = self.dim * 16;
+        let gx = wx - self.min_cx * 16;
+        let gz = wz - self.min_cz * 16;
+        if (0..side).contains(&gx) && (0..side).contains(&gz) {
+            self.world_surface_wg[(gz as usize) * (side as usize) + (gx as usize)]
+        } else {
+            self.min_y
+        }
     }
 
     /// `OCEAN_FLOOR`: `y + 1` of highest motion-blocking non-fluid block (terrain + logs + leaves).
@@ -1369,10 +1778,21 @@ impl<'a> OwGrid<'a> {
             let s = self.get(wx, y, wz);
             if !b.is_air(s)
                 && !regs.is_fluid_state(s)
-                && !tb.is_leaf_litter(s)
-                && s != tb.seagrass
-                && s != tb.tall_seagrass_lower
-                && s != tb.tall_seagrass_upper
+                && !tb.is_non_solid_decor(s)
+                && !b.non_solid_plants.contains(&s)
+            {
+                return y + 1;
+            }
+        }
+        self.min_y
+    }
+
+    /// `MOTION_BLOCKING`: `y + 1` of highest motion-blocking or fluid block.
+    fn motion_blocking_y(&self, wx: i32, wz: i32, b: &LushBlocks, tb: &TreeBlocks) -> i32 {
+        for y in (self.min_y..=self.max_y).rev() {
+            let s = self.get(wx, y, wz);
+            if !b.is_air(s)
+                && !tb.is_non_solid_decor(s)
                 && !b.non_solid_plants.contains(&s)
             {
                 return y + 1;
@@ -1387,7 +1807,7 @@ impl<'a> OwGrid<'a> {
             let s = self.get(wx, y, wz);
             if !b.is_air(s)
                 && !tb.is_leaves(s)
-                && !tb.is_leaf_litter(s)
+                && !tb.is_non_solid_decor(s)
                 && !b.non_solid_plants.contains(&s)
             {
                 return y + 1;
@@ -1415,32 +1835,69 @@ fn place_dark_forest_vegetation(
     // 0.0125 fallen_oak_tree
     // 0.1   fancy_oak_leaf_litter
     // default oak_leaf_litter
-    if rng.next_f32() < 0.025_f32 {
+    let trace = std::env::var("ZCRAFT_DF_TRACE").is_ok() && x.div_euclid(16) == -6 && z.div_euclid(16) == 3;
+    let sel = rng.next_f32();
+    if trace { eprint!("DF at {} {} {}: brown={}", x, y, z, sel); }
+    if sel < 0.025_f32 {
+        if trace { eprintln!(" -> brown"); }
         place_huge_brown_mushroom(world, rng, b, tb, x, y, z);
-    } else if rng.next_f32() < 0.05_f32 {
-        place_huge_red_mushroom(world, rng, b, tb, x, y, z);
-    } else if rng.next_f32() < 0.6666667_f32 {
-        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_dark_oak_tree(world, rng, b, tb, x, y, z);
+    } else {
+        let s2 = rng.next_f32();
+        if trace { eprint!(" red={}", s2); }
+        if s2 < 0.05_f32 {
+            if trace { eprintln!(" -> red"); }
+            place_huge_red_mushroom(world, rng, b, tb, x, y, z);
+        } else {
+            let s3 = rng.next_f32();
+            if trace { eprint!(" darkoak={}", s3); }
+            if s3 < 0.6666667_f32 {
+                if trace { eprintln!(" -> darkoak dirt={}", tb.is_dirt_like(world.get(x, y - 1, z))); }
+                if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                    place_dark_oak_tree(world, rng, b, tb, x, y, z);
+                }
+            } else {
+                let s4 = rng.next_f32();
+                if trace { eprint!(" fallen_birch={}", s4); }
+                if s4 < 0.0025_f32 {
+                    if trace { eprintln!(" -> fallen_birch"); }
+                    if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                        place_fallen_tree(world, rng, b, tb, x, y, z, false);
+                    }
+                } else {
+                    let s5 = rng.next_f32();
+                    if trace { eprint!(" birch={}", s5); }
+                    if s5 < 0.2_f32 {
+                        if trace { eprintln!(" -> birch"); }
+                        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                            place_simple_tree(world, rng, b, tb, x, y, z, 5, 2, tb.birch_log, tb.birch_leaves[6], true, false);
+                        }
+                    } else {
+                        let s6 = rng.next_f32();
+                        if trace { eprint!(" fallen_oak={}", s6); }
+                        if s6 < 0.0125_f32 {
+                            if trace { eprintln!(" -> fallen_oak"); }
+                            if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                                place_fallen_tree(world, rng, b, tb, x, y, z, true);
+                            }
+                        } else {
+                            let s7 = rng.next_f32();
+                            if trace { eprint!(" fancy={}", s7); }
+                            if s7 < 0.1_f32 {
+                                if trace { eprintln!(" -> fancy"); }
+                                if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                                    place_fancy_oak_tree(world, rng, b, tb, x, y, z, true, false);
+                                }
+                            } else {
+                                if trace { eprintln!(" -> oak dirt={}", tb.is_dirt_like(world.get(x, y - 1, z))); }
+                                if tb.is_dirt_like(world.get(x, y - 1, z)) {
+                                    place_simple_tree(world, rng, b, tb, x, y, z, 4, 2, tb.oak_log, tb.oak_leaves[6], true, false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-    } else if rng.next_f32() < 0.0025_f32 {
-        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_fallen_tree(world, rng, b, tb, x, y, z, false);
-        }
-    } else if rng.next_f32() < 0.2_f32 {
-        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_simple_tree(world, rng, b, tb, x, y, z, 5, 2, tb.birch_log, tb.birch_leaves[6], true, false);
-        }
-    } else if rng.next_f32() < 0.0125_f32 {
-        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_fallen_tree(world, rng, b, tb, x, y, z, true);
-        }
-    } else if rng.next_f32() < 0.1_f32 {
-        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_fancy_oak_tree(world, rng, b, tb, x, y, z, true, false);
-        }
-    } else if tb.is_dirt_like(world.get(x, y - 1, z)) {
-        place_simple_tree(world, rng, b, tb, x, y, z, 4, 2, tb.oak_log, tb.oak_leaves[6], true, false);
     }
 }
 
@@ -1618,8 +2075,9 @@ fn update_tree_leaves(
     tb: &TreeBlocks,
     logs: &[(i32, i32, i32)],
     foliage: &[(i32, i32, i32)],
+    decorations: &[(i32, i32, i32)],
 ) {
-    if logs.is_empty() || foliage.is_empty() {
+    if logs.is_empty() && foliage.is_empty() {
         return;
     }
     let mut min_x = i32::MAX;
@@ -1628,7 +2086,7 @@ fn update_tree_leaves(
     let mut max_x = i32::MIN;
     let mut max_y = i32::MIN;
     let mut max_z = i32::MIN;
-    for &(x, y, z) in logs.iter().chain(foliage.iter()) {
+    for &(x, y, z) in logs.iter().chain(foliage.iter()).chain(decorations.iter()) {
         min_x = min_x.min(x);
         min_y = min_y.min(y);
         min_z = min_z.min(z);
@@ -1640,9 +2098,17 @@ fn update_tree_leaves(
     let sy = (max_y - min_y + 1) as usize;
     let sz = (max_z - min_z + 1) as usize;
     let mut visited = vec![false; sx * sy * sz];
-    let mut buckets: [Vec<(i32, i32, i32)>; 7] = Default::default();
-    for &(x, y, z) in logs {
-        buckets[0].push((x, y, z));
+    for &(x, y, z) in decorations {
+        let idx = ((y - min_y) as usize * sz + (z - min_z) as usize) * sx + (x - min_x) as usize;
+        visited[idx] = true;
+    }
+    let mut trunk_set = JavaBlockPosSet::new();
+    for &p in logs {
+        trunk_set.insert(p);
+    }
+    let mut buckets: [JavaBlockPosSet; 7] = std::array::from_fn(|_| JavaBlockPosSet::new());
+    for p in trunk_set.iter() {
+        buckets[0].insert(p);
     }
     const DIRS: [(i32, i32, i32); 6] = [
         (0, -1, 0),
@@ -1660,18 +2126,17 @@ fn update_tree_leaves(
         if smallest_d >= 7 {
             break;
         }
-        let (x, y, z) = buckets[smallest_d].pop().unwrap();
+        // Vanilla TreeFeature.updateLeaves pops in java.util.HashSet iteration order and does NOT
+        // skip already-visited positions when popping (only when pushing neighbors).
+        let (x, y, z) = buckets[smallest_d].pop_first().unwrap();
         let idx = ((y - min_y) as usize * sz + (z - min_z) as usize) * sx + (x - min_x) as usize;
-        if visited[idx] {
-            continue;
-        }
-        visited[idx] = true;
         if smallest_d > 0 {
             let cur = world.get(x, y, z);
             if let Some(updated) = tb.leaf_with_distance(cur, smallest_d) {
                 world.set(x, y, z, updated);
             }
         }
+        visited[idx] = true;
         for (dx, dy, dz) in DIRS {
             let nx = x + dx;
             let ny = y + dy;
@@ -1688,7 +2153,7 @@ fn update_tree_leaves(
             if let Some(cur_d) = tb.optional_distance_at(cur) {
                 let new_d = (cur_d as usize).min(smallest_d + 1);
                 if new_d < 7 {
-                    buckets[new_d].push((nx, ny, nz));
+                    buckets[new_d].insert((nx, ny, nz));
                     smallest_d = smallest_d.min(new_d);
                 }
             }
@@ -1702,9 +2167,10 @@ fn apply_leaf_litter_decorators(
     b: &LushBlocks,
     tb: &TreeBlocks,
     logs: &[(i32, i32, i32)],
-) {
+) -> Vec<(i32, i32, i32)> {
+    let mut decors = Vec::new();
     if logs.is_empty() {
-        return;
+        return decors;
     }
     let min_y = logs.iter().map(|p| p.1).min().unwrap();
     let mut min_x = i32::MAX;
@@ -1728,11 +2194,12 @@ fn apply_leaf_litter_decorators(
         if b.is_air(world.get(px, above_y, pz))
             && b.is_solid(world.get(px, py, pz))
             && !tb.is_leaves(world.get(px, py, pz))
-            && !tb.is_leaf_litter(world.get(px, py, pz))
+            && !tb.is_non_solid_decor(world.get(px, py, pz))
             && world.motion_blocking_no_leaves_y(px, pz, b, tb) <= above_y
         {
             let ll = tb.leaf_litter_1_3[rng.next_u32_bounded(12) as usize];
             world.set(px, above_y, pz, ll);
+            decors.push((px, above_y, pz));
         }
     }
     // Decorator 2: tries=150, radius=2, height=2, segments 1..4
@@ -1744,13 +2211,15 @@ fn apply_leaf_litter_decorators(
         if b.is_air(world.get(px, above_y, pz))
             && b.is_solid(world.get(px, py, pz))
             && !tb.is_leaves(world.get(px, py, pz))
-            && !tb.is_leaf_litter(world.get(px, py, pz))
+            && !tb.is_non_solid_decor(world.get(px, py, pz))
             && world.motion_blocking_no_leaves_y(px, pz, b, tb) <= above_y
         {
             let ll = tb.leaf_litter_1_4[rng.next_u32_bounded(16) as usize];
             world.set(px, above_y, pz, ll);
+            decors.push((px, above_y, pz));
         }
     }
+    decors
 }
 
 fn place_dark_oak_tree(
@@ -1900,8 +2369,8 @@ fn place_dark_oak_tree(
         }
     }
 
-    apply_leaf_litter_decorators(world, rng, b, tb, &logs);
-    update_tree_leaves(world, tb, &logs, &foliage);
+    let decors = apply_leaf_litter_decorators(world, rng, b, tb, &logs);
+    update_tree_leaves(world, tb, &logs, &foliage, &decors);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1920,7 +2389,10 @@ fn place_simple_tree(
     with_leaf_litter: bool,
     with_bees: bool,
 ) {
-    let tree_height = base_height + rng.next_u32_bounded(height_rand_a + 1) as i32;
+    // StraightTrunkPlacer(baseHeight, heightRandA, 0): still calls nextInt(heightRandB + 1) = nextInt(1)!
+    let tree_height = base_height
+        + rng.next_u32_bounded(height_rand_a + 1) as i32
+        + rng.next_u32_bounded(1) as i32;
     if oy < world.min_y + 1 || oy + tree_height + 1 > world.max_y + 1 {
         return;
     }
@@ -1975,10 +2447,12 @@ fn place_simple_tree(
     if with_bees {
         let _ = rng.next_f32();
     }
-    if with_leaf_litter {
-        apply_leaf_litter_decorators(world, rng, b, tb, &logs);
-    }
-    update_tree_leaves(world, tb, &logs, &foliage);
+    let decors = if with_leaf_litter {
+        apply_leaf_litter_decorators(world, rng, b, tb, &logs)
+    } else {
+        Vec::new()
+    };
+    update_tree_leaves(world, tb, &logs, &foliage, &decors);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1993,8 +2467,8 @@ fn place_fancy_oak_tree(
     with_leaf_litter: bool,
     with_bees: bool,
 ) {
-    // FancyTrunkPlacer(3, 11, 0): treeHeight = 3 + nextInt(12)
-    let tree_height = 3 + rng.next_u32_bounded(12) as i32;
+    // FancyTrunkPlacer(3, 11, 0): treeHeight = 3 + nextInt(12) + nextInt(1)
+    let tree_height = 3 + rng.next_u32_bounded(12) as i32 + rng.next_u32_bounded(1) as i32;
     if oy < world.min_y + 1 || oy + tree_height + 1 > world.max_y + 1 {
         return;
     }
@@ -2132,8 +2606,8 @@ fn place_fancy_oak_tree(
             let r2 = (r * r) as f32;
             for dx in -r..=r {
                 for dz in -r..=r {
-                    let fx = (dx as f32) + 0.5;
-                    let fz = (dz as f32) + 0.5;
+                    let fx = (dx.abs() as f32) + 0.5;
+                    let fz = (dz.abs() as f32) + 0.5;
                     if fx * fx + fz * fz <= r2 {
                         let px = att.0 + dx;
                         let py = att.1 + yo;
@@ -2152,10 +2626,12 @@ fn place_fancy_oak_tree(
     if with_bees {
         let _ = rng.next_f32();
     }
-    if with_leaf_litter {
-        apply_leaf_litter_decorators(world, rng, b, tb, &logs);
-    }
-    update_tree_leaves(world, tb, &logs, &foliage);
+    let decors = if with_leaf_litter {
+        apply_leaf_litter_decorators(world, rng, b, tb, &logs)
+    } else {
+        Vec::new()
+    };
+    update_tree_leaves(world, tb, &logs, &foliage, &decors);
 }
 
 fn place_fallen_tree(
@@ -2200,12 +2676,15 @@ fn place_fallen_tree(
     let (dx, dz, is_x) = HDIRS[rng.next_u32_bounded(4) as usize];
     let log_len = next_inclusive(rng, min_len, max_len) - 2;
     let dist = 2 + rng.next_u32_bounded(2) as i32;
+    let is_sturdy = |world: &OwGrid<'_>, x: i32, y: i32, z: i32| -> bool {
+        let s = world.get(x, y, z);
+        b.is_solid(s) && !tb.is_leaves(s) && !tb.is_non_solid_decor(s)
+    };
     let mut lx = ox + dx * dist;
     let mut ly = oy + 1;
     let mut lz = oz + dz * dist;
     for _ in 0..6 {
-        if tb.is_replaceable_by_trees(b, world.get(lx, ly, lz))
-            && b.is_solid(world.get(lx, ly - 1, lz))
+        if tb.is_replaceable_by_trees(b, world.get(lx, ly, lz)) && is_sturdy(world, lx, ly - 1, lz)
         {
             break;
         }
@@ -2220,7 +2699,7 @@ fn place_fallen_tree(
         if !tb.is_replaceable_by_trees(b, world.get(px, ly, pz)) {
             return;
         }
-        if !b.is_solid(world.get(px, ly - 1, pz)) {
+        if !is_sturdy(world, px, ly - 1, pz) {
             gap += 1;
             if gap > 2 {
                 return;
@@ -2231,17 +2710,25 @@ fn place_fallen_tree(
     }
 
     let side_log = if is_x { log_x } else { log_z };
-    let mut placed_logs = Vec::new();
+    let mut log_set = JavaBlockPosSet::new();
     for _ in 0..log_len {
         world.set(lx, ly, lz, side_log);
-        placed_logs.push((lx, ly, lz));
+        log_set.insert((lx, ly, lz));
         lx += dx;
         lz += dz;
     }
 
     // AttachedToLogsDecorator(probability=0.1, directions=[UP], weighted: red_mushroom(2), brown_mushroom(1))
-    // Note: AttachedToLogsDecorator shuffles logs using Util.shuffledCopy(logs, random)
-    for &(px, py, pz) in &placed_logs {
+    // Shuffles logs using Util.shuffledCopy(logs, random) and calls Util.getRandom(directions, random) = nextInt(1)!
+    let mut placed_logs: Vec<(i32, i32, i32)> = log_set.iter().collect();
+    let mut i = placed_logs.len();
+    while i > 1 {
+        let swap_to = rng.next_u32_bounded(i as u32) as usize;
+        placed_logs.swap(i - 1, swap_to);
+        i -= 1;
+    }
+    for (px, py, pz) in placed_logs {
+        let _ = rng.next_u32_bounded(1); // Util.getRandom(directions=[UP], random)
         if rng.next_f32() <= 0.1_f32 && b.is_air(world.get(px, py + 1, pz)) {
             let m = if rng.next_u32_bounded(3) < 2 {
                 tb.red_mushroom
@@ -2249,6 +2736,390 @@ fn place_fallen_tree(
                 tb.brown_mushroom
             };
             world.set(px, py + 1, pz, m);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exact Paper 26.3 MultifaceGrowthFeature (`minecraft:glow_lichen`, step 9 idx 0)
+// ---------------------------------------------------------------------------
+
+/// Face direction bit indices matching `Direction.values()`:
+/// 0=DOWN, 1=UP, 2=NORTH, 3=SOUTH, 4=WEST, 5=EAST
+const GL_DIRS: [(i32, i32, i32); 6] = [
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (1, 0, 0),
+];
+const GL_OPP: [u8; 6] = [1, 0, 3, 2, 5, 4];
+
+struct GlowLichenBlocks {
+    /// Indexed by `mask = (down<<0)|(up<<1)|(north<<2)|(south<<3)|(west<<4)|(east<<5)|(waterlogged<<6)`.
+    states: [u32; 128],
+    can_be_placed_on: Vec<u32>,
+}
+
+impl GlowLichenBlocks {
+    fn load() -> Self {
+        let bools = ["false", "true"];
+        let mut states = [0u32; 128];
+        for mask in 0..128usize {
+            states[mask] = st_props(
+                "minecraft:glow_lichen",
+                &[
+                    ("down", bools[mask & 1]),
+                    ("east", bools[(mask >> 5) & 1]),
+                    ("north", bools[(mask >> 2) & 1]),
+                    ("south", bools[(mask >> 3) & 1]),
+                    ("up", bools[(mask >> 1) & 1]),
+                    ("waterlogged", bools[(mask >> 6) & 1]),
+                    ("west", bools[(mask >> 4) & 1]),
+                ],
+            );
+        }
+        let can_be_placed_on = [
+            "minecraft:stone",
+            "minecraft:andesite",
+            "minecraft:diorite",
+            "minecraft:granite",
+            "minecraft:dripstone_block",
+            "minecraft:calcite",
+            "minecraft:tuff",
+            "minecraft:deepslate",
+            "minecraft:sulfur",
+            "minecraft:cinnabar",
+        ]
+        .iter()
+        .map(|n| st(n))
+        .filter(|&id| id != 0)
+        .collect();
+        Self {
+            states,
+            can_be_placed_on,
+        }
+    }
+
+    #[inline]
+    fn mask_of(&self, state: u32) -> Option<u8> {
+        self.states.iter().position(|&s| s == state).map(|i| i as u8)
+    }
+}
+
+fn util_shuffle(list: &mut [u8], rng: &mut WorldgenRandom) {
+    let mut i = list.len();
+    while i > 1 {
+        let swap_to = rng.next_u32_bounded(i as u32) as usize;
+        list.swap(i - 1, swap_to);
+        i -= 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_glow_lichen(
+    world: &mut OwGrid<'_>,
+    rng: &mut WorldgenRandom,
+    b: &LushBlocks,
+    tb: &TreeBlocks,
+    gl: &GlowLichenBlocks,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+) {
+    if !world.in_bounds(ox, oy, oz) {
+        return;
+    }
+    let orig_state = world.get(ox, oy, oz);
+    if !b.is_air(orig_state) && orig_state != b.water {
+        return;
+    }
+    // validDirections() for glow_lichen: canPlaceOnCeiling=true, canPlaceOnFloor=false, canPlaceOnWall=true
+    // Order: UP(1), NORTH(2), EAST(5), SOUTH(3), WEST(4)
+    let mut search_dirs = [1u8, 2, 5, 3, 4];
+    util_shuffle(&mut search_dirs, rng);
+
+    if gl_place_if_possible(world, rng, b, tb, gl, ox, oy, oz, orig_state, &search_dirs) {
+        return;
+    }
+
+    for &sdir in &search_dirs {
+        let opp = GL_OPP[sdir as usize];
+        let mut pdirs = [0u8; 5];
+        let mut plen = 0usize;
+        for &d in &[1u8, 2, 5, 3, 4] {
+            if d != opp {
+                pdirs[plen] = d;
+                plen += 1;
+            }
+        }
+        util_shuffle(&mut pdirs[..plen], rng);
+        let (sdx, sdy, sdz) = GL_DIRS[sdir as usize];
+        // Exact Paper MultifaceGrowthFeature.java line 80: pos.setWithOffset(origin, searchDirection)
+        let px = ox + sdx;
+        let py = oy + sdy;
+        let pz = oz + sdz;
+        for _ in 0..20 {
+            if !world.in_bounds(px, py, pz) {
+                break;
+            }
+            let st_cur = world.get(px, py, pz);
+            if !b.is_air(st_cur) && st_cur != b.water && gl.mask_of(st_cur).is_none() {
+                break;
+            }
+            if gl_place_if_possible(world, rng, b, tb, gl, px, py, pz, st_cur, &pdirs[..plen]) {
+                return;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gl_state_for_placement(
+    world: &OwGrid<'_>,
+    b: &LushBlocks,
+    tb: &TreeBlocks,
+    gl: &GlowLichenBlocks,
+    px: i32,
+    py: i32,
+    pz: i32,
+    old_state: u32,
+    face: u8,
+) -> Option<(u8, u32)> {
+    let base_mask = if let Some(m) = gl.mask_of(old_state) {
+        if (m & (1 << face)) != 0 {
+            return None;
+        }
+        m
+    } else if b.is_air(old_state) {
+        0
+    } else if old_state == b.water {
+        1 << 6
+    } else {
+        return None;
+    };
+    let (dx, dy, dz) = GL_DIRS[face as usize];
+    let nb = world.get(px + dx, py + dy, pz + dz);
+    if !b.is_solid(nb) || tb.is_leaves(nb) || tb.is_non_solid_decor(nb) {
+        return None;
+    }
+    let new_mask = base_mask | (1 << face);
+    Some((new_mask, gl.states[new_mask as usize]))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gl_place_if_possible(
+    world: &mut OwGrid<'_>,
+    rng: &mut WorldgenRandom,
+    b: &LushBlocks,
+    tb: &TreeBlocks,
+    gl: &GlowLichenBlocks,
+    px: i32,
+    py: i32,
+    pz: i32,
+    old_state: u32,
+    placement_dirs: &[u8],
+) -> bool {
+    for &pdir in placement_dirs {
+        let (dx, dy, dz) = GL_DIRS[pdir as usize];
+        let nb = world.get(px + dx, py + dy, pz + dz);
+        if gl.can_be_placed_on.contains(&nb) {
+            let Some((new_mask, new_state)) =
+                gl_state_for_placement(world, b, tb, gl, px, py, pz, old_state, pdir)
+            else {
+                return false;
+            };
+            world.set(px, py, pz, new_state);
+            if rng.next_f32() < 0.5_f32 {
+                // MultifaceSpreader.spreadFromFaceTowardRandomDirection
+                let mut all_dirs = [0u8, 1, 2, 3, 4, 5];
+                util_shuffle(&mut all_dirs, rng);
+                for &sdir in &all_dirs {
+                    if (sdir / 2) == (pdir / 2) {
+                        continue; // same axis
+                    }
+                    if (new_mask & (1 << pdir)) != 0 && (new_mask & (1 << sdir)) == 0 {
+                        // SpreadType order: SAME_POSITION, SAME_PLANE, WRAP_AROUND
+                        let (sdx, sdy, sdz) = GL_DIRS[sdir as usize];
+                        let (fdx, fdy, fdz) = GL_DIRS[pdir as usize];
+                        let candidates = [
+                            (px, py, pz, sdir),
+                            (px + sdx, py + sdy, pz + sdz, pdir),
+                            (
+                                px + sdx + fdx,
+                                py + sdy + fdy,
+                                pz + sdz + fdz,
+                                GL_OPP[sdir as usize],
+                            ),
+                        ];
+                        let mut spread_done = false;
+                        for &(tx, ty, tz, tface) in &candidates {
+                            if !world.in_bounds(tx, ty, tz) {
+                                continue;
+                            }
+                            let cur = world.get(tx, ty, tz);
+                            if let Some((_, st_out)) =
+                                gl_state_for_placement(world, b, tb, gl, tx, ty, tz, cur, tface)
+                            {
+                                world.set(tx, ty, tz, st_out);
+                                spread_done = true;
+                                break;
+                            }
+                        }
+                        if spread_done {
+                            break;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Applies Overworld step 3 `monster_room` (idx 0) and `monster_room_deep` (idx 1)
+/// for a single chunk `(cx, cz)` inside the 5x5 terrain grid.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_overworld_step3_monster_rooms_chunk(
+    seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    cx: i32,
+    cz: i32,
+) {
+    let dim = (grid.len() as f64).sqrt().round() as i32;
+    let half = dim / 2;
+    let max_y = min_y + height - 1;
+    let mut world = OwGrid {
+        dim,
+        min_cx: center_pos.x - half,
+        min_cz: center_pos.z - half,
+        min_y,
+        max_y,
+        zoom_seed: obfuscate_seed_sha256(seed),
+        grid,
+        world_surface_wg: Vec::new(),
+        ocean_floor_wg: Vec::new(),
+    };
+    let air = 0u32;
+    let cave_air = st("minecraft:cave_air");
+    let void_air = st("minecraft:void_air");
+    let cobble = st("minecraft:cobblestone");
+    let mossy = st("minecraft:mossy_cobblestone");
+    let spawner = st("minecraft:spawner");
+    let bedrock = st("minecraft:bedrock");
+    let chest_n = st_props("minecraft:chest", &[("facing", "north"), ("type", "single"), ("waterlogged", "false")]);
+    let chest_s = st_props("minecraft:chest", &[("facing", "south"), ("type", "single"), ("waterlogged", "false")]);
+    let chest_w = st_props("minecraft:chest", &[("facing", "west"), ("type", "single"), ("waterlogged", "false")]);
+    let chest_e = st_props("minecraft:chest", &[("facing", "east"), ("type", "single"), ("waterlogged", "false")]);
+    let is_chest = |s: u32| s == chest_n || s == chest_s || s == chest_w || s == chest_e;
+    let is_air = |s: u32| s == air || s == cave_air || s == void_air;
+    let regs = GameRegistries::global();
+    let is_solid = |s: u32| !is_air(s) && !regs.is_fluid_state(s);
+
+    let origin_x = cx * 16;
+    let origin_z = cz * 16;
+    let mut rng = WorldgenRandom::new_xoroshiro(0);
+    let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+
+    // (feature_index, count, lo_y, hi_y) — step 3: 0=fossil_upper, 1=fossil_lower, 2=monster_room, 3=monster_room_deep
+    let configs = [(2i32, 10usize, 0i32, max_y), (3i32, 4usize, min_y + 6, -1i32)];
+    for (fidx, count, lo_y, hi_y) in configs {
+        rng.set_feature_seed(dec_seed, fidx, 3);
+        for _ in 0..count {
+            let ox = origin_x + rng.next_u32_bounded(16) as i32;
+            let oz = origin_z + rng.next_u32_bounded(16) as i32;
+            let oy = next_inclusive(&mut rng, lo_y, hi_y);
+            let xr = rng.next_u32_bounded(2) as i32 + 2;
+            let min_x = -xr - 1;
+            let max_x = xr + 1;
+            let zr = rng.next_u32_bounded(2) as i32 + 2;
+            let min_z = -zr - 1;
+            let max_z = zr + 1;
+            let mut hole_count = 0i32;
+            let mut ok = true;
+            'scan: for dx in min_x..=max_x {
+                for dy in -1..=4 {
+                    for dz in min_z..=max_z {
+                        let st_cur = world.get(ox + dx, oy + dy, oz + dz);
+                        let solid = is_solid(st_cur);
+                        if (dy == -1 || dy == 4) && !solid {
+                            ok = false;
+                            break 'scan;
+                        }
+                        if (dx == min_x || dx == max_x || dz == min_z || dz == max_z)
+                            && dy == 0
+                            && is_air(st_cur)
+                            && is_air(world.get(ox + dx, oy + 1, oz + dz))
+                        {
+                            hole_count += 1;
+                        }
+                    }
+                }
+            }
+            if !ok || !(1..=5).contains(&hole_count) {
+                continue;
+            }
+            for dx in min_x..=max_x {
+                for dy in (-1..=3).rev() {
+                    for dz in min_z..=max_z {
+                        let wx = ox + dx;
+                        let wy = oy + dy;
+                        let wz = oz + dz;
+                        let cur = world.get(wx, wy, wz);
+                        if dx == min_x || dy == -1 || dz == min_z || dx == max_x || dz == max_z {
+                            if wy >= min_y && !is_solid(world.get(wx, wy - 1, wz)) {
+                                world.set(wx, wy, wz, cave_air);
+                            } else if is_solid(cur) && !is_chest(cur) {
+                                let blk = if dy == -1 && rng.next_u32_bounded(4) != 0 {
+                                    mossy
+                                } else {
+                                    cobble
+                                };
+                                if cur != bedrock && cur != spawner {
+                                    world.set(wx, wy, wz, blk);
+                                }
+                            }
+                        } else if !is_chest(cur) && cur != spawner && cur != bedrock {
+                            world.set(wx, wy, wz, cave_air);
+                        }
+                    }
+                }
+            }
+            for _ in 0..2 {
+                for _ in 0..3 {
+                    let xc = ox + rng.next_u32_bounded((xr * 2 + 1) as u32) as i32 - xr;
+                    let yc = oy;
+                    let zc = oz + rng.next_u32_bounded((zr * 2 + 1) as u32) as i32 - zr;
+                    if is_air(world.get(xc, yc, zc)) {
+                        let n = is_solid(world.get(xc, yc, zc - 1));
+                        let s = is_solid(world.get(xc, yc, zc + 1));
+                        let w = is_solid(world.get(xc - 1, yc, zc));
+                        let e = is_solid(world.get(xc + 1, yc, zc));
+                        if u8::from(n) + u8::from(s) + u8::from(w) + u8::from(e) == 1 {
+                            let c_st = if n {
+                                chest_s
+                            } else if s {
+                                chest_n
+                            } else if w {
+                                chest_e
+                            } else {
+                                chest_w
+                            };
+                            world.set(xc, yc, zc, c_st);
+                            let _ = rng.next_i64();
+                            break;
+                        }
+                    }
+                }
+            }
+            if world.get(ox, oy, oz) != bedrock {
+                world.set(ox, oy, oz, spawner);
+            }
         }
     }
 }

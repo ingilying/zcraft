@@ -41,6 +41,7 @@ const OVERWORLD_STEP6_ORES: &[(i32, &str)] = &[
     (23, "minecraft:ore_lapis_buried"),
     (24, "minecraft:ore_copper_large"),
     (25, "minecraft:ore_copper"),
+    (26, "minecraft:underwater_magma"),
     (27, "minecraft:ore_clay"),
     (28, "minecraft:ore_gold_extra"),
     (29, "minecraft:disk_grass"),
@@ -280,6 +281,7 @@ enum PlacementMod {
     InSquare,
     HeightRange(HeightRange),
     OceanFloorHeightmap,
+    SurfaceRelativeThreshold(i32),
     Offset(i32, i32, i32),
     BlockPredicateFilter(BlockPred),
     Biome,
@@ -305,6 +307,13 @@ enum FeatureKind {
         target: BlockPred,
         radius: IntProv,
         half_height: i32,
+    },
+    UnderwaterMagma {
+        floor_search_range: i32,
+        placement_radius: i32,
+        probability: f32,
+        magma_state: u32,
+        water_state: u32,
     },
 }
 
@@ -359,6 +368,32 @@ impl OreFeaturePack {
         grid: &mut [Chunk],
     ) {
         apply_ore_list(&self.overworld, seed, center_pos, min_y, height, grid);
+    }
+
+    /// Runs Overworld step 6 & 8 ores/disks/springs for a single chunk `(cx, cz)` using a pre-decoration `OCEAN_FLOOR_WG` snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_overworld_ores_chunk(
+        &self,
+        seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &mut [Chunk],
+        ocean_floor_wg: &[i32],
+        cx: i32,
+        cz: i32,
+    ) {
+        apply_ore_list_single_chunk(
+            &self.overworld,
+            seed,
+            center_pos,
+            min_y,
+            height,
+            grid,
+            ocean_floor_wg,
+            cx,
+            cz,
+        );
     }
 
     /// Runs Nether step 7 `OreFeature` / `ScatteredOreFeature` over a 3x3 chunk grid centered on `center_pos`.
@@ -755,6 +790,27 @@ fn compile_list(
                     half_height,
                 }
             }
+            "minecraft:underwater_magma" => {
+                let floor_search_range = feat_json
+                    .get("floor_search_range")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(5) as i32;
+                let placement_radius = feat_json
+                    .get("placement_radius_around_floor")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1) as i32;
+                let probability = feat_json
+                    .get("placement_probability_per_valid_position")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5) as f32;
+                FeatureKind::UnderwaterMagma {
+                    floor_search_range,
+                    placement_radius,
+                    probability,
+                    magma_state: regs.block_state_id("minecraft:magma_block").unwrap_or(0),
+                    water_state: regs.block_state_id("minecraft:water").unwrap_or(0),
+                }
+            }
             _ => continue,
         };
 
@@ -817,6 +873,13 @@ fn compile_list(
                     "minecraft:heightmap" => {
                         placements.push(PlacementMod::OceanFloorHeightmap);
                     }
+                    "minecraft:surface_relative_threshold_filter" => {
+                        let max_inc = p
+                            .get("max_inclusive")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0) as i32;
+                        placements.push(PlacementMod::SurfaceRelativeThreshold(max_inc));
+                    }
                     "minecraft:offset" => {
                         let ox = p.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
                         let oy = p.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
@@ -860,6 +923,8 @@ struct ChunkGrid3x3<'a> {
     grid: &'a mut [Chunk],
     /// Cached `OCEAN_FLOOR_WG` heightmap (`y + 1` of highest non-air, non-fluid block) for `(dim*16)x(dim*16)`.
     ocean_floor: Vec<i32>,
+    cave_air: u32,
+    void_air: u32,
 }
 
 impl<'a> ChunkGrid3x3<'a> {
@@ -891,6 +956,8 @@ impl<'a> ChunkGrid3x3<'a> {
                 }
             }
         }
+        let cave_air = regs.block_state_id("minecraft:cave_air").unwrap_or(0);
+        let void_air = regs.block_state_id("minecraft:void_air").unwrap_or(0);
         Self {
             dim,
             min_cx,
@@ -900,6 +967,8 @@ impl<'a> ChunkGrid3x3<'a> {
             zoom_seed,
             grid,
             ocean_floor,
+            cave_air,
+            void_air,
         }
     }
 
@@ -977,13 +1046,18 @@ impl<'a> ChunkGrid3x3<'a> {
     }
 
     #[inline]
+    fn is_air_state(st: u32, cave_air: u32, void_air: u32) -> bool {
+        st == 0 || st == cave_air || st == void_air
+    }
+
+    #[inline]
     fn is_adjacent_to_air(&self, wx: i32, wy: i32, wz: i32) -> bool {
-        self.get_block(wx, wy - 1, wz) == 0
-            || self.get_block(wx, wy + 1, wz) == 0
-            || self.get_block(wx, wy, wz - 1) == 0
-            || self.get_block(wx, wy, wz + 1) == 0
-            || self.get_block(wx - 1, wy, wz) == 0
-            || self.get_block(wx + 1, wy, wz) == 0
+        Self::is_air_state(self.get_block(wx, wy - 1, wz), self.cave_air, self.void_air)
+            || Self::is_air_state(self.get_block(wx, wy + 1, wz), self.cave_air, self.void_air)
+            || Self::is_air_state(self.get_block(wx, wy, wz - 1), self.cave_air, self.void_air)
+            || Self::is_air_state(self.get_block(wx, wy, wz + 1), self.cave_air, self.void_air)
+            || Self::is_air_state(self.get_block(wx - 1, wy, wz), self.cave_air, self.void_air)
+            || Self::is_air_state(self.get_block(wx + 1, wy, wz), self.cave_air, self.void_air)
     }
 }
 
@@ -1074,6 +1148,57 @@ fn place_feature_at(
                                 let st = state_provider.sample(world, x, y, z);
                                 world.set_block(x, y, z, st);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        FeatureKind::UnderwaterMagma {
+            floor_search_range,
+            placement_radius,
+            probability,
+            magma_state,
+            water_state,
+        } => {
+            if !world.in_bounds(ox, oy, oz) || world.get_block(ox, oy, oz) != *water_state {
+                return;
+            }
+            let mut floor_y = None;
+            for step in 1..*floor_search_range {
+                let yy = oy - step;
+                if yy < world.min_y {
+                    break;
+                }
+                if world.get_block(ox, yy, oz) != *water_state {
+                    floor_y = Some(yy);
+                    break;
+                }
+            }
+            let Some(fy) = floor_y else {
+                return;
+            };
+            let cave_air = world.cave_air;
+            let void_air = world.void_air;
+            let is_water_or_air = |s: u32| {
+                s == *water_state || ChunkGrid3x3::is_air_state(s, cave_air, void_air)
+            };
+            let is_full_solid = |s: u32| {
+                !is_water_or_air(s) && !GameRegistries::global().is_fluid_state(s)
+            };
+            let r = *placement_radius;
+            for z in (oz - r)..=(oz + r) {
+                for y in (fy - r)..=(fy + r) {
+                    for x in (ox - r)..=(ox + r) {
+                        if rng.next_f32() < *probability
+                            && world.in_bounds(x, y, z)
+                            && !is_water_or_air(world.get_block(x, y, z))
+                            && is_full_solid(world.get_block(x, y - 1, z))
+                            && is_full_solid(world.get_block(x + 1, y, z))
+                            && is_full_solid(world.get_block(x - 1, y, z))
+                            && is_full_solid(world.get_block(x, y, z + 1))
+                            && is_full_solid(world.get_block(x, y, z - 1))
+                        {
+                            world.set_block(x, y, z, *magma_state);
                         }
                     }
                 }
@@ -1269,7 +1394,7 @@ fn eval_placements_dfs(
             }
         }
         PlacementMod::RarityFilter(chance) => {
-            if rng.next_u32_bounded(*chance) == 0 {
+            if rng.next_f32() < 1.0_f32 / (*chance as f32) {
                 eval_placements_dfs(world, rng, feat, pm_idx + 1, pos, min_y, height);
             }
         }
@@ -1285,6 +1410,11 @@ fn eval_placements_dfs(
         PlacementMod::OceanFloorHeightmap => {
             let ny = world.ocean_floor_y(pos.0, pos.2);
             eval_placements_dfs(world, rng, feat, pm_idx + 1, (pos.0, ny, pos.2), min_y, height);
+        }
+        PlacementMod::SurfaceRelativeThreshold(max_inc) => {
+            if pos.1 <= world.ocean_floor_y(pos.0, pos.2) + max_inc {
+                eval_placements_dfs(world, rng, feat, pm_idx + 1, pos, min_y, height);
+            }
         }
         PlacementMod::Offset(dx, dy, dz) => {
             eval_placements_dfs(
@@ -1308,6 +1438,97 @@ fn eval_placements_dfs(
                 eval_placements_dfs(world, rng, feat, pm_idx + 1, pos, min_y, height);
             }
         }
+    }
+}
+
+/// Snapshots `OCEAN_FLOOR_WG` (`y + 1` of highest non-air, non-fluid block) across a square terrain grid.
+pub fn snapshot_ocean_floor_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec<i32> {
+    let dim = (grid.len() as f64).sqrt().round() as usize;
+    let max_y = min_y + height - 1;
+    let regs = GameRegistries::global();
+    let side = dim * 16;
+    let mut ocean_floor = vec![min_y; side * side];
+    for cz in 0..dim {
+        for cx in 0..dim {
+            let c = &grid[cz * dim + cx];
+            for lz in 0..16usize {
+                for lx in 0..16usize {
+                    let mut top = min_y;
+                    for y in (min_y..=max_y).rev() {
+                        let st = c.get_block(lx, y, lz);
+                        if st != 0 && !regs.is_fluid_state(st) {
+                            top = y + 1;
+                            break;
+                        }
+                    }
+                    ocean_floor[(cz * 16 + lz) * side + (cx * 16 + lx)] = top;
+                }
+            }
+        }
+    }
+    ocean_floor
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_ore_list_single_chunk(
+    features: &[CompiledOreFeature],
+    seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    ocean_floor_wg: &[i32],
+    cx: i32,
+    cz: i32,
+) {
+    if features.is_empty() {
+        return;
+    }
+    let dim = (grid.len() as f64).sqrt().round() as i32;
+    let half = dim / 2;
+    let regs = GameRegistries::global();
+    let mut world = ChunkGrid3x3 {
+        dim,
+        min_cx: center_pos.x - half,
+        min_cz: center_pos.z - half,
+        min_y,
+        max_y: min_y + height - 1,
+        zoom_seed: obfuscate_seed_sha256(seed),
+        grid,
+        ocean_floor: ocean_floor_wg.to_vec(),
+        cave_air: regs.block_state_id("minecraft:cave_air").unwrap_or(0),
+        void_air: regs.block_state_id("minecraft:void_air").unwrap_or(0),
+    };
+    let mut present_biomes = HashSet::new();
+    for c in world.grid.iter() {
+        for sec in c.sections() {
+            for by in 0..4 {
+                for bz in 0..4 {
+                    for bx in 0..4 {
+                        present_biomes.insert(sec.get_biome(bx, by, bz));
+                    }
+                }
+            }
+        }
+    }
+    let origin_x = cx * 16;
+    let origin_z = cz * 16;
+    let mut rng = WorldgenRandom::new_xoroshiro(0);
+    let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+    for feat in features {
+        if !feat.biomes.iter().any(|b| present_biomes.contains(b)) {
+            continue;
+        }
+        rng.set_feature_seed(dec_seed, feat.global_index, feat.step);
+        eval_placements_dfs(
+            &mut world,
+            &mut rng,
+            feat,
+            0,
+            (origin_x, min_y, origin_z),
+            min_y,
+            height,
+        );
     }
 }
 

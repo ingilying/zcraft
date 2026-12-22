@@ -586,23 +586,62 @@ impl NoiseChunkGenerator {
                 }
             }
         }
-        super::mineshaft::apply_overworld_mineshafts(
+        let ocean_floor_wg =
+            super::ore_feature::snapshot_ocean_floor_wg(self.min_y, height, &ore_grid);
+        let world_surface_wg =
+            super::overworld_features::snapshot_world_surface_wg(self.min_y, height, &ore_grid);
+        let mut prepared_mineshafts = super::mineshaft::PreparedMineshafts::collect(
             self.seed,
             pos,
             self.min_y,
             height,
             self.sea_level,
-            &mut ore_grid,
         );
-        pipe.ore_features
-            .apply_overworld_ores(self.seed, pos, self.min_y, height, &mut ore_grid);
-        super::overworld_features::apply_overworld_step9_features(
-            self.seed,
-            pos,
-            self.min_y,
-            height,
-            &mut ore_grid,
-        );
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let cx = pos.x + dx;
+                let cz = pos.z + dz;
+                prepared_mineshafts.apply_chunk(
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                super::overworld_features::apply_overworld_step3_monster_rooms_chunk(
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                pipe.ore_features.apply_overworld_ores_chunk(
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    &ocean_floor_wg,
+                    cx,
+                    cz,
+                );
+                super::overworld_features::apply_overworld_step9_chunk(
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    &world_surface_wg,
+                    &ocean_floor_wg,
+                    cx,
+                    cz,
+                );
+            }
+        }
         chunk = ore_grid.swap_remove(12);
 
         for (struct_id, anchor_chunk, start) in &active_jigsaws {

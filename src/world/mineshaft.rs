@@ -648,10 +648,10 @@ impl MineshaftBlocks {
             (Some(Dir::South) | None, false) => 0,
             (Some(Dir::North), true) => 0,
             (Some(Dir::North), false) => 2,
-            (Some(Dir::West), true) => 3,
-            (Some(Dir::West), false) => 1,
-            (Some(Dir::East), true) => 1,
-            (Some(Dir::East), false) => 3,
+            (Some(Dir::West), true) => 1,
+            (Some(Dir::West), false) => 3,
+            (Some(Dir::East), true) => 3,
+            (Some(Dir::East), false) => 1,
         };
         self.wall_torch[idx]
     }
@@ -1122,6 +1122,80 @@ fn post_process_piece(
     }
 }
 
+/// Pre-collected overlapping Mineshafts for a 3x3 decorated neighborhood.
+pub struct PreparedMineshafts {
+    shafts: Vec<(BBox, Vec<Piece>)>,
+    blocks: MineshaftBlocks,
+}
+
+impl PreparedMineshafts {
+    pub fn collect(seed: i64, center_pos: ChunkPos, min_y: i32, height: i32, sea_level: i32) -> Self {
+        let grid_bb = BBox::new(
+            (center_pos.x - 1) * 16,
+            min_y,
+            (center_pos.z - 1) * 16,
+            (center_pos.x + 1) * 16 + 15,
+            min_y + height - 1,
+            (center_pos.z + 1) * 16 + 15,
+        );
+        let mut shafts: Vec<(BBox, Vec<Piece>)> = Vec::new();
+        for scz in (center_pos.z - 9)..=(center_pos.z + 9) {
+            for scx in (center_pos.x - 9)..=(center_pos.x + 9) {
+                let mut rng = WorldgenRandom::new_legacy(0);
+                rng.set_large_feature_seed(seed, scx, scz);
+                if rng.next_f64() >= 0.004 {
+                    continue;
+                }
+                let (enc, pieces) = MineshaftBuilder::build_normal(seed, scx, scz, sea_level, min_y);
+                if enc.intersects(&grid_bb) {
+                    shafts.push((enc, pieces));
+                }
+            }
+        }
+        Self {
+            shafts,
+            blocks: MineshaftBlocks::load(),
+        }
+    }
+
+    pub fn apply_chunk(
+        &mut self,
+        seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &mut [Chunk],
+        cx: i32,
+        cz: i32,
+    ) {
+        if self.shafts.is_empty() {
+            return;
+        }
+        let mut w = MsGrid::new(seed, center_pos, min_y, height, grid);
+        let chunk_bb = BBox::new(
+            cx * 16,
+            min_y,
+            cz * 16,
+            cx * 16 + 15,
+            min_y + height - 1,
+            cz * 16 + 15,
+        );
+        let mut rng = WorldgenRandom::new_xoroshiro(0);
+        let dec_seed = rng.set_decoration_seed(seed, cx * 16, cz * 16);
+        rng.set_feature_seed(dec_seed, 1, 3);
+        for (enc, pieces) in &mut self.shafts {
+            if !enc.intersects(&chunk_bb) {
+                continue;
+            }
+            for p in pieces.iter_mut() {
+                if p.bb.intersects(&chunk_bb) {
+                    post_process_piece(&mut w, p, &chunk_bb, &mut rng, &self.blocks);
+                }
+            }
+        }
+    }
+}
+
 /// Applies all overlapping Paper 26.3 Overworld Mineshafts (`minecraft:mineshaft`, step 3)
 /// across the 3x3 decorated chunks inside a 5x5 terrain grid centered on `center_pos`.
 pub fn apply_overworld_mineshafts(
@@ -1132,63 +1206,18 @@ pub fn apply_overworld_mineshafts(
     sea_level: i32,
     grid: &mut [Chunk],
 ) {
-    let grid_bb = BBox::new(
-        (center_pos.x - 1) * 16,
-        min_y,
-        (center_pos.z - 1) * 16,
-        (center_pos.x + 1) * 16 + 15,
-        min_y + height - 1,
-        (center_pos.z + 1) * 16 + 15,
-    );
-
-    let mut shafts: Vec<(BBox, Vec<Piece>)> = Vec::new();
-    // Mineshaft placement: spacing=1, separation=0, frequency=0.004, legacy_type_3
-    // Scan +-8 chunks around the 3x3 decorated region (+-9 around center_pos)
-    for scz in (center_pos.z - 9)..=(center_pos.z + 9) {
-        for scx in (center_pos.x - 9)..=(center_pos.x + 9) {
-            let mut rng = WorldgenRandom::new_legacy(0);
-            rng.set_large_feature_seed(seed, scx, scz);
-            if rng.next_f64() >= 0.004 {
-                continue;
-            }
-            let (enc, pieces) = MineshaftBuilder::build_normal(seed, scx, scz, sea_level, min_y);
-            if enc.intersects(&grid_bb) {
-                shafts.push((enc, pieces));
-            }
-        }
-    }
-
-    if shafts.is_empty() {
-        return;
-    }
-
-    let b = MineshaftBlocks::load();
-    let mut w = MsGrid::new(seed, center_pos, min_y, height, grid);
+    let mut prepared = PreparedMineshafts::collect(seed, center_pos, min_y, height, sea_level);
     for dz in -1..=1 {
         for dx in -1..=1 {
-            let cx = center_pos.x + dx;
-            let cz = center_pos.z + dz;
-            let chunk_bb = BBox::new(
-                cx * 16,
+            prepared.apply_chunk(
+                seed,
+                center_pos,
                 min_y,
-                cz * 16,
-                cx * 16 + 15,
-                min_y + height - 1,
-                cz * 16 + 15,
+                height,
+                grid,
+                center_pos.x + dx,
+                center_pos.z + dz,
             );
-            let mut rng = WorldgenRandom::new_xoroshiro(0);
-            let dec_seed = rng.set_decoration_seed(seed, cx * 16, cz * 16);
-            rng.set_feature_seed(dec_seed, 1, 3);
-            for (enc, pieces) in &mut shafts {
-                if !enc.intersects(&chunk_bb) {
-                    continue;
-                }
-                for p in pieces.iter_mut() {
-                    if p.bb.intersects(&chunk_bb) {
-                        post_process_piece(&mut w, p, &chunk_bb, &mut rng, &b);
-                    }
-                }
-            }
         }
     }
 }
