@@ -3,13 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
-use crate::core::Vec3;
+use crate::core::{Aabb, Vec3};
+use crate::entity::physics::{ITEM_GRAVITY, VERTICAL_DRAG, resolve_aabb_movement};
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, ItemStack};
 use crate::protocol::packets::{
-    encode_add_entity_full, encode_container_set_content, encode_container_set_slot,
-    encode_remove_entities, encode_take_item_entity, ids,
+    encode_container_set_content, encode_container_set_slot, encode_remove_entities,
+    encode_take_item_entity, ids,
 };
-use crate::world::DIM_OVERWORLD;
+use crate::world::{BlockLightTable, DIM_OVERWORLD};
 
 use super::{ITEM_DESPAWN_AGE, OutboundPacket, PLAYER_DROP_PICKUP_DELAY, ServerLevel};
 
@@ -346,79 +347,138 @@ impl ServerLevel {
             return None;
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mut item_entity = Entity::new_item(id, stack.clone(), position, pickup_delay_ticks);
+        let mut item_entity = Entity::new_item(id, stack, position, pickup_delay_ticks);
         item_entity.dimension = dim_id.to_owned();
-        let add_pkt = OutboundPacket::new(
-            ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity_full(
-                id,
-                item_entity.uuid,
-                item_entity.entity_type_id as i32,
-                position,
-                item_entity.velocity,
-                0.0,
-                0.0,
-                0.0,
-                0,
-            ),
-        );
         self.entities.insert(id, item_entity);
-        self.broadcast_in_dimension(dim_id, add_pkt);
-        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-            id,
-            &[(
-                crate::protocol::entity_data::DATA_ITEM,
-                crate::protocol::entity_data::EntityDataValue::ItemStack(stack),
-            )],
-        ) {
-            self.broadcast_in_dimension(
-                dim_id,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
-            );
-        }
+        // Sync via SpatialEntityTracker so observers receive exactly one AddEntity + SetEntityData
+        // bundle and won't get a duplicate AddEntity at tick-end flush.
+        self.sync_dimension_tracker(dim_id);
         Some(id)
     }
 
-    /// Advances dropped item timers, despawns expired items, and performs proximity pickup.
+    /// Advances dropped item physics & timers, despawns expired items, and performs vanilla AABB pickup.
     pub(super) fn tick_item_entities(&mut self) {
         let mut to_remove: Vec<(String, EntityId)> = Vec::new();
         let mut pickup_candidates = Vec::new();
 
-        let players: Vec<(EntityId, String, Vec3)> = self
+        // Collect living, non-spectator players with their vanilla pickup bounding box
+        // (player AABB inflated by (1.0, 0.5, 1.0)).
+        let players: Vec<(EntityId, String, Aabb)> = self
             .entities
             .values()
-            .filter(|e| e.kind == EntityKind::Player)
-            .map(|e| (e.id, e.dimension.clone(), e.transform.position))
+            .filter(|e| {
+                e.kind == EntityKind::Player
+                    && e.player
+                        .as_ref()
+                        .is_some_and(|p| p.game_mode != GameMode::Spectator)
+                    && e.living.as_ref().is_none_or(|l| l.health > 0.0)
+            })
+            .map(|e| {
+                let b = e.bounding_box();
+                let pickup_box = Aabb::new(
+                    b.min_x - 1.0,
+                    b.min_y - 0.5,
+                    b.min_z - 1.0,
+                    b.max_x + 1.0,
+                    b.max_y + 0.5,
+                    b.max_z + 1.0,
+                );
+                (e.id, e.dimension.clone(), pickup_box)
+            })
             .collect();
 
-        for entity in self.entities.values_mut() {
-            if !entity.active {
+        let active_items: Vec<EntityId> = self
+            .entities
+            .values()
+            .filter(|e| e.active && e.item.is_some())
+            .map(|e| e.id)
+            .collect();
+
+        let light_table = BlockLightTable::global();
+
+        for item_id in active_items {
+            let Some((dim, old_pos, old_vel, old_on_ground, aabb)) =
+                self.entities.get(&item_id).map(|e| {
+                    (
+                        e.dimension.clone(),
+                        e.transform.position,
+                        e.velocity,
+                        e.transform.on_ground,
+                        e.bounding_box(),
+                    )
+                })
+            else {
                 continue;
+            };
+
+            // Step vanilla ItemEntity physics: gravity -> AABB collision -> air/ground drag.
+            let mut vel = old_vel;
+            vel.y -= ITEM_GRAVITY;
+            let res = resolve_aabb_movement(aabb, vel, |bp| {
+                light_table.is_solid(self.get_world_block_sync(&dim, bp))
+            });
+            let new_pos = Vec3::new(
+                old_pos.x + res.delta.x,
+                old_pos.y + res.delta.y,
+                old_pos.z + res.delta.z,
+            );
+            if res.vertical_collision {
+                vel.y = 0.0;
             }
+            if (res.delta.x - vel.x).abs() > 1e-9 {
+                vel.x = 0.0;
+            }
+            if (res.delta.z - vel.z).abs() > 1e-9 {
+                vel.z = 0.0;
+            }
+            let horiz_drag = if res.on_ground { 0.588 } else { 0.98 };
+            vel.x *= horiz_drag;
+            vel.z *= horiz_drag;
+            vel.y *= VERTICAL_DRAG;
+            if vel.x.abs() < 1e-4 {
+                vel.x = 0.0;
+            }
+            if vel.y.abs() < 1e-4 {
+                vel.y = 0.0;
+            }
+            if vel.z.abs() < 1e-4 {
+                vel.z = 0.0;
+            }
+
+            let min_y = self
+                .dimensions
+                .get(&dim)
+                .map(|d| d.dimension_type.min_y)
+                .unwrap_or(-64);
+
+            let Some(entity) = self.entities.get_mut(&item_id) else {
+                continue;
+            };
+            if new_pos.distance_squared(old_pos) > 1e-10 || res.on_ground != old_on_ground {
+                entity.transform.position = new_pos;
+                entity.transform.on_ground = res.on_ground;
+                entity.dirty_transform = true;
+            }
+            entity.velocity = vel;
+            let item_aabb = entity.bounding_box();
+
             let Some(item_data) = &mut entity.item else {
                 continue;
             };
             item_data.age_ticks += 1;
-            if item_data.age_ticks >= ITEM_DESPAWN_AGE {
-                to_remove.push((entity.dimension.clone(), entity.id));
+            if item_data.age_ticks >= ITEM_DESPAWN_AGE || new_pos.y < f64::from(min_y - 64) {
+                to_remove.push((dim, item_id));
                 continue;
             }
             if item_data.pickup_delay_ticks > 0 {
                 item_data.pickup_delay_ticks -= 1;
                 continue;
             }
-            let item_pos = entity.transform.position;
-            let item_dim = &entity.dimension;
             if let Some(&(collector_id, _, _)) = players
                 .iter()
-                .find(|(_, d, p)| d == item_dim && p.distance_squared(item_pos) <= 2.25)
+                .find(|(_, d, p_box)| d == &dim && p_box.intersects(&item_aabb))
             {
-                pickup_candidates.push((
-                    entity.id,
-                    entity.dimension.clone(),
-                    collector_id,
-                    item_data.stack.clone(),
-                ));
+                pickup_candidates.push((item_id, dim, collector_id, item_data.stack.clone()));
             }
         }
 

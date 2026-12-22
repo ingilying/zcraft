@@ -9,8 +9,15 @@ use super::ItemStack;
 pub struct MiningSession {
     pub pos: BlockPos,
     pub start_tick: u64,
-    /// Per-tick destroy progress computed when mining started.
+    /// Most recently computed per-tick destroy progress.
     pub delta: f32,
+    /// Cumulative destroy progress accumulated across ticks (`0.0..=1.0`).
+    pub accumulated: f32,
+    /// Vanilla `hasDelayedDestroy`: `STOP_DESTROY_BLOCK` arrived slightly early, so
+    /// `tick_player_mining` finishes breaking the block once `accumulated >= 1.0`.
+    pub delayed_destroy: bool,
+    /// Tick when `delayed_destroy` was armed (caps delayed completion window).
+    pub delayed_start_tick: u64,
     pub last_stage: u8,
     pub block_state: u32,
 }
@@ -132,6 +139,9 @@ pub fn can_harvest_block(state_id: u32, block_name: &str, tool: &ItemStack) -> b
 
 /// Progress percentage (0.0..=1.0) at `elapsed_ticks` for a session.
 pub fn session_progress(session: &MiningSession, current_tick: u64) -> f32 {
+    if session.accumulated > 0.0 {
+        return session.accumulated.clamp(0.0, 1.0);
+    }
     let elapsed = current_tick.saturating_sub(session.start_tick) + 1;
     (session.delta * elapsed as f32).clamp(0.0, 1.0)
 }
