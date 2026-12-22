@@ -3,12 +3,298 @@
 //! Reads `min_y`, `height`, `logical_height`, `sea_level`, `default_block`, and `default_fluid`
 //! from vanilla `dimension_type/*.json` and `worldgen/noise_settings/{nether,end}.json`.
 
-use crate::core::{ChunkPos, GameRegistries, Identifier};
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
 
 use super::chunk::Chunk;
+use super::climate::{ClimatePoint, ClimateRTree};
+use super::density::{ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
 use super::dimension::{DimensionNoiseSettings, DimensionTypeDef};
 use super::generator::ChunkGenerator;
-use super::noise::{OctaveNoise, coord_hash};
+use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
+use super::noise::{OctaveNoise, VanillaPositionalRandom, WorldgenRandom, coord_hash};
+use super::ore_feature::OreFeaturePack;
+
+/// Shared MC 26.3 vanilla 3D density + material_rule pipeline for Nether & The End.
+#[derive(Debug, Clone)]
+pub struct VanillaDimensionPipeline {
+    arena: Arc<DensityArena>,
+    final_density: NodeId,
+    temperature: NodeId,
+    vegetation: NodeId,
+    erosion: NodeId,
+    surface_noise: u16,
+    surface_secondary_noise: u16,
+    material_rules: CompiledMaterialRules,
+    noise_min_y: i32,
+    noise_height: i32,
+    sea_level: i32,
+    default_block: u32,
+    default_fluid: u32,
+    use_legacy_random: bool,
+    ore_features: Arc<OreFeaturePack>,
+}
+
+impl VanillaDimensionPipeline {
+    pub fn load(seed: i64, data_dir: &Path, settings_name: &str) -> Result<Self, String> {
+        let settings_path = data_dir.join(format!(
+            "minecraft/worldgen/noise_settings/{settings_name}.json"
+        ));
+        let settings_text = std::fs::read_to_string(&settings_path)
+            .map_err(|e| format!("failed to read {}: {e}", settings_path.display()))?;
+        let settings_json: serde_json::Value = serde_json::from_str(&settings_text)
+            .map_err(|e| format!("invalid {settings_name}.json: {e}"))?;
+
+        let use_legacy_random = settings_json
+            .get("legacy_random_source")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let noise_min_y = settings_json
+            .pointer("/noise/min_y")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0) as i32;
+        let noise_height = settings_json
+            .pointer("/noise/height")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(128) as i32;
+        let sea_level = settings_json
+            .get("sea_level")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0) as i32;
+        let default_block_name = settings_json
+            .get("default_block")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("minecraft:stone");
+        let default_fluid_name = settings_json
+            .get("default_fluid")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("minecraft:air");
+
+        let df_pack = DensityDataPack::load_from_datapack(data_dir);
+        let mut arena = DensityArena::compile_with_random_mode(seed, &df_pack, use_legacy_random)?;
+        let router = settings_json
+            .get("noise_router")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| format!("missing noise_router in {settings_name}.json"))?;
+        let mut get_router = |key: &str| -> Result<NodeId, String> {
+            let v = router
+                .get(key)
+                .ok_or_else(|| format!("missing noise_router.{key}"))?;
+            arena.compile_inline(seed, &df_pack, v)
+        };
+        let final_density = get_router("final_density")?;
+        let temperature = get_router("temperature")?;
+        let vegetation = get_router("vegetation")?;
+        let erosion = get_router("erosion")?;
+        let surface_noise = arena.get_or_build_noise(seed, &df_pack, "minecraft:surface");
+        let surface_secondary_noise =
+            arena.get_or_build_noise(seed, &df_pack, "minecraft:surface_secondary");
+
+        let mat_pack = MaterialRuleDataPack::load_from_datapack(data_dir);
+        let rule_id = settings_json
+            .get("material_rule")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("minecraft:nether");
+        let material_rules = CompiledMaterialRules::compile(
+            seed,
+            noise_min_y,
+            noise_min_y + noise_height,
+            rule_id,
+            &mat_pack,
+            &df_pack,
+            &mut arena,
+        )?;
+
+        let ore_features = Arc::new(OreFeaturePack::load_from_datapack(data_dir));
+
+        Ok(Self {
+            arena: Arc::new(arena),
+            final_density,
+            temperature,
+            vegetation,
+            erosion,
+            surface_noise,
+            surface_secondary_noise,
+            material_rules,
+            noise_min_y,
+            noise_height,
+            sea_level,
+            default_block: default_state(default_block_name),
+            default_fluid: default_state(default_fluid_name),
+            use_legacy_random,
+            ore_features,
+        })
+    }
+
+    fn fill_chunk(&self, seed: i64, pos: ChunkPos, chunk: &mut Chunk, is_end: bool) {
+        let base_wx = pos.x * 16;
+        let base_wz = pos.z * 16;
+        let height = self.noise_height;
+        let height_usize = height as usize;
+        let min_y = self.noise_min_y;
+        let mut ctx = ChunkDensityContext::new(&self.arena, base_wx, min_y, height, base_wz);
+
+        // 1. Sample 3D biomes
+        let regs = GameRegistries::global();
+        let nether_climate = ClimateRTree::nether();
+        let end_the_end = biome_id_or_zero("minecraft:the_end");
+        let end_highlands = biome_id_or_zero("minecraft:end_highlands");
+        let end_midlands = biome_id_or_zero("minecraft:end_midlands");
+        let end_small = biome_id_or_zero("minecraft:small_end_islands");
+        let end_barrens = biome_id_or_zero("minecraft:end_barrens");
+
+        for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
+            let sec_base_y = min_y + (sec_idx as i32) * 16;
+            for by in 0..4 {
+                let wy = sec_base_y + (by as i32) * 4;
+                for bz in 0..4 {
+                    let wz = base_wz + (bz as i32) * 4;
+                    for bx in 0..4 {
+                        let wx = base_wx + (bx as i32) * 4;
+                        let biome_id = if is_end {
+                            let sx = i64::from(wx >> 4);
+                            let sz = i64::from(wz >> 4);
+                            if sx * sx + sz * sz <= 4096 {
+                                end_the_end
+                            } else {
+                                let weird_x = ((wx >> 4) * 2 + 1) * 8;
+                                let weird_z = ((wz >> 4) * 2 + 1) * 8;
+                                let e = ctx.eval(self.erosion, weird_x, 0, weird_z);
+                                if e > 0.25 {
+                                    end_highlands
+                                } else if e >= -0.0625 {
+                                    end_midlands
+                                } else if e < -0.21875 {
+                                    end_small
+                                } else {
+                                    end_barrens
+                                }
+                            }
+                        } else {
+                            let pt = ClimatePoint::from_floats(
+                                ctx.eval(self.temperature, wx, wy, wz) as f32,
+                                ctx.eval(self.vegetation, wx, wy, wz) as f32,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                            );
+                            nether_climate.sample(pt)
+                        };
+                        section.set_biome(bx, by, bz, biome_id);
+                    }
+                }
+            }
+        }
+
+        // 2. Pass 1 (`doFill`)
+        let mut world_surface = [[min_y; 16]; 16];
+        for lz in 0..16usize {
+            let wz = base_wz + lz as i32;
+            for lx in 0..16usize {
+                let wx = base_wx + lx as i32;
+                for dy in (0..height_usize).rev() {
+                    let y = min_y + dy as i32;
+                    let density = ctx.eval(self.final_density, wx, y, wz);
+                    let state = if density > 0.0 {
+                        self.default_block
+                    } else if y < self.sea_level {
+                        self.default_fluid
+                    } else {
+                        0
+                    };
+                    if state != 0 {
+                        chunk.set_block(lx, y, lz, state);
+                        if world_surface[lz][lx] == min_y {
+                            world_surface[lz][lx] = y;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Pass 2 (`MaterialSystem.buildSurface`)
+        let noise_random = VanillaPositionalRandom::from_world_seed(seed, self.use_legacy_random);
+        let mut stone_depth_below_col = vec![0i32; height_usize];
+        for lz in 0..16usize {
+            let wz = base_wz + lz as i32;
+            for lx in 0..16usize {
+                let wx = base_wx + lx as i32;
+                let h_n = world_surface[lz.saturating_sub(1)][lx];
+                let h_s = world_surface[(lz + 1).min(15)][lx];
+                let h_w = world_surface[lz][lx.saturating_sub(1)];
+                let h_e = world_surface[lz][(lx + 1).min(15)];
+                let steep = (h_s - h_n).abs() >= 4 || (h_e - h_w).abs() >= 4;
+
+                let surface_noise_val = self.arena.noises[self.surface_noise as usize].sample(
+                    f64::from(wx),
+                    0.0,
+                    f64::from(wz),
+                );
+                let surface_depth = (surface_noise_val * 2.75
+                    + 3.0
+                    + noise_random.at(wx, 0, wz).next_f64() * 0.25)
+                    as i32;
+                let surface_secondary = self.arena.noises[self.surface_secondary_noise as usize]
+                    .sample(f64::from(wx), 0.0, f64::from(wz));
+
+                let mut below_run = 0i32;
+                for dy in 0..height_usize {
+                    let y = min_y + dy as i32;
+                    let st = chunk.get_block(lx, y, lz);
+                    let is_solid = st != 0 && !regs.is_fluid_state(st);
+                    if is_solid {
+                        below_run += 1;
+                        stone_depth_below_col[dy] = below_run;
+                    } else {
+                        below_run = 0;
+                        stone_depth_below_col[dy] = 0;
+                    }
+                }
+
+                let mut stone_depth_above = 0i32;
+                let mut water_height = i32::MIN;
+                for dy in (0..height_usize).rev() {
+                    let y = min_y + dy as i32;
+                    let old = chunk.get_block(lx, y, lz);
+                    if old == 0 {
+                        stone_depth_above = 0;
+                        water_height = i32::MIN;
+                    } else if regs.is_fluid_state(old) {
+                        if water_height == i32::MIN {
+                            water_height = y + 1;
+                        }
+                    } else {
+                        stone_depth_above += 1;
+                        let sec_idx = dy >> 4;
+                        let biome_id =
+                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
+                        let surf_ctx = SurfaceContext {
+                            x: wx,
+                            y,
+                            z: wz,
+                            stone_depth_above,
+                            stone_depth_below: stone_depth_below_col[dy],
+                            water_height,
+                            surface_depth,
+                            surface_secondary,
+                            preliminary_surface: 0,
+                            steep,
+                            biome_id,
+                        };
+                        if let Some(new_state) = self.material_rules.evaluate(&surf_ctx, &mut ctx)
+                            && new_state != old
+                        {
+                            chunk.set_block(lx, y, lz, new_state);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn default_state(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
@@ -39,6 +325,7 @@ pub struct NetherChunkGenerator {
     nether_quartz_ore: u32,
     glowstone: u32,
     biome_nether_wastes: u32,
+    vanilla_pipeline: Option<Arc<VanillaDimensionPipeline>>,
 }
 
 impl NetherChunkGenerator {
@@ -64,7 +351,20 @@ impl NetherChunkGenerator {
             nether_quartz_ore: default_state("minecraft:nether_quartz_ore"),
             glowstone: default_state("minecraft:glowstone"),
             biome_nether_wastes: biome_id_or_zero("minecraft:nether_wastes"),
+            vanilla_pipeline: None,
         }
+    }
+
+    pub fn with_vanilla_density_pipeline(mut self, data_dir: &Path) -> Self {
+        match VanillaDimensionPipeline::load(self.seed, data_dir, "nether") {
+            Ok(pipe) => self.vanilla_pipeline = Some(Arc::new(pipe)),
+            Err(err) => tracing::warn!(
+                path = %data_dir.display(),
+                error = %err,
+                "failed to load vanilla Nether 3D pipeline; falling back to legacy noise"
+            ),
+        }
+        self
     }
 }
 
@@ -72,6 +372,51 @@ impl ChunkGenerator for NetherChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         chunk.set_has_skylight(false);
+        if let Some(pipe) = &self.vanilla_pipeline {
+            // 5x5 terrain grid so each of the 3x3 decorated chunks around `pos` has a full
+            // 3x3 terrain neighborhood (matching Minecraft's WorldGenRegion).
+            let mut grid: Vec<Chunk> = Vec::with_capacity(25);
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    let cp = ChunkPos::new(pos.x + dx, pos.z + dz);
+                    let mut c = Chunk::new_empty(cp, self.min_y, self.section_count);
+                    c.set_has_skylight(false);
+                    pipe.fill_chunk(self.seed, cp, &mut c, false);
+                    super::carver::apply_nether_carvers(
+                        self.seed,
+                        cp,
+                        pipe.noise_min_y,
+                        pipe.noise_height,
+                        pipe.sea_level,
+                        pipe.default_fluid,
+                        &mut c,
+                    );
+                    grid.push(c);
+                }
+            }
+            super::nether_fortress::apply_nether_fortresses(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                &mut grid,
+            );
+            pipe.ore_features.apply_nether_ores(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                &mut grid,
+            );
+            super::nether_vegetation::apply_nether_vegetation(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                &mut grid,
+            );
+            return grid.swap_remove(12);
+        }
         let base_x = pos.x * 16;
         let base_z = pos.z * 16;
 
@@ -188,6 +533,7 @@ pub struct EndChunkGenerator {
     obsidian: u32,
     bedrock: u32,
     biome_the_end: u32,
+    vanilla_pipeline: Option<Arc<VanillaDimensionPipeline>>,
 }
 
 impl EndChunkGenerator {
@@ -206,12 +552,48 @@ impl EndChunkGenerator {
             obsidian: default_state("minecraft:obsidian"),
             bedrock: default_state("minecraft:bedrock"),
             biome_the_end: biome_id_or_zero("minecraft:the_end"),
+            vanilla_pipeline: None,
         }
+    }
+
+    pub fn with_vanilla_density_pipeline(mut self, data_dir: &Path) -> Self {
+        match VanillaDimensionPipeline::load(self.seed, data_dir, "end") {
+            Ok(pipe) => self.vanilla_pipeline = Some(Arc::new(pipe)),
+            Err(err) => tracing::warn!(
+                path = %data_dir.display(),
+                error = %err,
+                "failed to load vanilla End 3D pipeline; falling back to legacy noise"
+            ),
+        }
+        self
     }
 }
 
 impl ChunkGenerator for EndChunkGenerator {
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+        if let Some(pipe) = &self.vanilla_pipeline {
+            // Outer End islands (`cx^2 + cz^2 > 4096`) can have chorus plants spilling across
+            // adjacent chunks (`maxHorizontalSpread = 8`), so decorate on a 3x3 chunk grid.
+            let dist_sq = i64::from(pos.x) * i64::from(pos.x) + i64::from(pos.z) * i64::from(pos.z);
+            if dist_sq > 4000 {
+                let mut grid: Vec<Chunk> = Vec::with_capacity(9);
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let cp = ChunkPos::new(pos.x + dx, pos.z + dz);
+                        let mut c = Chunk::new_empty(cp, self.min_y, self.section_count);
+                        c.set_has_skylight(false);
+                        pipe.fill_chunk(self.seed, cp, &mut c, true);
+                        grid.push(c);
+                    }
+                }
+                place_end_chorus_plants(self.seed, pos, &mut grid);
+                return grid.swap_remove(4);
+            }
+            let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+            chunk.set_has_skylight(false);
+            pipe.fill_chunk(self.seed, pos, &mut chunk, true);
+            return chunk;
+        }
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         chunk.set_has_skylight(false);
         let base_x = pos.x * 16;
@@ -316,6 +698,222 @@ impl ChunkGenerator for EndChunkGenerator {
 
         chunk.mark_clean();
         chunk
+    }
+}
+
+/// Exact Paper 26.3 `ChorusPlantFeature` + `ChorusFlowerBlock.generatePlant` over a 3x3 chunk grid
+/// centered on `center_pos` (index 4).
+fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) {
+    let end_highlands = biome_id_or_zero("minecraft:end_highlands");
+    let end_stone = default_state("minecraft:end_stone");
+    let chorus_flower_age5 = BlockStateTable::global()
+        .state_id("minecraft:chorus_flower", &[("age".to_owned(), "5".to_owned())])
+        .unwrap_or_else(|| default_state("minecraft:chorus_flower"));
+    let regs = GameRegistries::global();
+    let plant_range = regs
+        .block_state_range("minecraft:chorus_plant")
+        .map(|(f, c, _)| (f, f + c))
+        .unwrap_or((0, 0));
+    let flower_range = regs
+        .block_state_range("minecraft:chorus_flower")
+        .map(|(f, c, _)| (f, f + c))
+        .unwrap_or((0, 0));
+
+    let is_chorus_plant = |st: u32| st >= plant_range.0 && st < plant_range.1;
+    let is_chorus_flower = |st: u32| st >= flower_range.0 && st < flower_range.1;
+    let connects = |st: u32, is_down: bool| {
+        is_chorus_plant(st) || is_chorus_flower(st) || (is_down && st == end_stone)
+    };
+
+    let min_cx = center_pos.x - 1;
+    let min_cz = center_pos.z - 1;
+    let get_block = |grid: &[Chunk], wx: i32, wy: i32, wz: i32| -> u32 {
+        if !(0..256).contains(&wy) {
+            return 0;
+        }
+        let cx = wx.div_euclid(16) - min_cx;
+        let cz = wz.div_euclid(16) - min_cz;
+        if !(0..3).contains(&cx) || !(0..3).contains(&cz) {
+            return 0;
+        }
+        grid[(cz * 3 + cx) as usize].get_block(wx.rem_euclid(16) as usize, wy, wz.rem_euclid(16) as usize)
+    };
+    let set_block = |grid: &mut [Chunk], wx: i32, wy: i32, wz: i32, st: u32| {
+        if !(0..256).contains(&wy) {
+            return;
+        }
+        let cx = wx.div_euclid(16) - min_cx;
+        let cz = wz.div_euclid(16) - min_cz;
+        if (0..3).contains(&cx) && (0..3).contains(&cz) {
+            grid[(cz * 3 + cx) as usize].set_block(wx.rem_euclid(16) as usize, wy, wz.rem_euclid(16) as usize, st);
+        }
+    };
+    let plant_state_at = |grid: &[Chunk], wx: i32, wy: i32, wz: i32| -> u32 {
+        let down = connects(get_block(grid, wx, wy - 1, wz), true);
+        let up = connects(get_block(grid, wx, wy + 1, wz), false);
+        let north = connects(get_block(grid, wx, wy, wz - 1), false);
+        let east = connects(get_block(grid, wx + 1, wy, wz), false);
+        let south = connects(get_block(grid, wx, wy, wz + 1), false);
+        let west = connects(get_block(grid, wx - 1, wy, wz), false);
+        let b = |v: bool| if v { "true" } else { "false" }.to_owned();
+        BlockStateTable::global()
+            .state_id(
+                "minecraft:chorus_plant",
+                &[
+                    ("down".to_owned(), b(down)),
+                    ("east".to_owned(), b(east)),
+                    ("north".to_owned(), b(north)),
+                    ("south".to_owned(), b(south)),
+                    ("up".to_owned(), b(up)),
+                    ("west".to_owned(), b(west)),
+                ],
+            )
+            .unwrap_or_else(|| default_state("minecraft:chorus_plant"))
+    };
+
+    const DIRS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]; // NORTH, EAST, SOUTH, WEST
+    let all_neighbors_empty = |grid: &[Chunk], wx: i32, wy: i32, wz: i32, skip_dir: Option<usize>| -> bool {
+        for (i, &(dx, dz)) in DIRS.iter().enumerate() {
+            if skip_dir == Some(i) {
+                continue;
+            }
+            if get_block(grid, wx + dx, wy, wz + dz) != 0 {
+                return false;
+            }
+        }
+        true
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn grow_recursive(
+        grid: &mut [Chunk],
+        cur: (i32, i32, i32),
+        start: (i32, i32, i32),
+        rng: &mut WorldgenRandom,
+        depth: i32,
+        chorus_flower_age5: u32,
+        get_block: &dyn Fn(&[Chunk], i32, i32, i32) -> u32,
+        set_block: &dyn Fn(&mut [Chunk], i32, i32, i32, u32),
+        plant_state_at: &dyn Fn(&[Chunk], i32, i32, i32) -> u32,
+        all_neighbors_empty: &dyn Fn(&[Chunk], i32, i32, i32, Option<usize>) -> bool,
+    ) {
+        let mut height = rng.next_u32_bounded(4) as i32 + 1;
+        if depth == 0 {
+            height += 1;
+        }
+        for i in 0..height {
+            let ty = cur.1 + i + 1;
+            if !all_neighbors_empty(grid, cur.0, ty, cur.2, None) {
+                return;
+            }
+            let st = plant_state_at(grid, cur.0, ty, cur.2);
+            set_block(grid, cur.0, ty, cur.2, st);
+            let st_below = plant_state_at(grid, cur.0, ty - 1, cur.2);
+            set_block(grid, cur.0, ty - 1, cur.2, st_below);
+        }
+
+        let mut placed_stem = false;
+        if depth < 4 {
+            let mut stems = rng.next_u32_bounded(4) as i32;
+            if depth == 0 {
+                stems += 1;
+            }
+            for _ in 0..stems {
+                let dir_idx = rng.next_u32_bounded(4) as usize;
+                let (dx, dz) = DIRS[dir_idx];
+                let opp_idx = (dir_idx + 2) % 4;
+                let tx = cur.0 + dx;
+                let ty = cur.1 + height;
+                let tz = cur.2 + dz;
+                if (tx - start.0).abs() < 8
+                    && (tz - start.2).abs() < 8
+                    && get_block(grid, tx, ty, tz) == 0
+                    && get_block(grid, tx, ty - 1, tz) == 0
+                    && all_neighbors_empty(grid, tx, ty, tz, Some(opp_idx))
+                {
+                    placed_stem = true;
+                    let st = plant_state_at(grid, tx, ty, tz);
+                    set_block(grid, tx, ty, tz, st);
+                    let st_prev = plant_state_at(grid, cur.0, ty, cur.2);
+                    set_block(grid, cur.0, ty, cur.2, st_prev);
+                    grow_recursive(
+                        grid,
+                        (tx, ty, tz),
+                        start,
+                        rng,
+                        depth + 1,
+                        chorus_flower_age5,
+                        get_block,
+                        set_block,
+                        plant_state_at,
+                        all_neighbors_empty,
+                    );
+                }
+            }
+        }
+
+        if !placed_stem {
+            set_block(grid, cur.0, cur.1 + height, cur.2, chorus_flower_age5);
+        }
+    }
+
+    // Iterate 3x3 chunks in sorted (cz, cx) order matching PaperFullWorldgenDump
+    for dz in 0..3 {
+        for dx in 0..3 {
+            let cx = min_cx + dx;
+            let cz = min_cz + dz;
+            let origin_x = cx * 16;
+            let origin_z = cz * 16;
+            let mut rng = WorldgenRandom::new_xoroshiro(0);
+            let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+            // `minecraft:chorus_plant` is step 9 (VEGETAL_DECORATION), index 0 in end_highlands
+            rng.set_feature_seed(dec_seed, 0, 9);
+
+            // Placement: CountPlacement(UniformInt(0, 4)) -> InSquare -> Heightmap(MOTION_BLOCKING) -> BiomeFilter
+            let count = rng.next_u32_bounded(5);
+            for _ in 0..count {
+                let ox = origin_x + rng.next_u32_bounded(16) as i32;
+                let oz = origin_z + rng.next_u32_bounded(16) as i32;
+                // MOTION_BLOCKING heightmap: y above highest non-air block
+                let mut top_y = 0i32;
+                for y in (0..128).rev() {
+                    if get_block(grid, ox, y, oz) != 0 {
+                        top_y = y + 1;
+                        break;
+                    }
+                }
+                if top_y <= 0 || top_y >= 128 {
+                    continue;
+                }
+                // BiomeFilter: check biome at (ox, top_y, oz) is end_highlands
+                let sec_idx = (top_y >> 4) as usize;
+                let c_idx = (dz * 3 + dx) as usize;
+                let biome_id = grid[c_idx].sections()[sec_idx].get_biome(
+                    ((ox & 15) >> 2) as usize,
+                    ((top_y & 15) >> 2) as usize,
+                    ((oz & 15) >> 2) as usize,
+                );
+                if biome_id != end_highlands {
+                    continue;
+                }
+                if get_block(grid, ox, top_y, oz) == 0 && get_block(grid, ox, top_y - 1, oz) == end_stone {
+                    let st = plant_state_at(grid, ox, top_y, oz);
+                    set_block(grid, ox, top_y, oz, st);
+                    grow_recursive(
+                        grid,
+                        (ox, top_y, oz),
+                        (ox, top_y, oz),
+                        &mut rng,
+                        0,
+                        chorus_flower_age5,
+                        &get_block,
+                        &set_block,
+                        &plant_state_at,
+                        &all_neighbors_empty,
+                    );
+                }
+            }
+        }
     }
 }
 

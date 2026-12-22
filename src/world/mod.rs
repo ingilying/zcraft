@@ -20,6 +20,8 @@ pub mod loot_table;
 pub mod manager;
 pub mod material_rule;
 pub mod nether_end_gen;
+pub mod nether_fortress;
+pub mod nether_vegetation;
 pub mod noise;
 pub mod ore_feature;
 pub mod overworld_features;

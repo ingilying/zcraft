@@ -164,11 +164,12 @@ impl ZCraftServer {
             None => DimensionNoiseSettings::embedded("nether")
                 .unwrap_or_else(DimensionNoiseSettings::nether_default),
         };
-        let nether_gen: Arc<dyn ChunkGenerator> = Arc::new(NetherChunkGenerator::new(
-            config.seed,
-            &nether_dim_type,
-            &nether_settings,
-        ));
+        let mut nether_noise =
+            NetherChunkGenerator::new(config.seed, &nether_dim_type, &nether_settings);
+        if let Some(dir) = &local_datapack_dir {
+            nether_noise = nether_noise.with_vanilla_density_pipeline(dir);
+        }
+        let nether_gen: Arc<dyn ChunkGenerator> = Arc::new(nether_noise);
         let nether_chunks = match &config.world_dir {
             Some(world_dir) => ChunkManager::with_region_dir_layout(
                 dimension_region_dir(world_dir, DIM_THE_NETHER),
@@ -188,11 +189,11 @@ impl ZCraftServer {
             None => DimensionNoiseSettings::embedded("end")
                 .unwrap_or_else(DimensionNoiseSettings::end_default),
         };
-        let end_gen: Arc<dyn ChunkGenerator> = Arc::new(EndChunkGenerator::new(
-            config.seed,
-            &end_dim_type,
-            &end_settings,
-        ));
+        let mut end_noise = EndChunkGenerator::new(config.seed, &end_dim_type, &end_settings);
+        if let Some(dir) = &local_datapack_dir {
+            end_noise = end_noise.with_vanilla_density_pipeline(dir);
+        }
+        let end_gen: Arc<dyn ChunkGenerator> = Arc::new(end_noise);
         let end_chunks = match &config.world_dir {
             Some(world_dir) => ChunkManager::with_region_dir_layout(
                 dimension_region_dir(world_dir, DIM_THE_END),
