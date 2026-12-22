@@ -546,6 +546,7 @@ fn is_phase5_additive(id: i32) -> bool {
             | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
             | ids::PLAY_CB_MOVE_ENTITY_ROT
             | ids::PLAY_CB_UPDATE_ATTRIBUTES
+            | ids::PLAY_CB_SET_TIME
     )
 }
 

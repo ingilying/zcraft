@@ -32,7 +32,8 @@ pub use coordinator::{
     DimensionSummary, LevelRouter, ServerCoordinator,
 };
 pub use dimension::{
-    DimensionRuntime, DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
+    BlockEvent, BlockEventQueue, DimensionRuntime, DimensionWorld, EMPTY_DIMENSION_PAUSE_TICKS,
+    END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
 };
 pub use net::PacketBroadcaster;
 pub use player_data::{SavedJoinState, peek_saved_player_join_state};
@@ -46,11 +47,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{MissedTickBehavior, interval};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -58,7 +58,7 @@ use crate::api::{
     DamageKind, EventBus, PlayerChatEvent, PlayerCommandPreprocessEvent, PlayerJoinEvent,
     PlayerMoveEvent, PlayerQuitEvent,
 };
-use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
+use crate::core::{BlockPos, ChunkPos, Direction, Vec3};
 use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
@@ -72,8 +72,17 @@ use crate::world::{
 };
 
 use super::command::{CommandTree, execute_command, permission};
-use super::tick::TickMetrics;
+use super::tick::{TickMetrics, TickRateManager, TickScheduler};
 use crate::server::config::EntityActivationConfig;
+
+/// Maximum queued player actions drained from `action_rx` in a single tick so floods cannot starve the loop.
+const MAX_ACTIONS_PER_TICK: usize = 4096;
+
+/// Vanilla interval (in ticks) between periodic `ClientboundSetTimePacket` broadcasts (1 second).
+pub const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
+
+/// Default interval (in ticks) between automatic world saves (5 minutes = 6000 ticks).
+pub const DEFAULT_AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
 
 /// Default player spawn point above the superflat stone floor.
 pub const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
@@ -392,7 +401,13 @@ pub struct ServerLevel {
     shutdown_tx: watch::Sender<bool>,
     pub(super) coordinator_tx: Option<mpsc::UnboundedSender<CoordinatorEvent>>,
     action_rx: mpsc::UnboundedReceiver<LevelAction>,
-    pending_actions: Vec<LevelAction>,
+    pub(super) pending_actions: Vec<LevelAction>,
+    tick_deadline: Option<Instant>,
+    pub autosave_interval_ticks: u64,
+    pub tick_rate: TickRateManager,
+    pub pause_when_empty_seconds: u64,
+    empty_server_ticks: u64,
+    paused_when_empty: bool,
 }
 
 impl ServerLevel {
@@ -447,6 +462,12 @@ impl ServerLevel {
             coordinator_tx: None,
             action_rx,
             pending_actions: Vec::new(),
+            tick_deadline: None,
+            autosave_interval_ticks: DEFAULT_AUTOSAVE_INTERVAL_TICKS,
+            tick_rate: TickRateManager::new(),
+            pause_when_empty_seconds: 60,
+            empty_server_ticks: 0,
+            paused_when_empty: false,
         };
         (
             level,
@@ -671,28 +692,127 @@ impl ServerLevel {
         self.send_to(entity_id, OutboundPacket::new(ids::PLAY_CB_COMMANDS, body));
     }
 
+    /// Configures the automatic save interval in ticks (`0` disables periodic autosave).
+    pub fn set_autosave_interval(&mut self, ticks: u64) {
+        self.autosave_interval_ticks = ticks;
+    }
+
+    /// Returns `true` if at least one player entity is currently online in this level.
+    pub fn has_online_players(&self) -> bool {
+        self.entities.values().any(|e| e.player.is_some())
+    }
+
+    /// Returns `true` if the server has entered empty-server pause mode.
+    pub fn is_paused_when_empty(&self) -> bool {
+        self.paused_when_empty
+    }
+
+    /// Returns `true` if every dimension in this level has reached the `EMPTY_DIMENSION_PAUSE_TICKS` threshold.
+    pub fn is_dimension_empty_paused(&self, dim_id: &str) -> bool {
+        self.dimensions
+            .get(dim_id)
+            .is_some_and(|d| d.runtime.empty_ticks >= EMPTY_DIMENSION_PAUSE_TICKS)
+    }
+
+    /// Broadcasts `PLAY_CB_SET_TIME` with the current game time and day time to all online players.
+    pub fn broadcast_time_sync(&self) {
+        let speed = if self.tick_rate.runs_normally() {
+            1.0
+        } else {
+            0.0
+        };
+        self.broadcast(OutboundPacket::new(
+            ids::PLAY_CB_SET_TIME,
+            encode_set_time(self.current_tick as i64, self.day_time, speed),
+        ));
+    }
+
+    /// Persists all online players, `ops.json`, `level.dat`, and dirty chunks in local dimensions.
+    pub async fn autosave(&mut self) -> usize {
+        self.save_all_players();
+        self.save_ops();
+        self.save_level_data();
+        match self.save_local_dimensions().await {
+            Ok(saved) => {
+                if saved > 0 {
+                    debug!(saved, tick = self.current_tick, "autosaved dirty chunks");
+                }
+                saved
+            }
+            Err(e) => {
+                warn!(error = %e, "autosave failed to flush dirty chunks");
+                0
+            }
+        }
+    }
+
+    /// Sets the deadline for the current tick so internal phases can query [`Self::have_time`].
+    pub(crate) fn set_tick_deadline(&mut self, deadline: Option<Instant>) {
+        self.tick_deadline = deadline;
+    }
+
+    /// Returns `true` if the current tick still has remaining time budget before the next deadline
+    /// (or if no deadline is active, e.g. during direct test invocations).
+    pub fn have_time(&self) -> bool {
+        self.tick_deadline.is_none_or(|d| Instant::now() < d)
+    }
+
     /// Runs the 20 TPS (`50ms/tick`) main world loop until `shutdown` becomes `true`.
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
-        let tick_duration = Duration::from_micros(1_000_000 / u64::from(TICKS_PER_SECOND));
-        let mut ticker = interval(tick_duration);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut scheduler = TickScheduler::new(Instant::now());
 
         loop {
-            tokio::select! {
-                Some(action) = self.action_rx.recv() => {
+            self.tick_rate.sync_scheduler(&mut scheduler);
+
+            // Sprint mode: advance ticks immediately with zero sleep until sprint finishes or shutdown.
+            if self.tick_rate.is_sprinting() {
+                if *shutdown.borrow() {
+                    break;
+                }
+                while let Ok(action) = self.action_rx.try_recv() {
                     self.pending_actions.push(action);
                 }
-                _ = ticker.tick() => {
-                    self.tick().await;
+                self.set_tick_deadline(None);
+                self.tick().await;
+                if !self.tick_rate.is_sprinting() {
+                    scheduler.reset_deadline(Instant::now());
                 }
+                tokio::task::yield_now().await;
+                continue;
+            }
+
+            let sleep =
+                tokio::time::sleep_until(tokio::time::Instant::from_std(scheduler.next_deadline()));
+            tokio::pin!(sleep);
+
+            tokio::select! {
+                biased;
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
                         break;
                     }
                 }
+                _ = &mut sleep => {
+                    let was_paused = self.paused_when_empty;
+                    scheduler.begin_tick(Instant::now());
+                    self.set_tick_deadline(Some(scheduler.next_deadline()));
+                    self.tick().await;
+                    self.set_tick_deadline(None);
+                    if was_paused && !self.paused_when_empty {
+                        scheduler.reset_deadline(Instant::now());
+                    }
+                }
+                Some(action) = self.action_rx.recv() => {
+                    self.pending_actions.push(action);
+                }
             }
         }
 
+        // Drain any remaining queued actions before saving on shutdown.
+        while let Ok(action) = self.action_rx.try_recv() {
+            self.pending_actions.push(action);
+        }
+        self.drain_pending_actions().await;
         self.save_all_players();
         self.save_level_data();
         match self.save_all_dimensions().await {
@@ -703,56 +823,167 @@ impl ServerLevel {
         self.shutdown_all_dimensions();
     }
 
-    /// Executes one deterministic world tick.
-    pub async fn tick(&mut self) {
-        let start = Instant::now();
-
-        while let Ok(action) = self.action_rx.try_recv() {
-            self.pending_actions.push(action);
-        }
-
+    /// Processes all currently queued `pending_actions` (used at tick start and on graceful shutdown).
+    pub(super) async fn drain_pending_actions(&mut self) {
         let actions = std::mem::take(&mut self.pending_actions);
         for action in actions {
             self.process_action(action).await;
         }
+    }
 
-        self.current_tick += 1;
-        self.day_time += 1;
-        self.sync_dimension_entity_partitions();
-        self.process_scheduled_ticks().await;
-        self.tick_pressure_plates().await;
-        self.tick_random_blocks().await;
-        self.tick_falling_blocks().await;
-        self.tick_primed_tnt().await;
-        self.tick_weather().await;
-        self.tick_active_furnaces().await;
-        self.tick_workstations().await;
-        self.tick_hoppers().await;
+    /// Executes one deterministic world tick following vanilla `ServerLevel.tick` phase order:
+    /// 1. Pending player actions
+    /// 2. Weather & world time
+    /// 3. Scheduled ticks (`block_ticks` then `fluid_ticks`)
+    /// 4. Chunk source ticks (random blocks, natural spawning, time-budgeted idle chunk sweep)
+    /// 5. Block events (`run_block_events`)
+    /// 6. Entities (dragon fight, activation, players, items/xp/fluids/vehicles/villagers/mobs/projectiles, falling blocks, primed TNT)
+    /// 7. Block entities (furnaces, workstations, hoppers, pressure plates)
+    /// 8. Sync & flush (`flush_dirty_transforms`)
+    pub async fn tick(&mut self) {
+        let start = Instant::now();
+        self.net.begin_tick_batch();
 
-        for entity in self.entities.values_mut() {
-            if let Some(living) = &mut entity.living {
-                living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
-            }
-            if let Some(player) = &mut entity.player {
-                player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
+        // 1. Input batch processing (always runs, even when frozen or empty-paused)
+        let mut drained = 0usize;
+        while drained < MAX_ACTIONS_PER_TICK
+            && let Ok(action) = self.action_rx.try_recv()
+        {
+            self.pending_actions.push(action);
+            drained += 1;
+        }
+        self.drain_pending_actions().await;
+
+        // Whole-server empty pause (vanilla `pauseWhenEmptySeconds`):
+        // autosave once on entering pause, then only sweep idle chunks & accept joins.
+        if self.has_online_players() {
+            self.empty_server_ticks = 0;
+            self.paused_when_empty = false;
+        } else if self.pause_when_empty_seconds > 0 {
+            let pause_threshold = self
+                .pause_when_empty_seconds
+                .saturating_mul(u64::from(crate::core::TICKS_PER_SECOND));
+            self.empty_server_ticks = self.empty_server_ticks.saturating_add(1);
+            if self.empty_server_ticks >= pause_threshold {
+                if !self.paused_when_empty {
+                    self.paused_when_empty = true;
+                    let _ = self.autosave().await;
+                }
+                self.sweep_idle_chunks().await;
+                self.net.flush_tick_batch();
+                let elapsed_ns = start.elapsed().as_nanos() as u64;
+                self.metrics.record_tick(elapsed_ns);
+                return;
             }
         }
 
-        self.tick_player_mining().await;
-        self.tick_player_survival();
-        self.tick_environment();
-        self.update_entity_activation();
-        self.tick_item_entities();
-        self.tick_experience_orbs();
-        self.tick_fluid_push();
-        self.tick_vehicles();
-        self.tick_villager_restock();
-        self.tick_mobs().await;
-        self.tick_natural_spawning().await;
-        self.tick_dragon_fight().await;
-        self.tick_projectiles().await;
-        self.flush_dirty_transforms();
+        // Per-dimension `emptyTime` tracking (vanilla `ServerLevel.EMPTY_TIME_NO_TICK = 300`).
+        let player_dims: HashSet<String> = self
+            .entities
+            .values()
+            .filter(|e| e.player.is_some())
+            .map(|e| e.dimension.clone())
+            .collect();
+        for (dim_id, dim) in &mut self.dimensions {
+            if player_dims.contains(dim_id) || dim.runtime.tickets.ticket_count() > 0 {
+                dim.runtime.empty_ticks = 0;
+            } else {
+                dim.runtime.empty_ticks = dim.runtime.empty_ticks.saturating_add(1);
+            }
+        }
+        let all_dims_empty_paused = !self.dimensions.is_empty()
+            && self
+                .dimensions
+                .values()
+                .all(|d| d.runtime.empty_ticks >= EMPTY_DIMENSION_PAUSE_TICKS);
+
+        // Frozen world (`TickRateManager`): keep player responsiveness & transforms,
+        // pause world time, weather, scheduled ticks, and non-player simulation.
+        if !self.tick_rate.runs_normally() {
+            self.sync_dimension_entity_partitions();
+            self.tick_player_mining().await;
+            self.flush_dirty_transforms();
+            self.net.flush_tick_batch();
+            let elapsed_ns = start.elapsed().as_nanos() as u64;
+            self.metrics.record_tick(elapsed_ns);
+            return;
+        }
+
+        // 2. Weather & time progression
+        self.tick_weather().await;
+        self.current_tick += 1;
+        self.day_time += 1;
+        self.sync_dimension_entity_partitions();
+
+        // Periodic client time sync every 20 ticks (secondary dimensions receive SyncClock from Overworld).
+        if self.current_tick.is_multiple_of(TIME_SYNC_INTERVAL_TICKS)
+            && (self.coordinator_tx.is_none() || self.primary_dimension_id() == DIM_OVERWORLD)
+        {
+            self.broadcast_time_sync();
+        }
+
+        // 3. Scheduled ticks (vanilla order: block_ticks -> fluid_ticks)
+        self.process_block_ticks().await;
+        self.process_fluid_ticks().await;
+
+        // 4. Chunk source ticks (random ticks, natural spawning, budget-bounded idle chunk sweep)
+        self.tick_random_blocks().await;
+        if !all_dims_empty_paused {
+            self.tick_natural_spawning().await;
+        }
         self.sweep_idle_chunks().await;
+
+        // 5. Block events (deduplicated FIFO, e.g. pistons)
+        self.run_block_events().await;
+
+        // 6. Entities & 7. Block entities (paused when all dimensions exceed emptyTime >= 300)
+        if !all_dims_empty_paused {
+            self.tick_dragon_fight().await;
+            for entity in self.entities.values_mut() {
+                if let Some(living) = &mut entity.living {
+                    living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
+                }
+                if let Some(player) = &mut entity.player {
+                    player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
+                }
+            }
+            self.update_entity_activation();
+            self.tick_player_mining().await;
+            self.tick_player_survival();
+            self.tick_environment();
+            self.tick_item_entities();
+            self.tick_experience_orbs();
+            self.tick_fluid_push();
+            self.tick_vehicles();
+            self.tick_villager_restock();
+            self.tick_mobs().await;
+            self.tick_projectiles().await;
+            self.tick_falling_blocks().await;
+            self.tick_primed_tnt().await;
+
+            // 7. Block entities
+            self.tick_active_furnaces().await;
+            self.tick_workstations().await;
+            self.tick_hoppers().await;
+            self.tick_pressure_plates().await;
+        }
+
+        // 8. Sync & batch flush
+        self.flush_dirty_transforms();
+        self.net.flush_tick_batch();
+
+        // Consume one sprint tick if tick-sprinting is active.
+        self.tick_rate.consume_sprint_tick();
+
+        // Periodic autosave (players, ops, level.dat, dirty chunks) every `autosave_interval_ticks`.
+        if self.autosave_interval_ticks > 0
+            && self.current_tick > 0
+            && self
+                .current_tick
+                .is_multiple_of(self.autosave_interval_ticks)
+        {
+            let _ = self.autosave().await;
+        }
 
         let elapsed_ns = start.elapsed().as_nanos() as u64;
         let tick = self.metrics.record_tick(elapsed_ns);

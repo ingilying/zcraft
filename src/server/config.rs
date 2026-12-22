@@ -86,6 +86,8 @@ pub struct GlobalServerConfig {
     pub auto_download_vanilla_data: bool,
     pub enforce_op: bool,
     pub ops: Vec<String>,
+    /// Seconds with zero online players before the server autosaves and pauses world ticking (`0` disables).
+    pub pause_when_empty_seconds: u64,
 }
 
 impl Default for GlobalServerConfig {
@@ -103,6 +105,7 @@ impl Default for GlobalServerConfig {
             auto_download_vanilla_data: true,
             enforce_op: false,
             ops: Vec::new(),
+            pause_when_empty_seconds: 60,
         }
     }
 }
@@ -238,6 +241,7 @@ impl ZCraftConfig {
             seed: overworld.seed,
             enforce_op: self.server.enforce_op,
             ops: self.server.ops.clone(),
+            pause_when_empty_seconds: self.server.pause_when_empty_seconds,
             world_defaults: self.world_defaults.clone(),
             world_overrides: self.worlds.clone(),
         }
@@ -270,6 +274,8 @@ pub struct ServerConfig {
     pub seed: Option<i64>,
     pub enforce_op: bool,
     pub ops: Vec<String>,
+    /// Seconds with zero online players before the server autosaves and pauses world ticking (`0` disables).
+    pub pause_when_empty_seconds: u64,
     pub world_defaults: WorldDefaultsConfig,
     pub world_overrides: BTreeMap<String, WorldOverrideConfig>,
 }
@@ -316,6 +322,7 @@ impl Default for ServerConfig {
             seed: None,
             enforce_op: false,
             ops: Vec::new(),
+            pause_when_empty_seconds: 60,
             world_defaults: WorldDefaultsConfig::default(),
             world_overrides: BTreeMap::new(),
         }

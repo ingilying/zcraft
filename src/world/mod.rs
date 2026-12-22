@@ -82,7 +82,9 @@ pub use structure::{
 };
 pub use tick_cache::TickChunkCache;
 pub use ticket::{ChunkLoadLevel, ChunkTicket, TicketKind, TicketManager};
-pub use ticks::{LevelTicks, ScheduledTick, TickKind, TickPriority};
+pub use ticks::{
+    ChunkTicks, LevelTicks, MAX_SCHEDULED_TICKS_PER_TICK, ScheduledTick, TickKind, TickPriority,
+};
 pub use worldgen_data::{BiomeRule, NoiseParams, OreRule, OverworldDataPack, TreeRule};
 
 /// Runtime-loaded gameplay data bundle (tags, crafting/smelting recipes, loot tables, damage types)

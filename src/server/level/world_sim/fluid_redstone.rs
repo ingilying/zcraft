@@ -2,27 +2,58 @@
 //! Scheduled fluid flow, lava/water interactions, and redstone propagation.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::core::{BlockPos, Direction, GameRegistries};
-use crate::world::{DIM_OVERWORLD, TickKind, TickPriority, evaluate_redstone_power};
+use crate::world::{
+    DIM_OVERWORLD, MAX_SCHEDULED_TICKS_PER_TICK, TickKind, TickPriority, evaluate_redstone_power,
+};
 
 use super::super::ServerLevel;
 
 impl ServerLevel {
-    pub(in crate::server::level) async fn process_scheduled_ticks(&mut self) {
+    pub(in crate::server::level) async fn process_block_ticks(&mut self) {
         let dims: Vec<String> = self.dimensions.keys().cloned().collect();
         for dim in dims {
             let due = self
                 .dimensions
                 .get_mut(&dim)
-                .map(|d| d.runtime.ticks.drain_due(self.current_tick, 256))
+                .map(|d| {
+                    let chunks = Arc::clone(&d.chunks);
+                    d.runtime.block_ticks.drain_due_if(
+                        self.current_tick,
+                        MAX_SCHEDULED_TICKS_PER_TICK,
+                        |cpos| chunks.get_loaded_sync(cpos).is_some(),
+                    )
+                })
                 .unwrap_or_default();
             for tick in due {
                 match tick.kind {
-                    TickKind::Fluid => self.process_fluid_tick(&dim, tick.pos).await,
                     TickKind::Redstone => self.process_redstone_tick(&dim, tick.pos).await,
                     TickKind::Block => self.process_block_tick(&dim, tick.pos).await,
+                    TickKind::Fluid => self.process_fluid_tick(&dim, tick.pos).await,
                 }
+            }
+        }
+    }
+
+    pub(in crate::server::level) async fn process_fluid_ticks(&mut self) {
+        let dims: Vec<String> = self.dimensions.keys().cloned().collect();
+        for dim in dims {
+            let due = self
+                .dimensions
+                .get_mut(&dim)
+                .map(|d| {
+                    let chunks = Arc::clone(&d.chunks);
+                    d.runtime.fluid_ticks.drain_due_if(
+                        self.current_tick,
+                        MAX_SCHEDULED_TICKS_PER_TICK,
+                        |cpos| chunks.get_loaded_sync(cpos).is_some(),
+                    )
+                })
+                .unwrap_or_default();
+            for tick in due {
+                self.process_fluid_tick(&dim, tick.pos).await;
             }
         }
     }

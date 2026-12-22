@@ -8,14 +8,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{MissedTickBehavior, interval};
 use uuid::Uuid;
 
-use crate::core::{Identifier, TICKS_PER_SECOND, Vec3};
+use crate::core::{Identifier, Vec3};
 use crate::entity::{Entity, EntityId};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty,
@@ -29,7 +28,7 @@ use crate::world::{
 
 use super::dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
 use super::{LevelAction, OutboundPacket, SPAWN_POS, ServerLevel};
-use crate::server::tick::TickMetrics;
+use crate::server::tick::{TickMetrics, TickScheduler};
 
 /// Lightweight runtime snapshot reported by a `DimensionActor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +255,9 @@ impl LevelRouter {
     }
 }
 
+/// Upper bound on queued messages drained per tick boundary so a flood cannot starve the tick loop.
+const MAX_MESSAGES_PER_TICK: usize = 4096;
+
 /// Independent 20 TPS actor owning a single dimension's `ServerLevel` slice.
 pub struct DimensionActor {
     dim_id: String,
@@ -302,27 +304,74 @@ impl DimensionActor {
 
     /// Runs this dimension's independent 20 TPS loop until `shutdown` signals `true`.
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
-        let tick_duration = Duration::from_micros(1_000_000 / u64::from(TICKS_PER_SECOND));
-        let mut ticker = interval(tick_duration);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut scheduler = TickScheduler::new(Instant::now());
 
         loop {
-            tokio::select! {
-                Some(msg) = self.rx.recv() => {
-                    self.handle_message(msg).await;
+            self.level.tick_rate.sync_scheduler(&mut scheduler);
+
+            // Sprint mode: advance ticks immediately with zero sleep until sprint finishes or shutdown.
+            if self.level.tick_rate.is_sprinting() {
+                if *shutdown.borrow() {
+                    break;
                 }
-                _ = ticker.tick() => {
-                    while let Ok(msg) = self.rx.try_recv() {
-                        self.handle_message(msg).await;
+                let mut drained = 0usize;
+                while drained < MAX_MESSAGES_PER_TICK
+                    && let Ok(msg) = self.rx.try_recv()
+                {
+                    self.enqueue_or_handle_message(msg).await;
+                    drained += 1;
+                }
+                self.level.set_tick_deadline(None);
+                self.level.tick().await;
+                self.ticks_executed += 1;
+                if self.dim_id == DIM_OVERWORLD
+                    && self
+                        .ticks_executed
+                        .is_multiple_of(super::TIME_SYNC_INTERVAL_TICKS)
+                    && let Some(coord_tx) = &self.level.coordinator_tx
+                {
+                    let _ = coord_tx.send(CoordinatorEvent::ClockSync {
+                        current_tick: self.level.current_tick,
+                        day_time: self.level.day_time,
+                    });
+                }
+                if !self.level.tick_rate.is_sprinting() {
+                    scheduler.reset_deadline(Instant::now());
+                }
+                tokio::task::yield_now().await;
+                continue;
+            }
+
+            let sleep =
+                tokio::time::sleep_until(tokio::time::Instant::from_std(scheduler.next_deadline()));
+            tokio::pin!(sleep);
+
+            tokio::select! {
+                biased;
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = &mut sleep => {
+                    let was_paused = self.level.is_paused_when_empty();
+                    scheduler.begin_tick(Instant::now());
+                    self.level.set_tick_deadline(Some(scheduler.next_deadline()));
+                    let mut drained = 0usize;
+                    while drained < MAX_MESSAGES_PER_TICK
+                        && let Ok(msg) = self.rx.try_recv()
+                    {
+                        self.enqueue_or_handle_message(msg).await;
+                        drained += 1;
                     }
                     self.level.tick().await;
-                    self.ticks_executed += 1;
-                    // Periodic player auto-save every 5 minutes (6000 ticks).
-                    if self.ticks_executed.is_multiple_of(6000) {
-                        self.level.save_all_players();
+                    self.level.set_tick_deadline(None);
+                    if was_paused && !self.level.is_paused_when_empty() {
+                        scheduler.reset_deadline(Instant::now());
                     }
+                    self.ticks_executed += 1;
                     if self.dim_id == DIM_OVERWORLD
-                        && self.ticks_executed.is_multiple_of(20)
+                        && self.ticks_executed.is_multiple_of(super::TIME_SYNC_INTERVAL_TICKS)
                         && let Some(coord_tx) = &self.level.coordinator_tx
                     {
                         let _ = coord_tx.send(CoordinatorEvent::ClockSync {
@@ -331,18 +380,17 @@ impl DimensionActor {
                         });
                     }
                 }
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        break;
-                    }
+                Some(msg) = self.rx.recv() => {
+                    self.enqueue_or_handle_message(msg).await;
                 }
             }
         }
 
         // Drain any remaining queued player actions (e.g. final PlayerMove/PlayerLeave) before saving.
         while let Ok(msg) = self.rx.try_recv() {
-            self.handle_message(msg).await;
+            self.enqueue_or_handle_message(msg).await;
         }
+        self.level.drain_pending_actions().await;
         self.level.save_all_players();
         self.level.save_ops();
         self.level.save_level_data();
@@ -350,10 +398,21 @@ impl DimensionActor {
         self.level.shutdown_all_dimensions();
     }
 
-    async fn handle_message(&mut self, msg: DimensionMessage) {
+    /// Queues player `Action`s into `level.pending_actions` so they execute atomically inside
+    /// `ServerLevel::tick()` (and count toward MSPT), while handling control/sync messages directly.
+    async fn enqueue_or_handle_message(&mut self, msg: DimensionMessage) {
         match msg {
             DimensionMessage::Action(action) => {
-                self.level.process_action(action).await;
+                self.level.pending_actions.push(action);
+            }
+            other => self.handle_control_message(other).await,
+        }
+    }
+
+    async fn handle_control_message(&mut self, msg: DimensionMessage) {
+        match msg {
+            DimensionMessage::Action(action) => {
+                self.level.pending_actions.push(action);
             }
             DimensionMessage::TransferIn {
                 mut entity,
@@ -565,6 +624,7 @@ impl DimensionActor {
             } => {
                 self.level.current_tick = current_tick;
                 self.level.day_time = day_time;
+                self.level.broadcast_time_sync();
             }
             DimensionMessage::QuerySummary { reply } => {
                 let player_count = self

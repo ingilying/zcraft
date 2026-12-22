@@ -6,11 +6,52 @@ use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Identifi
 use crate::entity::{Entity, EntityId, EntityKind, PrimedTntData, Transform};
 use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
 
+use super::super::dimension::BlockEvent;
 use super::super::{OutboundPacket, ServerLevel};
 use super::interactions::set_prop;
 
 /// Vanilla piston push limit.
 pub const MAX_PISTON_PUSH_BLOCKS: usize = 12;
+
+/// Vanilla piston block event IDs (`PistonBaseBlock.TRIGGER_EXTEND` / `TRIGGER_CONTRACT`).
+pub const PISTON_EVENT_EXTEND: u8 = 0;
+pub const PISTON_EVENT_RETRACT: u8 = 1;
+
+/// Maximum block events executed per dimension in a single tick.
+const MAX_BLOCK_EVENTS_PER_TICK: usize = 65_536;
+
+fn dir_to_event_param(dir: Direction) -> u8 {
+    match dir {
+        Direction::Down => 0,
+        Direction::Up => 1,
+        Direction::North => 2,
+        Direction::South => 3,
+        Direction::West => 4,
+        Direction::East => 5,
+    }
+}
+
+fn dir_from_event_param(param: u8) -> Direction {
+    match param {
+        0 => Direction::Down,
+        1 => Direction::Up,
+        2 => Direction::North,
+        3 => Direction::South,
+        4 => Direction::West,
+        _ => Direction::East,
+    }
+}
+
+fn dir_to_facing_str(dir: Direction) -> &'static str {
+    match dir {
+        Direction::Down => "down",
+        Direction::Up => "up",
+        Direction::North => "north",
+        Direction::South => "south",
+        Direction::West => "west",
+        Direction::East => "east",
+    }
+}
 
 fn parse_direction(s: &str) -> Direction {
     match s {
@@ -68,10 +109,18 @@ fn is_immovable_block(state_id: u32) -> bool {
 }
 
 impl ServerLevel {
-    /// Evaluates and updates a `minecraft:piston` or `minecraft:sticky_piston` at `pos`.
-    pub(super) async fn update_piston(&mut self, dim: &str, pos: BlockPos, state: u32, name: &str) {
+    /// Evaluates a `minecraft:piston` or `minecraft:sticky_piston` at `pos` and queues a
+    /// deduplicated vanilla `BlockEvent` (`PISTON_EVENT_EXTEND` / `PISTON_EVENT_RETRACT`) to
+    /// execute in the `run_block_events` phase (after chunk ticks, before entity ticks).
+    pub(super) async fn update_piston(
+        &mut self,
+        dim: &str,
+        pos: BlockPos,
+        state: u32,
+        _name: &str,
+    ) {
         let table = BlockStateTable::global();
-        let mut props = table.properties(state);
+        let props = table.properties(state);
         let facing_str = props
             .iter()
             .find(|(k, _)| k == "facing")
@@ -79,17 +128,98 @@ impl ServerLevel {
             .unwrap_or_else(|| "north".to_owned());
         let extended = props.iter().any(|(k, v)| k == "extended" && v == "true");
         let dir = parse_direction(&facing_str);
-        let is_sticky = name == "minecraft:sticky_piston";
-
-        // Check if powered from any side other than the piston face (or quasi-powered).
         let powered = self.redstone_power_at_sync(dim, pos) > 0;
 
         if powered && !extended {
-            // Collect push structure (line + attached slime/honey blocks) up to MAX_PISTON_PUSH_BLOCKS.
-            let Some(moved) = self.collect_piston_push_blocks(dim, pos.relative(dir), dir) else {
+            if self
+                .collect_piston_push_blocks(dim, pos.relative(dir), dir)
+                .is_some()
+            {
+                self.queue_block_event(
+                    dim,
+                    BlockEvent {
+                        pos,
+                        block_state_id: state,
+                        event_id: PISTON_EVENT_EXTEND,
+                        event_param: dir_to_event_param(dir),
+                    },
+                );
+            }
+        } else if !powered && extended {
+            self.queue_block_event(
+                dim,
+                BlockEvent {
+                    pos,
+                    block_state_id: state,
+                    event_id: PISTON_EVENT_RETRACT,
+                    event_param: dir_to_event_param(dir),
+                },
+            );
+        }
+    }
+
+    /// Executes all queued `BlockEvent`s in FIFO order for each dimension (`ServerLevel.runBlockEvents`).
+    pub(in crate::server::level) async fn run_block_events(&mut self) {
+        let dims: Vec<String> = self.dimensions.keys().cloned().collect();
+        for dim in dims {
+            let mut processed = 0usize;
+            while processed < MAX_BLOCK_EVENTS_PER_TICK {
+                let next_event = self
+                    .dimensions
+                    .get_mut(&dim)
+                    .and_then(|d| d.runtime.block_events.pop_front());
+                let Some(ev) = next_event else {
+                    break;
+                };
+                processed += 1;
+
+                // Only execute block events in loaded chunks.
+                let chunk_loaded = self
+                    .dimensions
+                    .get(&dim)
+                    .is_some_and(|d| d.chunks.get_loaded_sync(ev.pos.chunk_pos()).is_some());
+                if !chunk_loaded {
+                    continue;
+                }
+
+                self.execute_block_event(&dim, ev).await;
+            }
+        }
+    }
+
+    async fn execute_block_event(&mut self, dim: &str, ev: BlockEvent) {
+        let current_state = self.get_world_block_sync(dim, ev.pos);
+        let Some(name) = GameRegistries::global().block_name_from_state(current_state) else {
+            return;
+        };
+        if matches!(
+            name.as_str(),
+            "minecraft:piston" | "minecraft:sticky_piston"
+        ) {
+            self.execute_piston_block_event(dim, ev, current_state, &name)
+                .await;
+        }
+    }
+
+    async fn execute_piston_block_event(
+        &mut self,
+        dim: &str,
+        ev: BlockEvent,
+        state: u32,
+        name: &str,
+    ) {
+        let table = BlockStateTable::global();
+        let mut props = table.properties(state);
+        let dir = dir_from_event_param(ev.event_param);
+        let facing_str = dir_to_facing_str(dir).to_owned();
+        let extended = props.iter().any(|(k, v)| k == "extended" && v == "true");
+        let is_sticky = name == "minecraft:sticky_piston";
+
+        if ev.event_id == PISTON_EVENT_EXTEND && !extended {
+            let Some(moved) = self.collect_piston_push_blocks(dim, ev.pos.relative(dir), dir)
+            else {
                 return;
             };
-            // Clear old positions first, then write shifted positions.
             for &(bpos, _) in &moved {
                 self.set_world_block_in(dim, bpos, 0).await;
             }
@@ -97,7 +227,6 @@ impl ServerLevel {
                 self.set_world_block_in(dim, bpos.relative(dir), bst).await;
             }
 
-            // Place piston_head and mark piston extended.
             let head_type = if is_sticky { "sticky" } else { "normal" };
             if let Some(head_state) = table.state_id(
                 "minecraft:piston_head",
@@ -107,16 +236,15 @@ impl ServerLevel {
                     ("short".to_owned(), "false".to_owned()),
                 ],
             ) {
-                self.set_world_block_in(dim, pos.relative(dir), head_state)
+                self.set_world_block_in(dim, ev.pos.relative(dir), head_state)
                     .await;
             }
             set_prop(&mut props, "extended", "true".to_owned());
             if let Some(new_piston) = table.state_id(name, &props) {
-                self.set_world_block_in(dim, pos, new_piston).await;
+                self.set_world_block_in(dim, ev.pos, new_piston).await;
             }
-        } else if !powered && extended {
-            // Retract piston_head.
-            let head_pos = pos.relative(dir);
+        } else if ev.event_id == PISTON_EVENT_RETRACT && extended {
+            let head_pos = ev.pos.relative(dir);
             let head_state = self.get_world_block_sync(dim, head_pos);
             if GameRegistries::global()
                 .block_name_from_state(head_state)
@@ -125,7 +253,6 @@ impl ServerLevel {
             {
                 self.set_world_block_in(dim, head_pos, 0).await;
             }
-            // Sticky piston pulls the block (and attached slime/honey structure) in front of the head.
             if is_sticky {
                 let pull_pos = head_pos.relative(dir);
                 let pull_dir = dir.opposite();
@@ -144,7 +271,7 @@ impl ServerLevel {
             }
             set_prop(&mut props, "extended", "false".to_owned());
             if let Some(new_piston) = table.state_id(name, &props) {
-                self.set_world_block_in(dim, pos, new_piston).await;
+                self.set_world_block_in(dim, ev.pos, new_piston).await;
             }
         }
     }

@@ -44,7 +44,10 @@ pub use level::{
     RegionWorkItem, SPAWN_POS, ServerCoordinator, ServerLevel, SpatialEntityTracker, TickRegion,
     TrackedEntity, TrackerSyncDiff, wrap_in_bundles,
 };
-pub use tick::{LevelPerfStats, PerfSnapshot, TickMetrics};
+pub use tick::{
+    DEFAULT_CATCHUP_TICKS, DEFAULT_TICK_DURATION, LevelPerfStats, MAX_TICK_RATE, MIN_TICK_RATE,
+    PerfSnapshot, TickMetrics, TickRateManager, TickScheduler, TickStep,
+};
 pub use vanilla_assets::{
     VanillaAssetsError, download_official_server_jar, ensure_embedded_worldgen_dir,
     ensure_vanilla_data, extract_data_from_server_jar,
@@ -344,6 +347,7 @@ impl ZCraftServer {
                 lvl.set_spawn_table(Arc::clone(table));
             }
             lvl.enforce_op = config.enforce_op;
+            lvl.pause_when_empty_seconds = config.pause_when_empty_seconds;
             for op in &config.ops {
                 lvl.add_op(op.clone());
             }

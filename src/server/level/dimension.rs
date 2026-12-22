@@ -1,7 +1,7 @@
 //! Multi-dimension world registry, cross-dimension `ClientboundRespawnPacket` teleportation,
 //! and Nether/End portal triggers for `ServerLevel`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
@@ -30,11 +30,64 @@ pub const END_SPAWN_POS: Vec3 = Vec3::new(0.5, 65.0, 0.5);
 /// Cooldown ticks after a portal transfer to prevent immediate bounce-back (4 seconds).
 pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
 
+/// Vanilla empty-dimension threshold (15 seconds = 300 ticks) after which entity/block-entity/spawning ticks pause.
+pub const EMPTY_DIMENSION_PAUSE_TICKS: u32 = 300;
+
+/// Vanilla block event queued for the `run_block_events` phase (`net.minecraft.world.level.BlockEventData`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockEvent {
+    pub pos: BlockPos,
+    pub block_state_id: u32,
+    pub event_id: u8,
+    pub event_param: u8,
+}
+
+/// Deduplicated FIFO queue mirroring `ServerLevel.blockEvents` (`ObjectLinkedOpenHashSet`).
+#[derive(Debug, Default)]
+pub struct BlockEventQueue {
+    queue: VecDeque<BlockEvent>,
+    seen: HashSet<BlockEvent>,
+}
+
+impl BlockEventQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enqueues `event` if an identical event is not already pending. Returns `true` if inserted.
+    pub fn push(&mut self, event: BlockEvent) -> bool {
+        if !self.seen.insert(event) {
+            return false;
+        }
+        self.queue.push_back(event);
+        true
+    }
+
+    /// Pops the oldest pending block event in FIFO order.
+    pub fn pop_front(&mut self) -> Option<BlockEvent> {
+        let ev = self.queue.pop_front()?;
+        self.seen.remove(&ev);
+        Some(ev)
+    }
+
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
 /// Mutable per-dimension simulation state owned directly by a `DimensionWorld`.
 #[derive(Debug, Default)]
 pub struct DimensionRuntime {
-    /// Scheduled fluid, redstone, and block ticks for this dimension.
-    pub ticks: LevelTicks,
+    /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).
+    pub block_ticks: LevelTicks,
+    /// Scheduled fluid ticks for this dimension (vanilla `fluidTicks`, cap 65536/tick).
+    pub fluid_ticks: LevelTicks,
+    /// Deduplicated FIFO block event queue (pistons, note blocks, chests, etc.).
+    pub block_events: BlockEventQueue,
     /// Moonrise-style chunk ticket manager driving load levels and idle chunk unloading.
     pub tickets: TicketManager,
     /// Loaded furnaces/blast furnaces/smokers currently ticking in this dimension.
@@ -43,6 +96,15 @@ pub struct DimensionRuntime {
     pub entity_ids: HashSet<EntityId>,
     /// Spatial chunk-bucketed entity tracker and MC 26.3 delta movement encoder.
     pub tracker: SpatialEntityTracker,
+    /// Consecutive ticks this dimension has had zero players and zero active tickets (vanilla `emptyTime`).
+    pub empty_ticks: u32,
+}
+
+impl DimensionRuntime {
+    /// Total queued scheduled ticks across both `block_ticks` and `fluid_ticks`.
+    pub fn scheduled_tick_count(&self) -> usize {
+        self.block_ticks.len() + self.fluid_ticks.len()
+    }
 }
 
 /// Per-dimension runtime state owned by `ServerLevel`.
@@ -177,10 +239,19 @@ impl ServerLevel {
         priority: TickPriority,
     ) {
         if let Some(dim) = self.dimensions.get_mut(dim_id) {
-            dim.runtime
-                .ticks
-                .schedule(pos, kind, self.current_tick, delay, priority);
+            let queue = match kind {
+                TickKind::Fluid => &mut dim.runtime.fluid_ticks,
+                TickKind::Redstone | TickKind::Block => &mut dim.runtime.block_ticks,
+            };
+            queue.schedule(pos, kind, self.current_tick, delay, priority);
         }
+    }
+
+    /// Queues a deduplicated block event for `dim_id` to execute in the `run_block_events` phase.
+    pub fn queue_block_event(&mut self, dim_id: &str, event: BlockEvent) -> bool {
+        self.dimensions
+            .get_mut(dim_id)
+            .is_some_and(|dim| dim.runtime.block_events.push(event))
     }
 
     pub(super) fn mark_furnace_active(&mut self, dim_id: &str, pos: BlockPos) {

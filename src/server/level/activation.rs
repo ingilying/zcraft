@@ -418,12 +418,18 @@ impl ServerLevel {
                 );
             }
 
-            // 4. Unload the chunks themselves (dirty chunks, including stored entities, are saved)
+            // 4. Unload the chunks themselves (dirty chunks, including stored entities, are saved),
+            //    bounded by remaining tick time budget so unloading never causes frame spikes.
             for pos in due {
+                if !self.have_time() {
+                    break;
+                }
                 if chunks.unload_chunk(pos).await.unwrap_or(false) {
                     loaded.remove(&pos);
                     if let Some(dim) = self.dimensions.get_mut(&dim_id) {
                         dim.runtime.tickets.mark_unloaded(pos);
+                        dim.runtime.block_ticks.remove_chunk(pos);
+                        dim.runtime.fluid_ticks.remove_chunk(pos);
                     }
                 }
             }

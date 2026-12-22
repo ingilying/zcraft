@@ -85,6 +85,16 @@ impl CommandTree {
         let time_set = tree.add_literal(time, "set", false, permission::GAMEMASTER);
         tree.add_arg(time_set, "value", ArgParser::SingleWord, true);
 
+        // /tick <query | rate <tps> | freeze | unfreeze | sprint <ticks|stop>>
+        let tick = tree.add_literal(0, "tick", false, permission::GAMEMASTER);
+        tree.add_literal(tick, "query", true, permission::GAMEMASTER);
+        tree.add_literal(tick, "freeze", true, permission::GAMEMASTER);
+        tree.add_literal(tick, "unfreeze", true, permission::GAMEMASTER);
+        let tick_rate = tree.add_literal(tick, "rate", false, permission::GAMEMASTER);
+        tree.add_arg(tick_rate, "rate", ArgParser::Double, true);
+        let tick_sprint = tree.add_literal(tick, "sprint", false, permission::GAMEMASTER);
+        tree.add_arg(tick_sprint, "ticks", ArgParser::SingleWord, true);
+
         // /setblock <x> <y> <z> <block>
         let sb = tree.add_literal(0, "setblock", false, permission::GAMEMASTER);
         let sb_x = tree.add_arg(sb, "x", ArgParser::Double, false);
@@ -255,7 +265,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             let mut scheduled_ticks = 0usize;
             for dim in level.dimensions.values() {
                 loaded_chunks += dim.chunks.loaded_chunk_count().await;
-                scheduled_ticks += dim.runtime.ticks.len();
+                scheduled_ticks += dim.runtime.scheduled_tick_count();
             }
             let report =
                 level
@@ -273,6 +283,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "dimension" => handle_dimension(level, entity_id, &parts[1..]).await,
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
         "time" => handle_time(level, entity_id, &parts[1..]),
+        "tick" => handle_tick(level, entity_id, &parts[1..]),
         "summon" => handle_summon(level, entity_id, &parts[1..]),
         "setblock" => handle_setblock(level, entity_id, &parts[1..]).await,
         "op" => handle_op(level, entity_id, &parts[1..], true),
@@ -302,7 +313,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /summon, /setblock, /op, /deop, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /tick, /summon, /setblock, /op, /deop, /save-all, /stop"
             ),
         ),
     }
@@ -619,6 +630,62 @@ fn handle_time(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     }
 }
 
+fn handle_tick(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
+    match args {
+        ["query"] => {
+            let rate = level.tick_rate.tick_rate();
+            let frozen = level.tick_rate.is_frozen();
+            let sprint = level.tick_rate.sprint_ticks_remaining();
+            send_reply(
+                level,
+                entity_id,
+                &format!("Tick rate: {rate:.1} TPS | frozen={frozen} | sprint_remaining={sprint}"),
+            );
+        }
+        ["rate", val] => match val.parse::<f32>() {
+            Ok(rate) if rate.is_finite() => {
+                let effective = level.tick_rate.set_tick_rate(rate);
+                send_reply(
+                    level,
+                    entity_id,
+                    &format!("Set target tick rate to {effective:.1} TPS"),
+                );
+            }
+            _ => send_reply(level, entity_id, "Usage: /tick rate <tps>"),
+        },
+        ["freeze"] => {
+            level.tick_rate.set_frozen(true);
+            level.broadcast_time_sync();
+            send_reply(level, entity_id, "Game is frozen.");
+        }
+        ["unfreeze"] => {
+            level.tick_rate.set_frozen(false);
+            level.broadcast_time_sync();
+            send_reply(level, entity_id, "Game is running normally.");
+        }
+        ["sprint", "stop"] => {
+            let cancelled = level.tick_rate.stop_sprint();
+            send_reply(
+                level,
+                entity_id,
+                &format!("Stopped sprinting ({cancelled} ticks remaining)."),
+            );
+        }
+        ["sprint", val] => match val.parse::<u64>() {
+            Ok(ticks) if ticks > 0 => {
+                level.tick_rate.start_sprint(ticks);
+                send_reply(level, entity_id, &format!("Sprinting for {ticks} ticks."));
+            }
+            _ => send_reply(level, entity_id, "Usage: /tick sprint <ticks|stop>"),
+        },
+        _ => send_reply(
+            level,
+            entity_id,
+            "Usage: /tick <query | rate <tps> | freeze | unfreeze | sprint <ticks|stop>>",
+        ),
+    }
+}
+
 async fn handle_setblock(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     if args.len() != 4 {
         send_reply(level, entity_id, "Usage: /setblock <x> <y> <z> <block>");
@@ -698,6 +765,7 @@ mod tests {
         assert_eq!(tree.required_permission("tps"), permission::ALL);
         assert_eq!(tree.required_permission("perf"), permission::ALL);
         assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
+        assert_eq!(tree.required_permission("tick"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("setblock"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("op"), permission::ADMIN);
         assert_eq!(tree.required_permission("deop"), permission::ADMIN);
@@ -707,9 +775,9 @@ mod tests {
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
         assert!(node_count >= 14);
-        // Root node flags = 0x00, children count = 12 for admin
+        // Root node flags = 0x00, children count = 13 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 12);
+        assert_eq!(r.read_varint().unwrap(), 13);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);
