@@ -51,24 +51,35 @@ impl ChunkSection {
 
     pub fn new_filled(block_state_id: u32, biome_id: u32) -> Self {
         let non_empty_block_count = if block_state_id == 0 { 0 } else { 4096 };
+        let fluid_count = if crate::core::GameRegistries::global().is_fluid_state(block_state_id) {
+            4096
+        } else {
+            0
+        };
         Self {
             non_empty_block_count,
-            fluid_count: 0,
+            fluid_count,
             blocks: PalettedContainer::new_single(PaletteConfig::BLOCKS, block_state_id),
             biomes: PalettedContainer::new_single(PaletteConfig::BIOMES, biome_id),
         }
     }
 
     pub fn from_parts(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
+        let regs = crate::core::GameRegistries::global();
         let mut non_empty_block_count = 0u16;
+        let mut fluid_count = 0u16;
         for i in 0..4096 {
-            if blocks.get(i) != 0 {
+            let state = blocks.get(i);
+            if state != 0 {
                 non_empty_block_count += 1;
+                if regs.is_fluid_state(state) {
+                    fluid_count += 1;
+                }
             }
         }
         Self {
             non_empty_block_count,
-            fluid_count: 0,
+            fluid_count,
             blocks,
             biomes,
         }
@@ -108,6 +119,16 @@ impl ChunkSection {
             self.non_empty_block_count += 1;
         } else if old != 0 && state_id == 0 {
             self.non_empty_block_count = self.non_empty_block_count.saturating_sub(1);
+        }
+        if old != state_id {
+            let regs = crate::core::GameRegistries::global();
+            let old_fluid = regs.is_fluid_state(old);
+            let new_fluid = regs.is_fluid_state(state_id);
+            if !old_fluid && new_fluid {
+                self.fluid_count += 1;
+            } else if old_fluid && !new_fluid {
+                self.fluid_count = self.fluid_count.saturating_sub(1);
+            }
         }
         old
     }

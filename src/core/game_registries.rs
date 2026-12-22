@@ -57,6 +57,8 @@ pub struct GameRegistries {
     synchronized_tags: Vec<SynchronizedRegistryTags>,
     player_entity_type_id: u32,
     item_entity_type_id: u32,
+    water_state_range: (u32, u32),
+    lava_state_range: (u32, u32),
 }
 
 impl GameRegistries {
@@ -77,7 +79,7 @@ impl GameRegistries {
             generated::BLOCK_STATE_RANGES.len(),
             "block state ranges must align 1:1 with blocks"
         );
-        let block_states = generated::BLOCK_STATE_RANGES
+        let block_states: Vec<BlockStateRange> = generated::BLOCK_STATE_RANGES
             .iter()
             .map(|&(first_id, count, default_id)| BlockStateRange {
                 first_id,
@@ -117,6 +119,14 @@ impl GameRegistries {
         let item_entity_type_id = entity_types
             .id_of(&Identifier::parse("minecraft:item").unwrap())
             .expect("minecraft:item must exist in entity_types");
+        let range_of = |name: &str| -> (u32, u32) {
+            blocks
+                .id_of(&Identifier::parse(name).unwrap())
+                .and_then(|id| block_states.get(id as usize))
+                .map_or((0, 0), |r| (r.first_id, r.first_id + r.count))
+        };
+        let water_state_range = range_of("minecraft:water");
+        let lava_state_range = range_of("minecraft:lava");
 
         Self {
             entity_types,
@@ -129,7 +139,16 @@ impl GameRegistries {
             synchronized_tags,
             player_entity_type_id,
             item_entity_type_id,
+            water_state_range,
+            lava_state_range,
         }
+    }
+
+    /// Returns `true` if `state_id` is a fluid block state (`minecraft:water` or `minecraft:lava`).
+    #[inline]
+    pub fn is_fluid_state(&self, state_id: u32) -> bool {
+        (state_id >= self.water_state_range.0 && state_id < self.water_state_range.1)
+            || (state_id >= self.lava_state_range.0 && state_id < self.lava_state_range.1)
     }
 
     /// Exact MC 26.3 `minecraft:player` entity type registry ID.
@@ -261,9 +280,14 @@ impl RuntimeSynchronizedData {
     /// Uses the embedded static fallback (used when no runtime datapack directory is mounted).
     pub fn from_embedded() -> Self {
         let g = GameRegistries::global();
+        let mut tags = g.synchronized_tags().to_vec();
+        tags.extend(build_static_registry_tags(
+            super::tags::TagRegistry::global(),
+            g,
+        ));
         Self {
             registries: g.synchronized_registries().to_vec(),
-            tags: g.synchronized_tags().to_vec(),
+            tags,
         }
     }
 
@@ -363,6 +387,12 @@ impl RuntimeSynchronizedData {
                 });
             }
         }
+
+        let static_tags = super::tags::TagRegistry::load_from_datapack(&data_dir);
+        tags.extend(build_static_registry_tags(
+            &static_tags,
+            GameRegistries::global(),
+        ));
 
         Self { registries, tags }
     }
@@ -479,6 +509,87 @@ fn resolve_tag_ids(
     ids
 }
 
+/// Converts resolved static registry tags (`block`, `item`, `entity_type`, `fluid`) into
+/// `ClientboundUpdateTagsPacket` payloads required by vanilla MC 26.3 clients during
+/// Configuration (referenced by `dimension_type`, `enchantment`, `sulfur_cube_archetype`, etc.).
+fn build_static_registry_tags(
+    tag_reg: &super::tags::TagRegistry,
+    g: &GameRegistries,
+) -> Vec<SynchronizedRegistryTags> {
+    let mut out = Vec::with_capacity(4);
+
+    let convert = |reg_name: &str,
+                   map: &HashMap<String, HashSet<String>>,
+                   resolve: &dyn Fn(&str) -> Option<u32>|
+     -> Option<SynchronizedRegistryTags> {
+        let mut names: Vec<&String> = map.keys().collect();
+        names.sort();
+        let mut entries = Vec::with_capacity(names.len());
+        for tag_name in names {
+            let Ok(id) = Identifier::parse(tag_name) else {
+                continue;
+            };
+            let mut ids: Vec<i32> = map[tag_name]
+                .iter()
+                .filter_map(|member| resolve(member).map(|v| v as i32))
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            entries.push(RegistryTagEntry { id, entries: ids });
+        }
+        if entries.is_empty() {
+            None
+        } else {
+            Some(SynchronizedRegistryTags {
+                registry: Identifier::parse(reg_name).expect("valid static registry name"),
+                tags: entries,
+            })
+        }
+    };
+
+    if let Some(block_tags) = convert("minecraft:block", tag_reg.block_tags_map(), &|m| {
+        g.block_id(m)
+    }) {
+        out.push(block_tags);
+    }
+    if let Some(item_tags) = convert("minecraft:item", tag_reg.item_tags_map(), &|m| g.item_id(m)) {
+        out.push(item_tags);
+    }
+    if let Some(entity_tags) = convert("minecraft:entity_type", tag_reg.entity_tags_map(), &|m| {
+        Identifier::parse(m)
+            .ok()
+            .and_then(|ident| g.entity_types.id_of(&ident))
+    }) {
+        out.push(entity_tags);
+    }
+
+    // MC 26.3 BuiltInRegistries.FLUID order: 0=empty, 1=flowing_water, 2=water, 3=flowing_lava, 4=lava
+    let fluid_defs: &[(&str, &[i32])] = &[
+        ("minecraft:axolotl_tries_to_find", &[2]),
+        ("minecraft:bubble_column_can_occupy", &[2]),
+        ("minecraft:dolphin_tries_to_find", &[2]),
+        ("minecraft:entity_floatable", &[1, 2]),
+        ("minecraft:frog_tries_to_find_land_near", &[2]),
+        ("minecraft:lava", &[3, 4]),
+        ("minecraft:supports_frogspawn", &[2]),
+        ("minecraft:supports_lily_pad", &[2]),
+        ("minecraft:supports_sugar_cane_adjacently", &[1, 2]),
+        ("minecraft:water", &[1, 2]),
+    ];
+    out.push(SynchronizedRegistryTags {
+        registry: Identifier::parse("minecraft:fluid").expect("valid fluid registry"),
+        tags: fluid_defs
+            .iter()
+            .map(|&(name, ids)| RegistryTagEntry {
+                id: Identifier::parse(name).expect("valid fluid tag"),
+                entries: ids.to_vec(),
+            })
+            .collect(),
+    });
+
+    out
+}
+
 fn build_registry(name: &str, keys: &[&str]) -> Registry<()> {
     let mut reg = Registry::new(Identifier::parse(name).expect("valid registry name"));
     for key in keys {
@@ -528,5 +639,62 @@ mod tests {
         assert!(regs.biome_id("minecraft:cherry_grove").is_some());
 
         assert_eq!(regs.synchronized_registries().len(), 31);
+    }
+
+    #[test]
+    fn synchronized_data_includes_static_registry_tags_for_vanilla_client() {
+        let synced = RuntimeSynchronizedData::from_embedded();
+        let find_reg = |name: &str| {
+            synced
+                .tags
+                .iter()
+                .find(|r| r.registry.to_string() == name)
+                .unwrap_or_else(|| panic!("missing static registry tags for {name}"))
+        };
+
+        let block = find_reg("minecraft:block");
+        assert!(block.tags.len() >= 250);
+        assert!(
+            block
+                .tags
+                .iter()
+                .any(|t| t.id.to_string() == "minecraft:infiniburn_overworld"
+                    && !t.entries.is_empty()),
+            "dimension_type requires #minecraft:infiniburn_overworld"
+        );
+
+        let item = find_reg("minecraft:item");
+        assert!(item.tags.len() >= 180);
+        assert!(
+            item.tags
+                .iter()
+                .any(|t| t.id.to_string() == "minecraft:enchantable/sharp_weapon"
+                    && !t.entries.is_empty()),
+            "enchantment requires #minecraft:enchantable/sharp_weapon"
+        );
+        assert!(
+            item.tags.iter().any(
+                |t| t.id.to_string() == "minecraft:sulfur_cube_archetype/bouncy"
+                    && !t.entries.is_empty()
+            ),
+            "sulfur_cube_archetype requires #minecraft:sulfur_cube_archetype/bouncy"
+        );
+
+        let entity = find_reg("minecraft:entity_type");
+        assert!(entity.tags.len() >= 40);
+
+        let fluid = find_reg("minecraft:fluid");
+        assert!(
+            fluid
+                .tags
+                .iter()
+                .any(|t| t.id.to_string() == "minecraft:water" && t.entries == vec![1, 2])
+        );
+        assert!(
+            fluid
+                .tags
+                .iter()
+                .any(|t| t.id.to_string() == "minecraft:lava" && t.entries == vec![3, 4])
+        );
     }
 }

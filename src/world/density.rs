@@ -11,7 +11,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::noise::{BlendedNoise, EndIslandNoise, NormalNoise, hash_seed_with_name};
+use super::noise::{
+    BlendedNoise, EndIslandNoise, LegacyRandomSource, NormalNoise, VanillaPositionalRandom,
+    VanillaRandom,
+};
 
 /// Index into `DensityArena::ops`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -277,11 +280,22 @@ pub struct DensityArena {
     pub cache2d_count: usize,
     pub cache3d_count: usize,
     pub interpolated_specs: Vec<(NodeId, u8, u8)>, // (input, cell_xz, cell_y)
+    pub use_legacy_random: bool,
 }
 
 impl DensityArena {
-    /// Compiles a `DensityDataPack` for `seed` into a flat arena.
+    /// Compiles a `DensityDataPack` for `seed` into a flat arena (Xoroshiro RNG, Overworld default).
     pub fn compile(seed: i64, pack: &DensityDataPack) -> Result<Self, String> {
+        Self::compile_with_random_mode(seed, pack, false)
+    }
+
+    /// Compiles a `DensityDataPack` for `seed` with explicit `use_legacy_random`
+    /// (`false` for Overworld, `true` for Nether & The End).
+    pub fn compile_with_random_mode(
+        seed: i64,
+        pack: &DensityDataPack,
+        use_legacy_random: bool,
+    ) -> Result<Self, String> {
         let mut arena = Self {
             ops: Vec::with_capacity(512),
             depends_on_y: Vec::with_capacity(512),
@@ -294,6 +308,7 @@ impl DensityArena {
             cache2d_count: 0,
             cache3d_count: 0,
             interpolated_specs: Vec::new(),
+            use_legacy_random,
         };
 
         let mut names: Vec<&String> = pack.functions.keys().collect();
@@ -339,14 +354,32 @@ impl DensityArena {
             octave_count: 1,
             amplitude_modifiers: Vec::new(),
         });
-        let noise_seed = hash_seed_with_name(seed, &key);
-        let noise = NormalNoise::new(
-            noise_seed,
-            def.base_octave,
-            def.base_amplitude,
-            def.octave_count,
-            &def.amplitude_modifiers,
-        );
+        let noise = if key == "minecraft:nether/temperature" {
+            NormalNoise::from_legacy_nether_biome(
+                VanillaRandom::Legacy(LegacyRandomSource::new(seed)),
+                def.base_octave,
+                def.base_amplitude,
+                def.octave_count,
+                &def.amplitude_modifiers,
+            )
+        } else if key == "minecraft:nether/vegetation" {
+            NormalNoise::from_legacy_nether_biome(
+                VanillaRandom::Legacy(LegacyRandomSource::new(seed.wrapping_add(1))),
+                def.base_octave,
+                def.base_amplitude,
+                def.octave_count,
+                &def.amplitude_modifiers,
+            )
+        } else {
+            let root_rng = VanillaPositionalRandom::from_world_seed(seed, self.use_legacy_random);
+            NormalNoise::from_vanilla_random(
+                root_rng.from_hash_of(&key),
+                def.base_octave,
+                def.base_amplitude,
+                def.octave_count,
+                &def.amplitude_modifiers,
+            )
+        };
         let idx = self.noises.len() as u16;
         self.noises.push(noise);
         self.noise_names.insert(key, idx);
@@ -667,9 +700,19 @@ impl DensityArena {
                     .and_then(Value::as_f64)
                     .unwrap_or(8.0);
                 let idx = self.blended_noises.len() as u16;
-                let bn_seed = hash_seed_with_name(seed, &format!("blended_{idx}"));
-                self.blended_noises.push(BlendedNoise::new(
-                    bn_seed, xz_scale, y_scale, xz_factor, y_factor, smear,
+                let rng = if self.use_legacy_random {
+                    VanillaRandom::Legacy(LegacyRandomSource::new(seed))
+                } else {
+                    VanillaPositionalRandom::from_world_seed(seed, false)
+                        .from_hash_of("minecraft:terrain")
+                };
+                self.blended_noises.push(BlendedNoise::from_vanilla_random(
+                    rng,
+                    xz_scale,
+                    y_scale,
+                    xz_factor,
+                    y_factor,
+                    smear,
                 ));
                 Ok(self.push_op(DensityOp::OldBlendedNoise(idx), true))
             }
@@ -1051,9 +1094,9 @@ impl<'a> ChunkDensityContext<'a> {
                 let sx = shift_x.map_or(0.0, |n| self.eval(n, x, y, z));
                 let sz = shift_z.map_or(0.0, |n| self.eval(n, x, y, z));
                 self.arena.noises[*noise_idx as usize].sample(
-                    (f64::from(x) + sx) * *xz_scale,
+                    f64::from(x) * *xz_scale + sx,
                     f64::from(y) * *y_scale,
-                    (f64::from(z) + sz) * *xz_scale,
+                    f64::from(z) * *xz_scale + sz,
                 )
             }
             DensityOp::OldBlendedNoise(idx) => self.arena.blended_noises[*idx as usize].sample(

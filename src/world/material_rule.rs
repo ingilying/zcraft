@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::core::GameRegistries;
 
 use super::density::{ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
-use super::noise::{NormalNoise, coord_hash, hash_seed_with_name};
+use super::noise::{NormalNoise, VanillaPositionalRandom, coord_hash};
 
 /// Raw JSON definitions of `worldgen/material_rule/` and `worldgen/material_condition/`.
 #[derive(Debug, Clone, Default)]
@@ -78,7 +78,8 @@ pub enum MaterialRule {
         ore_block: u32,
         raw_ore_block: u32,
         filler_block: u32,
-        raw_ore_chance: f64,
+        raw_ore_chance: f32,
+        random_factory: VanillaPositionalRandom,
     },
 }
 
@@ -105,7 +106,7 @@ pub enum MaterialCondition {
     VerticalGradient {
         true_at_and_below: i32,
         false_at_and_above: i32,
-        salt: u64,
+        random_factory: VanillaPositionalRandom,
     },
     Biome(Vec<u32>),
     NoiseThreshold {
@@ -138,7 +139,6 @@ pub struct SurfaceContext {
 /// Compiled surface builder holding the root `MaterialRule`, noises, and terracotta band table.
 #[derive(Debug, Clone)]
 pub struct CompiledMaterialRules {
-    seed: i64,
     root: MaterialRule,
     noises: Vec<NormalNoise>,
     terracotta_bands: [u32; 64],
@@ -197,7 +197,6 @@ impl CompiledMaterialRules {
         }
 
         Ok(Self {
-            seed,
             root,
             noises,
             terracotta_bands: bands,
@@ -248,21 +247,19 @@ impl CompiledMaterialRules {
                 raw_ore_block,
                 filler_block,
                 raw_ore_chance,
+                random_factory,
             } => {
-                let d = df_ctx.eval(*density, ctx.x, ctx.y, ctx.z);
+                let d = df_ctx.eval(*density, ctx.x, ctx.y, ctx.z) as f32;
                 if d <= 0.0 {
                     return None;
                 }
-                let gap = df_ctx.eval(*filler_gap, ctx.x, ctx.y, ctx.z);
-                if gap <= -0.3 {
-                    return Some(*filler_block);
+                let mut rng = random_factory.at(ctx.x, ctx.y, ctx.z);
+                if rng.next_f32() > d {
+                    return None;
                 }
-                let rich = df_ctx.eval(*richness, ctx.x, ctx.y, ctx.z).clamp(0.0, 1.0);
-                let h = coord_hash(self.seed ^ 0x0E0E_7E11, ctx.x, ctx.y, ctx.z);
-                let roll = (h & 0xFFFF) as f64 / 65536.0;
-                if roll < rich {
-                    let raw_roll = ((h >> 16) & 0xFFFF) as f64 / 65536.0;
-                    if raw_roll < *raw_ore_chance {
+                let rich = df_ctx.eval(*richness, ctx.x, ctx.y, ctx.z) as f32;
+                if rng.next_f32() < rich && (df_ctx.eval(*filler_gap, ctx.x, ctx.y, ctx.z) as f32) < 0.0 {
+                    if rng.next_f32() < *raw_ore_chance {
                         Some(*raw_ore_block)
                     } else {
                         Some(*ore_block)
@@ -276,7 +273,9 @@ impl CompiledMaterialRules {
 
     fn eval_cond(&self, cond: &MaterialCondition, ctx: &SurfaceContext) -> bool {
         match cond {
-            MaterialCondition::AbovePreliminarySurface => ctx.y >= ctx.preliminary_surface,
+            MaterialCondition::AbovePreliminarySurface => {
+                ctx.y >= ctx.preliminary_surface + ctx.surface_depth - 8
+            }
             MaterialCondition::StoneDepth {
                 offset,
                 add_surface_depth,
@@ -331,7 +330,7 @@ impl CompiledMaterialRules {
             MaterialCondition::VerticalGradient {
                 true_at_and_below,
                 false_at_and_above,
-                salt,
+                random_factory,
             } => {
                 if ctx.y <= *true_at_and_below {
                     return true;
@@ -341,8 +340,7 @@ impl CompiledMaterialRules {
                 }
                 let span = (*false_at_and_above - *true_at_and_below) as f64;
                 let prob = f64::from(*false_at_and_above - ctx.y) / span;
-                let h = coord_hash(self.seed ^ (*salt as i64), ctx.x, ctx.y, ctx.z);
-                let roll = (h & 0xFFFF) as f64 / 65536.0;
+                let roll = f64::from(random_factory.at(ctx.x, ctx.y, ctx.z).next_f32());
                 roll < prob
             }
             MaterialCondition::Biome(ids) => ids.contains(&ctx.biome_id),
@@ -414,7 +412,15 @@ fn compile_rule(
                 .get("then_run")
                 .ok_or_else(|| "missing then_run in material_rule".to_owned())?;
             let cond = compile_cond(
-                seed, min_y, max_y, if_true, mat_pack, df_pack, noises, noise_map,
+                seed,
+                min_y,
+                max_y,
+                if_true,
+                mat_pack,
+                df_pack,
+                arena.use_legacy_random,
+                noises,
+                noise_map,
             )?;
             let run = compile_rule(
                 seed, min_y, max_y, then_run, mat_pack, df_pack, arena, noises, noise_map,
@@ -466,7 +472,10 @@ fn compile_rule(
             let raw_ore_chance = obj
                 .get("raw_ore_chance")
                 .and_then(Value::as_f64)
-                .unwrap_or(0.02);
+                .unwrap_or(0.02) as f32;
+            let random_factory = VanillaPositionalRandom::from_world_seed(seed, arena.use_legacy_random)
+                .from_hash_of("minecraft:ore")
+                .fork_positional();
             Ok(MaterialRule::OreVein {
                 density,
                 richness,
@@ -475,6 +484,7 @@ fn compile_rule(
                 raw_ore_block,
                 filler_block,
                 raw_ore_chance,
+                random_factory,
             })
         }
         other => Err(format!("unsupported material_rule type: {other}")),
@@ -489,6 +499,7 @@ fn compile_cond(
     val: &Value,
     mat_pack: &MaterialRuleDataPack,
     df_pack: &DensityDataPack,
+    use_legacy_random: bool,
     noises: &mut Vec<NormalNoise>,
     noise_map: &mut HashMap<String, u16>,
 ) -> Result<MaterialCondition, String> {
@@ -499,7 +510,15 @@ fn compile_cond(
             .get(&key)
             .ok_or_else(|| format!("unknown material_condition ref: {key}"))?;
         return compile_cond(
-            seed, min_y, max_y, target, mat_pack, df_pack, noises, noise_map,
+            seed,
+            min_y,
+            max_y,
+            target,
+            mat_pack,
+            df_pack,
+            use_legacy_random,
+            noises,
+            noise_map,
         );
     }
     let obj = val
@@ -561,29 +580,33 @@ fn compile_cond(
                 .get("false_at_and_above")
                 .map(|a| resolve_anchor(a, min_y, max_y))
                 .unwrap_or(min_y + 5);
-            let name = obj
-                .get("random_name")
-                .and_then(Value::as_str)
-                .unwrap_or("gradient");
-            let salt = hash_seed_with_name(seed, name) as u64;
+            let name = normalize_id(
+                obj.get("random_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("gradient"),
+            );
+            let root_rng = VanillaPositionalRandom::from_world_seed(seed, use_legacy_random);
+            let random_factory = root_rng.from_hash_of(&name).fork_positional();
             Ok(MaterialCondition::VerticalGradient {
                 true_at_and_below,
                 false_at_and_above,
-                salt,
+                random_factory,
             })
         }
         "minecraft:biome" => {
             let regs = GameRegistries::global();
-            let ids = obj
-                .get("biome_is")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|s| regs.biome_id(&normalize_id(s)))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let ids = match obj.get("biome_is") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|s| regs.biome_id(&normalize_id(s)))
+                    .collect(),
+                Some(Value::String(s)) => regs
+                    .biome_id(&normalize_id(s))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            };
             Ok(MaterialCondition::Biome(ids))
         }
         "minecraft:noise_threshold" => {
@@ -596,8 +619,9 @@ fn compile_cond(
                 idx
             } else {
                 let def = df_pack.noises.get(&noise_name);
-                let n = NormalNoise::new(
-                    hash_seed_with_name(seed, &noise_name),
+                let root_rng = VanillaPositionalRandom::from_world_seed(seed, use_legacy_random);
+                let n = NormalNoise::from_vanilla_random(
+                    root_rng.from_hash_of(&noise_name),
                     def.map_or(-6, |d| d.base_octave),
                     def.map_or(1.0, |d| d.base_amplitude),
                     def.map_or(1, |d| d.octave_count),
@@ -632,6 +656,7 @@ fn compile_cond(
                     .ok_or_else(|| "missing invert in not condition".to_owned())?,
                 mat_pack,
                 df_pack,
+                use_legacy_random,
                 noises,
                 noise_map,
             )?;
@@ -746,6 +771,36 @@ mod tests {
         };
         assert_eq!(
             compiled.evaluate(&surface_ctx, &mut df_ctx),
+            regs.block_state_id("minecraft:grass_block")
+        );
+
+        // Single-string `"biome_is": "minecraft:desert"` must resolve to sand (not grass)
+        let desert = regs.biome_id("minecraft:desert").unwrap();
+        let desert_ctx = SurfaceContext {
+            biome_id: desert,
+            ..surface_ctx
+        };
+        assert_eq!(
+            compiled.evaluate(&desert_ctx, &mut df_ctx),
+            regs.block_state_id("minecraft:sand")
+        );
+
+        // Underwater seabed (water at y = 56 => water_height = 57) must NOT place grass_block
+        let seabed_ctx = SurfaceContext {
+            x: 8,
+            y: 55,
+            z: 8,
+            stone_depth_above: 1,
+            stone_depth_below: 40,
+            water_height: 57,
+            surface_depth: 3,
+            surface_secondary: 0.0,
+            preliminary_surface: 50,
+            steep: false,
+            biome_id: plains,
+        };
+        assert_ne!(
+            compiled.evaluate(&seabed_ctx, &mut df_ctx),
             regs.block_state_id("minecraft:grass_block")
         );
     }

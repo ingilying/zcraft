@@ -1,15 +1,36 @@
-//! Local aquifer fluid-level & barrier solver (`net.minecraft.world.level.levelgen.Aquifer`).
+//! Exact Paper 26.3 local aquifer fluid-level & barrier solver
+//! (`net.minecraft.world.level.levelgen.Aquifer.NoiseBasedAquifer`).
 //!
 //! Parses the top-level `"aquifers"` object from MC 26.3 `worldgen/noise_settings/*.json`
-//! and classifies every air cavity (`final_density <= 0.0`) as dry cave air, local water
-//! pocket, deep lava pool (`Y < -54`), ocean/river water, or an inter-aquifer stone barrier.
+//! and classifies every cell via the 16×12×16 Voronoi aquifer grid, barrier pressure,
+//! surface-level sampling, exclusion function, and deep lava pockets.
+
+use std::collections::HashMap;
 
 use serde_json::Value;
 
 use crate::core::GameRegistries;
 
 use super::density::{ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
-use super::noise::coord_hash;
+use super::noise::XoroshiroPositionalRandomFactory;
+
+const WAY_BELOW_MIN_Y: i32 = -2048;
+
+const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [
+    (0, 0),
+    (-2, -1),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-3, 0),
+    (-2, 0),
+    (-1, 0),
+    (1, 0),
+    (-2, 1),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
 
 /// Compiled aquifer density-function handles from `noise_settings/*.json`.
 #[derive(Debug, Clone)]
@@ -24,6 +45,38 @@ pub struct AquiferConfig {
     pub default_block: u32,
     pub default_fluid: u32,
     pub lava_fluid: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FluidStatus {
+    fluid_level: i32,
+    fluid_type: u32,
+}
+
+impl FluidStatus {
+    #[inline]
+    fn at(self, block_y: i32) -> u32 {
+        if block_y < self.fluid_level {
+            self.fluid_type
+        } else {
+            0
+        }
+    }
+}
+
+/// Chunk-scoped `Aquifer.NoiseBasedAquifer` matching Paper 26.3 bit-for-bit.
+pub struct NoiseBasedAquifer<'a> {
+    config: &'a AquiferConfig,
+    positional_random: XoroshiroPositionalRandomFactory,
+    aquifer_cache: Vec<Option<FluidStatus>>,
+    aquifer_location_cache: Vec<Option<(i32, i32, i32)>>,
+    surface_level_cache: HashMap<(i32, i32), i32>,
+    skip_sampling_above_y: i32,
+    min_grid_x: i32,
+    min_grid_y: i32,
+    min_grid_z: i32,
+    grid_size_x: usize,
+    grid_size_z: usize,
 }
 
 impl AquiferConfig {
@@ -84,87 +137,476 @@ impl AquiferConfig {
         }))
     }
 
-    /// Computes the block state for an empty/cavity cell (`final_density <= 0.0`) at `(x, y, z)`.
-    /// Returns `0` for dry air, `default_fluid` for water, `lava_fluid` for deep lava,
-    /// or `default_block` if an aquifer barrier wall separates differing fluid levels.
-    pub fn compute_fluid_or_barrier(
+    /// Creates a chunk-scoped `NoiseBasedAquifer` matching Paper 26.3's `Aquifer.Config.create`.
+    pub fn create_for_volume(
         &self,
         seed: i64,
         ctx: &mut ChunkDensityContext<'_>,
-        x: i32,
-        y: i32,
-        z: i32,
-        preliminary_surface: i32,
-    ) -> u32 {
-        // Above preliminary surface: ocean/river below sea level, open sky air above.
-        if y > preliminary_surface {
-            return if y < self.sea_level {
-                self.default_fluid
-            } else {
-                0
-            };
-        }
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        max_x: i32,
+        max_y: i32,
+        max_z: i32,
+    ) -> NoiseBasedAquifer<'_> {
+        let positional_random = XoroshiroPositionalRandomFactory::from_world_seed(seed)
+            .from_hash_of("minecraft:aquifer")
+            .fork_positional();
 
-        // Deep lava floor (vanilla lava aquifer threshold Y < -54).
-        if y < -54 {
-            return self.lava_fluid;
-        }
+        let min_grid_x = grid_x(min_x - 5);
+        let max_grid_x = grid_x(max_x - 5) + 1;
+        let grid_size_x = (max_grid_x - min_grid_x + 1) as usize;
 
-        // Check exclusion zone (e.g. near rivers/erosion or shallow depth).
-        if let Some(excl) = self.exclusion
-            && ctx.eval(excl, x, y, z) <= 0.0
-        {
-            return if y < self.sea_level {
-                self.default_fluid
-            } else {
-                0
-            };
-        }
+        let min_grid_y = grid_y(min_y + 1) - 1;
+        let max_grid_y = grid_y(max_y + 1) + 1;
+        let grid_size_y = (max_grid_y - min_grid_y + 1) as usize;
 
-        // Quantize to 16x40x16 aquifer cells matching vanilla NoiseBasedAquifer grid.
-        let cell_x = x.div_euclid(16);
-        let cell_y = y.div_euclid(40);
-        let cell_z = z.div_euclid(16);
-        let center_x = cell_x * 16 + 8;
-        let center_y = cell_y * 40 + 20;
-        let center_z = cell_z * 16 + 8;
+        let min_grid_z = grid_z(min_z - 5);
+        let max_grid_z = grid_z(max_z - 5) + 1;
+        let grid_size_z = (max_grid_z - min_grid_z + 1) as usize;
 
-        let floodedness = ctx.eval(self.fluid_level_floodedness, center_x, center_y, center_z);
-        if floodedness < -0.5 {
-            // Dry underground cavern
-            return 0;
-        }
-
-        let spread = ctx.eval(self.fluid_level_spread, center_x, center_y, center_z);
-        let local_fluid_level = if floodedness > 0.4 {
-            self.sea_level
-        } else {
-            let base = center_y + (spread * 16.0).round() as i32;
-            base.min(self.sea_level)
+        let total_grid_size = grid_size_x * grid_size_y * grid_size_z;
+        let mut aquifer = NoiseBasedAquifer {
+            config: self,
+            positional_random,
+            aquifer_cache: vec![None; total_grid_size],
+            aquifer_location_cache: vec![None; total_grid_size],
+            surface_level_cache: HashMap::new(),
+            skip_sampling_above_y: i32::MAX,
+            min_grid_x,
+            min_grid_y,
+            min_grid_z,
+            grid_size_x,
+            grid_size_z,
         };
 
-        if y >= local_fluid_level {
-            return 0;
+        let max_surface = aquifer.max_surface_level(
+            ctx,
+            from_grid_x(min_grid_x, 0),
+            from_grid_z(min_grid_z, 0),
+            from_grid_x(max_grid_x, 9),
+            from_grid_z(max_grid_z, 9),
+        );
+        let max_adjusted = adjust_surface_level(max_surface);
+        let skip_grid_y = grid_y(max_adjusted + 12) + 1;
+        aquifer.skip_sampling_above_y = from_grid_y(skip_grid_y, 11) - 1;
+        aquifer
+    }
+}
+
+#[inline]
+fn grid_x(block_coord: i32) -> i32 {
+    block_coord >> 4
+}
+
+#[inline]
+fn from_grid_x(grid_coord: i32, offset: i32) -> i32 {
+    (grid_coord << 4) + offset
+}
+
+#[inline]
+fn grid_y(block_coord: i32) -> i32 {
+    block_coord.div_euclid(12)
+}
+
+#[inline]
+fn from_grid_y(grid_coord: i32, offset: i32) -> i32 {
+    grid_coord * 12 + offset
+}
+
+#[inline]
+fn grid_z(block_coord: i32) -> i32 {
+    block_coord >> 4
+}
+
+#[inline]
+fn from_grid_z(grid_coord: i32, offset: i32) -> i32 {
+    (grid_coord << 4) + offset
+}
+
+#[inline]
+fn adjust_surface_level(preliminary_surface_level: i32) -> i32 {
+    preliminary_surface_level + 8
+}
+
+#[inline]
+fn similarity(dist_sq_1: i32, dist_sq_2: i32) -> f64 {
+    1.0 - f64::from(dist_sq_2 - dist_sq_1) / 25.0
+}
+
+#[inline]
+fn clamped_map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let t = ((val - from_min) / (from_max - from_min)).clamp(0.0, 1.0);
+    to_min + t * (to_max - to_min)
+}
+
+#[inline]
+fn map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let t = (val - from_min) / (from_max - from_min);
+    to_min + t * (to_max - to_min)
+}
+
+impl<'a> NoiseBasedAquifer<'a> {
+    #[inline]
+    fn global_fluid(&self, block_y: i32) -> FluidStatus {
+        if block_y < self.config.sea_level.min(-54) {
+            FluidStatus {
+                fluid_level: -54,
+                fluid_type: self.config.lava_fluid,
+            }
+        } else {
+            FluidStatus {
+                fluid_level: self.config.sea_level,
+                fluid_type: self.config.default_fluid,
+            }
+        }
+    }
+
+    #[inline]
+    fn get_index(&self, gx: i32, gy: i32, gz: i32) -> usize {
+        let x = (gx - self.min_grid_x) as usize;
+        let y = (gy - self.min_grid_y) as usize;
+        let z = (gz - self.min_grid_z) as usize;
+        (y * self.grid_size_z + z) * self.grid_size_x + x
+    }
+
+    fn surface_level(&mut self, ctx: &mut ChunkDensityContext<'_>, block_x: i32, block_z: i32) -> i32 {
+        let qx = block_x & !3;
+        let qz = block_z & !3;
+        if let Some(&v) = self.surface_level_cache.get(&(qx, qz)) {
+            return v;
+        }
+        let v = ctx.eval(self.config.surface_level, qx, 0, qz).floor() as i32;
+        self.surface_level_cache.insert((qx, qz), v);
+        v
+    }
+
+    fn max_surface_level(
+        &mut self,
+        ctx: &mut ChunkDensityContext<'_>,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+    ) -> i32 {
+        let min_qx = min_x >> 2;
+        let max_qx = max_x >> 2;
+        let min_qz = min_z >> 2;
+        let max_qz = max_z >> 2;
+        let mut max_y = i32::MIN;
+        for qz in min_qz..=max_qz {
+            let bz = qz << 2;
+            for qx in min_qx..=max_qx {
+                let bx = qx << 2;
+                let s = ctx.eval(self.config.surface_level, bx, 0, bz).floor() as i32;
+                self.surface_level_cache.insert((bx, bz), s);
+                if s > max_y {
+                    max_y = s;
+                }
+            }
+        }
+        max_y
+    }
+
+    /// Exact Paper 26.3 `NoiseBasedAquifer.computeSubstance(blockX, blockY, blockZ, density)`.
+    /// Returns `None` for solid default block (`stone`), or `Some(state_id)` for air/water/lava.
+    pub fn compute_substance(
+        &mut self,
+        ctx: &mut ChunkDensityContext<'_>,
+        block_x: i32,
+        block_y: i32,
+        block_z: i32,
+        density: f64,
+    ) -> Option<u32> {
+        if density > 0.0 {
+            return None;
         }
 
-        // Check if this cell sits on a boundary between adjacent aquifer cells with
-        // different fluid heights; if barrier noise is high, place a stone dam wall.
-        let on_cell_edge = (x & 15) == 0 || (z & 15) == 0;
-        if on_cell_edge {
-            let barrier = ctx.eval(self.barrier, x, y, z);
-            if barrier > 0.35 {
-                let h = coord_hash(seed ^ 0xA001_F3E7, cell_x, cell_y, cell_z);
-                if (h & 3) != 0 {
-                    return self.default_block;
+        let global = self.global_fluid(block_y);
+        if block_y > self.skip_sampling_above_y {
+            return Some(global.at(block_y));
+        }
+        if global.at(block_y) == self.config.lava_fluid {
+            return Some(self.config.lava_fluid);
+        }
+
+        let x_anchor = grid_x(block_x - 5);
+        let y_anchor = grid_y(block_y + 1);
+        let z_anchor = grid_z(block_z - 5);
+
+        let mut d1 = i32::MAX;
+        let mut d2 = i32::MAX;
+        let mut d3 = i32::MAX;
+        let mut i1 = 0usize;
+        let mut i2 = 0usize;
+        let mut i3 = 0usize;
+
+        for x1 in 0..=1 {
+            for y1 in -1..=1 {
+                for z1 in 0..=1 {
+                    let sgx = x_anchor + x1;
+                    let sgy = y_anchor + y1;
+                    let sgz = z_anchor + z1;
+                    let idx = self.get_index(sgx, sgy, sgz);
+                    let (lx, ly, lz) = match self.aquifer_location_cache[idx] {
+                        Some(loc) => loc,
+                        None => {
+                            let mut r = self.positional_random.at(sgx, sgy, sgz);
+                            let loc = (
+                                from_grid_x(sgx, r.next_u32_bounded(10) as i32),
+                                from_grid_y(sgy, r.next_u32_bounded(9) as i32),
+                                from_grid_z(sgz, r.next_u32_bounded(10) as i32),
+                            );
+                            self.aquifer_location_cache[idx] = Some(loc);
+                            loc
+                        }
+                    };
+                    let dx = lx - block_x;
+                    let dy = ly - block_y;
+                    let dz = lz - block_z;
+                    let dist = dx * dx + dy * dy + dz * dz;
+                    if d1 >= dist {
+                        i3 = i2;
+                        i2 = i1;
+                        i1 = idx;
+                        d3 = d2;
+                        d2 = d1;
+                        d1 = dist;
+                    } else if d2 >= dist {
+                        i3 = i2;
+                        i2 = idx;
+                        d3 = d2;
+                        d2 = dist;
+                    } else if d3 >= dist {
+                        i3 = idx;
+                        d3 = dist;
+                    }
                 }
             }
         }
 
-        // Deep underground lava pockets when lava noise triggers below Y = -10.
-        if y < -10 && ctx.eval(self.lava, center_x, center_y, center_z).abs() > 0.3 {
-            return self.lava_fluid;
+        let s1 = self.get_aquifer_status(ctx, i1);
+        let sim12 = similarity(d1, d2);
+        let fluid_state = s1.at(block_y);
+        if sim12 <= 0.0 {
+            return Some(fluid_state);
         }
 
-        self.default_fluid
+        if fluid_state == self.config.default_fluid
+            && self.global_fluid(block_y - 1).at(block_y - 1) == self.config.lava_fluid
+        {
+            return Some(fluid_state);
+        }
+
+        let mut barrier_noise_cache: Option<f64> = None;
+        let s2 = self.get_aquifer_status(ctx, i2);
+        let b12 = sim12 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s1, s2);
+        if density + b12 > 0.0 {
+            return None;
+        }
+
+        let s3 = self.get_aquifer_status(ctx, i3);
+        let sim13 = similarity(d1, d3);
+        if sim13 > 0.0 {
+            let b13 = sim12 * sim13 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s1, s3);
+            if density + b13 > 0.0 {
+                return None;
+            }
+        }
+
+        let sim23 = similarity(d2, d3);
+        if sim23 > 0.0 {
+            let b23 = sim12 * sim23 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s2, s3);
+            if density + b23 > 0.0 {
+                return None;
+            }
+        }
+
+        Some(fluid_state)
+    }
+
+    fn calculate_pressure(
+        &self,
+        ctx: &mut ChunkDensityContext<'_>,
+        block_x: i32,
+        block_y: i32,
+        block_z: i32,
+        barrier_cache: &mut Option<f64>,
+        s1: FluidStatus,
+        s2: FluidStatus,
+    ) -> f64 {
+        let t1 = s1.at(block_y);
+        let t2 = s2.at(block_y);
+        let lava = self.config.lava_fluid;
+        let water = self.config.default_fluid;
+        if (t1 == lava && t2 == water) || (t1 == water && t2 == lava) {
+            return 2.0;
+        }
+
+        let fluid_y_diff = (s1.fluid_level - s2.fluid_level).abs();
+        if fluid_y_diff == 0 {
+            return 0.0;
+        }
+
+        let avg_y = 0.5 * f64::from(s1.fluid_level + s2.fluid_level);
+        let above_avg = f64::from(block_y) + 0.5 - avg_y;
+        let base_val = f64::from(fluid_y_diff) / 2.0;
+        let dist_to_mid = base_val - above_avg.abs();
+        let gradient = if above_avg > 0.0 {
+            if dist_to_mid > 0.0 {
+                dist_to_mid / 1.5
+            } else {
+                dist_to_mid / 2.5
+            }
+        } else {
+            let cp = 3.0 + dist_to_mid;
+            if cp > 0.0 { cp / 3.0 } else { cp / 10.0 }
+        };
+
+        let noise_val = if (-2.0..=2.0).contains(&gradient) {
+            match *barrier_cache {
+                Some(v) => v,
+                None => {
+                    let v = ctx.eval(self.config.barrier, block_x, block_y, block_z);
+                    *barrier_cache = Some(v);
+                    v
+                }
+            }
+        } else {
+            0.0
+        };
+
+        2.0 * (noise_val + gradient)
+    }
+
+    fn get_aquifer_status(&mut self, ctx: &mut ChunkDensityContext<'_>, idx: usize) -> FluidStatus {
+        if let Some(status) = self.aquifer_cache[idx] {
+            return status;
+        }
+        let (x, y, z) = self.aquifer_location_cache[idx].expect("location populated");
+        let status = self.compute_fluid(ctx, x, y, z);
+        self.aquifer_cache[idx] = Some(status);
+        status
+    }
+
+    fn compute_fluid(&mut self, ctx: &mut ChunkDensityContext<'_>, x: i32, y: i32, z: i32) -> FluidStatus {
+        let global = self.global_fluid(y);
+        let mut lowest_prelim = i32::MAX;
+        let top_cell = y + 12;
+        let bottom_cell = y - 12;
+        let mut center_under_global = false;
+
+        for (ox, oz) in SURFACE_SAMPLING_OFFSETS_IN_CHUNKS {
+            let sx = x + (ox << 4);
+            let sz = z + (oz << 4);
+            let surf = self.surface_level(ctx, sx, sz);
+            let adj = adjust_surface_level(surf);
+            let start = ox == 0 && oz == 0;
+            if start && bottom_cell > adj {
+                return global;
+            }
+
+            let pokes_above = top_cell > adj;
+            if pokes_above || start {
+                let global_at_surf = self.global_fluid(adj);
+                if global_at_surf.at(adj) != 0 {
+                    if start {
+                        center_under_global = true;
+                    }
+                    if pokes_above {
+                        return global_at_surf;
+                    }
+                }
+            }
+
+            lowest_prelim = lowest_prelim.min(surf);
+        }
+
+        let fluid_level = self.compute_surface_level(ctx, x, y, z, global, lowest_prelim, center_under_global);
+        let fluid_type = self.compute_fluid_type(ctx, x, y, z, global, fluid_level);
+        FluidStatus {
+            fluid_level,
+            fluid_type,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_surface_level(
+        &self,
+        ctx: &mut ChunkDensityContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+        global: FluidStatus,
+        lowest_surface: i32,
+        center_under_global: bool,
+    ) -> i32 {
+        let (partial, full) = if let Some(excl) = self.config.exclusion
+            && ctx.eval(excl, x, y, z) > 0.0
+        {
+            (-1.0, -1.0)
+        } else {
+            let dist_below = f64::from(adjust_surface_level(lowest_surface) - y);
+            let factor = if center_under_global {
+                clamped_map(dist_below, 0.0, 64.0, 1.0, 0.0)
+            } else {
+                0.0
+            };
+            let floodedness = ctx
+                .eval(self.config.fluid_level_floodedness, x, y, z)
+                .clamp(-1.0, 1.0);
+            let full_thresh = map(factor, 1.0, 0.0, -0.3, 0.8);
+            let part_thresh = map(factor, 1.0, 0.0, -0.8, 0.4);
+            (floodedness - part_thresh, floodedness - full_thresh)
+        };
+
+        if full > 0.0 {
+            global.fluid_level
+        } else if partial > 0.0 {
+            self.compute_randomized_fluid_surface_level(ctx, x, y, z, lowest_surface)
+        } else {
+            WAY_BELOW_MIN_Y
+        }
+    }
+
+    fn compute_randomized_fluid_surface_level(
+        &self,
+        ctx: &mut ChunkDensityContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+        lowest_surface: i32,
+    ) -> i32 {
+        let cx = x.div_euclid(16);
+        let cy = y.div_euclid(40);
+        let cz = z.div_euclid(16);
+        let mid_y = cy * 40 + 20;
+        let spread = ctx.eval(self.config.fluid_level_spread, cx, cy, cz) * 10.0;
+        let quantized = (spread / 3.0).floor() as i32 * 3;
+        (mid_y + quantized).min(lowest_surface)
+    }
+
+    fn compute_fluid_type(
+        &self,
+        ctx: &mut ChunkDensityContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+        global: FluidStatus,
+        fluid_level: i32,
+    ) -> u32 {
+        let mut fluid_type = global.fluid_type;
+        if fluid_level <= -10
+            && fluid_level != WAY_BELOW_MIN_Y
+            && global.fluid_type != self.config.lava_fluid
+        {
+            let cx = x.div_euclid(64);
+            let cy = y.div_euclid(40);
+            let cz = z.div_euclid(64);
+            if ctx.eval(self.config.lava, cx, cy, cz).abs() > 0.3 {
+                fluid_type = self.config.lava_fluid;
+            }
+        }
+        fluid_type
     }
 }
