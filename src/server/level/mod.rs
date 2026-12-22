@@ -35,6 +35,7 @@ pub use dimension::{
     DimensionRuntime, DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
 };
 pub use net::PacketBroadcaster;
+pub use player_data::{SavedJoinState, peek_saved_player_join_state};
 pub use region::{
     DEFAULT_REGION_MERGE_DISTANCE, RegionEntitySnapshot, RegionPartitioner, RegionScheduler,
     RegionTickDelta, RegionWorkItem, TickRegion,
@@ -60,7 +61,7 @@ use crate::api::{
 use crate::core::{BlockPos, ChunkPos, Direction, TICKS_PER_SECOND, Vec3};
 use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity,
+    ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
     encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add_with_gamemode,
     encode_player_info_remove, encode_remove_entities, encode_rotate_head,
     encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
@@ -138,6 +139,10 @@ pub enum LevelAction {
         yaw: Option<f32>,
         pitch: Option<f32>,
         on_ground: bool,
+    },
+    PlayerAcceptTeleport {
+        entity_id: EntityId,
+        teleport_id: i32,
     },
     PlayerSelectSlot {
         entity_id: EntityId,
@@ -288,6 +293,7 @@ impl LevelAction {
             | Self::PlayerLeave { entity_id }
             | Self::PlayerMove { entity_id, .. }
             | Self::PlayerMoveStatus { entity_id, .. }
+            | Self::PlayerAcceptTeleport { entity_id, .. }
             | Self::PlayerSelectSlot { entity_id, .. }
             | Self::PlayerSetCreativeSlot { entity_id, .. }
             | Self::PlayerContainerClick { entity_id, .. }
@@ -348,6 +354,13 @@ impl LevelHandle {
             LevelHandleInner::Multi(router) => router.send(action),
         }
     }
+
+    pub fn set_entity_route(&self, entity_id: EntityId, dim_id: &str) -> bool {
+        match &self.inner {
+            LevelHandleInner::Single(_) => true,
+            LevelHandleInner::Multi(router) => router.set_entity_route(entity_id, dim_id),
+        }
+    }
 }
 
 /// Authoritative world state owned exclusively by the 20 TPS tick loop (zero gameplay locks).
@@ -372,6 +385,8 @@ pub struct ServerLevel {
     pub day_time: i64,
     pub level_data: LevelData,
     level_dat_path: Option<PathBuf>,
+    player_data_dir: Option<PathBuf>,
+    ops_path: Option<PathBuf>,
     pub(super) next_entity_id: Arc<AtomicI32>,
     next_teleport_id: i32,
     shutdown_tx: watch::Sender<bool>,
@@ -424,6 +439,8 @@ impl ServerLevel {
             day_time: 1000,
             level_data: LevelData::default(),
             level_dat_path: None,
+            player_data_dir: None,
+            ops_path: None,
             next_entity_id,
             next_teleport_id: 2,
             shutdown_tx,
@@ -451,8 +468,77 @@ impl ServerLevel {
         self.spawn_table = table;
     }
 
-    pub fn add_op(&mut self, player_name: impl Into<String>) {
-        self.ops.insert(player_name.into().to_ascii_lowercase());
+    pub fn add_op(&mut self, player_name: impl Into<String>) -> bool {
+        self.ops.insert(player_name.into().to_ascii_lowercase())
+    }
+
+    pub fn remove_op(&mut self, player_name: &str) -> bool {
+        self.ops.remove(&player_name.to_ascii_lowercase())
+    }
+
+    /// Sets the `ops.json` persistence file path (saved on `/save-all` and server shutdown).
+    pub fn set_ops_path(&mut self, path: Option<PathBuf>) {
+        self.ops_path = path;
+    }
+
+    /// Loads persisted operators from `ops.json` (accepts vanilla `[{"name": "...", "level": 4}]`
+    /// or plain string array `["..."]`) and merges them into `self.ops`.
+    pub fn load_ops_from_path(&mut self, path: &std::path::Path) {
+        for name in load_ops_file(path) {
+            self.add_op(name);
+        }
+    }
+
+    /// Atomically persists the current operator set to `ops.json` when disk persistence is active.
+    pub fn save_ops(&self) {
+        let Some(path) = &self.ops_path else {
+            return;
+        };
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            warn!(path = %dir.display(), error = %e, "failed to create ops.json parent directory");
+            return;
+        }
+        let mut names: Vec<&String> = self.ops.iter().collect();
+        names.sort();
+        let entries: Vec<serde_json::Value> = names
+            .into_iter()
+            .map(|name| {
+                serde_json::json!({
+                    "name": name,
+                    "level": 4,
+                    "bypassesPlayerLimit": false
+                })
+            })
+            .collect();
+        match serde_json::to_string_pretty(&entries) {
+            Ok(json) => {
+                let tmp = path.with_extension("json.tmp");
+                if let Err(e) = std::fs::write(&tmp, json) {
+                    warn!(path = %tmp.display(), error = %e, "failed to write temp ops.json");
+                    return;
+                }
+                if let Err(e) = std::fs::rename(&tmp, path) {
+                    warn!(path = %path.display(), error = %e, "failed to commit ops.json");
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "failed to serialize ops.json");
+            }
+        }
+    }
+
+    /// Broadcasts the updated operator set to all other `DimensionActor`s via `ServerCoordinator`.
+    pub fn sync_ops_across_dimensions(&self) {
+        if let Some(coord_tx) = &self.coordinator_tx {
+            let ops: Vec<String> = self.ops.iter().cloned().collect();
+            let _ = coord_tx.send(CoordinatorEvent::OpsUpdated {
+                from_dim: self.primary_dimension_id().to_owned(),
+                ops,
+            });
+        }
     }
 
     /// Partitions active chunks and entities of `dim_id` into disjoint `TickRegion`s
@@ -475,8 +561,45 @@ impl ServerLevel {
     pub fn apply_level_data(&mut self, data: LevelData, path: Option<PathBuf>) {
         self.current_tick = data.game_time.max(0) as u64;
         self.day_time = data.day_time;
+        let spawn = Vec3::new(
+            f64::from(data.spawn_pos.x) + 0.5,
+            f64::from(data.spawn_pos.y),
+            f64::from(data.spawn_pos.z) + 0.5,
+        );
+        if let Some(ow) = self.dimensions.get_mut(DIM_OVERWORLD) {
+            ow.spawn_pos = spawn;
+        }
         self.level_data = data;
         self.level_dat_path = path;
+    }
+
+    /// Sets the shared `<world>/playerdata` directory independently of `level.dat` ownership,
+    /// so Nether and End `DimensionActor`s persist player state on disconnect/shutdown.
+    pub fn set_player_data_dir(&mut self, dir: Option<PathBuf>) {
+        self.player_data_dir = dir;
+    }
+
+    /// Returns the authoritative Overworld spawn position derived from `DimensionWorld` / `LevelData`.
+    pub fn overworld_spawn_pos(&self) -> Vec3 {
+        if let Some(ow) = self.dimensions.get(DIM_OVERWORLD) {
+            return ow.spawn_pos;
+        }
+        Vec3::new(
+            f64::from(self.level_data.spawn_pos.x) + 0.5,
+            f64::from(self.level_data.spawn_pos.y),
+            f64::from(self.level_data.spawn_pos.z) + 0.5,
+        )
+    }
+
+    /// Returns the primary dimension ID owned by this `ServerLevel` (the sole dimension for
+    /// secondary `DimensionActor`s, or `DIM_OVERWORLD` otherwise).
+    pub fn primary_dimension_id(&self) -> &str {
+        if self.dimensions.len() == 1
+            && let Some(id) = self.dimensions.keys().next()
+        {
+            return id.as_str();
+        }
+        DIM_OVERWORLD
     }
 
     /// Persists updated `level.dat` (game time, day time, spawn, seed) when disk persistence is active.
@@ -615,7 +738,7 @@ impl ServerLevel {
             }
         }
 
-        self.tick_player_mining();
+        self.tick_player_mining().await;
         self.tick_player_survival();
         self.tick_environment();
         self.update_entity_activation();
@@ -671,6 +794,19 @@ impl ServerLevel {
                 on_ground,
             } => {
                 self.handle_player_move_status(entity_id, yaw, pitch, on_ground);
+            }
+            LevelAction::PlayerAcceptTeleport {
+                entity_id,
+                teleport_id,
+            } => {
+                if let Some(player) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                    && player.pending_teleport_id == Some(teleport_id)
+                {
+                    player.pending_teleport_id = None;
+                }
             }
             LevelAction::PlayerSelectSlot { entity_id, slot } => {
                 self.handle_select_slot(entity_id, slot);
@@ -837,15 +973,25 @@ impl ServerLevel {
         view_distance: i32,
         tx: mpsc::UnboundedSender<OutboundPacket>,
     ) {
+        let primary_dim = self.primary_dimension_id().to_owned();
+        let default_spawn = self
+            .dimensions
+            .get(&primary_dim)
+            .map(|d| d.spawn_pos)
+            .unwrap_or_else(|| self.overworld_spawn_pos());
         let mut entity = Entity::new_player(
             entity_id,
             uuid,
             name.clone(),
             properties.clone(),
-            SPAWN_POS,
+            default_spawn,
             view_distance,
         );
+        entity.dimension = primary_dim;
         self.load_player(&mut entity);
+        if let Some(p) = entity.player.as_mut() {
+            p.current_chunk = entity.transform.position.block_pos().chunk_pos();
+        }
 
         let join_game_mode = entity
             .player
@@ -987,6 +1133,14 @@ impl ServerLevel {
         let Some(from) = self.entities.get(&entity_id).map(|e| e.transform.position) else {
             return;
         };
+        if self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.pending_teleport_id.is_some())
+        {
+            return;
+        }
 
         let mut ev = PlayerMoveEvent {
             entity_id,
@@ -998,6 +1152,13 @@ impl ServerLevel {
 
         if ev.cancelled {
             let tp_id = self.next_teleport_id();
+            if let Some(player) = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.player.as_mut())
+            {
+                player.pending_teleport_id = Some(tp_id);
+            }
             let (cur_yaw, cur_pitch) = self
                 .entities
                 .get(&entity_id)
@@ -1217,13 +1378,16 @@ impl ServerLevel {
         let mut pkts = Vec::with_capacity(4);
         pkts.push(OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(
+            encode_add_entity_full(
                 target.id,
                 target.uuid,
                 target.entity_type_id as i32,
                 target.transform.position,
+                target.velocity,
                 target.transform.yaw,
                 target.transform.pitch,
+                target.transform.yaw,
+                0,
             ),
         ));
         if let Some(item) = &target.item
@@ -1355,6 +1519,32 @@ impl ServerLevel {
             self.sync_dimension_tracker(dim_id);
         }
     }
+}
+
+/// Parses an `ops.json` file (either vanilla `[{"name": "...", "level": 4}]` or `["..."]`).
+pub fn load_ops_file(path: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            if !s.is_empty() {
+                out.push(s.to_ascii_lowercase());
+            }
+        } else if let Some(s) = item.get("name").and_then(|n| n.as_str())
+            && !s.is_empty()
+        {
+            out.push(s.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 /// Asynchronously loads and streams chunk view diff packets into `tx` without blocking the tick loop.

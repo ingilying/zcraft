@@ -9,7 +9,7 @@ use crate::protocol::packets::{
 };
 use crate::world::noise::coord_hash;
 
-use super::{OutboundPacket, SPAWN_POS, ServerLevel};
+use super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
     /// Applies durability loss to the player's currently selected weapon/item (`amount` points),
@@ -782,7 +782,7 @@ impl ServerLevel {
             .and_then(|e| e.player.as_ref())
             .and_then(|p| p.respawn_point.clone());
         let mut target_dim = "minecraft:overworld".to_owned();
-        let mut target_pos = SPAWN_POS;
+        let mut target_pos = self.overworld_spawn_pos();
         let mut target_yaw = 0.0f32;
         if let Some((rdim, rpos, rangle)) = saved_respawn {
             let state = self.get_world_block_in(&rdim, rpos).await;

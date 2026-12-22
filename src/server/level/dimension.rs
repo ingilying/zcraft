@@ -18,7 +18,7 @@ use crate::world::{
 };
 
 use super::tracker::SpatialEntityTracker;
-use super::{OutboundPacket, SPAWN_POS, ServerLevel};
+use super::{OutboundPacket, ServerLevel};
 use crate::server::config::EntityActivationConfig;
 
 /// Default Nether spawn point (inside the safe clearing at `(0, 64, 0)`).
@@ -508,7 +508,8 @@ impl ServerLevel {
                     self.transfer_player_dimension(entity_id, DIM_THE_END, Some(END_SPAWN_POS))
                         .await;
                 } else if cur_dim == DIM_THE_END && has_dim(DIM_OVERWORLD) {
-                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(SPAWN_POS))
+                    let spawn = self.overworld_spawn_pos();
+                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(spawn))
                         .await;
                 }
             }

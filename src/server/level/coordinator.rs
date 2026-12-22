@@ -83,6 +83,8 @@ pub enum CoordinatorEvent {
         exclude_dim: String,
         reply: oneshot::Sender<usize>,
     },
+    /// Synchronizes an updated operator list across all `DimensionActor`s.
+    OpsUpdated { from_dim: String, ops: Vec<String> },
 }
 
 /// Messages accepted by a running `DimensionActor`.
@@ -114,6 +116,8 @@ pub enum DimensionMessage {
     },
     /// Flushes dirty chunks in this dimension and replies with the saved count.
     SaveDirty { reply: oneshot::Sender<usize> },
+    /// Replaces this dimension's operator set with the latest global list and refreshes command trees.
+    SyncOps(Vec<String>),
 }
 
 /// Cloneable handle for sending messages to a specific `DimensionActor`.
@@ -219,11 +223,14 @@ impl LevelRouter {
         match &action {
             LevelAction::PlayerJoin { entity_id, .. } => {
                 let id = *entity_id;
-                self.player_routes
-                    .write()
-                    .expect("routes lock poisoned")
-                    .insert(id, self.default_dim.clone());
-                let _ = self.default_dim.send(DimensionMessage::Action(action));
+                let target = {
+                    let mut routes = self.player_routes.write().expect("routes lock poisoned");
+                    routes
+                        .entry(id)
+                        .or_insert_with(|| self.default_dim.clone())
+                        .clone()
+                };
+                let _ = target.send(DimensionMessage::Action(action));
             }
             LevelAction::PlayerLeave { entity_id } => {
                 let target = self
@@ -310,6 +317,10 @@ impl DimensionActor {
                     }
                     self.level.tick().await;
                     self.ticks_executed += 1;
+                    // Periodic player auto-save every 5 minutes (6000 ticks).
+                    if self.ticks_executed.is_multiple_of(6000) {
+                        self.level.save_all_players();
+                    }
                     if self.dim_id == DIM_OVERWORLD
                         && self.ticks_executed.is_multiple_of(20)
                         && let Some(coord_tx) = &self.level.coordinator_tx
@@ -328,7 +339,12 @@ impl DimensionActor {
             }
         }
 
+        // Drain any remaining queued player actions (e.g. final PlayerMove/PlayerLeave) before saving.
+        while let Ok(msg) = self.rx.try_recv() {
+            self.handle_message(msg).await;
+        }
         self.level.save_all_players();
+        self.level.save_ops();
         self.level.save_level_data();
         let _ = self.level.save_local_dimensions().await;
         self.level.shutdown_all_dimensions();
@@ -565,8 +581,23 @@ impl DimensionActor {
                 });
             }
             DimensionMessage::SaveDirty { reply } => {
+                self.level.save_all_players();
+                self.level.save_ops();
                 let saved = self.level.save_local_dimensions().await.unwrap_or(0);
                 let _ = reply.send(saved);
+            }
+            DimensionMessage::SyncOps(ops) => {
+                self.level.ops = ops.into_iter().collect();
+                let player_ids: Vec<EntityId> = self
+                    .level
+                    .entities
+                    .values()
+                    .filter(|e| e.player.is_some())
+                    .map(|e| e.id)
+                    .collect();
+                for pid in player_ids {
+                    self.level.send_commands_packet(pid);
+                }
             }
         }
     }
@@ -863,6 +894,13 @@ impl ServerCoordinator {
                             current_tick,
                             day_time,
                         });
+                    }
+                }
+            }
+            CoordinatorEvent::OpsUpdated { from_dim, ops } => {
+                for (dim_id, handle) in &self.dimensions {
+                    if dim_id != &from_dim {
+                        let _ = handle.send(DimensionMessage::SyncOps(ops.clone()));
                     }
                 }
             }

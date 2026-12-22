@@ -19,11 +19,12 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::core::{
-    MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND, WORLD_VERSION,
+    BlockPos, ChunkPos, GameRegistries, MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData,
+    TICKS_PER_SECOND, Vec3, WORLD_VERSION,
 };
 use crate::world::{
-    AntiXrayEngine, BiomeSpawnTable, ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END,
-    DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator,
+    AntiXrayEngine, BiomeSpawnTable, BlockLightTable, ChunkGenerator, ChunkManager, DIM_OVERWORLD,
+    DIM_THE_END, DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeRegistry, EndChunkGenerator,
     GameplayDataPack, LevelData, NetherChunkGenerator, NoiseChunkGenerator, OverworldDataPack,
     StructureRegistry, SuperflatGenerator, VoidGenerator, dimension_region_dir,
 };
@@ -115,6 +116,26 @@ impl ZCraftServer {
                 }
             });
 
+    let level_dat_path_cfg = config.level_dat_path();
+        let level_dat_existed = level_dat_path_cfg.as_ref().is_some_and(|p| p.exists());
+        let existing_level_data = if level_dat_existed {
+            level_dat_path_cfg
+                .as_deref()
+                .and_then(|p| LevelData::load(p).ok())
+        } else {
+            None
+        };
+        let effective_seed: i64 = if let Some(ref existing) = existing_level_data {
+            existing.seed
+        } else if let Some(configured_seed) = config.seed {
+            configured_seed
+        } else {
+            let (hi, lo) = uuid::Uuid::new_v4().as_u64_pair();
+            let generated = (hi ^ lo.rotate_left(17)) as i64;
+            info!(seed = generated, "auto-generated random world seed");
+            generated
+        };
+
         let overworld_dim_type = dim_types.overworld();
         let generator: Arc<dyn ChunkGenerator> = match config.generator {
             GeneratorKind::Void => Arc::new(VoidGenerator),
@@ -137,7 +158,7 @@ impl ZCraftServer {
                     _ => Arc::new(StructureRegistry::embedded()),
                 };
                 let mut noise_gen =
-                    NoiseChunkGenerator::from_datapack(config.seed, overworld_pack, structures);
+                    NoiseChunkGenerator::from_datapack(effective_seed, overworld_pack, structures);
                 if let Some(dir) = &local_datapack_dir {
                     noise_gen = noise_gen.with_vanilla_density_pipeline(dir);
                 }
@@ -165,7 +186,7 @@ impl ZCraftServer {
                 .unwrap_or_else(DimensionNoiseSettings::nether_default),
         };
         let mut nether_noise =
-            NetherChunkGenerator::new(config.seed, &nether_dim_type, &nether_settings);
+            NetherChunkGenerator::new(effective_seed, &nether_dim_type, &nether_settings);
         if let Some(dir) = &local_datapack_dir {
             nether_noise = nether_noise.with_vanilla_density_pipeline(dir);
         }
@@ -189,7 +210,7 @@ impl ZCraftServer {
             None => DimensionNoiseSettings::embedded("end")
                 .unwrap_or_else(DimensionNoiseSettings::end_default),
         };
-        let mut end_noise = EndChunkGenerator::new(config.seed, &end_dim_type, &end_settings);
+        let mut end_noise = EndChunkGenerator::new(effective_seed, &end_dim_type, &end_settings);
         if let Some(dir) = &local_datapack_dir {
             end_noise = end_noise.with_vanilla_density_pipeline(dir);
         }
@@ -230,8 +251,10 @@ impl ZCraftServer {
             .filter(|t| !t.by_biome.is_empty())
             .map(Arc::new);
 
-        let (loaded_level_data, level_dat_path) =
-            if let Some(level_dat_path) = config.level_dat_path() {
+        let is_flat = matches!(config.generator, GeneratorKind::Superflat);
+        let is_void = matches!(config.generator, GeneratorKind::Void);
+        let (mut loaded_level_data, level_dat_path) =
+            if let Some(level_dat_path) = level_dat_path_cfg {
                 let level_name = config
                     .world_dir
                     .as_ref()
@@ -239,21 +262,80 @@ impl ZCraftServer {
                     .and_then(|n| n.to_str())
                     .unwrap_or("world")
                     .to_owned();
-                let defaults = LevelData {
+                let mut defaults = LevelData {
                     level_name,
-                    seed: config.seed,
+                    seed: effective_seed,
                     ..Default::default()
                 };
+                if !level_dat_existed && !is_void {
+                    defaults.spawn_pos = find_safe_surface_spawn(
+                        &chunks,
+                        overworld_dim_type.min_y,
+                        overworld_dim_type.min_y + overworld_dim_type.height,
+                        sea_level,
+                        is_flat,
+                    )
+                    .await;
+                }
                 let loaded = LevelData::load_or_create(&level_dat_path, defaults)
                     .map_err(|e| io::Error::other(format!("failed to load level.dat: {e}")))?;
                 (loaded, Some(level_dat_path))
             } else {
-                let defaults = LevelData {
-                    seed: config.seed,
+                let mut defaults = LevelData {
+                    seed: effective_seed,
                     ..Default::default()
                 };
+                if !is_void {
+                    defaults.spawn_pos = find_safe_surface_spawn(
+                        &chunks,
+                        overworld_dim_type.min_y,
+                        overworld_dim_type.min_y + overworld_dim_type.height,
+                        sea_level,
+                        is_flat,
+                    )
+                    .await;
+                }
                 (defaults, None)
             };
+
+        // Migrate legacy worlds whose saved spawn was the hardcoded superflat default `(0, -48, 0)`
+        // buried inside solid rock in a 3D noise world.
+        if level_dat_existed
+            && !is_flat
+            && !is_void
+            && loaded_level_data.spawn_pos == BlockPos::new(0, -48, 0)
+            && is_spawn_obstructed(&chunks, loaded_level_data.spawn_pos).await
+        {
+            let new_spawn = find_safe_surface_spawn(
+                &chunks,
+                overworld_dim_type.min_y,
+                overworld_dim_type.min_y + overworld_dim_type.height,
+                sea_level,
+                false,
+            )
+            .await;
+            info!(
+                old = ?loaded_level_data.spawn_pos,
+                new = ?new_spawn,
+                "relocated obstructed legacy spawn point to safe surface"
+            );
+            loaded_level_data.spawn_pos = new_spawn;
+            if let Some(path) = &level_dat_path {
+                let _ = loaded_level_data.save(path);
+            }
+        }
+
+        let overworld_spawn = Vec3::new(
+            f64::from(loaded_level_data.spawn_pos.x) + 0.5,
+            f64::from(loaded_level_data.spawn_pos.y),
+            f64::from(loaded_level_data.spawn_pos.z) + 0.5,
+        );
+        let player_data_dir = config.world_dir.as_ref().map(|d| d.join("playerdata"));
+        let ops_path = config.world_dir.as_ref().map(|d| d.join("ops.json"));
+        let persisted_ops = ops_path
+            .as_deref()
+            .map(level::load_ops_file)
+            .unwrap_or_default();
 
         let configure_actor = |actor: &mut DimensionActor, save_level_dat: bool| {
             let lvl = actor.level_mut();
@@ -264,6 +346,13 @@ impl ZCraftServer {
             lvl.enforce_op = config.enforce_op;
             for op in &config.ops {
                 lvl.add_op(op.clone());
+            }
+            for op in &persisted_ops {
+                lvl.add_op(op.clone());
+            }
+            lvl.set_player_data_dir(player_data_dir.clone());
+            if save_level_dat {
+                lvl.set_ops_path(ops_path.clone());
             }
             lvl.apply_level_data(
                 loaded_level_data.clone(),
@@ -280,8 +369,8 @@ impl ZCraftServer {
             dimension_type: dim_types.overworld(),
             dimension_type_id: synchronized_data.dimension_type_id(DIM_OVERWORLD),
             sea_level,
-            is_flat: matches!(config.generator, GeneratorKind::Superflat),
-            spawn_pos: SPAWN_POS,
+            is_flat,
+            spawn_pos: overworld_spawn,
             chunks: Arc::clone(&chunks),
             entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
@@ -294,7 +383,7 @@ impl ZCraftServer {
             sea_level: nether_settings.sea_level,
             is_flat: false,
             spawn_pos: NETHER_SPAWN_POS,
-            chunks: nether_chunks,
+            chunks: Arc::clone(&nether_chunks),
             entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
             runtime: DimensionRuntime::default(),
@@ -306,7 +395,7 @@ impl ZCraftServer {
             sea_level: end_settings.sea_level,
             is_flat: false,
             spawn_pos: END_SPAWN_POS,
-            chunks: end_chunks,
+            chunks: Arc::clone(&end_chunks),
             entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
             chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
             runtime: DimensionRuntime::default(),
@@ -352,7 +441,12 @@ impl ZCraftServer {
             next_entity_id,
             internal_shutdown_tx,
         )
-        .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?;
+        .map_err(|e| io::Error::other(format!("failed to initialize server state: {e}")))?
+        .with_world_seed(loaded_level_data.seed)
+        .with_overworld_spawn(overworld_spawn)
+        .with_player_data_dir(player_data_dir)
+        .with_dimension_chunks(DIM_THE_NETHER, nether_chunks, nether_settings.sea_level)
+        .with_dimension_chunks(DIM_THE_END, end_chunks, end_settings.sea_level);
 
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
@@ -455,4 +549,116 @@ fn apply_anti_xray(chunks: ChunkManager, config: &ServerConfig, dimension: &str)
         );
     }
     chunks.with_anti_xray(engine)
+}
+
+fn is_air_state(state_id: u32) -> bool {
+    if state_id == 0 {
+        return true;
+    }
+    matches!(
+        GameRegistries::global()
+            .block_name_from_state(state_id)
+            .as_deref(),
+        Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+    )
+}
+
+fn is_hazardous_spawn_floor(state_id: u32) -> bool {
+    matches!(
+        GameRegistries::global()
+            .block_name_from_state(state_id)
+            .as_deref(),
+        Some(
+            "minecraft:lava"
+                | "minecraft:cactus"
+                | "minecraft:magma_block"
+                | "minecraft:fire"
+                | "minecraft:soul_fire"
+                | "minecraft:campfire"
+                | "minecraft:soul_campfire"
+                | "minecraft:powder_snow"
+                | "minecraft:sweet_berry_bush"
+        )
+    )
+}
+
+async fn is_spawn_obstructed(chunks: &ChunkManager, pos: BlockPos) -> bool {
+    let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
+        return false;
+    };
+    let (lx, _, lz) = pos.section_local();
+    let light_table = BlockLightTable::global();
+    let chunk = handle.read().expect("chunk lock poisoned");
+    let feet = chunk.get_block(usize::from(lx), pos.y, usize::from(lz));
+    let head = chunk.get_block(usize::from(lx), pos.y + 1, usize::from(lz));
+    light_table.is_solid(feet) || light_table.is_solid(head)
+}
+
+/// Searches around `(0, 0)` from the top of actual generated chunks for a safe, dry surface
+/// standing position (`feet` and `head` passable, solid non-hazardous floor below).
+async fn find_safe_surface_spawn(
+    chunks: &ChunkManager,
+    min_y: i32,
+    max_y: i32,
+    sea_level: i32,
+    is_flat: bool,
+) -> BlockPos {
+    let regs = GameRegistries::global();
+    let light_table = BlockLightTable::global();
+
+    // Candidate offsets: `(0, 0)` first, then expanding square rings up to radius 64 in 4-block steps.
+    let mut candidates = vec![(0i32, 0i32)];
+    if !is_flat {
+        for r in (4..=64).step_by(4) {
+            for dx in (-r..=r).step_by(4) {
+                candidates.push((dx, -r));
+                candidates.push((dx, r));
+            }
+            for dz in (-r + 4..=r - 4).step_by(4) {
+                candidates.push((-r, dz));
+                candidates.push((r, dz));
+            }
+        }
+    }
+
+    let mut fallback: Option<BlockPos> = None;
+
+    for (x, z) in candidates {
+        let cpos = ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
+        let Ok(handle) = chunks.get_or_load_chunk(cpos).await else {
+            continue;
+        };
+        let lx = x.rem_euclid(16) as usize;
+        let lz = z.rem_euclid(16) as usize;
+        let chunk = handle.read().expect("chunk lock poisoned");
+
+        for y in (min_y + 1..max_y - 2).rev() {
+            let state = chunk.get_block(lx, y, lz);
+            if is_air_state(state) {
+                continue;
+            }
+            let safe_floor = light_table.is_solid(state)
+                && !regs.is_fluid_state(state)
+                && !is_hazardous_spawn_floor(state);
+            let above1 = chunk.get_block(lx, y + 1, lz);
+            let above2 = chunk.get_block(lx, y + 2, lz);
+            let clear_headroom = !light_table.is_solid(above1)
+                && !regs.is_fluid_state(above1)
+                && !light_table.is_solid(above2)
+                && !regs.is_fluid_state(above2);
+
+            if safe_floor && clear_headroom {
+                let stand = BlockPos::new(x, y + 1, z);
+                if is_flat || y >= sea_level - 1 {
+                    return stand;
+                }
+                if fallback.is_none() {
+                    fallback = Some(stand);
+                }
+            }
+            break;
+        }
+    }
+
+    fallback.unwrap_or_else(|| BlockPos::new(0, sea_level.max(64), 0))
 }

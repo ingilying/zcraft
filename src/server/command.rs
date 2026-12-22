@@ -96,6 +96,12 @@ impl CommandTree {
         let summon = tree.add_literal(0, "summon", false, permission::GAMEMASTER);
         tree.add_arg(summon, "mob", ArgParser::SingleWord, true);
 
+        // /op <player>, /deop <player>
+        let op = tree.add_literal(0, "op", false, permission::ADMIN);
+        tree.add_arg(op, "player", ArgParser::SingleWord, true);
+        let deop = tree.add_literal(0, "deop", false, permission::ADMIN);
+        tree.add_arg(deop, "player", ArgParser::SingleWord, true);
+
         // /save-all, /stop
         tree.add_literal(0, "save-all", true, permission::ADMIN);
         tree.add_literal(0, "stop", true, permission::ADMIN);
@@ -269,13 +275,19 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "time" => handle_time(level, entity_id, &parts[1..]),
         "summon" => handle_summon(level, entity_id, &parts[1..]),
         "setblock" => handle_setblock(level, entity_id, &parts[1..]).await,
+        "op" => handle_op(level, entity_id, &parts[1..], true),
+        "deop" => handle_op(level, entity_id, &parts[1..], false),
         "save-all" => {
+            level.save_all_players();
+            level.save_ops();
             level.save_level_data();
             match level.save_all_dimensions().await {
                 Ok(saved) => send_reply(
                     level,
                     entity_id,
-                    &format!("Saved {saved} dirty chunk(s) and level.dat to disk."),
+                    &format!(
+                        "Saved {saved} dirty chunk(s), player data, ops.json, and level.dat to disk."
+                    ),
                 ),
                 Err(e) => send_reply(level, entity_id, &format!("Save failed: {e}")),
             }
@@ -290,7 +302,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /summon, /setblock, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /summon, /setblock, /op, /deop, /save-all, /stop"
             ),
         ),
     }
@@ -303,6 +315,65 @@ fn send_reply(level: &ServerLevel, entity_id: EntityId, msg: &str) {
             OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body),
         );
     }
+}
+
+fn handle_op(level: &mut ServerLevel, entity_id: EntityId, args: &[&str], grant: bool) {
+    let Some(&target_name) = args.first() else {
+        let usage = if grant {
+            "Usage: /op <player>"
+        } else {
+            "Usage: /deop <player>"
+        };
+        send_reply(level, entity_id, usage);
+        return;
+    };
+
+    let changed = if grant {
+        level.add_op(target_name)
+    } else {
+        level.remove_op(target_name)
+    };
+
+    if !changed {
+        let msg = if grant {
+            format!("{target_name} is already a server operator.")
+        } else {
+            format!("{target_name} is not a server operator.")
+        };
+        send_reply(level, entity_id, &msg);
+        return;
+    }
+
+    level.sync_ops_across_dimensions();
+
+    let target_lower = target_name.to_ascii_lowercase();
+    let online_target = level
+        .entities
+        .values()
+        .find(|e| {
+            e.player
+                .as_ref()
+                .is_some_and(|p| p.name.to_ascii_lowercase() == target_lower)
+        })
+        .map(|e| e.id);
+    if let Some(target_id) = online_target {
+        level.send_commands_packet(target_id);
+        if target_id != entity_id {
+            let notice = if grant {
+                "You are now a server operator."
+            } else {
+                "You are no longer a server operator."
+            };
+            send_reply(level, target_id, notice);
+        }
+    }
+
+    let reply = if grant {
+        format!("Made {target_name} a server operator.")
+    } else {
+        format!("Made {target_name} no longer a server operator.")
+    };
+    send_reply(level, entity_id, &reply);
 }
 
 async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
@@ -628,15 +699,17 @@ mod tests {
         assert_eq!(tree.required_permission("perf"), permission::ALL);
         assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("setblock"), permission::GAMEMASTER);
+        assert_eq!(tree.required_permission("op"), permission::ADMIN);
+        assert_eq!(tree.required_permission("deop"), permission::ADMIN);
         assert_eq!(tree.required_permission("stop"), permission::ADMIN);
 
         let admin_bytes = tree.encode_commands_packet(permission::ADMIN);
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
-        assert!(node_count >= 12);
-        // Root node flags = 0x00, children count = 10 for admin
+        assert!(node_count >= 14);
+        // Root node flags = 0x00, children count = 12 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 10);
+        assert_eq!(r.read_varint().unwrap(), 12);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);

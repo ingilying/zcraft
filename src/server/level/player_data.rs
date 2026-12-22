@@ -3,8 +3,9 @@
 //! Saved when a player leaves and on shutdown, restored on join. Only state that survives a
 //! restart is stored: position, rotation, dimension, health/food, game mode, and inventory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::core::Vec3;
@@ -13,9 +14,65 @@ use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_
 
 use super::ServerLevel;
 
+/// Minimal saved player state read before `PLAY_CB_LOGIN` so initial login, position,
+/// abilities, and chunk streaming match the player's saved dimension and coordinates.
+#[derive(Debug, Clone)]
+pub struct SavedJoinState {
+    pub dimension: String,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub game_mode: GameMode,
+}
+
+/// Peeks `<player_data_dir>/<uuid>.dat` to extract saved dimension, position, rotation, and game mode.
+pub fn peek_saved_player_join_state(player_data_dir: &Path, uuid: Uuid) -> Option<SavedJoinState> {
+    let path = player_data_dir.join(format!("{uuid}.dat"));
+    let bytes = std::fs::read(&path).ok()?;
+    let (_, NbtTag::Compound(root)) =
+        read_auto_named_root(&bytes, &mut NbtAccounter::unlimited()).ok()?
+    else {
+        return None;
+    };
+    let dimension = root
+        .get_string("Dimension")
+        .unwrap_or(crate::world::DIM_OVERWORLD)
+        .to_owned();
+    let pos_list = root.get_list("Pos").filter(|l| l.len() == 3)?;
+    let coords: Vec<f64> = pos_list
+        .iter()
+        .map(|t| match t {
+            NbtTag::Double(v) => *v,
+            NbtTag::Float(v) => f64::from(*v),
+            _ => 0.0,
+        })
+        .collect();
+    let (yaw, pitch) = root
+        .get_list("Rotation")
+        .filter(|l| l.len() == 2)
+        .map(|r| (nbt_float(&r[0]), nbt_float(&r[1])))
+        .unwrap_or((0.0, 0.0));
+    let game_mode = match root.get_int("playerGameType") {
+        Some(0) => GameMode::Survival,
+        Some(2) => GameMode::Adventure,
+        Some(3) => GameMode::Spectator,
+        _ => GameMode::Creative,
+    };
+    Some(SavedJoinState {
+        dimension,
+        position: Vec3::new(coords[0], coords[1], coords[2]),
+        yaw,
+        pitch,
+        game_mode,
+    })
+}
+
 impl ServerLevel {
     /// `<world>/playerdata` directory, when disk persistence is enabled.
     pub(super) fn player_data_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.player_data_dir {
+            return Some(dir.clone());
+        }
         let world = self.level_dat_path.as_ref()?.parent()?;
         Some(world.join("playerdata"))
     }
@@ -135,11 +192,25 @@ impl ServerLevel {
         let Some(dir) = path.parent() else {
             return;
         };
-        if std::fs::create_dir_all(dir).is_err() {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            warn!(path = %dir.display(), error = %e, "failed to create playerdata directory");
             return;
         }
-        if let Ok(bytes) = write_gzip_named_root("", &NbtTag::Compound(tag)) {
-            let _ = std::fs::write(&path, bytes);
+        match write_gzip_named_root("", &NbtTag::Compound(tag)) {
+            Ok(bytes) => {
+                let tmp_path = path.with_extension("dat.tmp");
+                if let Err(e) = std::fs::write(&tmp_path, bytes) {
+                    warn!(path = %tmp_path.display(), error = %e, "failed to write temp playerdata file");
+                    return;
+                }
+                if let Err(e) = std::fs::rename(&tmp_path, &path) {
+                    warn!(path = %path.display(), error = %e, "failed to commit playerdata file");
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            }
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "failed to serialize playerdata NBT");
+            }
         }
     }
 
@@ -313,7 +384,7 @@ impl ServerLevel {
     }
 
     /// Saves every online player (called on shutdown).
-    pub(super) fn save_all_players(&self) {
+    pub(in crate::server) fn save_all_players(&self) {
         let ids: Vec<EntityId> = self
             .entities
             .values()

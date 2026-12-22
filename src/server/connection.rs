@@ -3,7 +3,9 @@
 //! During `Play`, this module performs pure async TCP framing/decoding and forwards
 //! all gameplay inputs to `ServerLevel` via `LevelHandle`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,14 +39,16 @@ use crate::protocol::packets::{
     encode_update_enabled_features, encode_update_tags, ids, obfuscate_seed,
 };
 use crate::protocol::{
-    PacketFramer, ProtocolError, Result, ServerKeypair, generate_verify_token,
+    PacketFramer, PacketReader, ProtocolError, Result, ServerKeypair, generate_verify_token,
     minecraft_server_hash, offline_player_uuid,
 };
-use crate::world::{ChunkManager, chunk_view_diff};
+use crate::world::{ChunkManager, DIM_OVERWORLD, chunk_view_diff};
 
 use super::auth::MojangAuthClient;
 use super::config::ServerConfig;
-use super::level::{LevelAction, LevelHandle, OutboundPacket, SPAWN_POS};
+use super::level::{
+    LevelAction, LevelHandle, OutboundPacket, SPAWN_POS, peek_saved_player_join_state,
+};
 
 /// Shared server state visible to active client connections.
 pub struct SharedServerState {
@@ -52,6 +56,11 @@ pub struct SharedServerState {
     pub keypair: ServerKeypair,
     pub auth_client: MojangAuthClient,
     pub chunks: Arc<ChunkManager>,
+    pub dimension_chunks: HashMap<String, Arc<ChunkManager>>,
+    pub dimension_sea_levels: HashMap<String, i32>,
+    pub overworld_spawn: Vec3,
+    pub world_seed: i64,
+    pub player_data_dir: Option<PathBuf>,
     pub level: LevelHandle,
     pub synchronized_data: Arc<RuntimeSynchronizedData>,
     pub sea_level: i32,
@@ -72,11 +81,21 @@ impl SharedServerState {
     ) -> Result<Self> {
         let keypair = ServerKeypair::generate()?;
         let auth_client = MojangAuthClient::new(&config.session_server_url);
+        let world_seed = config.seed.unwrap_or(0);
+        let mut dimension_chunks = HashMap::new();
+        dimension_chunks.insert(DIM_OVERWORLD.to_owned(), Arc::clone(&chunks));
+        let mut dimension_sea_levels = HashMap::new();
+        dimension_sea_levels.insert(DIM_OVERWORLD.to_owned(), sea_level);
         Ok(Self {
             config,
             keypair,
             auth_client,
             chunks,
+            dimension_chunks,
+            dimension_sea_levels,
+            overworld_spawn: SPAWN_POS,
+            world_seed,
+            player_data_dir: None,
             level,
             synchronized_data,
             sea_level,
@@ -84,6 +103,46 @@ impl SharedServerState {
             next_entity_id,
             shutdown_tx,
         })
+    }
+
+    pub fn with_world_seed(mut self, seed: i64) -> Self {
+        self.world_seed = seed;
+        self
+    }
+
+    pub fn with_overworld_spawn(mut self, spawn: Vec3) -> Self {
+        self.overworld_spawn = spawn;
+        self
+    }
+
+    pub fn with_player_data_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.player_data_dir = dir;
+        self
+    }
+
+    pub fn with_dimension_chunks(
+        mut self,
+        dim_id: &str,
+        chunks: Arc<ChunkManager>,
+        sea_level: i32,
+    ) -> Self {
+        self.dimension_chunks.insert(dim_id.to_owned(), chunks);
+        self.dimension_sea_levels.insert(dim_id.to_owned(), sea_level);
+        self
+    }
+
+    pub fn chunks_for_dimension(&self, dim_id: &str) -> Arc<ChunkManager> {
+        self.dimension_chunks
+            .get(dim_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&self.chunks))
+    }
+
+    pub fn sea_level_for_dimension(&self, dim_id: &str) -> i32 {
+        self.dimension_sea_levels
+            .get(dim_id)
+            .copied()
+            .unwrap_or(self.sea_level)
     }
 
     pub fn request_shutdown(&self) {
@@ -472,7 +531,30 @@ async fn handle_play(
 
     let (out_tx, out_rx) = mpsc::unbounded_channel::<OutboundPacket>();
     let play_res = async {
-        let spawn_chunk = SPAWN_POS.block_pos().chunk_pos();
+        let saved = shared
+            .player_data_dir
+            .as_deref()
+            .and_then(|dir| peek_saved_player_join_state(dir, player.uuid));
+        let (join_dim, join_pos, join_yaw, join_pitch, join_mode) = match saved {
+            Some(s) if shared.dimension_chunks.contains_key(&s.dimension) => {
+                (s.dimension, s.position, s.yaw, s.pitch, s.game_mode)
+            }
+            Some(s) => (
+                DIM_OVERWORLD.to_owned(),
+                shared.overworld_spawn,
+                0.0,
+                0.0,
+                s.game_mode,
+            ),
+            None => (
+                DIM_OVERWORLD.to_owned(),
+                shared.overworld_spawn,
+                0.0,
+                0.0,
+                crate::entity::GameMode::Creative,
+            ),
+        };
+        let spawn_chunk = join_pos.block_pos().chunk_pos();
         let server_radius = shared.config.view_distance.clamp(0, 16);
         let radius = i32::from(client_info.view_distance)
             .clamp(0, 16)
@@ -482,11 +564,19 @@ async fn handle_play(
             &mut framer,
             shared,
             entity_id,
+            &join_dim,
+            join_pos,
+            join_yaw,
+            join_pitch,
+            join_mode,
             spawn_chunk,
             radius,
         )
         .await?;
 
+        if join_dim != DIM_OVERWORLD {
+            shared.level.set_entity_route(entity_id, &join_dim);
+        }
         shared.level.send(LevelAction::PlayerJoin {
             entity_id,
             uuid: player.uuid,
@@ -522,17 +612,24 @@ async fn handle_play(
     play_res
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_initial_play_state(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
     shared: &SharedServerState,
     entity_id: i32,
+    join_dim: &str,
+    join_pos: Vec3,
+    join_yaw: f32,
+    join_pitch: f32,
+    join_mode: crate::entity::GameMode,
     spawn_chunk: ChunkPos,
     radius: i32,
 ) -> Result<()> {
     let overworld = Identifier::parse("minecraft:overworld")?;
     let nether = Identifier::parse("minecraft:the_nether")?;
     let the_end = Identifier::parse("minecraft:the_end")?;
+    let join_dim_ident = Identifier::parse(join_dim)?;
     let play_login = ClientboundPlayLoginPacket {
         player_id: entity_id,
         hardcore: false,
@@ -543,20 +640,19 @@ async fn send_initial_play_state(
         reduced_debug_info: false,
         show_death_screen: true,
         do_limited_crafting: false,
-        dimension_type_id: shared
-            .synchronized_data
-            .dimension_type_id("minecraft:overworld"),
-        dimension: overworld.clone(),
-        hashed_seed: obfuscate_seed(shared.config.seed),
-        game_type: 1, // Creative
+        dimension_type_id: shared.synchronized_data.dimension_type_id(join_dim),
+        dimension: join_dim_ident,
+        hashed_seed: obfuscate_seed(shared.world_seed),
+        game_type: join_mode as u8,
         previous_game_type: -1,
         is_debug: false,
-        is_flat: matches!(
-            shared.config.generator,
-            super::config::GeneratorKind::Superflat
-        ),
+        is_flat: join_dim == DIM_OVERWORLD
+            && matches!(
+                shared.config.generator,
+                super::config::GeneratorKind::Superflat
+            ),
         portal_cooldown: 0,
-        sea_level: shared.sea_level,
+        sea_level: shared.sea_level_for_dimension(join_dim),
         online_mode: shared.config.online_mode,
         enforces_secure_chat: false,
     };
@@ -564,12 +660,12 @@ async fn send_initial_play_state(
         .write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode())
         .await?;
 
-    // Creative player abilities: invulnerable | may_fly | flying.
+    let abilities_flags = super::command::abilities_flags(join_mode);
     framer
         .write_packet(
             stream,
             ids::PLAY_CB_PLAYER_ABILITIES,
-            &encode_player_abilities(0x01 | 0x04 | 0x08, 0.05, 0.1),
+            &encode_player_abilities(abilities_flags, 0.05, 0.1),
         )
         .await?;
 
@@ -577,16 +673,21 @@ async fn send_initial_play_state(
         .write_packet(
             stream,
             ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
-            &encode_set_default_spawn_position(&overworld, SPAWN_POS.block_pos(), 0.0, 0.0),
+            &encode_set_default_spawn_position(
+                &overworld,
+                shared.overworld_spawn.block_pos(),
+                0.0,
+                0.0,
+            ),
         )
         .await?;
 
     let spawn = ClientboundPlayerPositionPacket {
         teleport_id: 1,
-        position: SPAWN_POS,
+        position: join_pos,
         delta_movement: Vec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.0,
+        yaw: join_yaw,
+        pitch: join_pitch,
         relative_flags: 0,
     };
     framer
@@ -606,6 +707,7 @@ async fn send_initial_play_state(
         )
         .await?;
 
+    let dim_chunks = shared.chunks_for_dimension(join_dim);
     let (to_load, _) = chunk_view_diff(None, spawn_chunk, radius);
     if !to_load.is_empty() {
         framer
@@ -613,8 +715,7 @@ async fn send_initial_play_state(
             .await?;
         let mut sent = 0;
         for pos in to_load {
-            let chunk_body = shared
-                .chunks
+            let chunk_body = dim_chunks
                 .encode_chunk_cached(pos)
                 .await
                 .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
@@ -1026,7 +1127,15 @@ fn dispatch_play_packet(
                 mode: click.mode,
             });
         }
-        ids::PLAY_SB_ACCEPT_TELEPORTATION | ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {}
+        ids::PLAY_SB_ACCEPT_TELEPORTATION => {
+            if let Ok(teleport_id) = PacketReader::new(body).read_varint() {
+                level.send(LevelAction::PlayerAcceptTeleport {
+                    entity_id,
+                    teleport_id,
+                });
+            }
+        }
+        ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {}
         other => {
             debug!(%peer, packet_id = other, "play packet received");
         }

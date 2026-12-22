@@ -189,6 +189,8 @@ pub struct PlayerData {
     pub ender_items: [ItemStack; 27],
     /// Entity ID of the vehicle this player is currently riding (boat, minecart, horse).
     pub riding_vehicle_id: Option<EntityId>,
+    /// Unconfirmed server-initiated teleport ID; incoming `PlayerMove` packets are ignored until confirmed.
+    pub pending_teleport_id: Option<i32>,
 }
 
 /// Dropped-item state attached to `ItemEntity` instances.
@@ -327,6 +329,7 @@ impl Entity {
                 fishing_bobber_id: None,
                 ender_items: std::array::from_fn(|_| ItemStack::empty()),
                 riding_vehicle_id: None,
+                pending_teleport_id: None,
             }),
             item: None,
             mob: None,
