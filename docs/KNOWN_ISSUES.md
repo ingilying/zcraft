@@ -5,13 +5,13 @@
 
 | 编号 | 模块 | 问题摘要 | 状态 |
 | :---: | :--- | :--- | :---: |
-| **BUG-01** | 世界生成 | 世界生成存在重大问题 | 已修复（待复测） |
-| **BUG-02** | 掉落物 / 物品实体 | 掉落物无法拾取 | 已定位 |
-| **BUG-03** | 玩家出生点 | 玩家的出生位置不是在地表 | 已定位 |
-| **BUG-04** | 玩家持久化 | 玩家的位置貌似没有保存进存档 | 已定位 |
-| **BUG-05** | 挖掘同步 | 方块挖掘有时候会回退 | 已定位 |
-| **BUG-06** | 流体模拟 | 水流流动异常（例如封闭 2×2 四格水源中用桶舀走一格后，该格不会被周围水流重新填充） | 已定位 |
-| **BUG-07** | 生物 AI | 当玩家为创造模式时，生物 AI 会暂停 | 已定位 |
+| **BUG-01** | 世界生成 | 世界生成存在重大问题 | 已修复 |
+| **BUG-02** | 掉落物 / 物品实体 | 掉落物无法拾取 | 已修复（待复测） |
+| **BUG-03** | 玩家出生点 | 玩家的出生位置不是在地表 | 已修复（待复测） |
+| **BUG-04** | 玩家持久化 | 玩家的位置貌似没有保存进存档 | 已修复（待复测） |
+| **BUG-05** | 挖掘同步 | 方块挖掘有时候会回退 | 已修复（待复测） |
+| **BUG-06** | 流体模拟 | 水流流动异常（例如封闭 2×2 四格水源中用桶舀走一格后，该格不会被周围水流重新填充） | 已修复（待复测） |
+| **BUG-07** | 生物 AI | 当玩家为创造模式时，生物 AI 会暂停 | 已修复（待复测） |
 
 ---
 
@@ -57,6 +57,7 @@
      - 使用玩家脚底为圆心的 `1.5` 格球体判定（`distance_squared <= 2.25`），而原版是玩家碰撞箱膨胀 `(1.0, 0.5, 1.0)` 的 AABB 相交检测。
   3. **【附带】**：[`src/server/level/inventory.rs:351-378`](../src/server/level/inventory.rs#L351-L378) 与 [`src/server/level/mod.rs:1286-1304`](../src/server/level/mod.rs#L1286-L1304) 会对同一掉落物重复广播 `AddEntity`；拾取候选未过滤死亡/旁观者玩家。（已确认 EAR 激活 [`src/server/level/activation.rs:159-239`](../src/server/level/activation.rs#L159-L239) 工作正常。）
 - **修复方向**：为 `ItemEntity` 补齐服务端重力/速度/方块碰撞与位置同步；将拾取判定改为原版膨胀 AABB 并排除死亡/旁观者玩家；消除重复 `AddEntity`。
+- **修复情况**：已在 [`src/server/level/inventory.rs`](../src/server/level/inventory.rs) 补齐 `ItemEntity` 服务端重力/AABB 碰撞/阻力与 `dirty_transform` 同步，改为原版膨胀 `(1.0, 0.5, 1.0)` AABB 拾取并排除死亡/旁观者玩家，通过 `sync_dimension_tracker` 消除重复 `AddEntity`（回归测试 `tests/known_issues_regression.rs` 通过）。
 
 ---
 
@@ -66,6 +67,7 @@
   - [`src/server/level/mod.rs:78`](../src/server/level/mod.rs#L78) 将 `SPAWN_POS` 硬编码为 `Vec3::new(0.5, -48.0, 0.5)`，[`src/world/level_data.rs:41`](../src/world/level_data.rs#L41) 默认 `spawn_pos` 为 `(0, -48, 0)`（早期 Superflat 石地板高度）。
   - 在默认 `GeneratorKind::Noise` 地形下 `Y = -48` 位于地下深层岩石中。首次进服（[`src/server/connection.rs:475-592`](../src/server/connection.rs#L475-L592)、[`src/server/level/mod.rs:845`](../src/server/level/mod.rs#L845)）、无床重生（[`src/server/level/combat.rs:785`](../src/server/level/combat.rs#L785)）和末地返回（[`src/server/level/dimension.rs:511`](../src/server/level/dimension.rs#L511)）均直接使用该硬编码常量，未基于实际生成的 3D 区块采样安全地表高度。
 - **修复方向**：世界初始化时在 `(0, 0)` 附近从实际生成的区块中自顶向下搜索安全地表站立点，写入 `LevelData::spawn_pos` 与 `DimensionWorld::spawn_pos`，并统一接入首次进服、默认出生点包与重生逻辑。
+- **修复情况**：已在 [`src/server/mod.rs`](../src/server/mod.rs) 新增 `find_safe_surface_spawn`（含旧存档 `(0, -48, 0)` 地下出生点自动迁移），并在 [`src/server/connection.rs`](../src/server/connection.rs)、[`src/server/level/mod.rs`](../src/server/level/mod.rs)、[`src/server/level/combat.rs`](../src/server/level/combat.rs)、[`src/server/level/dimension.rs`](../src/server/level/dimension.rs) 统一接入真实出生点。
 
 ---
 
@@ -81,6 +83,7 @@
   3. **`/save-all` 未保存玩家且无定时自动保存**：[`src/server/command.rs:272-282`](../src/server/command.rs#L272-L282)、[`src/server/level/coordinator.rs:318-331`](../src/server/level/coordinator.rs#L318-L331)
      - `/save-all` 仅保存脏区块和 `level.dat`，未调用 `save_all_players()`；缺少周期性玩家自动保存；`save_player` 写入错误被静默吞掉且未原子替换；关服退出循环前未 drain 队列中剩余的移动消息。
 - **修复方向**：独立传递 `playerdata` 目录给所有 `DimensionActor`；进服时优先加载存档位置/维度再发送初始位置与周围区块，并正确跟踪 `AcceptTeleportation`；`/save-all` 与定时保存纳入玩家数据，写入改为原子写 + 错误日志。
+- **修复情况**：已在 [`src/server/level/player_data.rs`](../src/server/level/player_data.rs)、[`src/server/connection.rs`](../src/server/connection.rs)、[`src/server/level/coordinator.rs`](../src/server/level/coordinator.rs)、[`src/server/command.rs`](../src/server/command.rs) 独立传递 `playerdata` 目录至所有维度、进服前预读存档位置/维度并消除二次传送竞态、接入 `PLAY_SB_ACCEPT_TELEPORTATION` 保护、原子写盘及 `/save-all`/定时/关服 drain 后保存（回归测试通过）。
 
 ---
 
@@ -94,6 +97,7 @@
   3. **【次因】秒挖不同步与无会话漏发回同步**：[`src/server/level/world_sim/mining.rs:90-171`](../src/server/level/world_sim/mining.rs#L90-L171)、[`mining.rs:221-239`](../src/server/level/world_sim/mining.rs#L221-L239)
      - 客户端秒挖时不会发 `STOP_DESTROY_BLOCK`，若服务端因状态差未秒挖，`tick_player_mining` 只广播裂纹而不破坏方块；无匹配会话时只发 `BlockChangedAck` 而不回发 `BlockUpdate`。
 - **修复方向**：在 `tick_player_mining` 中按当前玩家状态逐 tick 累加挖掘进度；实现原版 `hasDelayedDestroy` 机制；在无匹配会话或拒绝破坏时确保同步正确方块状态。
+- **修复情况**：已在 [`src/entity/mining.rs`](../src/entity/mining.rs) 与 [`src/server/level/world_sim/mining.rs`](../src/server/level/world_sim/mining.rs) 实现逐 tick 动态重算累积进度、原版 `delayed_destroy` 延迟破坏补完及无匹配会话方块状态回同步（回归测试通过）。
 
 ---
 
@@ -109,6 +113,7 @@
   4. **【次因】空桶舀水未处理 `PLAY_SB_USE_ITEM`**：[`src/server/level/player_state.rs:451-560`](../src/server/level/player_state.rs#L451-L560)、[`src/server/level/world_sim/interactions.rs:193-236`](../src/server/level/world_sim/interactions.rs#L193-L236)
      - 原版客户端使用空桶舀水主要通过 `UseItem` 流体射线检测，目前仅在 `UseItemOn` 击中背后实心方块时才生效。
 - **修复方向**：下方为同种水源（`level == 0`）时允许继续水平扩散；空气判定兼容 `cave_air` / `void_air`；补全原版无限水形成条件（含下方支撑校验）与下坡寻路；在 `handle_use_item` 中补充空桶/水桶流体射线交互。
+- **修复情况**：已在 [`src/server/level/world_sim/fluid_redstone.rs`](../src/server/level/world_sim/fluid_redstone.rs) 允许下方为同种水源时继续水平扩散、兼容 `cave_air`/`void_air` 并补齐 `can_form_water_source`（含下方支撑校验），同时在 [`src/server/level/player_state.rs`](../src/server/level/player_state.rs) 补齐 `handle_use_item` 空桶/水桶/岩浆桶流体射线交互（回归测试通过）。
 
 ---
 
@@ -121,3 +126,4 @@
     - 敌对生物的 `should_aggro` 恒为 `true`（未检查 `nearest.is_some()`），因此跳过 `if !should_aggro { ... RandomStroll ... }` 分支，在 `613-615` 行命中 `let Some(...) = nearest else { continue; };`，导致所有敌对生物完全静止。
   - **【次因】**：[`src/server/level/mob_ai.rs:544-598`](../src/server/level/mob_ai.rs#L544-L598) 中 `RandomStroll` 每 40 tick 仅移动约 `0.06` 格（约 `0.03` 格/秒），被动生物观感也近乎静止；`TemptAndBreed` / `Panic` 过滤了创造玩家；苦力怕在玩家切换创造后会卡在蓄力状态（[`mob_ai.rs:395-434`](../src/server/level/mob_ai.rs#L395-L434)）。
 - **修复方向**：仅在 `should_aggro && nearest.is_some()` 时进入追击/攻击分支，否则所有生物统一回落到 `RandomStroll` 等空闲行为；优化漫步速度与持续移动目标；允许创造玩家引诱被动生物并在目标丢失时重置苦力怕蓄力状态。
+- **修复情况**：已在 [`src/server/level/mob_ai.rs`](../src/server/level/mob_ai.rs) 将空闲回落条件改为 `!should_aggro || nearest.is_none()`，重构 `RandomStroll` 为持续寻路漫步，允许创造模式玩家触发引诱/受惊，并在目标丢失时重置苦力怕蓄力状态（回归测试通过）。

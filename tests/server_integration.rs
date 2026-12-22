@@ -1446,8 +1446,9 @@ async fn end_to_end_zcraft_toml_and_level_dat_restart_persistence() {
     layered.server.bind_addr = "127.0.0.1:0".parse().unwrap();
     layered.server.online_mode = false;
     layered.server.world_dir = Some(world_dir.clone());
+    layered.server.auto_download_vanilla_data = false;
     layered.world_defaults.generator = GeneratorKind::Void;
-    layered.world_defaults.seed = 424_242;
+    layered.world_defaults.seed = Some(424_242);
     layered.world_defaults.view_distance = 1;
 
     std::fs::create_dir_all(&base_dir).unwrap();

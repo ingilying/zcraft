@@ -36,7 +36,7 @@ async fn main() -> std::io::Result<()> {
         config = %config_path.display(),
         bind_addr = %runtime_cfg.bind_addr,
         generator = ?runtime_cfg.generator,
-        seed = runtime_cfg.seed,
+        seed = ?runtime_cfg.seed,
         world_dir = ?runtime_cfg.world_dir,
         "loaded ZCraft configuration"
     );

@@ -1,0 +1,404 @@
+//! Regression tests for BUG-02 through BUG-07 and `/op` persistence.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicI32;
+
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+use zcraft::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
+use zcraft::entity::{GameMode, ItemStack, MobKind};
+use zcraft::protocol::packets::ServerboundPlayerAction;
+use zcraft::server::level::{
+    LevelAction, LevelHandle, OutboundPacket, ServerLevel, load_ops_file,
+    peek_saved_player_join_state,
+};
+use zcraft::server::{TickMetrics, execute_command, permission};
+use zcraft::world::{ChunkManager, DIM_THE_NETHER, SuperflatGenerator};
+
+fn make_level() -> (ServerLevel, LevelHandle) {
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let (shutdown_tx, _) = watch::channel(false);
+    ServerLevel::new(
+        chunks,
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(100)),
+        shutdown_tx,
+    )
+}
+
+fn join_player(
+    handle: &LevelHandle,
+    entity_id: i32,
+    name: &str,
+) -> (Uuid, mpsc::UnboundedReceiver<OutboundPacket>) {
+    let uuid = Uuid::new_v4();
+    let (tx, rx) = mpsc::unbounded_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id,
+        uuid,
+        name: name.to_owned(),
+        properties: Vec::new(),
+        view_distance: 4,
+        tx,
+    });
+    (uuid, rx)
+}
+
+#[tokio::test]
+async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
+    let (mut level, handle) = make_level();
+    // Ensure chunk (0, 0) is loaded so superflat floor at y=-49 is solid.
+    let _ = level
+        .chunks
+        .get_or_load_chunk(BlockPos::new(0, -48, 0).chunk_pos())
+        .await
+        .unwrap();
+
+    let (_uuid, _rx) = join_player(&handle, 1, "Alice");
+    level.tick().await;
+
+    // Move player away and switch to Spectator first.
+    level.handle_player_move(1, Vec3::new(0.5, -48.0, 0.5), None, None, true);
+    level.entities.get_mut(&1).unwrap().player.as_mut().unwrap().game_mode = GameMode::Spectator;
+
+    // Spawn diamond 2 blocks above the ground right over the spectator.
+    let diamonds = ItemStack::from_name("minecraft:diamond", 3).unwrap();
+    let item_id = level
+        .spawn_item_entity(diamonds.clone(), Vec3::new(0.5, -46.0, 0.5), 0)
+        .unwrap();
+
+    for _ in 0..25 {
+        level.tick().await;
+    }
+
+    // Spectator must NOT pick up the item, and gravity must have landed it on the floor (y = -48.0).
+    let item = level.entities.get(&item_id).expect("spectator should not pick up item");
+    assert!(
+        (item.transform.position.y - (-48.0)).abs() < 1e-3,
+        "item should land on floor at y=-48.0, got {}",
+        item.transform.position.y
+    );
+    assert!(item.transform.on_ground);
+
+    // Switch to Survival and stand 1.2 blocks away horizontally (within inflated AABB 0.3 + 1.0 + 0.125 = 1.425).
+    level.entities.get_mut(&1).unwrap().player.as_mut().unwrap().game_mode = GameMode::Survival;
+    level.handle_player_move(1, Vec3::new(1.7, -48.0, 0.5), None, None, true);
+    level.tick().await;
+
+    assert!(
+        !level.entities.contains_key(&item_id),
+        "survival player within inflated AABB should pick up landed item"
+    );
+}
+
+#[tokio::test]
+async fn bug04_nether_player_persistence_and_accept_teleport_guard() {
+    let dir = std::env::temp_dir().join(format!(
+        "zcraft_bug04_{}_{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let playerdata_dir = dir.join("playerdata");
+    std::fs::create_dir_all(&playerdata_dir).unwrap();
+
+    let (mut level, handle) = make_level();
+    // Simulate a Nether DimensionActor: NO level_dat_path, only player_data_dir!
+    level.set_player_data_dir(Some(playerdata_dir.clone()));
+
+    let (uuid, _rx) = join_player(&handle, 1, "NetherExplorer");
+    level.tick().await;
+
+    // Place player in Nether with custom position and pending teleport guard.
+    {
+        let e = level.entities.get_mut(&1).unwrap();
+        e.dimension = DIM_THE_NETHER.to_owned();
+        e.transform.position = Vec3::new(42.5, 70.0, -18.5);
+        e.transform.yaw = 135.0;
+        e.player.as_mut().unwrap().game_mode = GameMode::Survival;
+        e.player.as_mut().unwrap().pending_teleport_id = Some(99);
+    }
+
+    // Stale PlayerMove while pending_teleport_id is Some(99) must be ignored!
+    handle.send(LevelAction::PlayerMove {
+        entity_id: 1,
+        position: Vec3::new(0.5, -48.0, 0.5),
+        yaw: Some(0.0),
+        pitch: Some(0.0),
+        on_ground: true,
+    });
+    level.tick().await;
+    assert_eq!(
+        level.entities[&1].transform.position,
+        Vec3::new(42.5, 70.0, -18.5),
+        "stale PlayerMove before AcceptTeleportation must not overwrite position"
+    );
+
+    // Confirm teleport 99 -> subsequent PlayerMove takes effect.
+    handle.send(LevelAction::PlayerAcceptTeleport {
+        entity_id: 1,
+        teleport_id: 99,
+    });
+    handle.send(LevelAction::PlayerMove {
+        entity_id: 1,
+        position: Vec3::new(45.5, 70.0, -18.5),
+        yaw: Some(135.0),
+        pitch: Some(0.0),
+        on_ground: true,
+    });
+    level.tick().await;
+    assert_eq!(
+        level.entities[&1].transform.position,
+        Vec3::new(45.5, 70.0, -18.5)
+    );
+
+    // Disconnect triggers save even without level_dat_path.
+    handle.send(LevelAction::PlayerLeave { entity_id: 1 });
+    level.tick().await;
+
+    let saved = peek_saved_player_join_state(&playerdata_dir, uuid)
+        .expect("Nether playerdata should be saved via player_data_dir");
+    assert_eq!(saved.dimension, DIM_THE_NETHER);
+    assert_eq!(saved.position, Vec3::new(45.5, 70.0, -18.5));
+    assert_eq!(saved.game_mode, GameMode::Survival);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn bug05_mining_recalcs_after_landing_and_completes_delayed_destroy() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Miner");
+    level.tick().await;
+
+    // Survival mode with iron pickaxe.
+    {
+        let e = level.entities.get_mut(&1).unwrap();
+        let p = e.player.as_mut().unwrap();
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap());
+        p.inventory.selected_hotbar = 0;
+        // Start mid-air (0.2x penalty on tick 0)!
+        e.transform.on_ground = false;
+    }
+
+    let pos = BlockPos::new(1, -48, 0);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    level.set_world_block(pos, stone).await;
+
+    handle.send(LevelAction::PlayerBreakBlock {
+        entity_id: 1,
+        action: ServerboundPlayerAction::START_DESTROY_BLOCK,
+        pos,
+        sequence: 1,
+    });
+    level.tick().await;
+
+    // Land on the ground immediately on the next tick.
+    level.entities.get_mut(&1).unwrap().transform.on_ground = true;
+
+    // Iron pickaxe on stone: speed=6, hardness=1.5, divisor=30 => delta = 6/45 = 0.1333/tick (~8 ticks).
+    // Tick 4 times -> progress ~0.56 (< 0.7), then send STOP_DESTROY_BLOCK early (tests delayed_destroy!).
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    handle.send(LevelAction::PlayerBreakBlock {
+        entity_id: 1,
+        action: ServerboundPlayerAction::STOP_DESTROY_BLOCK,
+        pos,
+        sequence: 2,
+    });
+    level.tick().await;
+
+    // Tick a few more times -> delayed destroy must finish breaking the stone instead of rolling back!
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.get_world_block(pos).await,
+        0,
+        "mining started mid-air and stopped slightly early should complete via dynamic recalc + delayed destroy"
+    );
+}
+
+#[tokio::test]
+async fn bug06_2x2_deep_water_pool_refills_and_empty_bucket_use_item_scoops() {
+    let (mut level, handle) = make_level();
+    let regs = GameRegistries::global();
+    let water_source = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+
+    // Build a 2-block-deep 2x2 enclosed water pool at x in 4..=5, z in 4..=5, y in -47..=-46.
+    for x in 3..=6 {
+        for z in 3..=6 {
+            level.set_world_block(BlockPos::new(x, -48, z), stone).await;
+            let is_interior = (4..=5).contains(&x) && (4..=5).contains(&z);
+            for y in -47..=-46 {
+                let state = if is_interior { water_source } else { stone };
+                level.set_world_block(BlockPos::new(x, y, z), state).await;
+            }
+        }
+    }
+
+    // Scoop out one top corner source block (4, -46, 4) — note below it (4, -47, 4) is ALSO water!
+    let scooped = BlockPos::new(4, -46, 4);
+    level.set_world_block(scooped, 0).await;
+
+    // Run 15 ticks so adjacent water sources tick and refill the gap.
+    for _ in 0..15 {
+        level.tick().await;
+    }
+
+    let refilled = level.get_world_block(scooped).await;
+    assert_eq!(
+        regs.block_name_from_state(refilled).as_deref(),
+        Some("minecraft:water"),
+        "missing corner of 2-deep 2x2 water pool must refill"
+    );
+    let level_prop = BlockStateTable::global()
+        .properties(refilled)
+        .into_iter()
+        .find(|(k, _)| k == "level")
+        .map(|(_, v)| v);
+    assert_eq!(
+        level_prop.as_deref(),
+        Some("0"),
+        "refilled corner in 2x2 pool must become a full water source (level=0)"
+    );
+
+    // Test empty bucket scooping via UseItem fluid raycast.
+    let (_uuid, _rx) = join_player(&handle, 1, "Scooper");
+    level.tick().await;
+    {
+        let e = level.entities.get_mut(&1).unwrap();
+        // Stand next to (4, -46, 4) looking down at it: eye at (4.5, -44.38, 4.5), pitch = 90 (straight down).
+        e.transform.position = Vec3::new(4.5, -46.0, 4.5);
+        let p = e.player.as_mut().unwrap();
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:bucket", 1).unwrap());
+        p.inventory.selected_hotbar = 0;
+    }
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand: 0,
+        sequence: 1,
+        y_rot: 0.0,
+        x_rot: 90.0,
+    });
+    level.tick().await;
+
+    let held = level.entities[&1].player.as_ref().unwrap().inventory.get(36);
+    assert_eq!(
+        regs.items.get_key_by_id(held.item_id).map(|k| k.to_string()),
+        Some("minecraft:water_bucket".to_owned()),
+        "empty bucket UseItem raycast should scoop water source into water_bucket"
+    );
+}
+
+#[tokio::test]
+async fn bug07_hostile_mobs_stroll_and_creeper_cancels_swell_in_creative() {
+    let (mut level, handle) = make_level();
+    let _ = level
+        .chunks
+        .get_or_load_chunk(BlockPos::new(0, -48, 0).chunk_pos())
+        .await
+        .unwrap();
+
+    // Creative player at spawn
+    let (_uuid, _rx) = join_player(&handle, 1, "CreativePlayer");
+    level.tick().await;
+    assert_eq!(
+        level.entities[&1].player.as_ref().unwrap().game_mode,
+        GameMode::Creative
+    );
+
+    let start_pos = Vec3::new(3.5, -48.0, 0.5);
+    let zombie_id = level.spawn_mob(MobKind::Zombie, start_pos).unwrap();
+    let creeper_id = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(1.5, -48.0, 0.5))
+        .unwrap();
+
+    // Put creeper mid-swell (as if player just switched to Creative).
+    {
+        let cmob = level
+            .entities
+            .get_mut(&creeper_id)
+            .unwrap()
+            .mob
+            .as_mut()
+            .unwrap();
+        cmob.creeper_swell_dir = 1;
+        cmob.creeper_fuse = 15;
+    }
+
+    for _ in 0..80 {
+        level.tick().await;
+    }
+
+    let zombie_pos = level.entities[&zombie_id].transform.position;
+    assert!(
+        zombie_pos.distance_squared(start_pos) > 0.25,
+        "zombie should stroll instead of freezing in Creative mode (start={start_pos:?}, end={zombie_pos:?})"
+    );
+
+    let creeper = level.entities.get(&creeper_id).expect("creeper should not detonate on Creative player");
+    let cmob = creeper.mob.as_ref().unwrap();
+    assert_eq!(cmob.creeper_swell_dir, -1);
+    assert_eq!(cmob.creeper_fuse, 0);
+}
+
+#[tokio::test]
+async fn op_and_deop_commands_update_permissions_and_persist_ops_json() {
+    let dir = std::env::temp_dir().join(format!(
+        "zcraft_ops_{}_{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let ops_path = dir.join("ops.json");
+
+    let (mut level, handle) = make_level();
+    level.enforce_op = true;
+    level.add_op("Admin");
+    level.set_ops_path(Some(ops_path.clone()));
+
+    let (_u1, _rx1) = join_player(&handle, 1, "Admin");
+    let (_u2, _rx2) = join_player(&handle, 2, "Bob");
+    level.tick().await;
+
+    assert_eq!(level.player_permission(1), permission::ADMIN);
+    assert_eq!(level.player_permission(2), permission::ALL);
+
+    // /op Bob
+    execute_command(&mut level, 1, "op Bob").await;
+    assert_eq!(level.player_permission(2), permission::ADMIN);
+
+    // Persist ops.json (as done on shutdown and /save-all)
+    level.save_ops();
+    assert!(ops_path.exists());
+    let reloaded = load_ops_file(&ops_path);
+    assert!(reloaded.contains(&"admin".to_owned()));
+    assert!(reloaded.contains(&"bob".to_owned()));
+
+    // Fresh server loads ops.json and preserves Bob's admin status
+    let (mut level2, handle2) = make_level();
+    level2.enforce_op = true;
+    level2.load_ops_from_path(&ops_path);
+    let (_u3, _rx3) = join_player(&handle2, 10, "Bob");
+    level2.tick().await;
+    assert_eq!(level2.player_permission(10), permission::ADMIN);
+
+    // /deop Bob revokes admin
+    execute_command(&mut level, 1, "deop Bob").await;
+    assert_eq!(level.player_permission(2), permission::ALL);
+    level.save_ops();
+    let reloaded_after_deop = load_ops_file(&ops_path);
+    assert!(!reloaded_after_deop.contains(&"bob".to_owned()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

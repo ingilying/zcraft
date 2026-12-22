@@ -98,6 +98,18 @@ impl TagRegistry {
         self.item_tags.get(strip_hash(tag))
     }
 
+    pub fn block_tags_map(&self) -> &HashMap<String, HashSet<String>> {
+        &self.block_tags
+    }
+
+    pub fn item_tags_map(&self) -> &HashMap<String, HashSet<String>> {
+        &self.item_tags
+    }
+
+    pub fn entity_tags_map(&self) -> &HashMap<String, HashSet<String>> {
+        &self.entity_tags
+    }
+
     pub fn block_tag_count(&self) -> usize {
         self.block_tags.len()
     }

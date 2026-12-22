@@ -100,7 +100,7 @@ impl Default for GlobalServerConfig {
             world_dir: Some(PathBuf::from("world")),
             datapack_dir: None,
             vanilla_cache_dir: PathBuf::from(".zcraft/vanilla"),
-            auto_download_vanilla_data: false,
+            auto_download_vanilla_data: true,
             enforce_op: false,
             ops: Vec::new(),
         }
@@ -114,7 +114,10 @@ pub struct WorldDefaultsConfig {
     pub view_distance: i32,
     pub simulation_distance: i32,
     pub generator: GeneratorKind,
-    pub seed: i64,
+    /// Optional world seed; when unset (`None`), a random seed is auto-generated for new worlds
+    /// and persisted in `level.dat`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
     pub chunk_unload_delay_secs: u64,
     pub anti_xray: AntiXrayConfig,
     pub entity_activation_range: EntityActivationConfig,
@@ -126,7 +129,7 @@ impl Default for WorldDefaultsConfig {
             view_distance: 6,
             simulation_distance: 6,
             generator: GeneratorKind::Noise,
-            seed: 0,
+            seed: None,
             chunk_unload_delay_secs: 60,
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
@@ -154,7 +157,7 @@ impl WorldDefaultsConfig {
             view_distance: ov.view_distance.unwrap_or(self.view_distance),
             simulation_distance: ov.simulation_distance.unwrap_or(self.simulation_distance),
             generator: ov.generator.unwrap_or(self.generator),
-            seed: ov.seed.unwrap_or(self.seed),
+            seed: ov.seed.or(self.seed),
             chunk_unload_delay_secs: ov
                 .chunk_unload_delay_secs
                 .unwrap_or(self.chunk_unload_delay_secs),
@@ -263,7 +266,8 @@ pub struct ServerConfig {
     /// Whether to download & extract official Mojang `server.jar` data automatically at startup.
     pub auto_download_vanilla_data: bool,
     pub generator: GeneratorKind,
-    pub seed: i64,
+    /// Optional world seed; when `None`, a random seed is auto-generated for new worlds.
+    pub seed: Option<i64>,
     pub enforce_op: bool,
     pub ops: Vec<String>,
     pub world_defaults: WorldDefaultsConfig,
@@ -309,7 +313,7 @@ impl Default for ServerConfig {
             vanilla_cache_dir: PathBuf::from(".zcraft/vanilla"),
             auto_download_vanilla_data: false,
             generator: GeneratorKind::Superflat,
-            seed: 0,
+            seed: None,
             enforce_op: false,
             ops: Vec::new(),
             world_defaults: WorldDefaultsConfig::default(),
@@ -368,7 +372,7 @@ max_y = 32
         let overworld = cfg.resolve_world("minecraft:overworld");
         assert_eq!(overworld.view_distance, 8);
         assert_eq!(overworld.generator, GeneratorKind::Noise);
-        assert_eq!(overworld.seed, 123456789);
+        assert_eq!(overworld.seed, Some(123456789));
         assert!(overworld.anti_xray.enabled);
         assert_eq!(overworld.anti_xray.mode, AntiXrayMode::Obfuscate);
 
@@ -376,12 +380,12 @@ max_y = 32
         assert_eq!(nether.view_distance, 5);
         assert_eq!(nether.simulation_distance, 6); // inherited from defaults
         assert_eq!(nether.generator, GeneratorKind::Void);
-        assert_eq!(nether.seed, 123456789); // inherited from defaults
+        assert_eq!(nether.seed, Some(123456789)); // inherited from defaults
         assert!(!nether.anti_xray.enabled);
 
         let runtime = cfg.to_server_config();
         assert_eq!(runtime.view_distance, 8);
-        assert_eq!(runtime.seed, 123456789);
+        assert_eq!(runtime.seed, Some(123456789));
         assert_eq!(runtime.generator, GeneratorKind::Noise);
     }
 
@@ -392,6 +396,7 @@ max_y = 32
             .join("zcraft.toml");
         let created = ZCraftConfig::load_or_create(&path).unwrap();
         assert!(path.exists());
+        assert_eq!(created.world_defaults.seed, None);
         let reloaded = ZCraftConfig::load_or_create(&path).unwrap();
         assert_eq!(created, reloaded);
         let _ = fs::remove_dir_all(path.parent().unwrap());

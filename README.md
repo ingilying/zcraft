@@ -19,7 +19,7 @@ A high-performance, pure safe Rust (`#![forbid(unsafe_code)]`) Minecraft: Java E
    # Print version & target protocol:
    ./zcraft --version
    ```
-3. On first launch, ZCraft generates a default `zcraft.toml` and boots with embedded vanilla MC 26.3 worldgen, structures, recipes, tags, and loot tables (no external `.jar` download required).
+3. On first launch, ZCraft generates a default `zcraft.toml`, automatically downloads and verifies Mojang's official MC `26.3` `server.jar` data into `.zcraft/vanilla` (`auto_download_vanilla_data = true`), and seamlessly falls back to compile-time embedded vanilla tables if offline.
 4. Stop the server gracefully with `stop` in the terminal or `Ctrl+C` so dirty chunks, `level.dat`, and player data are flushed to disk.
 
 ### Common `zcraft.toml` Settings
@@ -31,6 +31,7 @@ motd = "ZCraft Rust Server (MC 26.3)"
 max_players = 100
 online_mode = true          # Set false for offline / local LAN testing
 world_dir = "world"
+auto_download_vanilla_data = true
 enforce_op = false          # Set true to restrict admin commands to `ops`
 ops = ["YourName"]
 

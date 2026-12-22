@@ -112,7 +112,7 @@ async fn vanilla_minecraft_classes_decode_noise_overworld_chunks() {
             online_mode: false,
             datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
             generator: zcraft::server::GeneratorKind::Noise,
-            seed: 1337,
+            seed: Some(1337),
             ..Default::default()
         },
         "minecraft:bedrock",
@@ -155,7 +155,7 @@ async fn vanilla_minecraft_classes_phase6_protocol_and_end_dragon() {
         online_mode: false,
         datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
         generator: zcraft::server::GeneratorKind::Noise,
-        seed: 1337,
+        seed: Some(1337),
         ..Default::default()
     };
     run_vanilla_client_against(cfg, "minecraft:bedrock", "phase6").await;
@@ -171,7 +171,7 @@ async fn vanilla_minecraft_classes_protocol_parity() {
         online_mode: false,
         datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
         generator: zcraft::server::GeneratorKind::Noise,
-        seed: 1337,
+        seed: Some(1337),
         ..Default::default()
     };
     run_vanilla_client_against(cfg, "minecraft:bedrock", "protocol_parity").await;
@@ -420,7 +420,7 @@ async fn vanilla_minecraft_classes_decode_anti_xray_obfuscated_chunks() {
         online_mode: false,
         datapack_dir: vanilla_data.is_dir().then_some(vanilla_data),
         generator: zcraft::server::GeneratorKind::Noise,
-        seed: 1337,
+        seed: Some(1337),
         ..Default::default()
     };
     cfg.world_defaults.anti_xray.enabled = true;
