@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 cave & canyon carvers (`net.minecraft.world.level.levelgen.carver`):
 //! `CaveWorldCarver` (`cave`, `cave_extra_underground`, `nether_cave`) and
 //! `CanyonWorldCarver` (`canyon`), plus `CarvingMask` application.

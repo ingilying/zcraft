@@ -2,7 +2,7 @@
 //! `NoiseBasedChunkGenerator` (`STRUCTURE_STARTS` + `STRUCTURE_REFERENCES` + `BIOMES`
 //! + `TERRAIN [NOISE + AQUIFER + SURFACE + CARVERS]` + `FEATURES [ores, rock blobs,
 //! trees, vegetation, structures]`) against ZCraft's chunk generators across
-//! Overworld, The Nether, and The End (3 non-trivial chunks per dimension, same seed).
+//!   Overworld, The Nether, and The End (3 non-trivial chunks per dimension, same seed).
 //!
 //! Calls Paper's worldgen classes directly via `tools/PaperFullWorldgenDump.java`
 //! (no `DedicatedServer`, no network, no `eula.txt` / `server.properties`).
@@ -48,20 +48,34 @@ fn find_java_bin(tool: &str) -> PathBuf {
             return p;
         }
     }
-    let ms_jdk = PathBuf::from(
-        "/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin",
-    )
-    .join(tool);
+    let ms_jdk =
+        PathBuf::from("/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin")
+            .join(tool);
     if ms_jdk.exists() {
         return ms_jdk;
     }
     PathBuf::from(tool)
 }
 
+const PAPER_JAR: &str = "Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar";
+
+/// The Paper reference server is a local, gitignored build artifact (not available in CI).
+/// Returns `false` (and logs) when it or its Gradle runtime deps are missing so tests skip.
+fn paper_available() -> bool {
+    let gradle_ok = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".gradle/caches/modules-2").exists())
+        .unwrap_or(false);
+    let ok = Path::new(PAPER_JAR).exists() && gradle_ok;
+    if !ok {
+        eprintln!("skipping: {PAPER_JAR} or ~/.gradle/caches/modules-2 not found");
+    }
+    ok
+}
+
 fn build_paper_classpath() -> &'static str {
     static CP: OnceLock<String> = OnceLock::new();
     CP.get_or_init(|| {
-        let jar = Path::new("Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar");
+        let jar = Path::new(PAPER_JAR);
         assert!(
             jar.exists(),
             "Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar must exist"
@@ -221,6 +235,9 @@ fn run_dimension_parity(
     chunks: &[ChunkPos],
     zcraft_gen: &dyn ChunkGenerator,
 ) {
+    if !paper_available() {
+        return;
+    }
     let bin_path = generate_paper_full_chunks_bin(dim, SEED, chunks);
     let bytes = std::fs::read(&bin_path).expect("read paper full worldgen bin");
     assert!(bytes.len() >= 20);
@@ -286,7 +303,9 @@ fn run_dimension_parity(
                             }
                         };
                         *by_category.entry(cat).or_default() += 1;
-                        *top_pairs.entry((p_name.clone(), z_name.clone())).or_default() += 1;
+                        *top_pairs
+                            .entry((p_name.clone(), z_name.clone()))
+                            .or_default() += 1;
                         if samples.len() < 8 {
                             let wx = pos.x * 16 + lx as i32;
                             let wz = pos.z * 16 + lz as i32;
@@ -318,7 +337,7 @@ fn run_dimension_parity(
             by_category
         ));
         let mut pairs: Vec<_> = top_pairs.into_iter().collect();
-        pairs.sort_by(|a, b| b.1.cmp(&a.1));
+        pairs.sort_by_key(|a| std::cmp::Reverse(a.1));
         for ((p, z), count) in pairs.into_iter().take(8) {
             report.push_str(&format!("    {count:5}x  paper={p}  vs  zcraft={z}\n"));
         }
@@ -334,7 +353,8 @@ fn run_dimension_parity(
     let total_matched = total_blocks - total_mismatches;
     let total_pct = (total_matched as f64 / total_blocks as f64) * 100.0;
     assert_eq!(
-        total_mismatches, 0,
+        total_mismatches,
+        0,
         "[{dim}] Full worldgen parity mismatch across {} chunks (seed={SEED}): \
          {total_matched}/{total_blocks} matched ({total_pct:.2}%), {total_mismatches} mismatches.{report}",
         chunks.len()

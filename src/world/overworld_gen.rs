@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 //! Data-driven Overworld terrain, biome, cave, ore, tree, and structure generator
 //! (`net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator`).
 
@@ -395,10 +396,9 @@ impl NoiseChunkGenerator {
                     0.0,
                     f64::from(wz),
                 );
-                let surface_depth = (surface_noise_val * 2.75
-                    + 3.0
-                    + noise_random.at(wx, 0, wz).next_f64() * 0.25)
-                    as i32;
+                let surface_depth =
+                    (surface_noise_val * 2.75 + 3.0 + noise_random.at(wx, 0, wz).next_f64() * 0.25)
+                        as i32;
                 let surface_secondary = pipe.arena.noises[pipe.surface_secondary_noise as usize]
                     .sample(f64::from(wx), 0.0, f64::from(wz));
 

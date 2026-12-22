@@ -116,7 +116,7 @@ impl ZCraftServer {
                 }
             });
 
-    let level_dat_path_cfg = config.level_dat_path();
+        let level_dat_path_cfg = config.level_dat_path();
         let level_dat_existed = level_dat_path_cfg.as_ref().is_some_and(|p| p.exists());
         let existing_level_data = if level_dat_existed {
             level_dat_path_cfg

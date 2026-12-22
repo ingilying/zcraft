@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 local aquifer fluid-level & barrier solver
 //! (`net.minecraft.world.level.levelgen.Aquifer.NoiseBasedAquifer`).
 //!
@@ -270,7 +271,12 @@ impl<'a> NoiseBasedAquifer<'a> {
         (y * self.grid_size_z + z) * self.grid_size_x + x
     }
 
-    fn surface_level(&mut self, ctx: &mut ChunkDensityContext<'_>, block_x: i32, block_z: i32) -> i32 {
+    fn surface_level(
+        &mut self,
+        ctx: &mut ChunkDensityContext<'_>,
+        block_x: i32,
+        block_z: i32,
+    ) -> i32 {
         let qx = block_x & !3;
         let qz = block_z & !3;
         if let Some(&v) = self.surface_level_cache.get(&(qx, qz)) {
@@ -400,7 +406,16 @@ impl<'a> NoiseBasedAquifer<'a> {
 
         let mut barrier_noise_cache: Option<f64> = None;
         let s2 = self.get_aquifer_status(ctx, i2);
-        let b12 = sim12 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s1, s2);
+        let b12 = sim12
+            * self.calculate_pressure(
+                ctx,
+                block_x,
+                block_y,
+                block_z,
+                &mut barrier_noise_cache,
+                s1,
+                s2,
+            );
         if density + b12 > 0.0 {
             return None;
         }
@@ -408,7 +423,17 @@ impl<'a> NoiseBasedAquifer<'a> {
         let s3 = self.get_aquifer_status(ctx, i3);
         let sim13 = similarity(d1, d3);
         if sim13 > 0.0 {
-            let b13 = sim12 * sim13 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s1, s3);
+            let b13 = sim12
+                * sim13
+                * self.calculate_pressure(
+                    ctx,
+                    block_x,
+                    block_y,
+                    block_z,
+                    &mut barrier_noise_cache,
+                    s1,
+                    s3,
+                );
             if density + b13 > 0.0 {
                 return None;
             }
@@ -416,7 +441,17 @@ impl<'a> NoiseBasedAquifer<'a> {
 
         let sim23 = similarity(d2, d3);
         if sim23 > 0.0 {
-            let b23 = sim12 * sim23 * self.calculate_pressure(ctx, block_x, block_y, block_z, &mut barrier_noise_cache, s2, s3);
+            let b23 = sim12
+                * sim23
+                * self.calculate_pressure(
+                    ctx,
+                    block_x,
+                    block_y,
+                    block_z,
+                    &mut barrier_noise_cache,
+                    s2,
+                    s3,
+                );
             if density + b23 > 0.0 {
                 return None;
             }
@@ -489,7 +524,13 @@ impl<'a> NoiseBasedAquifer<'a> {
         status
     }
 
-    fn compute_fluid(&mut self, ctx: &mut ChunkDensityContext<'_>, x: i32, y: i32, z: i32) -> FluidStatus {
+    fn compute_fluid(
+        &mut self,
+        ctx: &mut ChunkDensityContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> FluidStatus {
         let global = self.global_fluid(y);
         let mut lowest_prelim = i32::MAX;
         let top_cell = y + 12;
@@ -522,7 +563,8 @@ impl<'a> NoiseBasedAquifer<'a> {
             lowest_prelim = lowest_prelim.min(surf);
         }
 
-        let fluid_level = self.compute_surface_level(ctx, x, y, z, global, lowest_prelim, center_under_global);
+        let fluid_level =
+            self.compute_surface_level(ctx, x, y, z, global, lowest_prelim, center_under_global);
         let fluid_type = self.compute_fluid_type(ctx, x, y, z, global, fluid_level);
         FluidStatus {
             fluid_level,

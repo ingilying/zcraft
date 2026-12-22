@@ -275,11 +275,10 @@ impl ServerLevel {
         let haste =
             (crate::entity::effect_amplifier(&player.effects, "minecraft:haste").unwrap_or(-1) + 1)
                 .max(0) as u8;
-        let fatigue =
-            (crate::entity::effect_amplifier(&player.effects, "minecraft:mining_fatigue")
-                .unwrap_or(-1)
-                + 1)
-            .max(0) as u8;
+        let fatigue = (crate::entity::effect_amplifier(&player.effects, "minecraft:mining_fatigue")
+            .unwrap_or(-1)
+            + 1)
+        .max(0) as u8;
         calc_destroy_progress(
             block_state,
             &block_name,

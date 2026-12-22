@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 //! Exact Paper 26.3 Overworld step 9 (`VEGETAL_DECORATION`) features over a 3x3 chunk grid.
 //!
 //! Currently implements:
@@ -74,7 +75,10 @@ impl JavaBlockPosSet {
 
     #[inline]
     fn hash_pos(x: i32, y: i32, z: i32) -> usize {
-        let h = y.wrapping_add(z.wrapping_mul(31)).wrapping_mul(31).wrapping_add(x) as u32;
+        let h = y
+            .wrapping_add(z.wrapping_mul(31))
+            .wrapping_mul(31)
+            .wrapping_add(x) as u32;
         (h ^ (h >> 16)) as usize
     }
 
@@ -713,8 +717,7 @@ fn place_dripleaf(
     let mut layer_heights = [stem_h, 1];
     let total_height = stem_h + 1;
 
-    let mut next_y = y + 1;
-    for y_step in 0..total_height {
+    for (next_y, y_step) in (y + 1..).zip(0..total_height) {
         let s = world.get(x, next_y, z);
         if !b.is_air(s) && s != b.water {
             let mut to_remove = total_height - y_step;
@@ -728,7 +731,6 @@ fn place_dripleaf(
             }
             break;
         }
-        next_y += 1;
     }
 
     let mut py = y;
@@ -787,7 +789,7 @@ fn place_vegetation_patch(
             let is_edge_not_corner = is_edge && !is_corner;
             if !is_corner
                 && (!is_edge_not_corner
-                    || (extra_edge_chance != 0.0 && !(rng.next_f32() > extra_edge_chance)))
+                    || (extra_edge_chance != 0.0 && rng.next_f32() <= extra_edge_chance))
             {
                 let px = ox + dx;
                 let pz = oz + dz;
@@ -1064,71 +1066,121 @@ fn apply_step9_for_chunk(
         }
     }
 
-            // Step 9, index 24: minecraft:forest_flowers
-            if has_dark_forest || has_forest {
-                rng.set_feature_seed(dec_seed, 24, 9);
-                if rng.next_f32() < 1.0_f32 / 7.0_f32 {
-                    let x = origin_x + rng.next_u32_bounded(16) as i32;
-                    let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.motion_blocking_y(x, z, b, tb);
-                    let cnt = next_inclusive(&mut rng, -3, 1).clamp(0, 1);
-                    for _ in 0..cnt {
-                        let bid = world.get_biome(x, y, z);
-                        if bid == tb.dark_forest_biome || bid == tb.forest_biome {
-                            let kind = rng.next_u32_bounded(4);
-                            for _ in 0..96 {
-                                let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                                let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                                let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                                if world.in_bounds(ox, oy, oz)
-                                    && b.is_air(world.get(ox, oy, oz))
-                                    && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                                {
-                                    if kind == 3 {
-                                        world.set(ox, oy, oz, tb.lily_of_the_valley);
-                                    } else if b.is_air(world.get(ox, oy + 1, oz)) {
-                                        let (lo, hi) = tb.tall_flowers[kind as usize];
-                                        world.set(ox, oy, oz, lo);
-                                        world.set(ox, oy + 1, oz, hi);
-                                    }
-                                }
+    // Step 9, index 24: minecraft:forest_flowers
+    if has_dark_forest || has_forest {
+        rng.set_feature_seed(dec_seed, 24, 9);
+        if rng.next_f32() < 1.0_f32 / 7.0_f32 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.motion_blocking_y(x, z, b, tb);
+            let cnt = next_inclusive(&mut rng, -3, 1).clamp(0, 1);
+            for _ in 0..cnt {
+                let bid = world.get_biome(x, y, z);
+                if bid == tb.dark_forest_biome || bid == tb.forest_biome {
+                    let kind = rng.next_u32_bounded(4);
+                    for _ in 0..96 {
+                        let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                        let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                        let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                        if world.in_bounds(ox, oy, oz)
+                            && b.is_air(world.get(ox, oy, oz))
+                            && tb.is_dirt_like(world.get(ox, oy - 1, oz))
+                        {
+                            if kind == 3 {
+                                world.set(ox, oy, oz, tb.lily_of_the_valley);
+                            } else if b.is_air(world.get(ox, oy + 1, oz)) {
+                                let (lo, hi) = tb.tall_flowers[kind as usize];
+                                world.set(ox, oy, oz, lo);
+                                world.set(ox, oy + 1, oz, hi);
                             }
                         }
                     }
                 }
             }
+        }
+    }
 
-            // Step 9, index 28: minecraft:trees_birch_and_oak_leaf_litter
-            if has_forest {
-                rng.set_feature_seed(dec_seed, 28, 9);
-                let count = if rng.next_u32_bounded(10) < 9 { 10 } else { 11 };
-                for _ in 0..count {
-                    let x = origin_x + rng.next_u32_bounded(16) as i32;
-                    let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let surface_y = world.world_surface_y(x, z, b);
-                    let ocean_y = world.ocean_floor_y(x, z, b, tb);
-                    if surface_y - ocean_y > 0 {
-                        continue;
-                    }
-                    let y = ocean_y;
-                    if world.get_biome(x, y, z) == tb.forest_biome {
-                        place_forest_tree(world, &mut rng, b, tb, x, y, z);
-                    }
+    // Step 9, index 28: minecraft:trees_birch_and_oak_leaf_litter
+    if has_forest {
+        rng.set_feature_seed(dec_seed, 28, 9);
+        let count = if rng.next_u32_bounded(10) < 9 { 10 } else { 11 };
+        for _ in 0..count {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let surface_y = world.world_surface_y(x, z, b);
+            let ocean_y = world.ocean_floor_y(x, z, b, tb);
+            if surface_y - ocean_y > 0 {
+                continue;
+            }
+            let y = ocean_y;
+            if world.get_biome(x, y, z) == tb.forest_biome {
+                place_forest_tree(world, &mut rng, b, tb, x, y, z);
+            }
+        }
+    }
+
+    // Step 9, indices 30..=35: Lush Caves
+    if has_lush {
+        // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
+        rng.set_feature_seed(dec_seed, 30, 9);
+        for _ in 0..125 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
+                let py = hit_y - 1;
+                if world.get_biome(x, py, z) == b.lush_caves_biome {
+                    place_vegetation_patch(
+                        world,
+                        &mut rng,
+                        b,
+                        x,
+                        py,
+                        z,
+                        true,
+                        false,
+                        b.moss_block,
+                        false,
+                        1,
+                        2,
+                        0.0,
+                        5,
+                        0.08,
+                        4,
+                        7,
+                        0.3,
+                        VegKind::CaveVineInMoss,
+                    );
                 }
             }
+        }
 
-            // Step 9, indices 30..=35: Lush Caves
-            if has_lush {
+        // Step 9, index 31: minecraft:cave_vines
+        rng.set_feature_seed(dec_seed, 31, 9);
+        for _ in 0..188 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
+                let py = hit_y - 1;
+                if world.get_biome(x, py, z) == b.lush_caves_biome {
+                    place_cave_vine_column(world, &mut rng, b, x, py, z, false);
+                }
+            }
+        }
 
-            // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
-            rng.set_feature_seed(dec_seed, 30, 9);
-            for _ in 0..125 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
-                    let py = hit_y - 1;
-                    if world.get_biome(x, py, z) == b.lush_caves_biome {
+        // Step 9, index 32: minecraft:lush_caves_clay
+        rng.set_feature_seed(dec_seed, 32, 9);
+        for _ in 0..62 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
+                let py = hit_y + 1;
+                if world.get_biome(x, py, z) == b.lush_caves_biome {
+                    let use_true = rng.next_bool();
+                    if use_true {
+                        // clay_with_dripleaves
                         place_vegetation_patch(
                             world,
                             &mut rng,
@@ -1136,108 +1188,22 @@ fn apply_step9_for_chunk(
                             x,
                             py,
                             z,
+                            false,
+                            false,
+                            b.clay,
                             true,
-                            false,
-                            b.moss_block,
-                            false,
-                            1,
+                            3,
+                            3,
+                            0.8,
                             2,
-                            0.0,
-                            5,
-                            0.08,
+                            0.05,
                             4,
                             7,
-                            0.3,
-                            VegKind::CaveVineInMoss,
+                            0.7,
+                            VegKind::Dripleaf,
                         );
-                    }
-                }
-            }
-
-            // Step 9, index 31: minecraft:cave_vines
-            rng.set_feature_seed(dec_seed, 31, 9);
-            for _ in 0..188 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
-                    let py = hit_y - 1;
-                    if world.get_biome(x, py, z) == b.lush_caves_biome {
-                        place_cave_vine_column(world, &mut rng, b, x, py, z, false);
-                    }
-                }
-            }
-
-            // Step 9, index 32: minecraft:lush_caves_clay
-            rng.set_feature_seed(dec_seed, 32, 9);
-            for _ in 0..62 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
-                    let py = hit_y + 1;
-                    if world.get_biome(x, py, z) == b.lush_caves_biome {
-                        let use_true = rng.next_bool();
-                        if use_true {
-                            // clay_with_dripleaves
-                            place_vegetation_patch(
-                                world,
-                                &mut rng,
-                                b,
-                                x,
-                                py,
-                                z,
-                                false,
-                                false,
-                                b.clay,
-                                true,
-                                3,
-                                3,
-                                0.8,
-                                2,
-                                0.05,
-                                4,
-                                7,
-                                0.7,
-                                VegKind::Dripleaf,
-                            );
-                        } else {
-                            // clay_pool_with_dripleaves
-                            place_vegetation_patch(
-                                world,
-                                &mut rng,
-                                b,
-                                x,
-                                py,
-                                z,
-                                false,
-                                true,
-                                b.clay,
-                                true,
-                                3,
-                                3,
-                                0.8,
-                                5,
-                                0.1,
-                                4,
-                                7,
-                                0.7,
-                                VegKind::Dripleaf,
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Step 9, index 33: minecraft:lush_caves_vegetation
-            rng.set_feature_seed(dec_seed, 33, 9);
-            for _ in 0..125 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
-                    let py = hit_y + 1;
-                    if world.get_biome(x, py, z) == b.lush_caves_biome {
+                    } else {
+                        // clay_pool_with_dripleaves
                         place_vegetation_patch(
                             world,
                             &mut rng,
@@ -1246,210 +1212,245 @@ fn apply_step9_for_chunk(
                             py,
                             z,
                             false,
-                            false,
-                            b.moss_block,
-                            false,
-                            1,
-                            1,
-                            0.0,
-                            5,
+                            true,
+                            b.clay,
+                            true,
+                            3,
+                            3,
                             0.8,
+                            5,
+                            0.1,
                             4,
                             7,
-                            0.3,
-                            VegKind::MossVegetation,
+                            0.7,
+                            VegKind::Dripleaf,
                         );
                     }
                 }
             }
+        }
 
-            // Step 9, index 35: minecraft:spore_blossom
-            rng.set_feature_seed(dec_seed, 35, 9);
-            for _ in 0..25 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
-                    let py = hit_y - 1;
-                    if world.get_biome(x, py, z) == b.lush_caves_biome
-                        && world.in_bounds(x, py, z)
-                        && b.is_solid(world.get(x, py + 1, z))
-                        && !b.is_cave_vine(world.get(x, py, z))
-                    {
-                        world.set(x, py, z, b.spore_blossom);
-                    }
+        // Step 9, index 33: minecraft:lush_caves_vegetation
+        rng.set_feature_seed(dec_seed, 33, 9);
+        for _ in 0..125 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if let Some(hit_y) = env_scan_solid(world, b, x, y, z, -1, 12) {
+                let py = hit_y + 1;
+                if world.get_biome(x, py, z) == b.lush_caves_biome {
+                    place_vegetation_patch(
+                        world,
+                        &mut rng,
+                        b,
+                        x,
+                        py,
+                        z,
+                        false,
+                        false,
+                        b.moss_block,
+                        false,
+                        1,
+                        1,
+                        0.0,
+                        5,
+                        0.8,
+                        4,
+                        7,
+                        0.3,
+                        VegKind::MossVegetation,
+                    );
                 }
             }
+        }
 
-            // Step 9, index 36: minecraft:classic_vines_cave_feature
-            rng.set_feature_seed(dec_seed, 36, 9);
-            for _ in 0..256 {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = next_inclusive(&mut rng, min_y, 256);
-                if world.get_biome(x, y, z) == b.lush_caves_biome
-                    && world.in_bounds(x, y, z)
-                    && b.is_air(world.get(x, y, z))
+        // Step 9, index 35: minecraft:spore_blossom
+        rng.set_feature_seed(dec_seed, 35, 9);
+        for _ in 0..25 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if let Some(hit_y) = env_scan_solid(world, b, x, y, z, 1, 12) {
+                let py = hit_y - 1;
+                if world.get_biome(x, py, z) == b.lush_caves_biome
+                    && world.in_bounds(x, py, z)
+                    && b.is_solid(world.get(x, py + 1, z))
+                    && !b.is_cave_vine(world.get(x, py, z))
                 {
-                    // VinesFeature: Direction.values() excluding DOWN -> UP, NORTH, SOUTH, WEST, EAST
-                    let vine_dirs = [
-                        (0, 1, 0, tb.vine_up),
-                        (0, 0, -1, tb.vine_north),
-                        (0, 0, 1, tb.vine_south),
-                        (-1, 0, 0, tb.vine_west),
-                        (1, 0, 0, tb.vine_east),
-                    ];
-                    for (dx, dy, dz, vst) in vine_dirs {
-                        let nb = world.get(x + dx, y + dy, z + dz);
-                        if b.is_solid(nb) && !tb.is_leaves(nb) && !tb.is_non_solid_decor(nb) {
-                            world.set(x, y, z, vst);
-                            break;
-                        }
+                    world.set(x, py, z, b.spore_blossom);
+                }
+            }
+        }
+
+        // Step 9, index 36: minecraft:classic_vines_cave_feature
+        rng.set_feature_seed(dec_seed, 36, 9);
+        for _ in 0..256 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = next_inclusive(&mut rng, min_y, 256);
+            if world.get_biome(x, y, z) == b.lush_caves_biome
+                && world.in_bounds(x, y, z)
+                && b.is_air(world.get(x, y, z))
+            {
+                // VinesFeature: Direction.values() excluding DOWN -> UP, NORTH, SOUTH, WEST, EAST
+                let vine_dirs = [
+                    (0, 1, 0, tb.vine_up),
+                    (0, 0, -1, tb.vine_north),
+                    (0, 0, 1, tb.vine_south),
+                    (-1, 0, 0, tb.vine_west),
+                    (1, 0, 0, tb.vine_east),
+                ];
+                for (dx, dy, dz, vst) in vine_dirs {
+                    let nb = world.get(x + dx, y + dy, z + dz);
+                    if b.is_solid(nb) && !tb.is_leaves(nb) && !tb.is_non_solid_decor(nb) {
+                        world.set(x, y, z, vst);
+                        break;
                     }
                 }
             }
-            } // end if has_lush
+        }
+    } // end if has_lush
 
-            // Step 9, index 60: minecraft:flower_default
-            if has_forest || has_dark_forest {
-                rng.set_feature_seed(dec_seed, 60, 9);
-                if rng.next_f32() < 1.0_f32 / 32.0_f32 {
-                    let x = origin_x + rng.next_u32_bounded(16) as i32;
-                    let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.motion_blocking_y(x, z, b, tb);
-                    let bid = world.get_biome(x, y, z);
-                    if bid == tb.forest_biome || bid == tb.dark_forest_biome {
-                        for _ in 0..64 {
-                            let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                            let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                            let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                            if world.in_bounds(ox, oy, oz)
-                                && b.is_air(world.get(ox, oy, oz))
-                                && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                            {
-                                let f = if rng.next_u32_bounded(3) < 2 {
-                                    tb.poppy
-                                } else {
-                                    tb.dandelion
-                                };
-                                world.set(ox, oy, oz, f);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 9, index 62: minecraft:patch_grass_forest
-            if has_forest || has_dark_forest {
-                rng.set_feature_seed(dec_seed, 62, 9);
-                for _ in 0..2 {
-                    let x = origin_x + rng.next_u32_bounded(16) as i32;
-                    let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.world_surface_wg_y(x, z, b);
-                    let bid = world.get_biome(x, y, z);
-                    if bid == tb.forest_biome || bid == tb.dark_forest_biome {
-                        for _ in 0..32 {
-                            let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                            let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                            let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                            if world.in_bounds(ox, oy, oz)
-                                && b.is_air(world.get(ox, oy, oz))
-                                && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                            {
-                                world.set(ox, oy, oz, b.short_grass);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
-            // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
-            if has_forest || has_dark_forest {
-                for &(fidx, chance, m_state) in &[
-                    (76i32, 256.0_f32, tb.brown_mushroom),
-                    (77i32, 512.0_f32, tb.red_mushroom),
-                ] {
-                    rng.set_feature_seed(dec_seed, fidx, 9);
-                    if rng.next_f32() < 1.0_f32 / chance {
-                        let x = origin_x + rng.next_u32_bounded(16) as i32;
-                        let z = origin_z + rng.next_u32_bounded(16) as i32;
-                        let y = world.motion_blocking_y(x, z, b, tb);
-                        let bid = world.get_biome(x, y, z);
-                        if bid == tb.forest_biome || bid == tb.dark_forest_biome {
-                            for _ in 0..96 {
-                                let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                                let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                                let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                                if world.in_bounds(ox, oy, oz) && b.is_air(world.get(ox, oy, oz)) {
-                                    let below = world.get(ox, oy - 1, oz);
-                                    if b.is_solid(below)
-                                        && !tb.is_leaves(below)
-                                        && !tb.is_non_solid_decor(below)
-                                    {
-                                        world.set(ox, oy, oz, m_state);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 9, index 80: minecraft:patch_leaf_litter
-            if has_forest || has_dark_forest {
-                rng.set_feature_seed(dec_seed, 80, 9);
-                for _ in 0..2 {
-                    let x = origin_x + rng.next_u32_bounded(16) as i32;
-                    let z = origin_z + rng.next_u32_bounded(16) as i32;
-                    let y = world.world_surface_wg_y(x, z, b);
-                    let bid = world.get_biome(x, y, z);
-                    if bid == tb.forest_biome || bid == tb.dark_forest_biome {
-                        for _ in 0..32 {
-                            let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                            let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                            let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                            if world.in_bounds(ox, oy, oz)
-                                && b.is_air(world.get(ox, oy, oz))
-                                && world.get(ox, oy - 1, oz) == tb.grass_block
-                            {
-                                let ll = tb.leaf_litter_1_3[rng.next_u32_bounded(12) as usize];
-                                world.set(ox, oy, oz, ll);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 9, index 93: minecraft:seagrass_river
-            if has_river {
-                rng.set_feature_seed(dec_seed, 93, 9);
-                let bx = origin_x + rng.next_u32_bounded(16) as i32;
-                let bz = origin_z + rng.next_u32_bounded(16) as i32;
-                for _ in 0..48 {
-                    let ox = bx + sample_trapezoid(&mut rng, -7, 7, 0);
-                    let _oy_off = sample_trapezoid(&mut rng, 0, 0, 0);
-                    let oz = bz + sample_trapezoid(&mut rng, -7, 7, 0);
-                    let oy = world.ocean_floor_y(ox, oz, b, tb);
+    // Step 9, index 60: minecraft:flower_default
+    if has_forest || has_dark_forest {
+        rng.set_feature_seed(dec_seed, 60, 9);
+        if rng.next_f32() < 1.0_f32 / 32.0_f32 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.motion_blocking_y(x, z, b, tb);
+            let bid = world.get_biome(x, y, z);
+            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                for _ in 0..64 {
+                    let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                    let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
                     if world.in_bounds(ox, oy, oz)
-                        && world.get(ox, oy, oz) == b.water
-                        && world.get_biome(ox, oy, oz) == tb.river_biome
+                        && b.is_air(world.get(ox, oy, oz))
+                        && tb.is_dirt_like(world.get(ox, oy - 1, oz))
                     {
-                        let pick = rng.next_u32_bounded(100);
-                        let below = world.get(ox, oy - 1, oz);
-                        if b.is_solid(below) && below != tb.magma_block {
-                            if pick < 40 {
-                                if world.get(ox, oy + 1, oz) == b.water {
-                                    world.set(ox, oy, oz, tb.tall_seagrass_lower);
-                                    world.set(ox, oy + 1, oz, tb.tall_seagrass_upper);
-                                }
-                            } else {
-                                world.set(ox, oy, oz, tb.seagrass);
+                        let f = if rng.next_u32_bounded(3) < 2 {
+                            tb.poppy
+                        } else {
+                            tb.dandelion
+                        };
+                        world.set(ox, oy, oz, f);
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 9, index 62: minecraft:patch_grass_forest
+    if has_forest || has_dark_forest {
+        rng.set_feature_seed(dec_seed, 62, 9);
+        for _ in 0..2 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.world_surface_wg_y(x, z, b);
+            let bid = world.get_biome(x, y, z);
+            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                for _ in 0..32 {
+                    let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                    let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                    if world.in_bounds(ox, oy, oz)
+                        && b.is_air(world.get(ox, oy, oz))
+                        && tb.is_dirt_like(world.get(ox, oy - 1, oz))
+                    {
+                        world.set(ox, oy, oz, b.short_grass);
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
+    // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
+    if has_forest || has_dark_forest {
+        for &(fidx, chance, m_state) in &[
+            (76i32, 256.0_f32, tb.brown_mushroom),
+            (77i32, 512.0_f32, tb.red_mushroom),
+        ] {
+            rng.set_feature_seed(dec_seed, fidx, 9);
+            if rng.next_f32() < 1.0_f32 / chance {
+                let x = origin_x + rng.next_u32_bounded(16) as i32;
+                let z = origin_z + rng.next_u32_bounded(16) as i32;
+                let y = world.motion_blocking_y(x, z, b, tb);
+                let bid = world.get_biome(x, y, z);
+                if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                    for _ in 0..96 {
+                        let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                        let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                        let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                        if world.in_bounds(ox, oy, oz) && b.is_air(world.get(ox, oy, oz)) {
+                            let below = world.get(ox, oy - 1, oz);
+                            if b.is_solid(below)
+                                && !tb.is_leaves(below)
+                                && !tb.is_non_solid_decor(below)
+                            {
+                                world.set(ox, oy, oz, m_state);
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Step 9, index 80: minecraft:patch_leaf_litter
+    if has_forest || has_dark_forest {
+        rng.set_feature_seed(dec_seed, 80, 9);
+        for _ in 0..2 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.world_surface_wg_y(x, z, b);
+            let bid = world.get_biome(x, y, z);
+            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                for _ in 0..32 {
+                    let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
+                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                    let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
+                    if world.in_bounds(ox, oy, oz)
+                        && b.is_air(world.get(ox, oy, oz))
+                        && world.get(ox, oy - 1, oz) == tb.grass_block
+                    {
+                        let ll = tb.leaf_litter_1_3[rng.next_u32_bounded(12) as usize];
+                        world.set(ox, oy, oz, ll);
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 9, index 93: minecraft:seagrass_river
+    if has_river {
+        rng.set_feature_seed(dec_seed, 93, 9);
+        let bx = origin_x + rng.next_u32_bounded(16) as i32;
+        let bz = origin_z + rng.next_u32_bounded(16) as i32;
+        for _ in 0..48 {
+            let ox = bx + sample_trapezoid(&mut rng, -7, 7, 0);
+            let _oy_off = sample_trapezoid(&mut rng, 0, 0, 0);
+            let oz = bz + sample_trapezoid(&mut rng, -7, 7, 0);
+            let oy = world.ocean_floor_y(ox, oz, b, tb);
+            if world.in_bounds(ox, oy, oz)
+                && world.get(ox, oy, oz) == b.water
+                && world.get_biome(ox, oy, oz) == tb.river_biome
+            {
+                let pick = rng.next_u32_bounded(100);
+                let below = world.get(ox, oy - 1, oz);
+                if b.is_solid(below) && below != tb.magma_block {
+                    if pick < 40 {
+                        if world.get(ox, oy + 1, oz) == b.water {
+                            world.set(ox, oy, oz, tb.tall_seagrass_lower);
+                            world.set(ox, oy + 1, oz, tb.tall_seagrass_upper);
+                        }
+                    } else {
+                        world.set(ox, oy, oz, tb.seagrass);
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct TreeBlocks {
@@ -1509,7 +1510,11 @@ impl TreeBlocks {
             for (i, d) in ["1", "2", "3", "4", "5", "6", "7"].iter().enumerate() {
                 arr[i] = st_props(
                     name,
-                    &[("distance", d), ("persistent", "false"), ("waterlogged", "false")],
+                    &[
+                        ("distance", d),
+                        ("persistent", "false"),
+                        ("waterlogged", "false"),
+                    ],
                 );
             }
             arr
@@ -1791,10 +1796,7 @@ impl<'a> OwGrid<'a> {
     fn motion_blocking_y(&self, wx: i32, wz: i32, b: &LushBlocks, tb: &TreeBlocks) -> i32 {
         for y in (self.min_y..=self.max_y).rev() {
             let s = self.get(wx, y, wz);
-            if !b.is_air(s)
-                && !tb.is_non_solid_decor(s)
-                && !b.non_solid_plants.contains(&s)
-            {
+            if !b.is_air(s) && !tb.is_non_solid_decor(s) && !b.non_solid_plants.contains(&s) {
                 return y + 1;
             }
         }
@@ -1802,7 +1804,13 @@ impl<'a> OwGrid<'a> {
     }
 
     /// `MOTION_BLOCKING_NO_LEAVES`: `y + 1` of highest solid/fluid non-leaves block.
-    fn motion_blocking_no_leaves_y(&self, wx: i32, wz: i32, b: &LushBlocks, tb: &TreeBlocks) -> i32 {
+    fn motion_blocking_no_leaves_y(
+        &self,
+        wx: i32,
+        wz: i32,
+        b: &LushBlocks,
+        tb: &TreeBlocks,
+    ) -> i32 {
         for y in (self.min_y..=self.max_y).rev() {
             let s = self.get(wx, y, wz);
             if !b.is_air(s)
@@ -1835,62 +1843,127 @@ fn place_dark_forest_vegetation(
     // 0.0125 fallen_oak_tree
     // 0.1   fancy_oak_leaf_litter
     // default oak_leaf_litter
-    let trace = std::env::var("ZCRAFT_DF_TRACE").is_ok() && x.div_euclid(16) == -6 && z.div_euclid(16) == 3;
+    let trace =
+        std::env::var("ZCRAFT_DF_TRACE").is_ok() && x.div_euclid(16) == -6 && z.div_euclid(16) == 3;
     let sel = rng.next_f32();
-    if trace { eprint!("DF at {} {} {}: brown={}", x, y, z, sel); }
+    if trace {
+        eprint!("DF at {} {} {}: brown={}", x, y, z, sel);
+    }
     if sel < 0.025_f32 {
-        if trace { eprintln!(" -> brown"); }
+        if trace {
+            eprintln!(" -> brown");
+        }
         place_huge_brown_mushroom(world, rng, b, tb, x, y, z);
     } else {
         let s2 = rng.next_f32();
-        if trace { eprint!(" red={}", s2); }
+        if trace {
+            eprint!(" red={}", s2);
+        }
         if s2 < 0.05_f32 {
-            if trace { eprintln!(" -> red"); }
+            if trace {
+                eprintln!(" -> red");
+            }
             place_huge_red_mushroom(world, rng, b, tb, x, y, z);
         } else {
             let s3 = rng.next_f32();
-            if trace { eprint!(" darkoak={}", s3); }
+            if trace {
+                eprint!(" darkoak={}", s3);
+            }
             if s3 < 0.6666667_f32 {
-                if trace { eprintln!(" -> darkoak dirt={}", tb.is_dirt_like(world.get(x, y - 1, z))); }
+                if trace {
+                    eprintln!(
+                        " -> darkoak dirt={}",
+                        tb.is_dirt_like(world.get(x, y - 1, z))
+                    );
+                }
                 if tb.is_dirt_like(world.get(x, y - 1, z)) {
                     place_dark_oak_tree(world, rng, b, tb, x, y, z);
                 }
             } else {
                 let s4 = rng.next_f32();
-                if trace { eprint!(" fallen_birch={}", s4); }
+                if trace {
+                    eprint!(" fallen_birch={}", s4);
+                }
                 if s4 < 0.0025_f32 {
-                    if trace { eprintln!(" -> fallen_birch"); }
+                    if trace {
+                        eprintln!(" -> fallen_birch");
+                    }
                     if tb.is_dirt_like(world.get(x, y - 1, z)) {
                         place_fallen_tree(world, rng, b, tb, x, y, z, false);
                     }
                 } else {
                     let s5 = rng.next_f32();
-                    if trace { eprint!(" birch={}", s5); }
+                    if trace {
+                        eprint!(" birch={}", s5);
+                    }
                     if s5 < 0.2_f32 {
-                        if trace { eprintln!(" -> birch"); }
+                        if trace {
+                            eprintln!(" -> birch");
+                        }
                         if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                            place_simple_tree(world, rng, b, tb, x, y, z, 5, 2, tb.birch_log, tb.birch_leaves[6], true, false);
+                            place_simple_tree(
+                                world,
+                                rng,
+                                b,
+                                tb,
+                                x,
+                                y,
+                                z,
+                                5,
+                                2,
+                                tb.birch_log,
+                                tb.birch_leaves[6],
+                                true,
+                                false,
+                            );
                         }
                     } else {
                         let s6 = rng.next_f32();
-                        if trace { eprint!(" fallen_oak={}", s6); }
+                        if trace {
+                            eprint!(" fallen_oak={}", s6);
+                        }
                         if s6 < 0.0125_f32 {
-                            if trace { eprintln!(" -> fallen_oak"); }
+                            if trace {
+                                eprintln!(" -> fallen_oak");
+                            }
                             if tb.is_dirt_like(world.get(x, y - 1, z)) {
                                 place_fallen_tree(world, rng, b, tb, x, y, z, true);
                             }
                         } else {
                             let s7 = rng.next_f32();
-                            if trace { eprint!(" fancy={}", s7); }
+                            if trace {
+                                eprint!(" fancy={}", s7);
+                            }
                             if s7 < 0.1_f32 {
-                                if trace { eprintln!(" -> fancy"); }
+                                if trace {
+                                    eprintln!(" -> fancy");
+                                }
                                 if tb.is_dirt_like(world.get(x, y - 1, z)) {
                                     place_fancy_oak_tree(world, rng, b, tb, x, y, z, true, false);
                                 }
                             } else {
-                                if trace { eprintln!(" -> oak dirt={}", tb.is_dirt_like(world.get(x, y - 1, z))); }
+                                if trace {
+                                    eprintln!(
+                                        " -> oak dirt={}",
+                                        tb.is_dirt_like(world.get(x, y - 1, z))
+                                    );
+                                }
                                 if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                                    place_simple_tree(world, rng, b, tb, x, y, z, 4, 2, tb.oak_log, tb.oak_leaves[6], true, false);
+                                    place_simple_tree(
+                                        world,
+                                        rng,
+                                        b,
+                                        tb,
+                                        x,
+                                        y,
+                                        z,
+                                        4,
+                                        2,
+                                        tb.oak_log,
+                                        tb.oak_leaves[6],
+                                        true,
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -1922,7 +1995,21 @@ fn place_forest_tree(
         }
     } else if rng.next_f32() < 0.2_f32 {
         if tb.is_dirt_like(world.get(x, y - 1, z)) {
-            place_simple_tree(world, rng, b, tb, x, y, z, 5, 2, tb.birch_log, tb.birch_leaves[6], true, true);
+            place_simple_tree(
+                world,
+                rng,
+                b,
+                tb,
+                x,
+                y,
+                z,
+                5,
+                2,
+                tb.birch_log,
+                tb.birch_leaves[6],
+                true,
+                true,
+            );
         }
     } else if rng.next_f32() < 0.1_f32 {
         if tb.is_dirt_like(world.get(x, y - 1, z)) {
@@ -1933,7 +2020,21 @@ fn place_forest_tree(
             place_fallen_tree(world, rng, b, tb, x, y, z, true);
         }
     } else if tb.is_dirt_like(world.get(x, y - 1, z)) {
-        place_simple_tree(world, rng, b, tb, x, y, z, 4, 2, tb.oak_log, tb.oak_leaves[6], true, true);
+        place_simple_tree(
+            world,
+            rng,
+            b,
+            tb,
+            x,
+            y,
+            z,
+            4,
+            2,
+            tb.oak_log,
+            tb.oak_leaves[6],
+            true,
+            true,
+        );
     }
 }
 
@@ -2144,8 +2245,8 @@ fn update_tree_leaves(
             if nx < min_x || nx > max_x || ny < min_y || ny > max_y || nz < min_z || nz > max_z {
                 continue;
             }
-            let nidx = ((ny - min_y) as usize * sz + (nz - min_z) as usize) * sx
-                + (nx - min_x) as usize;
+            let nidx =
+                ((ny - min_y) as usize * sz + (nz - min_z) as usize) * sx + (nx - min_x) as usize;
             if visited[nidx] {
                 continue;
             }
@@ -2274,12 +2375,13 @@ fn place_dark_oak_tree(
     let mut tz = oz;
     let ey = oy + tree_height - 1;
 
-    let place_log = |world: &mut OwGrid<'_>, x: i32, y: i32, z: i32, logs: &mut Vec<(i32, i32, i32)>| {
-        if tb.is_replaceable_by_trees(b, world.get(x, y, z)) {
-            world.set(x, y, z, tb.dark_oak_log);
-            logs.push((x, y, z));
-        }
-    };
+    let place_log =
+        |world: &mut OwGrid<'_>, x: i32, y: i32, z: i32, logs: &mut Vec<(i32, i32, i32)>| {
+            if tb.is_replaceable_by_trees(b, world.get(x, y, z)) {
+                world.set(x, y, z, tb.dark_oak_log);
+                logs.push((x, y, z));
+            }
+        };
 
     for dy in 0..tree_height {
         if dy >= lean_height && lean_steps > 0 {
@@ -2321,10 +2423,8 @@ fn place_dark_oak_tree(
         let extra = i32::from(double_trunk);
         for dx in -r..=(r + extra) {
             for dz in -r..=(r + extra) {
-                let skip_signed = y_off == 0
-                    && double_trunk
-                    && (dx == -r || dx >= r)
-                    && (dz == -r || dz >= r);
+                let skip_signed =
+                    y_off == 0 && double_trunk && (dx == -r || dx >= r) && (dz == -r || dz >= r);
                 let min_dx = if double_trunk {
                     dx.abs().min((dx - 1).abs())
                 } else {
@@ -2493,7 +2593,9 @@ fn place_fancy_oak_tree(
         logs.push((ox, oy - 1, oz));
     }
 
-    let clusters_per_y = (1.382 + (f64::from(height) / 13.0).powi(2)).floor().min(1.0) as i32;
+    let clusters_per_y = (1.382 + (f64::from(height) / 13.0).powi(2))
+        .floor()
+        .min(1.0) as i32;
     let trunk_top = oy + trunk_height;
     let mut rel_y = height - 5;
     let mut foliage_coords: Vec<((i32, i32, i32), i32)> = vec![((ox, oy + rel_y, oz), trunk_top)];
@@ -2543,7 +2645,11 @@ fn place_fancy_oak_tree(
                     let zd = (pz - start.2).abs();
                     let maxd = xd.max(zd);
                     let log_st = if maxd > 0 {
-                        if xd == maxd { tb.oak_log_x } else { tb.oak_log_z }
+                        if xd == maxd {
+                            tb.oak_log_x
+                        } else {
+                            tb.oak_log_z
+                        }
                     } else {
                         tb.oak_log
                     };
@@ -2570,8 +2676,8 @@ fn place_fancy_oak_tree(
                 if make_limb(world, check_start, check_end, false, &mut logs) {
                     let dx = ox - check_start.0;
                     let dz = oz - check_start.2;
-                    let branch_h = f64::from(check_start.1)
-                        - f64::from(dx * dx + dz * dz).sqrt() * 0.381;
+                    let branch_h =
+                        f64::from(check_start.1) - f64::from(dx * dx + dz * dz).sqrt() * 0.381;
                     let branch_top = if branch_h > f64::from(trunk_top) {
                         trunk_top
                     } else {
@@ -2587,7 +2693,13 @@ fn place_fancy_oak_tree(
         rel_y -= 1;
     }
 
-    make_limb(world, (ox, oy, oz), (ox, oy + trunk_height, oz), true, &mut logs);
+    make_limb(
+        world,
+        (ox, oy, oz),
+        (ox, oy + trunk_height, oz),
+        true,
+        &mut logs,
+    );
     for &(att, branch_base) in &foliage_coords {
         let base_pos = (ox, branch_base, oz);
         if base_pos != att && f64::from(branch_base - oy) >= f64::from(height) * 0.2 {
@@ -2804,7 +2916,10 @@ impl GlowLichenBlocks {
 
     #[inline]
     fn mask_of(&self, state: u32) -> Option<u8> {
-        self.states.iter().position(|&s| s == state).map(|i| i as u8)
+        self.states
+            .iter()
+            .position(|&s| s == state)
+            .map(|i| i as u8)
     }
 }
 
@@ -3012,10 +3127,38 @@ pub fn apply_overworld_step3_monster_rooms_chunk(
     let mossy = st("minecraft:mossy_cobblestone");
     let spawner = st("minecraft:spawner");
     let bedrock = st("minecraft:bedrock");
-    let chest_n = st_props("minecraft:chest", &[("facing", "north"), ("type", "single"), ("waterlogged", "false")]);
-    let chest_s = st_props("minecraft:chest", &[("facing", "south"), ("type", "single"), ("waterlogged", "false")]);
-    let chest_w = st_props("minecraft:chest", &[("facing", "west"), ("type", "single"), ("waterlogged", "false")]);
-    let chest_e = st_props("minecraft:chest", &[("facing", "east"), ("type", "single"), ("waterlogged", "false")]);
+    let chest_n = st_props(
+        "minecraft:chest",
+        &[
+            ("facing", "north"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let chest_s = st_props(
+        "minecraft:chest",
+        &[
+            ("facing", "south"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let chest_w = st_props(
+        "minecraft:chest",
+        &[
+            ("facing", "west"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let chest_e = st_props(
+        "minecraft:chest",
+        &[
+            ("facing", "east"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
     let is_chest = |s: u32| s == chest_n || s == chest_s || s == chest_w || s == chest_e;
     let is_air = |s: u32| s == air || s == cave_air || s == void_air;
     let regs = GameRegistries::global();
@@ -3027,7 +3170,10 @@ pub fn apply_overworld_step3_monster_rooms_chunk(
     let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
 
     // (feature_index, count, lo_y, hi_y) — step 3: 0=fossil_upper, 1=fossil_lower, 2=monster_room, 3=monster_room_deep
-    let configs = [(2i32, 10usize, 0i32, max_y), (3i32, 4usize, min_y + 6, -1i32)];
+    let configs = [
+        (2i32, 10usize, 0i32, max_y),
+        (3i32, 4usize, min_y + 6, -1i32),
+    ];
     for (fidx, count, lo_y, hi_y) in configs {
         rng.set_feature_seed(dec_seed, fidx, 3);
         for _ in 0..count {

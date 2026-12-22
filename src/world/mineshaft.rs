@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 `MineshaftStructure` & `MineshaftPieces` (`step 3: UNDERGROUND_STRUCTURES`).
 
 use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
@@ -301,38 +302,150 @@ impl MineshaftBuilder {
                 let two = *is_two_floored;
                 match dir {
                     Dir::North => {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.min_z - 1, Dir::North, depth);
-                        self.generate_and_add(rng, bb.min_x - 1, bb.min_y, bb.min_z + 1, Dir::West, depth);
-                        self.generate_and_add(rng, bb.max_x + 1, bb.min_y, bb.min_z + 1, Dir::East, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.min_z - 1,
+                            Dir::North,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x - 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::West,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.max_x + 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::East,
+                            depth,
+                        );
                     }
                     Dir::South => {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.max_z + 1, Dir::South, depth);
-                        self.generate_and_add(rng, bb.min_x - 1, bb.min_y, bb.min_z + 1, Dir::West, depth);
-                        self.generate_and_add(rng, bb.max_x + 1, bb.min_y, bb.min_z + 1, Dir::East, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.max_z + 1,
+                            Dir::South,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x - 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::West,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.max_x + 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::East,
+                            depth,
+                        );
                     }
                     Dir::West => {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.min_z - 1, Dir::North, depth);
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.max_z + 1, Dir::South, depth);
-                        self.generate_and_add(rng, bb.min_x - 1, bb.min_y, bb.min_z + 1, Dir::West, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.min_z - 1,
+                            Dir::North,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.max_z + 1,
+                            Dir::South,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x - 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::West,
+                            depth,
+                        );
                     }
                     Dir::East => {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.min_z - 1, Dir::North, depth);
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y, bb.max_z + 1, Dir::South, depth);
-                        self.generate_and_add(rng, bb.max_x + 1, bb.min_y, bb.min_z + 1, Dir::East, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.min_z - 1,
+                            Dir::North,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y,
+                            bb.max_z + 1,
+                            Dir::South,
+                            depth,
+                        );
+                        self.generate_and_add(
+                            rng,
+                            bb.max_x + 1,
+                            bb.min_y,
+                            bb.min_z + 1,
+                            Dir::East,
+                            depth,
+                        );
                     }
                 }
                 if two {
                     if rng.next_bool() {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y + 4, bb.min_z - 1, Dir::North, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y + 4,
+                            bb.min_z - 1,
+                            Dir::North,
+                            depth,
+                        );
                     }
                     if rng.next_bool() {
-                        self.generate_and_add(rng, bb.min_x - 1, bb.min_y + 4, bb.min_z + 1, Dir::West, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x - 1,
+                            bb.min_y + 4,
+                            bb.min_z + 1,
+                            Dir::West,
+                            depth,
+                        );
                     }
                     if rng.next_bool() {
-                        self.generate_and_add(rng, bb.max_x + 1, bb.min_y + 4, bb.min_z + 1, Dir::East, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.max_x + 1,
+                            bb.min_y + 4,
+                            bb.min_z + 1,
+                            Dir::East,
+                            depth,
+                        );
                     }
                     if rng.next_bool() {
-                        self.generate_and_add(rng, bb.min_x + 1, bb.min_y + 4, bb.max_z + 1, Dir::South, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x + 1,
+                            bb.min_y + 4,
+                            bb.max_z + 1,
+                            Dir::South,
+                            depth,
+                        );
                     }
                 }
                 return;
@@ -351,8 +464,17 @@ impl MineshaftBuilder {
                     break;
                 }
                 let fy = bb.min_y + rng.next_u32_bounded(height_space) as i32 + 1;
-                if let Some(cb) = self.generate_and_add(rng, bb.min_x + pos, fy, bb.min_z - 1, Dir::North, depth) {
-                    entrances.push(BBox::new(cb.min_x, cb.min_y, bb.min_z, cb.max_x, cb.max_y, bb.min_z + 1));
+                if let Some(cb) =
+                    self.generate_and_add(rng, bb.min_x + pos, fy, bb.min_z - 1, Dir::North, depth)
+                {
+                    entrances.push(BBox::new(
+                        cb.min_x,
+                        cb.min_y,
+                        bb.min_z,
+                        cb.max_x,
+                        cb.max_y,
+                        bb.min_z + 1,
+                    ));
                 }
                 pos += 4;
             }
@@ -363,8 +485,17 @@ impl MineshaftBuilder {
                     break;
                 }
                 let fy = bb.min_y + rng.next_u32_bounded(height_space) as i32 + 1;
-                if let Some(cb) = self.generate_and_add(rng, bb.min_x + pos, fy, bb.max_z + 1, Dir::South, depth) {
-                    entrances.push(BBox::new(cb.min_x, cb.min_y, bb.max_z - 1, cb.max_x, cb.max_y, bb.max_z));
+                if let Some(cb) =
+                    self.generate_and_add(rng, bb.min_x + pos, fy, bb.max_z + 1, Dir::South, depth)
+                {
+                    entrances.push(BBox::new(
+                        cb.min_x,
+                        cb.min_y,
+                        bb.max_z - 1,
+                        cb.max_x,
+                        cb.max_y,
+                        bb.max_z,
+                    ));
                 }
                 pos += 4;
             }
@@ -375,8 +506,17 @@ impl MineshaftBuilder {
                     break;
                 }
                 let fy = bb.min_y + rng.next_u32_bounded(height_space) as i32 + 1;
-                if let Some(cb) = self.generate_and_add(rng, bb.min_x - 1, fy, bb.min_z + pos, Dir::West, depth) {
-                    entrances.push(BBox::new(bb.min_x, cb.min_y, cb.min_z, bb.min_x + 1, cb.max_y, cb.max_z));
+                if let Some(cb) =
+                    self.generate_and_add(rng, bb.min_x - 1, fy, bb.min_z + pos, Dir::West, depth)
+                {
+                    entrances.push(BBox::new(
+                        bb.min_x,
+                        cb.min_y,
+                        cb.min_z,
+                        bb.min_x + 1,
+                        cb.max_y,
+                        cb.max_z,
+                    ));
                 }
                 pos += 4;
             }
@@ -387,12 +527,24 @@ impl MineshaftBuilder {
                     break;
                 }
                 let fy = bb.min_y + rng.next_u32_bounded(height_space) as i32 + 1;
-                if let Some(cb) = self.generate_and_add(rng, bb.max_x + 1, fy, bb.min_z + pos, Dir::East, depth) {
-                    entrances.push(BBox::new(bb.max_x - 1, cb.min_y, cb.min_z, bb.max_x, cb.max_y, cb.max_z));
+                if let Some(cb) =
+                    self.generate_and_add(rng, bb.max_x + 1, fy, bb.min_z + pos, Dir::East, depth)
+                {
+                    entrances.push(BBox::new(
+                        bb.max_x - 1,
+                        cb.min_y,
+                        cb.min_z,
+                        bb.max_x,
+                        cb.max_y,
+                        cb.max_z,
+                    ));
                 }
                 pos += 4;
             }
-            if let PieceKind::Room { entrances: ref mut dst } = self.pieces[idx].kind {
+            if let PieceKind::Room {
+                entrances: ref mut dst,
+            } = self.pieces[idx].kind
+            {
                 *dst = entrances;
             }
         } else if kind_tag == 1 {
@@ -403,38 +555,122 @@ impl MineshaftBuilder {
                 match dir {
                     Dir::North => {
                         if end_sel <= 1 {
-                            self.generate_and_add(rng, bb.min_x, y_off, bb.min_z - 1, Dir::North, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x,
+                                y_off,
+                                bb.min_z - 1,
+                                Dir::North,
+                                depth,
+                            );
                         } else if end_sel == 2 {
-                            self.generate_and_add(rng, bb.min_x - 1, y_off, bb.min_z, Dir::West, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x - 1,
+                                y_off,
+                                bb.min_z,
+                                Dir::West,
+                                depth,
+                            );
                         } else {
-                            self.generate_and_add(rng, bb.max_x + 1, y_off, bb.min_z, Dir::East, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x + 1,
+                                y_off,
+                                bb.min_z,
+                                Dir::East,
+                                depth,
+                            );
                         }
                     }
                     Dir::South => {
                         if end_sel <= 1 {
-                            self.generate_and_add(rng, bb.min_x, y_off, bb.max_z + 1, Dir::South, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x,
+                                y_off,
+                                bb.max_z + 1,
+                                Dir::South,
+                                depth,
+                            );
                         } else if end_sel == 2 {
-                            self.generate_and_add(rng, bb.min_x - 1, y_off, bb.max_z - 3, Dir::West, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x - 1,
+                                y_off,
+                                bb.max_z - 3,
+                                Dir::West,
+                                depth,
+                            );
                         } else {
-                            self.generate_and_add(rng, bb.max_x + 1, y_off, bb.max_z - 3, Dir::East, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x + 1,
+                                y_off,
+                                bb.max_z - 3,
+                                Dir::East,
+                                depth,
+                            );
                         }
                     }
                     Dir::West => {
                         if end_sel <= 1 {
-                            self.generate_and_add(rng, bb.min_x - 1, y_off, bb.min_z, Dir::West, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x - 1,
+                                y_off,
+                                bb.min_z,
+                                Dir::West,
+                                depth,
+                            );
                         } else if end_sel == 2 {
-                            self.generate_and_add(rng, bb.min_x, y_off, bb.min_z - 1, Dir::North, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x,
+                                y_off,
+                                bb.min_z - 1,
+                                Dir::North,
+                                depth,
+                            );
                         } else {
-                            self.generate_and_add(rng, bb.min_x, y_off, bb.max_z + 1, Dir::South, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x,
+                                y_off,
+                                bb.max_z + 1,
+                                Dir::South,
+                                depth,
+                            );
                         }
                     }
                     Dir::East => {
                         if end_sel <= 1 {
-                            self.generate_and_add(rng, bb.max_x + 1, y_off, bb.min_z, Dir::East, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x + 1,
+                                y_off,
+                                bb.min_z,
+                                Dir::East,
+                                depth,
+                            );
                         } else if end_sel == 2 {
-                            self.generate_and_add(rng, bb.max_x - 3, y_off, bb.min_z - 1, Dir::North, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x - 3,
+                                y_off,
+                                bb.min_z - 1,
+                                Dir::North,
+                                depth,
+                            );
                         } else {
-                            self.generate_and_add(rng, bb.max_x - 3, y_off, bb.max_z + 1, Dir::South, depth);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x - 3,
+                                y_off,
+                                bb.max_z + 1,
+                                Dir::South,
+                                depth,
+                            );
                         }
                     }
                 }
@@ -445,9 +681,23 @@ impl MineshaftBuilder {
                     while z + 3 <= bb.max_z {
                         let s = rng.next_u32_bounded(5);
                         if s == 0 {
-                            self.generate_and_add(rng, bb.min_x - 1, bb.min_y, z, Dir::West, depth + 1);
+                            self.generate_and_add(
+                                rng,
+                                bb.min_x - 1,
+                                bb.min_y,
+                                z,
+                                Dir::West,
+                                depth + 1,
+                            );
                         } else if s == 1 {
-                            self.generate_and_add(rng, bb.max_x + 1, bb.min_y, z, Dir::East, depth + 1);
+                            self.generate_and_add(
+                                rng,
+                                bb.max_x + 1,
+                                bb.min_y,
+                                z,
+                                Dir::East,
+                                depth + 1,
+                            );
                         }
                         z += 5;
                     }
@@ -456,9 +706,23 @@ impl MineshaftBuilder {
                     while x + 3 <= bb.max_x {
                         let s = rng.next_u32_bounded(5);
                         if s == 0 {
-                            self.generate_and_add(rng, x, bb.min_y, bb.min_z - 1, Dir::North, depth + 1);
+                            self.generate_and_add(
+                                rng,
+                                x,
+                                bb.min_y,
+                                bb.min_z - 1,
+                                Dir::North,
+                                depth + 1,
+                            );
                         } else if s == 1 {
-                            self.generate_and_add(rng, x, bb.min_y, bb.max_z + 1, Dir::South, depth + 1);
+                            self.generate_and_add(
+                                rng,
+                                x,
+                                bb.min_y,
+                                bb.max_z + 1,
+                                Dir::South,
+                                depth + 1,
+                            );
                         }
                         x += 5;
                     }
@@ -469,23 +733,57 @@ impl MineshaftBuilder {
             if let Some(dir) = orientation {
                 match dir {
                     Dir::North => {
-                        self.generate_and_add(rng, bb.min_x, bb.min_y, bb.min_z - 1, Dir::North, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x,
+                            bb.min_y,
+                            bb.min_z - 1,
+                            Dir::North,
+                            depth,
+                        );
                     }
                     Dir::South => {
-                        self.generate_and_add(rng, bb.min_x, bb.min_y, bb.max_z + 1, Dir::South, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x,
+                            bb.min_y,
+                            bb.max_z + 1,
+                            Dir::South,
+                            depth,
+                        );
                     }
                     Dir::West => {
-                        self.generate_and_add(rng, bb.min_x - 1, bb.min_y, bb.min_z, Dir::West, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.min_x - 1,
+                            bb.min_y,
+                            bb.min_z,
+                            Dir::West,
+                            depth,
+                        );
                     }
                     Dir::East => {
-                        self.generate_and_add(rng, bb.max_x + 1, bb.min_y, bb.min_z, Dir::East, depth);
+                        self.generate_and_add(
+                            rng,
+                            bb.max_x + 1,
+                            bb.min_y,
+                            bb.min_z,
+                            Dir::East,
+                            depth,
+                        );
                     }
                 }
             }
         }
     }
 
-    fn build_normal(seed: i64, start_cx: i32, start_cz: i32, sea_level: i32, min_y: i32) -> (BBox, Vec<Piece>) {
+    fn build_normal(
+        seed: i64,
+        start_cx: i32,
+        start_cz: i32,
+        sea_level: i32,
+        min_y: i32,
+    ) -> (BBox, Vec<Piece>) {
         let mut rng = WorldgenRandom::new_legacy(0);
         rng.set_large_feature_seed(seed, start_cx, start_cz);
         let _ = rng.next_f64(); // MineshaftStructure.findGenerationPoint skips 1 nextDouble()
@@ -579,17 +877,39 @@ impl MineshaftBlocks {
             oak_log: st_props("minecraft:oak_log", &[("axis", "y")]),
             oak_planks: st("minecraft:oak_planks"),
             oak_fence: st("minecraft:oak_fence"),
-            oak_fence_w: st_props("minecraft:oak_fence", &[("west", "true"), ("waterlogged", "false")]),
-            oak_fence_e: st_props("minecraft:oak_fence", &[("east", "true"), ("waterlogged", "false")]),
-            oak_fence_n: st_props("minecraft:oak_fence", &[("north", "true"), ("waterlogged", "false")]),
-            oak_fence_s: st_props("minecraft:oak_fence", &[("south", "true"), ("waterlogged", "false")]),
+            oak_fence_w: st_props(
+                "minecraft:oak_fence",
+                &[("west", "true"), ("waterlogged", "false")],
+            ),
+            oak_fence_e: st_props(
+                "minecraft:oak_fence",
+                &[("east", "true"), ("waterlogged", "false")],
+            ),
+            oak_fence_n: st_props(
+                "minecraft:oak_fence",
+                &[("north", "true"), ("waterlogged", "false")],
+            ),
+            oak_fence_s: st_props(
+                "minecraft:oak_fence",
+                &[("south", "true"), ("waterlogged", "false")],
+            ),
             iron_chain: st("minecraft:iron_chain"),
             cobweb: st("minecraft:cobweb"),
             spawner: st("minecraft:spawner"),
-            rail_ns: st_props("minecraft:rail", &[("shape", "north_south"), ("waterlogged", "false")]),
-            rail_ew: st_props("minecraft:rail", &[("shape", "east_west"), ("waterlogged", "false")]),
+            rail_ns: st_props(
+                "minecraft:rail",
+                &[("shape", "north_south"), ("waterlogged", "false")],
+            ),
+            rail_ew: st_props(
+                "minecraft:rail",
+                &[("shape", "east_west"), ("waterlogged", "false")],
+            ),
             wall_torch,
-            falling_blocks: [st("minecraft:sand"), st("minecraft:red_sand"), st("minecraft:gravel")],
+            falling_blocks: [
+                st("minecraft:sand"),
+                st("minecraft:red_sand"),
+                st("minecraft:gravel"),
+            ],
             deep_dark_biome: biome_id("minecraft:deep_dark"),
         }
     }
@@ -775,7 +1095,16 @@ impl<'a> MsGrid<'a> {
         chunk_bb.is_inside(wx, wy, wz) && wy < self.ocean_floor_y(wx, wz)
     }
 
-    fn place_block(&mut self, p: &Piece, chunk_bb: &BBox, b: &MineshaftBlocks, x: i32, y: i32, z: i32, state: u32) {
+    fn place_block(
+        &mut self,
+        p: &Piece,
+        chunk_bb: &BBox,
+        b: &MineshaftBlocks,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: u32,
+    ) {
         let (wx, wy, wz) = p.world_pos(x, y, z);
         if chunk_bb.is_inside(wx, wy, wz) && !b.is_protected(self.get(wx, wy, wz)) {
             self.set(wx, wy, wz, state);
@@ -783,7 +1112,19 @@ impl<'a> MsGrid<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn gen_box(&mut self, p: &Piece, chunk_bb: &BBox, b: &MineshaftBlocks, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state: u32) {
+    fn gen_box(
+        &mut self,
+        p: &Piece,
+        chunk_bb: &BBox,
+        b: &MineshaftBlocks,
+        x0: i32,
+        y0: i32,
+        z0: i32,
+        x1: i32,
+        y1: i32,
+        z1: i32,
+        state: u32,
+    ) {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
@@ -814,7 +1155,7 @@ impl<'a> MsGrid<'a> {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
-                    if !(rng.next_f32() > prob)
+                    if rng.next_f32() <= prob
                         && (!has_to_be_inside || self.is_interior(p, x, y, z, chunk_bb))
                     {
                         let st = if y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1 {
@@ -842,21 +1183,27 @@ impl<'a> MsGrid<'a> {
         }
         for x in x0..=x1 {
             for z in z0..=z1 {
-                if regs.is_fluid_state(self.get(x, y0, z)) || regs.is_fluid_state(self.get(x, y1, z)) {
+                if regs.is_fluid_state(self.get(x, y0, z))
+                    || regs.is_fluid_state(self.get(x, y1, z))
+                {
                     return true;
                 }
             }
         }
         for x in x0..=x1 {
             for y in y0..=y1 {
-                if regs.is_fluid_state(self.get(x, y, z0)) || regs.is_fluid_state(self.get(x, y, z1)) {
+                if regs.is_fluid_state(self.get(x, y, z0))
+                    || regs.is_fluid_state(self.get(x, y, z1))
+                {
                     return true;
                 }
             }
         }
         for z in z0..=z1 {
             for y in y0..=y1 {
-                if regs.is_fluid_state(self.get(x0, y, z)) || regs.is_fluid_state(self.get(x1, y, z)) {
+                if regs.is_fluid_state(self.get(x0, y, z))
+                    || regs.is_fluid_state(self.get(x1, y, z))
+                {
                     return true;
                 }
             }
@@ -864,7 +1211,15 @@ impl<'a> MsGrid<'a> {
         false
     }
 
-    fn set_planks(&mut self, p: &Piece, chunk_bb: &BBox, b: &MineshaftBlocks, x: i32, y: i32, z: i32) {
+    fn set_planks(
+        &mut self,
+        p: &Piece,
+        chunk_bb: &BBox,
+        b: &MineshaftBlocks,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) {
         if self.is_interior(p, x, y, z, chunk_bb) {
             let (wx, wy, wz) = p.world_pos(x, y, z);
             if !b.is_solid(self.get(wx, wy, wz)) {
@@ -873,7 +1228,15 @@ impl<'a> MsGrid<'a> {
         }
     }
 
-    fn fill_pillar_or_chain(&mut self, p: &Piece, chunk_bb: &BBox, b: &MineshaftBlocks, x: i32, y: i32, z: i32) {
+    fn fill_pillar_or_chain(
+        &mut self,
+        p: &Piece,
+        chunk_bb: &BBox,
+        b: &MineshaftBlocks,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) {
         let (wx, wy, wz) = p.world_pos(x, y, z);
         if !chunk_bb.is_inside(wx, wy, wz) {
             return;
@@ -926,9 +1289,31 @@ fn post_process_piece(
     let bb = p.bb;
     match p.kind.clone() {
         PieceKind::Room { entrances } => {
-            w.gen_box(p, chunk_bb, b, bb.min_x, bb.min_y + 1, bb.min_z, bb.max_x, (bb.min_y + 3).min(bb.max_y), bb.max_z, b.cave_air);
+            w.gen_box(
+                p,
+                chunk_bb,
+                b,
+                bb.min_x,
+                bb.min_y + 1,
+                bb.min_z,
+                bb.max_x,
+                (bb.min_y + 3).min(bb.max_y),
+                bb.max_z,
+                b.cave_air,
+            );
             for e in entrances {
-                w.gen_box(p, chunk_bb, b, e.min_x, e.max_y - 2, e.min_z, e.max_x, e.max_y, e.max_z, b.cave_air);
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    e.min_x,
+                    e.max_y - 2,
+                    e.min_z,
+                    e.max_x,
+                    e.max_y,
+                    e.max_z,
+                    b.cave_air,
+                );
             }
             // generateUpperHalfSphere
             let x0 = bb.min_x;
@@ -963,9 +1348,13 @@ fn post_process_piece(
         } => {
             let length = num_sections * 5 - 1;
             w.gen_box(p, chunk_bb, b, 0, 0, 0, 2, 1, length, b.cave_air);
-            w.gen_maybe_box(p, chunk_bb, b, rng, 0.8, 0, 2, 0, 2, 2, length, b.cave_air, b.cave_air, false);
+            w.gen_maybe_box(
+                p, chunk_bb, b, rng, 0.8, 0, 2, 0, 2, 2, length, b.cave_air, b.cave_air, false,
+            );
             if spider_corridor {
-                w.gen_maybe_box(p, chunk_bb, b, rng, 0.6, 0, 0, 0, 2, 1, length, b.cobweb, b.cave_air, true);
+                w.gen_maybe_box(
+                    p, chunk_bb, b, rng, 0.6, 0, 0, 0, 2, 1, length, b.cobweb, b.cave_air, true,
+                );
             }
             for sec in 0..num_sections {
                 let z = 2 + sec * 5;
@@ -985,10 +1374,26 @@ fn post_process_piece(
                     } else {
                         w.gen_box(p, chunk_bb, b, 0, 2, z, 2, 2, z, b.oak_planks);
                         if rng.next_f32() < 0.05 {
-                            w.place_block(p, chunk_bb, b, 1, 2, z - 1, b.oriented_torch(p.orientation, true));
+                            w.place_block(
+                                p,
+                                chunk_bb,
+                                b,
+                                1,
+                                2,
+                                z - 1,
+                                b.oriented_torch(p.orientation, true),
+                            );
                         }
                         if rng.next_f32() < 0.05 {
-                            w.place_block(p, chunk_bb, b, 1, 2, z + 1, b.oriented_torch(p.orientation, false));
+                            w.place_block(
+                                p,
+                                chunk_bb,
+                                b,
+                                1,
+                                2,
+                                z + 1,
+                                b.oriented_torch(p.orientation, false),
+                            );
                         }
                     }
                 }
@@ -1006,7 +1411,14 @@ fn post_process_piece(
                     if w.is_interior(p, cx, 2, cz, chunk_bb) && rng.next_f32() < prob {
                         let (wx, wy, wz) = p.world_pos(cx, 2, cz);
                         let mut sturdy = 0;
-                        for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
+                        for (dx, dy, dz) in [
+                            (0, -1, 0),
+                            (0, 1, 0),
+                            (0, 0, -1),
+                            (0, 0, 1),
+                            (-1, 0, 0),
+                            (1, 0, 0),
+                        ] {
                             if chunk_bb.is_inside(wx + dx, wy + dy, wz + dz)
                                 && b.is_solid(w.get(wx + dx, wy + dy, wz + dz))
                             {
@@ -1042,7 +1454,11 @@ fn post_process_piece(
                     }
                 }
             }
-            if let PieceKind::Corridor { has_placed_spider: ref mut hps, .. } = p.kind {
+            if let PieceKind::Corridor {
+                has_placed_spider: ref mut hps,
+                ..
+            } = p.kind
+            {
                 *hps = has_placed_spider;
             }
             for x in 0..=2 {
@@ -1087,14 +1503,91 @@ fn post_process_piece(
         }
         PieceKind::Crossing { is_two_floored, .. } => {
             if is_two_floored {
-                w.gen_box(p, chunk_bb, b, bb.min_x + 1, bb.min_y, bb.min_z, bb.max_x - 1, bb.min_y + 2, bb.max_z, b.cave_air);
-                w.gen_box(p, chunk_bb, b, bb.min_x, bb.min_y, bb.min_z + 1, bb.max_x, bb.min_y + 2, bb.max_z - 1, b.cave_air);
-                w.gen_box(p, chunk_bb, b, bb.min_x + 1, bb.max_y - 2, bb.min_z, bb.max_x - 1, bb.max_y, bb.max_z, b.cave_air);
-                w.gen_box(p, chunk_bb, b, bb.min_x, bb.max_y - 2, bb.min_z + 1, bb.max_x, bb.max_y, bb.max_z - 1, b.cave_air);
-                w.gen_box(p, chunk_bb, b, bb.min_x + 1, bb.min_y + 3, bb.min_z + 1, bb.max_x - 1, bb.min_y + 3, bb.max_z - 1, b.cave_air);
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x + 1,
+                    bb.min_y,
+                    bb.min_z,
+                    bb.max_x - 1,
+                    bb.min_y + 2,
+                    bb.max_z,
+                    b.cave_air,
+                );
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x,
+                    bb.min_y,
+                    bb.min_z + 1,
+                    bb.max_x,
+                    bb.min_y + 2,
+                    bb.max_z - 1,
+                    b.cave_air,
+                );
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x + 1,
+                    bb.max_y - 2,
+                    bb.min_z,
+                    bb.max_x - 1,
+                    bb.max_y,
+                    bb.max_z,
+                    b.cave_air,
+                );
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x,
+                    bb.max_y - 2,
+                    bb.min_z + 1,
+                    bb.max_x,
+                    bb.max_y,
+                    bb.max_z - 1,
+                    b.cave_air,
+                );
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x + 1,
+                    bb.min_y + 3,
+                    bb.min_z + 1,
+                    bb.max_x - 1,
+                    bb.min_y + 3,
+                    bb.max_z - 1,
+                    b.cave_air,
+                );
             } else {
-                w.gen_box(p, chunk_bb, b, bb.min_x + 1, bb.min_y, bb.min_z, bb.max_x - 1, bb.max_y, bb.max_z, b.cave_air);
-                w.gen_box(p, chunk_bb, b, bb.min_x, bb.min_y, bb.min_z + 1, bb.max_x, bb.max_y, bb.max_z - 1, b.cave_air);
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x + 1,
+                    bb.min_y,
+                    bb.min_z,
+                    bb.max_x - 1,
+                    bb.max_y,
+                    bb.max_z,
+                    b.cave_air,
+                );
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    bb.min_x,
+                    bb.min_y,
+                    bb.min_z + 1,
+                    bb.max_x,
+                    bb.max_y,
+                    bb.max_z - 1,
+                    b.cave_air,
+                );
             }
             for &(px, pz) in &[
                 (bb.min_x + 1, bb.min_z + 1),
@@ -1102,8 +1595,21 @@ fn post_process_piece(
                 (bb.max_x - 1, bb.min_z + 1),
                 (bb.max_x - 1, bb.max_z - 1),
             ] {
-                if chunk_bb.is_inside(px, bb.max_y + 1, pz) && !b.is_air(w.get(px, bb.max_y + 1, pz)) {
-                    w.gen_box(p, chunk_bb, b, px, bb.min_y, pz, px, bb.max_y, pz, b.oak_planks);
+                if chunk_bb.is_inside(px, bb.max_y + 1, pz)
+                    && !b.is_air(w.get(px, bb.max_y + 1, pz))
+                {
+                    w.gen_box(
+                        p,
+                        chunk_bb,
+                        b,
+                        px,
+                        bb.min_y,
+                        pz,
+                        px,
+                        bb.max_y,
+                        pz,
+                        b.oak_planks,
+                    );
                 }
             }
             for x in bb.min_x..=bb.max_x {
@@ -1116,7 +1622,18 @@ fn post_process_piece(
             w.gen_box(p, chunk_bb, b, 0, 5, 0, 2, 7, 1, b.cave_air);
             w.gen_box(p, chunk_bb, b, 0, 0, 7, 2, 2, 8, b.cave_air);
             for i in 0..5 {
-                w.gen_box(p, chunk_bb, b, 0, 5 - i - i32::from(i < 4), 2 + i, 2, 7 - i, 2 + i, b.cave_air);
+                w.gen_box(
+                    p,
+                    chunk_bb,
+                    b,
+                    0,
+                    5 - i - i32::from(i < 4),
+                    2 + i,
+                    2,
+                    7 - i,
+                    2 + i,
+                    b.cave_air,
+                );
             }
         }
     }
@@ -1129,7 +1646,13 @@ pub struct PreparedMineshafts {
 }
 
 impl PreparedMineshafts {
-    pub fn collect(seed: i64, center_pos: ChunkPos, min_y: i32, height: i32, sea_level: i32) -> Self {
+    pub fn collect(
+        seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+    ) -> Self {
         let grid_bb = BBox::new(
             (center_pos.x - 1) * 16,
             min_y,
@@ -1146,7 +1669,8 @@ impl PreparedMineshafts {
                 if rng.next_f64() >= 0.004 {
                     continue;
                 }
-                let (enc, pieces) = MineshaftBuilder::build_normal(seed, scx, scz, sea_level, min_y);
+                let (enc, pieces) =
+                    MineshaftBuilder::build_normal(seed, scx, scz, sea_level, min_y);
                 if enc.intersects(&grid_bb) {
                     shafts.push((enc, pieces));
                 }

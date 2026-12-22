@@ -258,7 +258,9 @@ impl CompiledMaterialRules {
                     return None;
                 }
                 let rich = df_ctx.eval(*richness, ctx.x, ctx.y, ctx.z) as f32;
-                if rng.next_f32() < rich && (df_ctx.eval(*filler_gap, ctx.x, ctx.y, ctx.z) as f32) < 0.0 {
+                if rng.next_f32() < rich
+                    && (df_ctx.eval(*filler_gap, ctx.x, ctx.y, ctx.z) as f32) < 0.0
+                {
                     if rng.next_f32() < *raw_ore_chance {
                         Some(*raw_ore_block)
                     } else {
@@ -473,9 +475,10 @@ fn compile_rule(
                 .get("raw_ore_chance")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.02) as f32;
-            let random_factory = VanillaPositionalRandom::from_world_seed(seed, arena.use_legacy_random)
-                .from_hash_of("minecraft:ore")
-                .fork_positional();
+            let random_factory =
+                VanillaPositionalRandom::from_world_seed(seed, arena.use_legacy_random)
+                    .from_hash_of("minecraft:ore")
+                    .fork_positional();
             Ok(MaterialRule::OreVein {
                 density,
                 richness,
@@ -601,10 +604,7 @@ fn compile_cond(
                     .filter_map(Value::as_str)
                     .filter_map(|s| regs.biome_id(&normalize_id(s)))
                     .collect(),
-                Some(Value::String(s)) => regs
-                    .biome_id(&normalize_id(s))
-                    .into_iter()
-                    .collect(),
+                Some(Value::String(s)) => regs.biome_id(&normalize_id(s)).into_iter().collect(),
                 _ => Vec::new(),
             };
             Ok(MaterialCondition::Biome(ids))

@@ -127,7 +127,8 @@ impl SharedServerState {
         sea_level: i32,
     ) -> Self {
         self.dimension_chunks.insert(dim_id.to_owned(), chunks);
-        self.dimension_sea_levels.insert(dim_id.to_owned(), sea_level);
+        self.dimension_sea_levels
+            .insert(dim_id.to_owned(), sea_level);
         self
     }
 

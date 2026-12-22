@@ -674,8 +674,7 @@ impl ServerLevel {
                             mob_pos.y.floor() as i32,
                             (mob_pos.z + angle.sin() * dist).floor() as i32,
                         );
-                        if let Some(m) =
-                            self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                        if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                         {
                             m.path = vec![wp];
                             m.path_index = 0;

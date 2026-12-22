@@ -707,12 +707,7 @@ impl DensityArena {
                         .from_hash_of("minecraft:terrain")
                 };
                 self.blended_noises.push(BlendedNoise::from_vanilla_random(
-                    rng,
-                    xz_scale,
-                    y_scale,
-                    xz_factor,
-                    y_factor,
-                    smear,
+                    rng, xz_scale, y_scale, xz_factor, y_factor, smear,
                 ));
                 Ok(self.push_op(DensityOp::OldBlendedNoise(idx), true))
             }

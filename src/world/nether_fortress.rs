@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 //! Exact Paper 26.3 `NetherFortressStructure` & `NetherFortressPieces` (`step 7: UNDERGROUND_DECORATION`).
 
 use crate::core::{BlockStateTable, ChunkPos, GameRegistries};
@@ -368,13 +369,11 @@ impl FortressBuilder {
                 };
                 sel -= pw.weight;
                 if sel < 0 {
-                    if !pw.is_valid()
-                        || (self.previous_piece == Some(pw.kind) && !pw.allow_in_row)
+                    if !pw.is_valid() || (self.previous_piece == Some(pw.kind) && !pw.allow_in_row)
                     {
                         break;
                     }
-                    if let Some(piece) =
-                        self.try_create_piece(pw.kind, rng, fx, fy, fz, dir, depth)
+                    if let Some(piece) = self.try_create_piece(pw.kind, rng, fx, fy, fz, dir, depth)
                     {
                         let list_mut = if is_castle {
                             &mut self.available_castle
@@ -425,10 +424,26 @@ impl FortressBuilder {
         is_castle: bool,
     ) {
         let (fx, fy, fz) = match parent.dir {
-            Dir::North => (parent.bb.min_x + x_off, parent.bb.min_y + y_off, parent.bb.min_z - 1),
-            Dir::South => (parent.bb.min_x + x_off, parent.bb.min_y + y_off, parent.bb.max_z + 1),
-            Dir::West => (parent.bb.min_x - 1, parent.bb.min_y + y_off, parent.bb.min_z + x_off),
-            Dir::East => (parent.bb.max_x + 1, parent.bb.min_y + y_off, parent.bb.min_z + x_off),
+            Dir::North => (
+                parent.bb.min_x + x_off,
+                parent.bb.min_y + y_off,
+                parent.bb.min_z - 1,
+            ),
+            Dir::South => (
+                parent.bb.min_x + x_off,
+                parent.bb.min_y + y_off,
+                parent.bb.max_z + 1,
+            ),
+            Dir::West => (
+                parent.bb.min_x - 1,
+                parent.bb.min_y + y_off,
+                parent.bb.min_z + x_off,
+            ),
+            Dir::East => (
+                parent.bb.max_x + 1,
+                parent.bb.min_y + y_off,
+                parent.bb.min_z + x_off,
+            ),
         };
         self.generate_and_add(rng, fx, fy, fz, parent.dir, parent.gen_depth, is_castle);
     }

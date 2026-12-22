@@ -15,10 +15,9 @@ fn find_java_bin(tool: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let ms_jdk = PathBuf::from(
-        "/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin",
-    )
-    .join(tool);
+    let ms_jdk =
+        PathBuf::from("/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin")
+            .join(tool);
     if ms_jdk.exists() {
         return Some(ms_jdk);
     }
@@ -98,6 +97,11 @@ fn generate_paper_chunk_bin(seed: i64, chunk_x: i32, chunk_z: i32) -> PathBuf {
 
 #[test]
 fn paper_26_3_overworld_terrain_chunk_exact_parity() {
+    // The Paper reference server is a local, gitignored build artifact (not available in CI).
+    if build_paper_classpath().is_none() {
+        eprintln!("skipping: Paper unsigned-server.jar or ~/.gradle/caches/modules-2 not found");
+        return;
+    }
     let data_dir = Path::new("assets/vanilla/26.3/data");
     assert!(
         data_dir.exists(),
@@ -117,7 +121,10 @@ fn paper_26_3_overworld_terrain_chunk_exact_parity() {
     let p_cz = i32::from_le_bytes(bytes[12..16].try_into().unwrap());
     let p_min_y = i32::from_le_bytes(bytes[16..20].try_into().unwrap());
     let p_height = i32::from_le_bytes(bytes[20..24].try_into().unwrap());
-    assert_eq!((p_seed, p_cx, p_cz, p_min_y, p_height), (seed, chunk_x, chunk_z, -64, 384));
+    assert_eq!(
+        (p_seed, p_cx, p_cz, p_min_y, p_height),
+        (seed, chunk_x, chunk_z, -64, 384)
+    );
 
     let total_blocks = (p_height as usize) * 16 * 16;
     assert_eq!(bytes.len(), 24 + total_blocks * 4);

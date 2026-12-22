@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop, clippy::type_complexity)]
 //! Data-driven Nether and The End chunk generators (`minecraft:the_nether`, `minecraft:the_end`).
 //!
 //! Reads `min_y`, `height`, `logical_height`, `sea_level`, `default_block`, and `default_fluid`
@@ -233,10 +234,9 @@ impl VanillaDimensionPipeline {
                     0.0,
                     f64::from(wz),
                 );
-                let surface_depth = (surface_noise_val * 2.75
-                    + 3.0
-                    + noise_random.at(wx, 0, wz).next_f64() * 0.25)
-                    as i32;
+                let surface_depth =
+                    (surface_noise_val * 2.75 + 3.0 + noise_random.at(wx, 0, wz).next_f64() * 0.25)
+                        as i32;
                 let surface_secondary = self.arena.noises[self.surface_secondary_noise as usize]
                     .sample(f64::from(wx), 0.0, f64::from(wz));
 
@@ -707,7 +707,10 @@ fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) 
     let end_highlands = biome_id_or_zero("minecraft:end_highlands");
     let end_stone = default_state("minecraft:end_stone");
     let chorus_flower_age5 = BlockStateTable::global()
-        .state_id("minecraft:chorus_flower", &[("age".to_owned(), "5".to_owned())])
+        .state_id(
+            "minecraft:chorus_flower",
+            &[("age".to_owned(), "5".to_owned())],
+        )
         .unwrap_or_else(|| default_state("minecraft:chorus_flower"));
     let regs = GameRegistries::global();
     let plant_range = regs
@@ -736,7 +739,11 @@ fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) 
         if !(0..3).contains(&cx) || !(0..3).contains(&cz) {
             return 0;
         }
-        grid[(cz * 3 + cx) as usize].get_block(wx.rem_euclid(16) as usize, wy, wz.rem_euclid(16) as usize)
+        grid[(cz * 3 + cx) as usize].get_block(
+            wx.rem_euclid(16) as usize,
+            wy,
+            wz.rem_euclid(16) as usize,
+        )
     };
     let set_block = |grid: &mut [Chunk], wx: i32, wy: i32, wz: i32, st: u32| {
         if !(0..256).contains(&wy) {
@@ -745,7 +752,12 @@ fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) 
         let cx = wx.div_euclid(16) - min_cx;
         let cz = wz.div_euclid(16) - min_cz;
         if (0..3).contains(&cx) && (0..3).contains(&cz) {
-            grid[(cz * 3 + cx) as usize].set_block(wx.rem_euclid(16) as usize, wy, wz.rem_euclid(16) as usize, st);
+            grid[(cz * 3 + cx) as usize].set_block(
+                wx.rem_euclid(16) as usize,
+                wy,
+                wz.rem_euclid(16) as usize,
+                st,
+            );
         }
     };
     let plant_state_at = |grid: &[Chunk], wx: i32, wy: i32, wz: i32| -> u32 {
@@ -772,17 +784,18 @@ fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) 
     };
 
     const DIRS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)]; // NORTH, EAST, SOUTH, WEST
-    let all_neighbors_empty = |grid: &[Chunk], wx: i32, wy: i32, wz: i32, skip_dir: Option<usize>| -> bool {
-        for (i, &(dx, dz)) in DIRS.iter().enumerate() {
-            if skip_dir == Some(i) {
-                continue;
+    let all_neighbors_empty =
+        |grid: &[Chunk], wx: i32, wy: i32, wz: i32, skip_dir: Option<usize>| -> bool {
+            for (i, &(dx, dz)) in DIRS.iter().enumerate() {
+                if skip_dir == Some(i) {
+                    continue;
+                }
+                if get_block(grid, wx + dx, wy, wz + dz) != 0 {
+                    return false;
+                }
             }
-            if get_block(grid, wx + dx, wy, wz + dz) != 0 {
-                return false;
-            }
-        }
-        true
-    };
+            true
+        };
 
     #[allow(clippy::too_many_arguments)]
     fn grow_recursive(
@@ -896,7 +909,9 @@ fn place_end_chorus_plants(seed: i64, center_pos: ChunkPos, grid: &mut [Chunk]) 
                 if biome_id != end_highlands {
                     continue;
                 }
-                if get_block(grid, ox, top_y, oz) == 0 && get_block(grid, ox, top_y - 1, oz) == end_stone {
+                if get_block(grid, ox, top_y, oz) == 0
+                    && get_block(grid, ox, top_y - 1, oz) == end_stone
+                {
                     let st = plant_state_at(grid, ox, top_y, oz);
                     set_block(grid, ox, top_y, oz, st);
                     grow_recursive(

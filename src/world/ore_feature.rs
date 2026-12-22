@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 data-driven `OreFeature` & `ScatteredOreFeature` placement
 //! (`net.minecraft.world.level.levelgen.feature.{OreFeature, ScatteredOreFeature}`)
 //! for Overworld (`step 6: UNDERGROUND_ORES`) and Nether (`step 7: UNDERGROUND_DECORATION`).
@@ -52,10 +53,8 @@ const OVERWORLD_STEP6_ORES: &[(i32, &str)] = &[
 ];
 
 /// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Overworld step 8 springs.
-const OVERWORLD_STEP8_SPRINGS: &[(i32, &str)] = &[
-    (0, "minecraft:spring_water"),
-    (1, "minecraft:spring_lava"),
-];
+const OVERWORLD_STEP8_SPRINGS: &[(i32, &str)] =
+    &[(0, "minecraft:spring_water"), (1, "minecraft:spring_lava")];
 
 /// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Nether step 7 ores & springs.
 const NETHER_STEP7_ORES: &[(i32, &str)] = &[
@@ -96,7 +95,10 @@ fn mth_sin(v: f32) -> f32 {
 enum RuleTest {
     BlockMatch(u32),
     TagMatch(Vec<u32>),
-    HeightMatch { min_inclusive: i32, max_inclusive: i32 },
+    HeightMatch {
+        min_inclusive: i32,
+        max_inclusive: i32,
+    },
     Not(Box<RuleTest>),
     AnyOf(Vec<RuleTest>),
     AllOf(Vec<RuleTest>),
@@ -208,7 +210,7 @@ impl HeightRange {
             Self::VeryBiasedToBottom { min, max, inner } => {
                 let lo = min.resolve(min_y, height);
                 let hi = max.resolve(min_y, height);
-                if hi - lo - inner + 1 <= 0 {
+                if hi - lo - inner < 0 {
                     return lo;
                 }
                 let upper = next_inclusive(rng, lo + inner, hi);
@@ -221,9 +223,17 @@ impl HeightRange {
 
 #[derive(Debug, Clone)]
 enum BlockPred {
-    MatchingBlocks { offset: (i32, i32, i32), blocks: Vec<u32> },
-    MatchingFluids { offset: (i32, i32, i32), fluids: Vec<u32> },
-    Solid { offset: (i32, i32, i32) },
+    MatchingBlocks {
+        offset: (i32, i32, i32),
+        blocks: Vec<u32>,
+    },
+    MatchingFluids {
+        offset: (i32, i32, i32),
+        fluids: Vec<u32>,
+    },
+    Solid {
+        offset: (i32, i32, i32),
+    },
     Not(Box<BlockPred>),
     AnyOf(Vec<BlockPred>),
 }
@@ -530,13 +540,24 @@ fn parse_rule_test(val: &Value, tags: &HashMap<String, Vec<u32>>) -> Option<Rule
         }
         "minecraft:tag_match" => {
             let tag = normalize_id(val.get("tag")?.as_str()?);
-            Some(RuleTest::TagMatch(tags.get(&tag).cloned().unwrap_or_default()))
+            Some(RuleTest::TagMatch(
+                tags.get(&tag).cloned().unwrap_or_default(),
+            ))
         }
         "minecraft:height_match" => Some(RuleTest::HeightMatch {
-            min_inclusive: val.get("min_inclusive").and_then(Value::as_i64).unwrap_or(-2032) as i32,
-            max_inclusive: val.get("max_inclusive").and_then(Value::as_i64).unwrap_or(2031) as i32,
+            min_inclusive: val
+                .get("min_inclusive")
+                .and_then(Value::as_i64)
+                .unwrap_or(-2032) as i32,
+            max_inclusive: val
+                .get("max_inclusive")
+                .and_then(Value::as_i64)
+                .unwrap_or(2031) as i32,
         }),
-        "minecraft:not" => Some(RuleTest::Not(Box::new(parse_rule_test(val.get("rule")?, tags)?))),
+        "minecraft:not" => Some(RuleTest::Not(Box::new(parse_rule_test(
+            val.get("rule")?,
+            tags,
+        )?))),
         "minecraft:any_of" => {
             let rules = val
                 .get("rules")?
@@ -735,10 +756,14 @@ fn compile_list(
                     .get("requires_block_below")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let rock_count =
-                    feat_json.get("rock_count").and_then(Value::as_u64).unwrap_or(4) as u8;
-                let hole_count =
-                    feat_json.get("hole_count").and_then(Value::as_u64).unwrap_or(1) as u8;
+                let rock_count = feat_json
+                    .get("rock_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4) as u8;
+                let hole_count = feat_json
+                    .get("hole_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1) as u8;
                 let mut valid_blocks = Vec::new();
                 match feat_json.get("valid_blocks") {
                     Some(Value::String(s)) => {
@@ -851,11 +876,9 @@ fn compile_list(
                             if hty == "minecraft:trapezoid" {
                                 let plateau =
                                     h.get("plateau").and_then(Value::as_i64).unwrap_or(0) as i32;
-                                placements.push(PlacementMod::HeightRange(HeightRange::Trapezoid {
-                                    min,
-                                    max,
-                                    plateau,
-                                }));
+                                placements.push(PlacementMod::HeightRange(
+                                    HeightRange::Trapezoid { min, max, plateau },
+                                ));
                             } else if hty == "minecraft:very_biased_to_bottom" {
                                 let inner =
                                     h.get("inner").and_then(Value::as_i64).unwrap_or(1) as i32;
@@ -874,10 +897,8 @@ fn compile_list(
                         placements.push(PlacementMod::OceanFloorHeightmap);
                     }
                     "minecraft:surface_relative_threshold_filter" => {
-                        let max_inc = p
-                            .get("max_inclusive")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0) as i32;
+                        let max_inc =
+                            p.get("max_inclusive").and_then(Value::as_i64).unwrap_or(0) as i32;
                         placements.push(PlacementMod::SurfaceRelativeThreshold(max_inc));
                     }
                     "minecraft:offset" => {
@@ -928,7 +949,13 @@ struct ChunkGrid3x3<'a> {
 }
 
 impl<'a> ChunkGrid3x3<'a> {
-    fn new(seed: i64, center_pos: ChunkPos, min_y: i32, height: i32, grid: &'a mut [Chunk]) -> Self {
+    fn new(
+        seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &'a mut [Chunk],
+    ) -> Self {
         let dim = (grid.len() as f64).sqrt().round() as i32;
         let half = dim / 2;
         let min_cx = center_pos.x - half;
@@ -1074,8 +1101,8 @@ fn can_place_ore(
     if !target.target.test(state, wy) {
         return false;
     }
-    let skip_air = discard_chance <= 0.0
-        || (discard_chance < 1.0 && rng.next_f32() >= discard_chance);
+    let skip_air =
+        discard_chance <= 0.0 || (discard_chance < 1.0 && rng.next_f32() >= discard_chance);
     skip_air || !world.is_adjacent_to_air(wx, wy, wz)
 }
 
@@ -1115,7 +1142,10 @@ fn place_feature_at(
                 world.get_block(ox, oy, oz + 1),
                 world.get_block(ox, oy - 1, oz),
             ];
-            let rocks = neighbors.iter().filter(|s| valid_blocks.contains(s)).count() as u8;
+            let rocks = neighbors
+                .iter()
+                .filter(|s| valid_blocks.contains(s))
+                .count() as u8;
             let holes = neighbors.iter().filter(|&&s| s == 0).count() as u8;
             if rocks == *rock_count && holes == *hole_count {
                 world.set_block(ox, oy, oz, *fluid_state);
@@ -1127,7 +1157,17 @@ fn place_feature_at(
             discard_chance,
             targets,
         } => {
-            place_ore_vein(world, rng, *scattered, *size, *discard_chance, targets, ox, oy, oz);
+            place_ore_vein(
+                world,
+                rng,
+                *scattered,
+                *size,
+                *discard_chance,
+                targets,
+                ox,
+                oy,
+                oz,
+            );
         }
         FeatureKind::Disk {
             state_provider,
@@ -1179,12 +1219,10 @@ fn place_feature_at(
             };
             let cave_air = world.cave_air;
             let void_air = world.void_air;
-            let is_water_or_air = |s: u32| {
-                s == *water_state || ChunkGrid3x3::is_air_state(s, cave_air, void_air)
-            };
-            let is_full_solid = |s: u32| {
-                !is_water_or_air(s) && !GameRegistries::global().is_fluid_state(s)
-            };
+            let is_water_or_air =
+                |s: u32| s == *water_state || ChunkGrid3x3::is_air_state(s, cave_air, void_air);
+            let is_full_solid =
+                |s: u32| !is_water_or_air(s) && !GameRegistries::global().is_fluid_state(s);
             let r = *placement_radius;
             for z in (oz - r)..=(oz + r) {
                 for y in (fy - r)..=(fy + r) {
@@ -1313,8 +1351,9 @@ fn place_ore_vein(
         }
     }
 
-    let bitset_len = ((size_xz.max(1) as usize) * (size_y.max(1) as usize) * (size_xz.max(1) as usize))
-        .div_ceil(64);
+    let bitset_len =
+        ((size_xz.max(1) as usize) * (size_y.max(1) as usize) * (size_xz.max(1) as usize))
+            .div_ceil(64);
     let mut tested = vec![0u64; bitset_len];
 
     for i in 0..size {
@@ -1405,11 +1444,27 @@ fn eval_placements_dfs(
         }
         PlacementMod::HeightRange(hr) => {
             let ny = hr.sample(rng, min_y, height);
-            eval_placements_dfs(world, rng, feat, pm_idx + 1, (pos.0, ny, pos.2), min_y, height);
+            eval_placements_dfs(
+                world,
+                rng,
+                feat,
+                pm_idx + 1,
+                (pos.0, ny, pos.2),
+                min_y,
+                height,
+            );
         }
         PlacementMod::OceanFloorHeightmap => {
             let ny = world.ocean_floor_y(pos.0, pos.2);
-            eval_placements_dfs(world, rng, feat, pm_idx + 1, (pos.0, ny, pos.2), min_y, height);
+            eval_placements_dfs(
+                world,
+                rng,
+                feat,
+                pm_idx + 1,
+                (pos.0, ny, pos.2),
+                min_y,
+                height,
+            );
         }
         PlacementMod::SurfaceRelativeThreshold(max_inc) => {
             if pos.1 <= world.ocean_floor_y(pos.0, pos.2) + max_inc {

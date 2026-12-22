@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 Nether step 9 vegetation features (`weeping_vines`, `crimson_fungi`,
 //! `crimson_forest_vegetation`) over a 3x3 chunk grid.
 
@@ -138,7 +139,16 @@ impl<'a> NetherGrid<'a> {
     }
 
     /// Exact Paper `CountOnEveryLayerPlacement.findOnGroundYPosition`.
-    fn find_on_ground_y(&self, x: i32, start_y: i32, z: i32, target_layer: i32, bedrock: u32, lava: u32, water: u32) -> Option<i32> {
+    fn find_on_ground_y(
+        &self,
+        x: i32,
+        start_y: i32,
+        z: i32,
+        target_layer: i32,
+        bedrock: u32,
+        lava: u32,
+        water: u32,
+    ) -> Option<i32> {
         let is_empty = |s: u32| s == 0 || s == lava || s == water;
         let mut current_layer = 0;
         let mut current_block = self.get(x, start_y, z);
@@ -187,7 +197,10 @@ impl NetherBlocks {
         let default_wv = st("minecraft:weeping_vines");
         let mut weeping_vines_age = [default_wv; 26];
         for (age, slot) in weeping_vines_age.iter_mut().enumerate() {
-            if let Some(id) = table.state_id("minecraft:weeping_vines", &[("age".to_owned(), age.to_string())]) {
+            if let Some(id) = table.state_id(
+                "minecraft:weeping_vines",
+                &[("age".to_owned(), age.to_string())],
+            ) {
                 *slot = id;
             }
         }
@@ -649,7 +662,8 @@ fn place_huge_crimson_fungus(
     }
 
     // Hat
-    let hat_height = (rng.next_u32_bounded((1 + total_height / 3) as u32) as i32 + 5).min(total_height);
+    let hat_height =
+        (rng.next_u32_bounded((1 + total_height / 3) as u32) as i32 + 5).min(total_height);
     let hat_start_y = total_height - hat_height;
     for dy in hat_start_y..=total_height {
         let mut radius = if dy < total_height - rng.next_u32_bounded(3) as i32 {
