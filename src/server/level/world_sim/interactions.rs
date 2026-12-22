@@ -620,7 +620,7 @@ impl ServerLevel {
         }
     }
 
-    fn replace_bucket_item(
+    pub(in crate::server::level) fn replace_bucket_item(
         &mut self,
         entity_id: EntityId,
         slot_idx: usize,

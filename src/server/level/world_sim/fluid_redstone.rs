@@ -60,11 +60,12 @@ impl ServerLevel {
                 .as_deref()
                 == Some(name.as_str());
 
-            let expected_level: Option<u32> = if above_same {
+            let expected_level: Option<u32> = if is_water && self.can_form_water_source(dim, pos) {
+                Some(0)
+            } else if above_same {
                 Some(8)
             } else {
                 let mut min_nb: Option<u32> = None;
-                let mut water_sources = 0u32;
                 for dir in [
                     Direction::North,
                     Direction::South,
@@ -78,21 +79,14 @@ impl ServerLevel {
                         == Some(name.as_str())
                     {
                         let nlevel = fluid_level_of(ns);
-                        if nlevel == 0 {
-                            water_sources += 1;
-                        }
                         let eff = if nlevel >= 8 { 0 } else { nlevel };
                         min_nb = Some(min_nb.map_or(eff, |m| m.min(eff)));
                     }
                 }
-                if is_water && water_sources >= 2 {
-                    Some(0)
-                } else {
-                    min_nb.and_then(|m| {
-                        let next = m + 1;
-                        (next <= max_dist).then_some(next)
-                    })
-                }
+                min_nb.and_then(|m| {
+                    let next = m + 1;
+                    (next <= max_dist).then_some(next)
+                })
             };
 
             match expected_level {
@@ -117,8 +111,8 @@ impl ServerLevel {
         let below_name = GameRegistries::global().block_name_from_state(below_state);
         let is_fluid_block =
             |n: &Option<String>| matches!(n.as_deref(), Some("minecraft:water" | "minecraft:lava"));
-        if below_state == 0 || is_washable_block(below_state) {
-            if below_state != 0 {
+        if is_air_block(below_state) || is_washable_block(below_state) {
+            if !is_air_block(below_state) {
                 self.drop_washed_block(dim, below_pos, below_state);
             }
             self.set_world_block_in(dim, below_pos, state_with_level(8))
@@ -139,7 +133,10 @@ impl ServerLevel {
             }
             return;
         }
-        if is_fluid_block(&below_name) {
+        // Only stop horizontal spread when flowing into non-source falling/flowing same fluid.
+        // If the block below is a same-fluid source (`level == 0`, e.g. a 2+ block deep pool/lake),
+        // continue into horizontal spread so surface sources refill adjacent gaps (2x2 infinite water).
+        if is_fluid_block(&below_name) && fluid_level_of(below_state) != 0 {
             return;
         }
 
@@ -158,33 +155,15 @@ impl ServerLevel {
             let next_pos = pos.relative(dir);
             let next_state = self.get_world_block_sync(dim, next_pos);
             let next_name = GameRegistries::global().block_name_from_state(next_state);
-            if next_state == 0 || is_washable_block(next_state) {
-                if next_state != 0 {
+            if is_air_block(next_state) || is_washable_block(next_state) {
+                if !is_air_block(next_state) {
                     self.drop_washed_block(dim, next_pos, next_state);
                 }
-                let mut lvl = next_level;
-                if is_water && lvl == 1 {
-                    let mut sources = 0;
-                    for ndir in [
-                        Direction::North,
-                        Direction::South,
-                        Direction::West,
-                        Direction::East,
-                    ] {
-                        let ns = self.get_world_block_sync(dim, next_pos.relative(ndir));
-                        if GameRegistries::global()
-                            .block_name_from_state(ns)
-                            .as_deref()
-                            == Some("minecraft:water")
-                            && fluid_level_of(ns) == 0
-                        {
-                            sources += 1;
-                        }
-                    }
-                    if sources >= 2 {
-                        lvl = 0;
-                    }
-                }
+                let lvl = if is_water && self.can_form_water_source(dim, next_pos) {
+                    0
+                } else {
+                    next_level
+                };
                 self.set_world_block_in(dim, next_pos, state_with_level(lvl))
                     .await;
             } else if matches!(next_name.as_deref(), Some("minecraft:water")) && is_lava {
@@ -204,34 +183,51 @@ impl ServerLevel {
                 }
             } else if next_name.as_deref() == Some(name.as_str()) {
                 let nlevel = fluid_level_of(next_state);
-                if nlevel > next_level && nlevel < 8 {
+                if is_water && nlevel != 0 && self.can_form_water_source(dim, next_pos) {
+                    self.set_world_block_in(dim, next_pos, state_with_level(0))
+                        .await;
+                } else if nlevel > next_level && nlevel < 8 {
                     self.set_world_block_in(dim, next_pos, state_with_level(next_level))
                         .await;
-                } else if is_water && eff_level == 0 && nlevel == 1 {
-                    let mut sources = 0;
-                    for ndir in [
-                        Direction::North,
-                        Direction::South,
-                        Direction::West,
-                        Direction::East,
-                    ] {
-                        let ns = self.get_world_block_sync(dim, next_pos.relative(ndir));
-                        if GameRegistries::global()
-                            .block_name_from_state(ns)
-                            .as_deref()
-                            == Some("minecraft:water")
-                            && fluid_level_of(ns) == 0
-                        {
-                            sources += 1;
-                        }
-                    }
-                    if sources >= 2 {
-                        self.set_world_block_in(dim, next_pos, state_with_level(0))
-                            .await;
-                    }
                 }
             }
         }
+    }
+
+    /// Vanilla infinite-water check: at least 2 horizontal `minecraft:water` source neighbors
+    /// (`level == 0`) AND the block below is either solid or a `minecraft:water` source.
+    fn can_form_water_source(&self, dim: &str, pos: BlockPos) -> bool {
+        let below_state = self.get_world_block_sync(dim, pos.relative(Direction::Down));
+        let below_supports = crate::world::BlockLightTable::global().is_solid(below_state)
+            || (GameRegistries::global()
+                .block_name_from_state(below_state)
+                .as_deref()
+                == Some("minecraft:water")
+                && fluid_level_of(below_state) == 0);
+        if !below_supports {
+            return false;
+        }
+        let mut sources = 0u32;
+        for dir in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let ns = self.get_world_block_sync(dim, pos.relative(dir));
+            if GameRegistries::global()
+                .block_name_from_state(ns)
+                .as_deref()
+                == Some("minecraft:water")
+                && fluid_level_of(ns) == 0
+            {
+                sources += 1;
+                if sources >= 2 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn drop_washed_block(&mut self, dim: &str, pos: BlockPos, state_id: u32) {
@@ -858,6 +854,18 @@ impl ServerLevel {
     pub async fn redstone_power_at(&self, pos: BlockPos) -> u8 {
         self.redstone_power_at_in(DIM_OVERWORLD, pos).await
     }
+}
+
+fn is_air_block(state_id: u32) -> bool {
+    if state_id == 0 {
+        return true;
+    }
+    matches!(
+        GameRegistries::global()
+            .block_name_from_state(state_id)
+            .as_deref(),
+        Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+    )
 }
 
 fn fluid_level_of(state_id: u32) -> u32 {

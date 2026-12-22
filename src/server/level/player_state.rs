@@ -20,11 +20,6 @@ impl ServerLevel {
             return;
         };
         let mode = player.game_mode;
-        let pos = entity.transform.position;
-        let yaw = entity.transform.yaw;
-        let pitch = entity.transform.pitch;
-        let dim = entity.dimension.clone();
-        let view_distance = player.view_distance;
         let living = entity.living;
         let xp = (player.xp_progress, player.xp_level, player.total_xp);
         let effects = player.effects.clone();
@@ -45,35 +40,6 @@ impl ServerLevel {
                     crate::protocol::packets::encode_player_abilities(flags, 0.05, 0.1),
                 ),
             );
-        }
-        if pos != super::SPAWN_POS || yaw != 0.0 || pitch != 0.0 {
-            let tp_id = self.next_teleport_id();
-            let pkt = crate::protocol::packets::ClientboundPlayerPositionPacket {
-                teleport_id: tp_id,
-                position: pos,
-                delta_movement: crate::core::Vec3::ZERO,
-                yaw,
-                pitch,
-                relative_flags: 0,
-            };
-            self.send_to(
-                entity_id,
-                OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pkt.encode()),
-            );
-            let saved_chunk = pos.block_pos().chunk_pos();
-            let spawn_chunk = super::SPAWN_POS.block_pos().chunk_pos();
-            if saved_chunk != spawn_chunk
-                && let Some(tx) = self.net.get(entity_id).cloned()
-            {
-                let dim_chunks = self.chunks_for_dimension(&dim);
-                super::spawn_chunk_view_stream(
-                    dim_chunks,
-                    tx,
-                    Some(spawn_chunk),
-                    saved_chunk,
-                    view_distance,
-                );
-            }
         }
         if let Some(l) = living
             && (l.health != 20.0 || l.food != 20 || (l.saturation - 5.0).abs() > 1e-4)
@@ -452,22 +418,41 @@ impl ServerLevel {
         &mut self,
         entity_id: EntityId,
         hand: i32,
-        _sequence: i32,
-        _y_rot: f32,
-        _x_rot: f32,
+        sequence: i32,
+        y_rot: f32,
+        x_rot: f32,
     ) {
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let Some((slot, stack, dim, pos, sneaking, is_survival, yaw, pitch)) =
+            self.entities.get(&entity_id).and_then(|entity| {
+                let player = entity.player.as_ref()?;
+                let slot = if hand == 1 {
+                    OFFHAND_SLOT
+                } else {
+                    player.inventory.selected_slot_index()
+                };
+                let stack = player.inventory.get(slot).clone();
+                Some((
+                    slot,
+                    stack,
+                    entity.dimension.clone(),
+                    entity.transform.position,
+                    player.sneaking,
+                    player.game_mode == GameMode::Survival,
+                    if y_rot.is_finite() {
+                        y_rot
+                    } else {
+                        entity.transform.yaw
+                    },
+                    if x_rot.is_finite() {
+                        x_rot
+                    } else {
+                        entity.transform.pitch
+                    },
+                ))
+            })
+        else {
             return;
         };
-        let Some(player) = entity.player.as_mut() else {
-            return;
-        };
-        let slot = if hand == 1 {
-            OFFHAND_SLOT
-        } else {
-            player.inventory.selected_slot_index()
-        };
-        let stack = player.inventory.get(slot).clone();
         if stack.is_empty() {
             return;
         }
@@ -476,10 +461,121 @@ impl ServerLevel {
             .get_key_by_id(stack.item_id)
             .map(ToString::to_string)
             .unwrap_or_default();
+
+        // Vanilla fluid raycast for empty bucket scooping and water/lava bucket placement via UseItem.
+        if matches!(
+            name.as_str(),
+            "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
+        ) {
+            let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+            let yaw_rad = f64::from(yaw).to_radians();
+            let pitch_rad = f64::from(pitch).to_radians();
+            let dir_x = -yaw_rad.sin() * pitch_rad.cos();
+            let dir_y = -pitch_rad.sin();
+            let dir_z = yaw_rad.cos() * pitch_rad.cos();
+
+            let regs = crate::core::GameRegistries::global();
+            let table = crate::core::BlockStateTable::global();
+            let light_table = crate::world::BlockLightTable::global();
+
+            let mut prev_bp: Option<crate::core::BlockPos> = None;
+            let mut last_checked: Option<crate::core::BlockPos> = None;
+            for step in 1..=50 {
+                let dist = f64::from(step) * 0.1;
+                let bp = crate::core::BlockPos::new(
+                    (pos.x + dir_x * dist).floor() as i32,
+                    (eye_y + dir_y * dist).floor() as i32,
+                    (pos.z + dir_z * dist).floor() as i32,
+                );
+                if last_checked == Some(bp) {
+                    continue;
+                }
+                last_checked = Some(bp);
+                let state = self.get_world_block_in(&dim, bp).await;
+                let bname = regs.block_name_from_state(state);
+
+                if name == "minecraft:bucket" {
+                    if matches!(bname.as_deref(), Some("minecraft:water" | "minecraft:lava")) {
+                        let level = table
+                            .properties(state)
+                            .iter()
+                            .find(|(k, _)| k == "level")
+                            .and_then(|(_, v)| v.parse::<u32>().ok())
+                            .unwrap_or(0);
+                        if level == 0 {
+                            self.set_world_block_in(&dim, bp, 0).await;
+                            let filled = if bname.as_deref() == Some("minecraft:water") {
+                                "minecraft:water_bucket"
+                            } else {
+                                "minecraft:lava_bucket"
+                            };
+                            self.replace_bucket_item(entity_id, slot, is_survival, filled);
+                            self.send_to(
+                                entity_id,
+                                OutboundPacket::new(
+                                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                                ),
+                            );
+                            return;
+                        }
+                    } else if light_table.is_solid(state) {
+                        break;
+                    }
+                } else if light_table.is_solid(state) {
+                    if let Some(target_bp) = prev_bp {
+                        let target_state = self.get_world_block_in(&dim, target_bp).await;
+                        if !light_table.is_solid(target_state) {
+                            let fluid_name = if name == "minecraft:water_bucket" {
+                                "minecraft:water"
+                            } else {
+                                "minecraft:lava"
+                            };
+                            if let Some(fluid_state) = regs.block_state_id(fluid_name) {
+                                self.set_world_block_in(&dim, target_bp, fluid_state).await;
+                                self.replace_bucket_item(
+                                    entity_id,
+                                    slot,
+                                    is_survival,
+                                    "minecraft:bucket",
+                                );
+                                self.send_to(
+                                    entity_id,
+                                    OutboundPacket::new(
+                                        ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                                        crate::protocol::packets::encode_block_changed_ack(
+                                            sequence,
+                                        ),
+                                    ),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    break;
+                }
+                prev_bp = Some(bp);
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
+
         if name == "minecraft:fishing_rod" {
             self.handle_fishing_rod_use(entity_id, slot);
             return;
         }
+        let Some(entity) = self.entities.get_mut(&entity_id) else {
+            return;
+        };
+        let Some(player) = entity.player.as_mut() else {
+            return;
+        };
         // Loaded crossbow fires immediately on right-click and clears charged state.
         if name == "minecraft:crossbow"
             && stack
