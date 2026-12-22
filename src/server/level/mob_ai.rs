@@ -300,6 +300,19 @@ impl ServerLevel {
             })
             .collect();
 
+        // Living non-spectator players (including Creative) for Tempt/Panic goals.
+        let visible_players: Vec<(EntityId, String, Vec3)> = self
+            .entities
+            .values()
+            .filter(|e| {
+                e.player
+                    .as_ref()
+                    .is_some_and(|p| p.game_mode != GameMode::Spectator)
+                    && e.living.is_some_and(|l| !l.dead)
+            })
+            .map(|e| (e.id, e.dimension.clone(), e.transform.position))
+            .collect();
+
         let mob_ids: Vec<EntityId> = self
             .entities
             .values()
@@ -453,6 +466,25 @@ impl ServerLevel {
                     if dist_sq <= 9.0 {
                         continue; // stand still while swelling
                     }
+                } else {
+                    // Target lost (e.g. player switched to Creative or left range): cancel swell.
+                    let mut swell_reset = false;
+                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        if mob.creeper_swell_dir == 1 {
+                            mob.creeper_swell_dir = -1;
+                            swell_reset = true;
+                        }
+                        if mob.creeper_fuse > 0 {
+                            mob.creeper_fuse = mob.creeper_fuse.saturating_sub(1);
+                        }
+                    }
+                    if swell_reset {
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(-1))],
+                        ));
+                    }
                 }
             }
 
@@ -573,19 +605,33 @@ impl ServerLevel {
                 _ => mob_kind.is_hostile(),
             };
 
-            if !should_aggro {
-                // Drive passive/neutral goals: Panic > Tempt > RandomStroll
-                let (panic_ticks, stroll_ready) = self
+            if !should_aggro || nearest.is_none() {
+                // Drive idle/passive/neutral goals: Panic > Tempt > RandomStroll
+                let nearest_visible = visible_players
+                    .iter()
+                    .filter(|(_, pdim, ppos)| {
+                        *pdim == dim_id && ppos.distance_squared(mob_pos) <= 256.0
+                    })
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        a.distance_squared(mob_pos)
+                            .total_cmp(&b.distance_squared(mob_pos))
+                    })
+                    .map(|(pid, _, ppos)| (*pid, *ppos));
+
+                let (panic_ticks, stroll_ready, active_waypoint) = self
                     .entities
                     .get(&mob_id)
                     .and_then(|e| e.mob.as_ref())
-                    .map(|m| (m.panic_ticks, m.stroll_cooldown == 0))
-                    .unwrap_or((0, false));
+                    .map(|m| {
+                        let wp = m.path.get(m.path_index).copied();
+                        (m.panic_ticks, m.stroll_cooldown == 0, wp)
+                    })
+                    .unwrap_or((0, false, None));
                 let mut desired_step: Option<Vec3> = None;
 
                 if goals.contains(&MobGoal::Panic)
                     && panic_ticks > 0
-                    && let Some((_, ppos, _)) = nearest
+                    && let Some((_, ppos)) = nearest_visible
                 {
                     let dx = mob_pos.x - ppos.x;
                     let dz = mob_pos.z - ppos.z;
@@ -597,7 +643,7 @@ impl ServerLevel {
                         mob_pos.z + dz / len * speed,
                     ));
                 } else if goals.contains(&MobGoal::TemptAndBreed)
-                    && let Some((pid, ppos, _)) = nearest
+                    && let Some((pid, ppos)) = nearest_visible
                     && mob_pos.distance_squared(ppos) <= 100.0
                     && mob_pos.distance_squared(ppos) > 4.0
                     && self.player_holds_tempt_item(pid, mob_kind)
@@ -611,22 +657,56 @@ impl ServerLevel {
                         mob_pos.y,
                         mob_pos.z + dz / len * speed,
                     ));
-                } else if goals.contains(&MobGoal::RandomStroll) && stroll_ready {
-                    let h = crate::world::noise::coord_hash(
-                        self.current_tick as i64,
-                        mob_id,
-                        0,
-                        mob_pos.x as i32,
-                    );
-                    let angle = ((h & 0xFF) as f64 / 256.0) * std::f64::consts::TAU;
-                    let speed = mob_kind.move_speed() * 0.6;
-                    desired_step = Some(Vec3::new(
-                        mob_pos.x + angle.cos() * speed,
-                        mob_pos.y,
-                        mob_pos.z + angle.sin() * speed,
-                    ));
-                    if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
-                        m.stroll_cooldown = 40;
+                } else if goals.contains(&MobGoal::RandomStroll) {
+                    let target_wp = if let Some(wp) = active_waypoint {
+                        Some(wp)
+                    } else if stroll_ready {
+                        let h = crate::world::noise::coord_hash(
+                            self.current_tick as i64,
+                            mob_id,
+                            0,
+                            mob_pos.x as i32,
+                        );
+                        let angle = ((h & 0xFF) as f64 / 256.0) * std::f64::consts::TAU;
+                        let dist = 3.0 + (((h >> 8) & 0xFF) as f64 / 256.0) * 5.0;
+                        let wp = BlockPos::new(
+                            (mob_pos.x + angle.cos() * dist).floor() as i32,
+                            mob_pos.y.floor() as i32,
+                            (mob_pos.z + angle.sin() * dist).floor() as i32,
+                        );
+                        if let Some(m) =
+                            self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                        {
+                            m.path = vec![wp];
+                            m.path_index = 0;
+                            m.stroll_cooldown = 40 + ((h >> 16) & 0x3F) as u16;
+                        }
+                        Some(wp)
+                    } else {
+                        None
+                    };
+
+                    if let Some(wp) = target_wp {
+                        let tx = f64::from(wp.x) + 0.5;
+                        let tz = f64::from(wp.z) + 0.5;
+                        let dx = tx - mob_pos.x;
+                        let dz = tz - mob_pos.z;
+                        let dist = dx.hypot(dz);
+                        if dist <= 0.4 {
+                            if let Some(m) =
+                                self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                            {
+                                m.path.clear();
+                                m.path_index = 0;
+                            }
+                        } else {
+                            let speed = (mob_kind.move_speed() * 0.75).min(dist);
+                            desired_step = Some(Vec3::new(
+                                mob_pos.x + dx / dist * speed,
+                                mob_pos.y,
+                                mob_pos.z + dz / dist * speed,
+                            ));
+                        }
                     }
                 }
 
@@ -636,7 +716,8 @@ impl ServerLevel {
                     let ground = self
                         .get_world_block_in(&dim_id, next_bp.offset(0, -1, 0))
                         .await;
-                    if feet == 0 && crate::world::BlockLightTable::global().is_solid(ground) {
+                    let light_table = crate::world::BlockLightTable::global();
+                    if !light_table.is_solid(feet) && light_table.is_solid(ground) {
                         let yaw = (next_pos.z - mob_pos.z)
                             .atan2(next_pos.x - mob_pos.x)
                             .to_degrees() as f32
@@ -653,6 +734,12 @@ impl ServerLevel {
                                 ),
                             ),
                         );
+                    } else if let Some(m) =
+                        self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                    {
+                        // Blocked by obstacle or drop-off: abandon current stroll waypoint.
+                        m.path.clear();
+                        m.path_index = 0;
                     }
                 }
                 continue;
