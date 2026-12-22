@@ -363,7 +363,7 @@ fn is_water_block(name: &str, state_id: u32) -> bool {
 }
 
 fn is_suffocating_block(name: &str) -> bool {
-    if name == "minecraft:air"
+    !(name == "minecraft:air"
         || name == "minecraft:cave_air"
         || name == "minecraft:void_air"
         || name == "minecraft:water"
@@ -414,9 +414,5 @@ fn is_suffocating_block(name: &str) -> bool {
         || name.contains("campfire")
         || name.contains("chest")
         || name.contains("lantern")
-        || name.contains("flower")
-    {
-        return false;
-    }
-    true
+        || name.contains("flower"))
 }

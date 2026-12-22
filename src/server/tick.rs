@@ -100,10 +100,7 @@ impl TickMetrics {
                 if guard.filled == 0 {
                     (uptime, max_tps, last_mspt, last_mspt, last_mspt, last_mspt)
                 } else {
-                    let mut sorted = Vec::with_capacity(guard.filled);
-                    for i in 0..guard.filled {
-                        sorted.push(guard.durations_ns[i]);
-                    }
+                    let mut sorted = guard.durations_ns[..guard.filled].to_vec();
                     sorted.sort_unstable();
 
                     let sum: u128 = sorted.iter().map(|&v| u128::from(v)).sum();
@@ -112,7 +109,9 @@ impl TickMetrics {
                     let p99 = sorted[(sorted.len() * 99) / 100] as f64 / 1_000_000.0;
                     let max = *sorted.last().unwrap_or(&0) as f64 / 1_000_000.0;
 
-                    let measured_tps = if guard.filled >= 2 {
+                    // Require at least one second of samples; a handful of ticks gives a
+                    // jitter-dominated estimate (Paper likewise reports 20 at startup).
+                    let measured_tps = if guard.filled > TICKS_PER_SECOND as usize {
                         let oldest_idx = if guard.filled < ROLLING_WINDOW {
                             0
                         } else {
@@ -191,14 +190,13 @@ impl TickMetrics {
 fn sample_process_rss_mib() -> Option<f64> {
     // Linux fast path: `/proc/self/statm` field 1 is resident pages (typically 4 KiB).
     #[cfg(target_os = "linux")]
-    if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-        if let Some(pages) = statm
+    if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+        && let Some(pages) = statm
             .split_whitespace()
             .nth(1)
             .and_then(|v| v.parse::<u64>().ok())
-        {
-            return Some((pages * 4096) as f64 / (1024.0 * 1024.0));
-        }
+    {
+        return Some((pages * 4096) as f64 / (1024.0 * 1024.0));
     }
 
     // macOS / BSD / Unix fallback: `ps -o rss= -p <pid>` reports KiB.

@@ -780,11 +780,10 @@ async fn end_to_end_chat_and_commands() {
         .unwrap();
     let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    let tps_msg = decode_system_chat(&body).unwrap().0;
     assert!(
-        decode_system_chat(&body)
-            .unwrap()
-            .0
-            .starts_with("TPS: 20.0")
+        tps_msg.starts_with("TPS: 20.0"),
+        "unexpected /tps reply: {tps_msg}"
     );
 
     // 3. /gamemode survival -> GameEvent(3, 0.0) + PlayerInfoUpdate(UPDATE_GAME_MODE) + SystemChat
@@ -1016,7 +1015,11 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
     let remaining = ItemStack::decode_network(&mut r).unwrap();
     assert_eq!(remaining.count, 63);
 
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    // Entity pairing packets are wrapped in a bundle (vanilla `ServerEntity::sendPairingData`).
+    let (mut id, mut body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    if id == ids::PLAY_CB_BUNDLE_DELIMITER {
+        (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    }
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY);
     let mut r = PacketReader::new(&body);
     let _item_entity_id = r.read_varint().unwrap();

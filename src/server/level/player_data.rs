@@ -360,8 +360,8 @@ impl ServerLevel {
             }
         }
         if let Some(ender_items) = root.get_list("EnderItems") {
-            for slot in 0..27 {
-                player.ender_items[slot] = ItemStack::empty();
+            for item in player.ender_items.iter_mut().take(27) {
+                *item = ItemStack::empty();
             }
             for entry in ender_items {
                 let NbtTag::Compound(c) = entry else {
