@@ -8,15 +8,15 @@ use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::EntityId;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
-    encode_chunk_batch_finished, encode_game_event, encode_remove_entities,
-    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
-    obfuscate_seed,
+    encode_game_event, encode_remove_entities, encode_set_chunk_cache_center,
+    encode_set_default_spawn_position, encode_set_time, ids, obfuscate_seed,
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
-    TickKind, TickPriority, TicketKind, TicketManager, chunk_view_diff,
+    TickKind, TickPriority, TicketKind, TicketManager,
 };
 
+use super::chunk_loader::PlayerChunkLoaderManager;
 use super::tracker::SpatialEntityTracker;
 use super::{OutboundPacket, ServerLevel};
 use crate::server::config::EntityActivationConfig;
@@ -96,6 +96,8 @@ pub struct DimensionRuntime {
     pub entity_ids: HashSet<EntityId>,
     /// Spatial chunk-bucketed entity tracker and MC 26.3 delta movement encoder.
     pub tracker: SpatialEntityTracker,
+    /// Per-player Paper/Moonrise-style async chunk loader and rate-limited batch sender.
+    pub chunk_loader: PlayerChunkLoaderManager,
     /// Consecutive ticks this dimension has had zero players and zero active tickets (vanilla `emptyTime`).
     pub empty_ticks: u32,
 }
@@ -423,7 +425,10 @@ impl ServerLevel {
             ),
         );
 
-        let (to_load, _) = chunk_view_diff(None, dest_chunk, view_distance.clamp(0, 16));
+        if let Some(old_dim_world) = self.dimensions.get_mut(&old_dim) {
+            old_dim_world.runtime.chunk_loader.remove_player(entity_id);
+        }
+
         if let Some(dim) = self.dimensions.get_mut(target_dim) {
             // Keep portal arrival area loaded for 15 seconds (300 ticks) even if player leaves.
             dim.runtime.tickets.add_ticket(
@@ -434,29 +439,14 @@ impl ServerLevel {
                 Some(300),
                 self.current_tick,
             );
-        }
-        if !to_load.is_empty() {
-            self.send_to(
+            // Stream target dimension chunks asynchronously without blocking the tick loop.
+            dim.runtime.chunk_loader.add_player(
                 entity_id,
-                OutboundPacket::empty(ids::PLAY_CB_CHUNK_BATCH_START),
+                dest_chunk,
+                view_distance.clamp(0, 16),
+                HashSet::new(),
             );
-            let mut sent = 0;
-            for pos in to_load {
-                if let Ok(body) = target_chunks.encode_chunk_cached(pos).await {
-                    self.send_to(
-                        entity_id,
-                        OutboundPacket::new(ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, body),
-                    );
-                    sent += 1;
-                }
-            }
-            self.send_to(
-                entity_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-                    encode_chunk_batch_finished(sent),
-                ),
-            );
+            dim.runtime.chunk_loader.tick(&target_chunks, &self.net);
         }
 
         let tp_id = self.next_teleport_id();

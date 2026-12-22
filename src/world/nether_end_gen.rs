@@ -369,29 +369,44 @@ impl NetherChunkGenerator {
 }
 
 impl ChunkGenerator for NetherChunkGenerator {
-    fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
-        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
-        chunk.set_has_skylight(false);
+    fn terrain_radius(&self) -> i32 {
+        if self.vanilla_pipeline.is_some() {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
         if let Some(pipe) = &self.vanilla_pipeline {
-            // 5x5 terrain grid so each of the 3x3 decorated chunks around `pos` has a full
-            // 3x3 terrain neighborhood (matching Minecraft's WorldGenRegion).
+            let mut c = Chunk::new_empty(pos, self.min_y, self.section_count);
+            c.set_has_skylight(false);
+            pipe.fill_chunk(self.seed, pos, &mut c, false);
+            super::carver::apply_nether_carvers(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                pipe.sea_level,
+                pipe.default_fluid,
+                &mut c,
+            );
+            return c;
+        }
+        self.generate_chunk(pos)
+    }
+
+    fn generate_chunk_with_terrain(
+        &self,
+        pos: ChunkPos,
+        get_terrain: &dyn Fn(ChunkPos) -> std::sync::Arc<Chunk>,
+    ) -> Chunk {
+        if let Some(pipe) = &self.vanilla_pipeline {
             let mut grid: Vec<Chunk> = Vec::with_capacity(25);
             for dz in -2..=2 {
                 for dx in -2..=2 {
                     let cp = ChunkPos::new(pos.x + dx, pos.z + dz);
-                    let mut c = Chunk::new_empty(cp, self.min_y, self.section_count);
-                    c.set_has_skylight(false);
-                    pipe.fill_chunk(self.seed, cp, &mut c, false);
-                    super::carver::apply_nether_carvers(
-                        self.seed,
-                        cp,
-                        pipe.noise_min_y,
-                        pipe.noise_height,
-                        pipe.sea_level,
-                        pipe.default_fluid,
-                        &mut c,
-                    );
-                    grid.push(c);
+                    grid.push((*get_terrain(cp)).clone());
                 }
             }
             super::nether_fortress::apply_nether_fortresses(
@@ -417,6 +432,17 @@ impl ChunkGenerator for NetherChunkGenerator {
             );
             return grid.swap_remove(12);
         }
+        self.generate_chunk(pos)
+    }
+
+    fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+        if self.vanilla_pipeline.is_some() {
+            return self.generate_chunk_with_terrain(pos, &|cp| {
+                std::sync::Arc::new(self.generate_terrain(cp))
+            });
+        }
+        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        chunk.set_has_skylight(false);
         let base_x = pos.x * 16;
         let base_z = pos.z * 16;
 
@@ -570,8 +596,30 @@ impl EndChunkGenerator {
 }
 
 impl ChunkGenerator for EndChunkGenerator {
-    fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+    fn terrain_radius(&self) -> i32 {
+        if self.vanilla_pipeline.is_some() {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
         if let Some(pipe) = &self.vanilla_pipeline {
+            let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+            chunk.set_has_skylight(false);
+            pipe.fill_chunk(self.seed, pos, &mut chunk, true);
+            return chunk;
+        }
+        self.generate_chunk(pos)
+    }
+
+    fn generate_chunk_with_terrain(
+        &self,
+        pos: ChunkPos,
+        get_terrain: &dyn Fn(ChunkPos) -> std::sync::Arc<Chunk>,
+    ) -> Chunk {
+        if self.vanilla_pipeline.is_some() {
             // Outer End islands (`cx^2 + cz^2 > 4096`) can have chorus plants spilling across
             // adjacent chunks (`maxHorizontalSpread = 8`), so decorate on a 3x3 chunk grid.
             let dist_sq = i64::from(pos.x) * i64::from(pos.x) + i64::from(pos.z) * i64::from(pos.z);
@@ -580,19 +628,22 @@ impl ChunkGenerator for EndChunkGenerator {
                 for dz in -1..=1 {
                     for dx in -1..=1 {
                         let cp = ChunkPos::new(pos.x + dx, pos.z + dz);
-                        let mut c = Chunk::new_empty(cp, self.min_y, self.section_count);
-                        c.set_has_skylight(false);
-                        pipe.fill_chunk(self.seed, cp, &mut c, true);
-                        grid.push(c);
+                        grid.push((*get_terrain(cp)).clone());
                     }
                 }
                 place_end_chorus_plants(self.seed, pos, &mut grid);
                 return grid.swap_remove(4);
             }
-            let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
-            chunk.set_has_skylight(false);
-            pipe.fill_chunk(self.seed, pos, &mut chunk, true);
-            return chunk;
+            return (*get_terrain(pos)).clone();
+        }
+        self.generate_chunk(pos)
+    }
+
+    fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+        if self.vanilla_pipeline.is_some() {
+            return self.generate_chunk_with_terrain(pos, &|cp| {
+                std::sync::Arc::new(self.generate_terrain(cp))
+            });
         }
         let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
         chunk.set_has_skylight(false);

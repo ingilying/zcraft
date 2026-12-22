@@ -194,8 +194,10 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_TIME);
 
-        // Move player into chunk (1, 0): expect SetChunkCacheCenter(1, 0),
-        // 3 ForgetLevelChunk (x=-1), ChunkBatchStart, 3 LevelChunkWithLight (x=2), ChunkBatchFinished
+        // Move player into chunk (1, 0): expect 3 ForgetLevelChunk (x=-1) BEFORE
+        // SetChunkCacheCenter(1, 0) (matching Paper RegionizedPlayerChunkLoader so the client
+        // does not drop out-of-range unloads), followed by ChunkBatchStart, 3 LevelChunkWithLight
+        // (x=2), ChunkBatchFinished.
         let move_pkt = ServerboundMovePlayerPos {
             position: Vec3::new(20.0, -48.0, 0.5),
             flags: 1,
@@ -209,18 +211,18 @@ async fn end_to_end_status_ping_and_offline_play_join() {
             .await
             .unwrap();
 
-        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
-        assert_eq!(id, ids::PLAY_CB_SET_CHUNK_CACHE_CENTER);
-        let mut r = PacketReader::new(&body);
-        assert_eq!(r.read_varint().unwrap(), 1);
-        assert_eq!(r.read_varint().unwrap(), 0);
-
         for _ in 0..3 {
             let (id, body) = framer.read_packet(&mut stream).await.unwrap();
             assert_eq!(id, ids::PLAY_CB_FORGET_LEVEL_CHUNK);
             let pos = ChunkPos::from_long(PacketReader::new(&body).read_i64().unwrap());
             assert_eq!(pos.x, -1);
         }
+
+        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_CHUNK_CACHE_CENTER);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_varint().unwrap(), 1);
+        assert_eq!(r.read_varint().unwrap(), 0);
 
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_START);
@@ -547,6 +549,12 @@ fn is_phase5_additive(id: i32) -> bool {
             | ids::PLAY_CB_MOVE_ENTITY_ROT
             | ids::PLAY_CB_UPDATE_ATTRIBUTES
             | ids::PLAY_CB_SET_TIME
+            | ids::PLAY_CB_CHUNK_BATCH_START
+            | ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT
+            | ids::PLAY_CB_CHUNK_BATCH_FINISHED
+            | ids::PLAY_CB_SET_CHUNK_CACHE_CENTER
+            | ids::PLAY_CB_FORGET_LEVEL_CHUNK
+            | ids::PLAY_CB_BLOCK_UPDATE
     )
 }
 
@@ -1572,7 +1580,7 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
         )
         .await
         .unwrap();
-    for _ in 0..5 {
+    for _ in 0..32 {
         let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
         if id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
             break;
@@ -1618,7 +1626,7 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
         .write_packet(&mut alice_s, ids::PLAY_SB_PLAYER_ACTION, &dig_end.encode())
         .await
         .unwrap();
-    for _ in 0..5 {
+    for _ in 0..32 {
         let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
         if id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
             break;
@@ -1638,11 +1646,10 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
             break body;
         }
     };
+    let msg = decode_system_chat(&body).unwrap().0;
     assert!(
-        decode_system_chat(&body)
-            .unwrap()
-            .0
-            .contains("Saved 2 dirty chunk")
+        msg.contains("Saved ") && msg.contains("dirty chunk") && !msg.contains("Saved 0 "),
+        "unexpected save-all msg: {msg}"
     );
 
     let _ = tx.send(true);

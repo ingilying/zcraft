@@ -6,6 +6,7 @@
 
 mod activation;
 mod block_entities;
+mod chunk_loader;
 mod combat;
 mod coordinator;
 mod dimension;
@@ -27,6 +28,7 @@ mod weather;
 mod world_sim;
 mod xp_orb;
 
+pub use chunk_loader::PlayerChunkLoaderManager;
 pub use coordinator::{
     CoordinatorEvent, CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage,
     DimensionSummary, LevelRouter, ServerCoordinator,
@@ -83,6 +85,11 @@ pub const TIME_SYNC_INTERVAL_TICKS: u64 = 20;
 
 /// Default interval (in ticks) between automatic world saves (5 minutes = 6000 ticks).
 pub const DEFAULT_AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
+
+/// Maximum chunk radius sent synchronously during the initial login Play handshake.
+/// Larger view distances stream their outer rings asynchronously via `PlayerChunkLoaderManager`
+/// with `PLAY_SB_CHUNK_BATCH_RECEIVED` flow control so players enter the world immediately.
+pub const INITIAL_LOGIN_CHUNK_RADIUS: i32 = 2;
 
 /// Default player spawn point above the superflat stone floor.
 pub const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
@@ -292,6 +299,10 @@ pub enum LevelAction {
     PlayerRespawn {
         entity_id: EntityId,
     },
+    PlayerChunkBatchReceived {
+        entity_id: EntityId,
+        desired_chunks_per_tick: f32,
+    },
 }
 
 impl LevelAction {
@@ -329,7 +340,8 @@ impl LevelAction {
             | Self::PlayerPaddleBoat { entity_id, .. }
             | Self::PlayerChat { entity_id, .. }
             | Self::PlayerCommand { entity_id, .. }
-            | Self::PlayerRespawn { entity_id } => entity_id,
+            | Self::PlayerRespawn { entity_id }
+            | Self::PlayerChunkBatchReceived { entity_id, .. } => entity_id,
             Self::PlayerAttack { attacker_id, .. } => attacker_id,
         }
     }
@@ -926,7 +938,8 @@ impl ServerLevel {
         self.process_block_ticks().await;
         self.process_fluid_ticks().await;
 
-        // 4. Chunk source ticks (random ticks, natural spawning, budget-bounded idle chunk sweep)
+        // 4. Chunk source ticks (player chunk streaming, random ticks, natural spawning, idle chunk sweep)
+        self.tick_player_chunk_loaders();
         self.tick_random_blocks().await;
         if !all_dims_empty_paused {
             self.tick_natural_spawning().await;
@@ -1105,6 +1118,17 @@ impl ServerLevel {
                 target_id,
             } => self.handle_player_attack(attacker_id, target_id).await,
             LevelAction::PlayerRespawn { entity_id } => self.handle_player_respawn(entity_id).await,
+            LevelAction::PlayerChunkBatchReceived {
+                entity_id,
+                desired_chunks_per_tick,
+            } => {
+                let dim_id = self.entity_dimension(entity_id).to_owned();
+                if let Some(dim) = self.dimensions.get_mut(&dim_id) {
+                    dim.runtime
+                        .chunk_loader
+                        .on_chunk_batch_received(entity_id, desired_chunks_per_tick);
+                }
+            }
             LevelAction::PlayerClientInfo {
                 entity_id,
                 skin_parts,
@@ -1259,8 +1283,30 @@ impl ServerLevel {
         }
 
         let join_dim = entity.dimension.clone();
+        let join_chunk = entity
+            .player
+            .as_ref()
+            .map(|p| p.current_chunk)
+            .unwrap_or(ChunkPos::ZERO);
+        let join_vd = entity
+            .player
+            .as_ref()
+            .map(|p| p.view_distance)
+            .unwrap_or(view_distance);
         self.entities.insert(entity_id, entity);
         self.net.insert(entity_id, tx.clone());
+        if let Some(dim) = self.dimensions.get_mut(&join_dim) {
+            let initial_r = join_vd.clamp(0, INITIAL_LOGIN_CHUNK_RADIUS);
+            let mut already_sent = HashSet::new();
+            for dz in -initial_r..=initial_r {
+                for dx in -initial_r..=initial_r {
+                    already_sent.insert(ChunkPos::new(join_chunk.x + dx, join_chunk.z + dz));
+                }
+            }
+            dim.runtime
+                .chunk_loader
+                .add_player(entity_id, join_chunk, join_vd, already_sent);
+        }
         if let Some(coord_tx) = &self.coordinator_tx {
             let _ = coord_tx.send(CoordinatorEvent::PlayerJoinedGlobal {
                 entity_id,
@@ -1317,7 +1363,10 @@ impl ServerLevel {
         let observers = self
             .dimensions
             .get_mut(&removed.dimension)
-            .map(|d| d.runtime.tracker.remove_entity(entity_id))
+            .map(|d| {
+                d.runtime.chunk_loader.remove_player(entity_id);
+                d.runtime.tracker.remove_entity(entity_id)
+            })
             .unwrap_or_default();
         if !observers.is_empty() {
             self.net.send_to_many(
@@ -1550,11 +1599,20 @@ impl ServerLevel {
             }
         });
 
-        if let Some((old_chunk, new_chunk, radius)) = chunk_change
-            && let Some(tx) = self.net.get(entity_id).cloned()
+        if let Some((_old_chunk, new_chunk, radius)) = chunk_change
+            && let Some(dim) = self.dimensions.get_mut(&dim_id)
         {
-            let dim_chunks = self.chunks_for_dimension(&dim_id);
-            spawn_chunk_view_stream(dim_chunks, tx, Some(old_chunk), new_chunk, radius);
+            dim.runtime
+                .chunk_loader
+                .update_player(entity_id, new_chunk, radius, &self.net);
+        }
+    }
+
+    /// Advances every dimension's `PlayerChunkLoaderManager` without blocking the tick loop.
+    fn tick_player_chunk_loaders(&mut self) {
+        for dim in self.dimensions.values_mut() {
+            let chunks = Arc::clone(&dim.chunks);
+            dim.runtime.chunk_loader.tick(&chunks, &self.net);
         }
     }
 

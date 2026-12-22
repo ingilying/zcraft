@@ -129,7 +129,9 @@ async fn ticket_state_machine_and_rayon_pipeline_lifecycle() {
     let active: Vec<ChunkPos> = tm.active_chunks().into_iter().collect();
     let loaded_count = mgr.ensure_tickets_loaded(&active).await;
     assert_eq!(loaded_count, active.len());
-    // Every generated chunk has initial light computed on Rayon
+    // Light is computed once during parallel batch encoding (avoiding redundant relight on send)
+    let encoded = mgr.encode_chunks_batch_parallel(&[ChunkPos::ZERO]).await;
+    assert_eq!(encoded.len(), 1);
     let h = mgr.get_loaded_sync(ChunkPos::ZERO).unwrap();
     assert!(h.read().unwrap().block_light().is_some());
     assert!(h.read().unwrap().sky_light().is_some());

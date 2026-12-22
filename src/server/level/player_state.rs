@@ -215,50 +215,12 @@ impl ServerLevel {
         );
         self.broadcast_player_equipment_to_others(entity_id);
 
-        if let Some((dim_id, center, old_vd, new_vd)) = view_update
-            && let Some(tx) = self.net.get(entity_id).cloned()
+        if let Some((dim_id, center, _old_vd, new_vd)) = view_update
+            && let Some(dim) = self.dimensions.get_mut(&dim_id)
         {
-            // Stream newly visible chunks if expanded, or forget chunks outside the shrunk radius.
-            let old_set: std::collections::HashSet<_> =
-                crate::world::chunk_view_diff(None, center, old_vd)
-                    .0
-                    .into_iter()
-                    .collect();
-            let new_list = crate::world::chunk_view_diff(None, center, new_vd).0;
-            let new_set: std::collections::HashSet<_> = new_list.iter().copied().collect();
-            for pos in old_set.difference(&new_set) {
-                let _ = tx.send(OutboundPacket::new(
-                    ids::PLAY_CB_FORGET_LEVEL_CHUNK,
-                    crate::protocol::packets::encode_forget_level_chunk(*pos),
-                ));
-            }
-            let to_load: Vec<_> = new_list
-                .into_iter()
-                .filter(|pos| !old_set.contains(pos))
-                .collect();
-            if !to_load.is_empty() {
-                let chunks = self.chunks_for_dimension(&dim_id);
-                tokio::spawn(async move {
-                    let _ = tx.send(OutboundPacket::new(
-                        ids::PLAY_CB_CHUNK_BATCH_START,
-                        Vec::new(),
-                    ));
-                    let mut sent = 0;
-                    for pos in to_load {
-                        if let Ok(body) = chunks.encode_chunk_cached(pos).await {
-                            let _ = tx.send(OutboundPacket::new(
-                                ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT,
-                                body,
-                            ));
-                            sent += 1;
-                        }
-                    }
-                    let _ = tx.send(OutboundPacket::new(
-                        ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-                        crate::protocol::packets::encode_chunk_batch_finished(sent),
-                    ));
-                });
-            }
+            dim.runtime
+                .chunk_loader
+                .update_player(entity_id, center, new_vd, &self.net);
         }
     }
 

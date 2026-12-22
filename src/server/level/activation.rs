@@ -315,10 +315,16 @@ impl ServerLevel {
                 HashSet::new()
             };
 
-            // Batch-load any missing ticketed chunks via the Rayon generation/lighting pipeline.
+            // Schedule missing ticketed chunks asynchronously without blocking the 20 TPS tick loop.
             if !occupied.is_empty() {
-                let positions: Vec<ChunkPos> = occupied.iter().copied().collect();
-                chunks.ensure_tickets_loaded(&positions).await;
+                let missing: Vec<ChunkPos> = occupied
+                    .iter()
+                    .copied()
+                    .filter(|p| !chunks.is_loaded_sync(*p) && !chunks.is_in_flight_sync(*p))
+                    .collect();
+                if !missing.is_empty() {
+                    chunks.schedule_chunks_background(missing);
+                }
             }
 
             let mut loaded: HashSet<ChunkPos> =
@@ -672,6 +678,11 @@ mod tests {
         }
         while rx.try_recv().is_ok() {}
         level.current_tick = 60;
+        level.sweep_idle_chunks().await;
+        // Wait for the non-blocking background load scheduled by `sweep_idle_chunks` to finish,
+        // then run the next sweep to restore persisted entities from the newly loaded chunk.
+        let _ = chunks.get_or_load_chunk(ChunkPos::new(20, 20)).await;
+        level.current_tick = 80;
         level.sweep_idle_chunks().await;
 
         let restored: Vec<&Entity> = level

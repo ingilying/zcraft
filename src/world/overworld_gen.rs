@@ -497,16 +497,20 @@ impl NoiseChunkGenerator {
         (heights, biome_indices)
     }
 
-    /// Generates a full chunk using the vanilla 3D density/aquifer/material pipeline.
-    fn generate_chunk_vanilla_3d(&self, pos: ChunkPos, pipe: &VanillaOverworldPipeline) -> Chunk {
-        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+    /// Collects overlapping Jigsaw structures and their Beardifier boxes for `pos`.
+    #[allow(clippy::type_complexity)]
+    fn collect_active_jigsaws(
+        &self,
+        pos: ChunkPos,
+        pipe: &VanillaOverworldPipeline,
+    ) -> (
+        Vec<BeardifierBox>,
+        Vec<(String, ChunkPos, Arc<StructureStart>)>,
+    ) {
         let base_wx = pos.x * 16;
         let base_wz = pos.z * 16;
         let height = (self.section_count * 16) as i32;
         let max_y = self.min_y + height;
-        let mut ctx = ChunkDensityContext::new(&pipe.arena, base_wx, self.min_y, height, base_wz);
-
-        // 0. Assemble overlapping Jigsaw structures and collect Beardifier boxes BEFORE density eval
         let chunk_bb = BoundingBox::new(
             base_wx,
             self.min_y,
@@ -556,34 +560,43 @@ impl NoiseChunkGenerator {
                 }
             }
         }
+        (beardifiers, active_jigsaws)
+    }
+
+    /// Generates only the `TERRAIN`-stage chunk at `pos` (3D density + aquifer + carvers + surface).
+    fn generate_terrain_vanilla_3d(&self, pos: ChunkPos, pipe: &VanillaOverworldPipeline) -> Chunk {
+        let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
+        let base_wx = pos.x * 16;
+        let base_wz = pos.z * 16;
+        let height = (self.section_count * 16) as i32;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, base_wx, self.min_y, height, base_wz);
+
+        let (beardifiers, _) = self.collect_active_jigsaws(pos, pipe);
         if !beardifiers.is_empty() {
             ctx.set_beardifiers(beardifiers);
         }
 
-        let (_heights, _biome_indices) =
-            self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, true);
+        self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, true);
+        chunk
+    }
 
-        // Apply Paper 26.3 step 6/8/9 features across a 5x5 terrain grid so each of the
-        // 3x3 decorated chunks around `pos` has a full 3x3 WorldGenRegion.
+    /// Generates a full chunk using pre-generated `TERRAIN`-stage chunks from `get_terrain`.
+    fn generate_chunk_vanilla_3d_with_terrain(
+        &self,
+        pos: ChunkPos,
+        pipe: &VanillaOverworldPipeline,
+        get_terrain: &dyn Fn(ChunkPos) -> Arc<Chunk>,
+    ) -> Chunk {
+        let height = (self.section_count * 16) as i32;
+        let (_, active_jigsaws) = self.collect_active_jigsaws(pos, pipe);
+
+        // Assemble 5x5 terrain grid from cached TERRAIN-stage chunks so each of the
+        // 3x3 decorated chunks around `pos` has a full 3x3 WorldGenRegion without recomputing noise.
         let mut ore_grid: Vec<Chunk> = Vec::with_capacity(25);
         for dz in -2..=2 {
             for dx in -2..=2 {
-                if dx == 0 && dz == 0 {
-                    ore_grid.push(chunk);
-                    chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
-                } else {
-                    let npos = ChunkPos::new(pos.x + dx, pos.z + dz);
-                    let mut nc = Chunk::new_empty(npos, self.min_y, self.section_count);
-                    let mut nctx = ChunkDensityContext::new(
-                        &pipe.arena,
-                        npos.x * 16,
-                        self.min_y,
-                        height,
-                        npos.z * 16,
-                    );
-                    self.fill_vanilla_terrain(npos, pipe, &mut nc, &mut nctx, false, true);
-                    ore_grid.push(nc);
-                }
+                let npos = ChunkPos::new(pos.x + dx, pos.z + dz);
+                ore_grid.push((*get_terrain(npos)).clone());
             }
         }
         let ocean_floor_wg =
@@ -642,7 +655,7 @@ impl NoiseChunkGenerator {
                 );
             }
         }
-        chunk = ore_grid.swap_remove(12);
+        let mut chunk = ore_grid.swap_remove(12);
 
         for (struct_id, anchor_chunk, start) in &active_jigsaws {
             start.stamp_into_chunk(
@@ -658,6 +671,13 @@ impl NoiseChunkGenerator {
         }
         self.place_structures_filtered(&mut chunk, Some(&pipe.jigsaw_pack));
         chunk
+    }
+
+    /// Generates a full chunk standalone using the vanilla 3D density/aquifer/material pipeline.
+    fn generate_chunk_vanilla_3d(&self, pos: ChunkPos, pipe: &VanillaOverworldPipeline) -> Chunk {
+        self.generate_chunk_vanilla_3d_with_terrain(pos, pipe, &|npos| {
+            Arc::new(self.generate_terrain_vanilla_3d(npos, pipe))
+        })
     }
 
     pub fn seed(&self) -> i64 {
@@ -882,6 +902,32 @@ impl NoiseChunkGenerator {
 }
 
 impl ChunkGenerator for NoiseChunkGenerator {
+    fn terrain_radius(&self) -> i32 {
+        if self.vanilla_pipeline.is_some() {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
+        if let Some(pipe) = &self.vanilla_pipeline {
+            return self.generate_terrain_vanilla_3d(pos, pipe);
+        }
+        self.generate_chunk(pos)
+    }
+
+    fn generate_chunk_with_terrain(
+        &self,
+        pos: ChunkPos,
+        get_terrain: &dyn Fn(ChunkPos) -> Arc<Chunk>,
+    ) -> Chunk {
+        if let Some(pipe) = &self.vanilla_pipeline {
+            return self.generate_chunk_vanilla_3d_with_terrain(pos, pipe, get_terrain);
+        }
+        self.generate_chunk(pos)
+    }
+
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         if let Some(pipe) = &self.vanilla_pipeline {
             return self.generate_chunk_vanilla_3d(pos, pipe);

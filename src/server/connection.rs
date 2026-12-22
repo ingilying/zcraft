@@ -709,21 +709,23 @@ async fn send_initial_play_state(
         .await?;
 
     let dim_chunks = shared.chunks_for_dimension(join_dim);
-    let (to_load, _) = chunk_view_diff(None, spawn_chunk, radius);
+    let initial_radius = radius.min(super::level::INITIAL_LOGIN_CHUNK_RADIUS);
+    let (to_load, _) = chunk_view_diff(None, spawn_chunk, initial_radius);
     if !to_load.is_empty() {
+        // Preload initial chunks + 1-chunk neighbor margin in parallel on Rayon (with TERRAIN cache)
+        // so border block/sky light is stable on first send.
+        let (preload_with_margin, _) = chunk_view_diff(None, spawn_chunk, initial_radius + 1);
+        dim_chunks.ensure_tickets_loaded(&preload_with_margin).await;
+        let encoded = dim_chunks.encode_chunks_batch_parallel(&to_load).await;
+
         framer
             .write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[])
             .await?;
-        let mut sent = 0;
-        for pos in to_load {
-            let chunk_body = dim_chunks
-                .encode_chunk_cached(pos)
-                .await
-                .map_err(|e| ProtocolError::Io(std::io::Error::other(e.to_string())))?;
+        let sent = encoded.len() as i32;
+        for (_, chunk_body) in encoded {
             framer
                 .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
                 .await?;
-            sent += 1;
         }
         framer
             .write_packet(
@@ -1136,7 +1138,14 @@ fn dispatch_play_packet(
                 });
             }
         }
-        ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {}
+        ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {
+            if let Ok(desired_chunks_per_tick) = PacketReader::new(body).read_f32() {
+                level.send(LevelAction::PlayerChunkBatchReceived {
+                    entity_id,
+                    desired_chunks_per_tick,
+                });
+            }
+        }
         other => {
             debug!(%peer, packet_id = other, "play packet received");
         }

@@ -1,12 +1,45 @@
 //! Pluggable chunk generation trait and built-in generators (`net.minecraft.world.level.chunk.ChunkGenerator`).
 
+use std::sync::Arc;
+
 use crate::core::ChunkPos;
 
 use super::chunk::{Chunk, ChunkSection, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 
 /// Pluggable terrain generator bound to a world/dimension.
+///
+/// Supports optional two-stage generation (`TERRAIN` -> `FEATURES` / `FULL`) inspired by
+/// Paper/Moonrise's `ChunkStatus` pipeline so `ChunkManager` can compute and cache each
+/// chunk's expensive 3D terrain once and reuse it across neighboring chunks' decoration passes.
 pub trait ChunkGenerator: Send + Sync {
+    /// Generates a fully decorated chunk at `pos` standalone.
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk;
+
+    /// Chebyshev radius of cached `TERRAIN`-stage neighbor chunks needed to decorate `pos`.
+    ///
+    /// - `0`: single-stage generator (`Superflat`, `Void`, or non-vanilla fallback).
+    /// - `1`: 3×3 terrain neighborhood (e.g. outer End islands).
+    /// - `2`: 5×5 terrain neighborhood (e.g. Overworld / Nether vanilla 3D pipeline).
+    fn terrain_radius(&self) -> i32 {
+        0
+    }
+
+    /// Generates only the `TERRAIN`-stage chunk at `pos` (biomes + 3D noise + aquifer + carvers + surface).
+    /// Depends only on `pos` and is completely parallelizable and reusable across neighboring chunks.
+    fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
+        self.generate_chunk(pos)
+    }
+
+    /// Generates the fully decorated chunk at `pos` using pre-generated `TERRAIN`-stage chunks
+    /// fetched via `get_terrain` for all coordinates within `terrain_radius()` of `pos`.
+    fn generate_chunk_with_terrain(
+        &self,
+        pos: ChunkPos,
+        get_terrain: &dyn Fn(ChunkPos) -> Arc<Chunk>,
+    ) -> Chunk {
+        let _ = get_terrain;
+        self.generate_chunk(pos)
+    }
 }
 
 /// Superflat generator filling the bottom section (`Y = -64..-48`) with `floor_block_state_id`.

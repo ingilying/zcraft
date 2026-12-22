@@ -5,7 +5,7 @@
 //! Cross-dimension travel transfers `Entity` ownership atomically over channels through
 //! `ServerCoordinator`, issuing the full MC 26.3 `Respawn` + chunk view + tracker rebuild sequence.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -18,12 +18,12 @@ use crate::core::{Identifier, Vec3};
 use crate::entity::{Entity, EntityId};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty,
-    encode_chunk_batch_finished, encode_game_event, encode_player_info_add,
-    encode_player_info_remove, encode_remove_entities, encode_set_chunk_cache_center,
-    encode_set_default_spawn_position, encode_set_time, encode_system_chat, ids, obfuscate_seed,
+    encode_game_event, encode_player_info_add, encode_player_info_remove, encode_remove_entities,
+    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time,
+    encode_system_chat, ids, obfuscate_seed,
 };
 use crate::world::{
-    DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, chunk_view_diff, normalize_dimension_id,
+    DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, normalize_dimension_id,
 };
 
 use super::dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
@@ -513,30 +513,13 @@ impl DimensionActor {
                             Some(300),
                             self.level.current_tick,
                         );
-                    }
-
-                    let (to_load, _) =
-                        chunk_view_diff(None, dest_chunk, view_distance.clamp(0, 16));
-                    if !to_load.is_empty() {
-                        self.level
-                            .send_to(id, OutboundPacket::empty(ids::PLAY_CB_CHUNK_BATCH_START));
-                        let mut sent = 0;
-                        for pos in to_load {
-                            if let Ok(body) = target_chunks.encode_chunk_cached(pos).await {
-                                self.level.send_to(
-                                    id,
-                                    OutboundPacket::new(ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, body),
-                                );
-                                sent += 1;
-                            }
-                        }
-                        self.level.send_to(
+                        dim.runtime.chunk_loader.add_player(
                             id,
-                            OutboundPacket::new(
-                                ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-                                encode_chunk_batch_finished(sent),
-                            ),
+                            dest_chunk,
+                            view_distance.clamp(0, 16),
+                            HashSet::new(),
                         );
+                        dim.runtime.chunk_loader.tick(&target_chunks, &self.level.net);
                     }
 
                     let tp_id = self.level.next_teleport_id();
@@ -582,7 +565,10 @@ impl DimensionActor {
                         .level
                         .dimensions
                         .get_mut(&self.dim_id)
-                        .map(|d| d.runtime.tracker.remove_entity(entity_id))
+                        .map(|d| {
+                            d.runtime.chunk_loader.remove_player(entity_id);
+                            d.runtime.tracker.remove_entity(entity_id)
+                        })
                         .unwrap_or_default();
                     if !observers.is_empty() {
                         self.level.net.send_to_many(

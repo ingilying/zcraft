@@ -368,6 +368,15 @@ impl ZCraftServer {
             );
         };
 
+        // Kick off non-blocking background preloading of the Overworld spawn area so the first
+        // player login hits warm chunks + terrain cache instead of cold generation.
+        {
+            let spawn_chunk = overworld_spawn.block_pos().chunk_pos();
+            let preload_r = level::INITIAL_LOGIN_CHUNK_RADIUS + 1;
+            let (spawn_ring, _) = crate::world::chunk_view_diff(None, spawn_chunk, preload_r);
+            chunks.schedule_chunks_background(spawn_ring);
+        }
+
         let overworld_world = DimensionWorld {
             id: DIM_OVERWORLD.to_owned(),
             dimension_type: dim_types.overworld(),

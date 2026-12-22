@@ -3,12 +3,12 @@
 //!
 //! Inspired by Paper / Moonrise `RegionFileIOThread` and `ServerChunkCache`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use bytes::Bytes;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::core::ChunkPos;
 use crate::nbt::NbtCompound;
@@ -20,6 +20,9 @@ use super::error::{Result, WorldError};
 use super::generator::ChunkGenerator;
 use super::light::{BlockRegion, ChunkLightData};
 
+type TerrainNotify = (Arc<Chunk>, Vec<oneshot::Sender<Arc<Chunk>>>);
+type ChunkEncodeItem = (usize, ChunkPos, ChunkHandle, Vec<(ChunkPos, ChunkHandle)>);
+
 /// Shared handle to a loaded chunk protected by a low-overhead synchronous `std::sync::RwLock`.
 ///
 /// Chunk reads and writes are purely in-memory nanosecond operations and never cross `.await`
@@ -27,10 +30,45 @@ use super::light::{BlockRegion, ChunkLightData};
 /// access block state data without Tokio async lock overhead.
 pub type ChunkHandle = Arc<RwLock<Chunk>>;
 
+/// Maximum number of `TERRAIN`-stage prototype chunks retained in memory for neighbor reuse.
+const MAX_TERRAIN_CACHE_CHUNKS: usize = 2048;
+
+/// Bounded FIFO cache of immutable `TERRAIN`-stage chunks shared across neighboring chunks'
+/// feature decoration passes (eliminates 5×5 / 3×3 redundant 3D noise evaluation).
+#[derive(Default)]
+struct TerrainCache {
+    map: HashMap<ChunkPos, Arc<Chunk>>,
+    order: VecDeque<ChunkPos>,
+}
+
+impl TerrainCache {
+    fn get(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
+        self.map.get(&pos).cloned()
+    }
+
+    fn insert(&mut self, pos: ChunkPos, chunk: Arc<Chunk>) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.map.entry(pos) {
+            e.insert(chunk);
+            self.order.push_back(pos);
+            while self.map.len() > MAX_TERRAIN_CACHE_CHUNKS {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.map.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 enum IoCommand {
     Load {
         pos: ChunkPos,
         reply: oneshot::Sender<Result<Option<Chunk>>>,
+    },
+    LoadBatch {
+        positions: Vec<ChunkPos>,
+        reply: oneshot::Sender<Vec<(ChunkPos, Result<Option<Chunk>>)>>,
     },
     Save {
         chunk: Box<Chunk>,
@@ -56,6 +94,13 @@ impl IoWorker {
                     match cmd {
                         IoCommand::Load { pos, reply } => {
                             let _ = reply.send(storage.load_chunk(pos));
+                        }
+                        IoCommand::LoadBatch { positions, reply } => {
+                            let mut out = Vec::with_capacity(positions.len());
+                            for pos in positions {
+                                out.push((pos, storage.load_chunk(pos)));
+                            }
+                            let _ = reply.send(out);
                         }
                         IoCommand::Save { chunk, reply } => {
                             let _ = reply.send(storage.save_chunk(&chunk));
@@ -90,6 +135,27 @@ impl IoWorker {
         })?
     }
 
+    async fn load_batch(&self, positions: Vec<ChunkPos>) -> Result<Vec<(ChunkPos, Result<Option<Chunk>>)>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(IoCommand::LoadBatch {
+                positions,
+                reply: reply_tx,
+            })
+            .map_err(|_| {
+                WorldError::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "region I/O worker stopped",
+                ))
+            })?;
+        reply_rx.await.map_err(|_| {
+            WorldError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "region I/O worker dropped reply",
+            ))
+        })
+    }
+
     async fn save(&self, chunk: Chunk) -> Result<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
@@ -116,10 +182,13 @@ impl IoWorker {
     }
 }
 
-/// Async chunk manager handling caching, deduplicated loading/generation, and disk persistence.
+/// Async chunk manager handling caching, staged terrain reuse, deduplicated loading/generation,
+/// and disk persistence.
 pub struct ChunkManager {
     chunks: RwLock<HashMap<ChunkPos, ChunkHandle>>,
-    in_flight: Mutex<HashMap<ChunkPos, Vec<oneshot::Sender<Result<ChunkHandle>>>>>,
+    in_flight: StdMutex<HashMap<ChunkPos, Vec<oneshot::Sender<Result<ChunkHandle>>>>>,
+    terrain_cache: RwLock<TerrainCache>,
+    terrain_in_flight: StdMutex<HashMap<ChunkPos, Vec<oneshot::Sender<Arc<Chunk>>>>>,
     generator: Arc<dyn ChunkGenerator>,
     io: Option<IoWorker>,
     anti_xray: Option<Arc<AntiXrayEngine>>,
@@ -130,7 +199,9 @@ impl ChunkManager {
     pub fn in_memory(generator: Arc<dyn ChunkGenerator>) -> Self {
         Self {
             chunks: RwLock::new(HashMap::new()),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: StdMutex::new(HashMap::new()),
+            terrain_cache: RwLock::new(TerrainCache::default()),
+            terrain_in_flight: StdMutex::new(HashMap::new()),
             generator,
             io: None,
             anti_xray: None,
@@ -156,7 +227,9 @@ impl ChunkManager {
         let io = IoWorker::spawn(region_dir, section_count, has_skylight)?;
         Ok(Self {
             chunks: RwLock::new(HashMap::new()),
-            in_flight: Mutex::new(HashMap::new()),
+            in_flight: StdMutex::new(HashMap::new()),
+            terrain_cache: RwLock::new(TerrainCache::default()),
+            terrain_in_flight: StdMutex::new(HashMap::new()),
             generator,
             io: Some(io),
             anti_xray: None,
@@ -225,57 +298,194 @@ impl ChunkManager {
         out
     }
 
-    /// Generates all uncached chunks in `positions` in parallel across Rayon worker threads
-    /// without blocking the Tokio runtime, inserting them into the chunk cache.
-    pub async fn preload_chunks_parallel(&self, positions: &[ChunkPos]) -> usize {
-        let missing: Vec<ChunkPos> = {
-            let guard = self.chunks.read().expect("chunks lock poisoned");
-            positions
-                .iter()
-                .copied()
-                .filter(|p| !guard.contains_key(p))
-                .collect()
-        };
-        if missing.is_empty() {
-            return 0;
-        }
-        let generator = Arc::clone(&self.generator);
-        let generated: Vec<(ChunkPos, Chunk)> = tokio::task::spawn_blocking(move || {
-            use rayon::prelude::*;
-            missing
-                .into_par_iter()
-                .map(|pos| (pos, generator.generate_chunk(pos)))
-                .collect()
-        })
-        .await
-        .unwrap_or_default();
-
-        let count = generated.len();
-        let mut guard = self.chunks.write().expect("chunks lock poisoned");
-        for (pos, chunk) in generated {
-            guard
-                .entry(pos)
-                .or_insert_with(|| Arc::new(RwLock::new(chunk)));
-        }
-        count
+    /// Returns `true` if `pos` is currently loaded in memory.
+    pub fn is_loaded_sync(&self, pos: ChunkPos) -> bool {
+        self.chunks
+            .read()
+            .expect("chunks lock poisoned")
+            .contains_key(&pos)
     }
 
-    /// Ensures all `positions` are loaded in memory using a two-stage pipeline:
-    /// 1. Checks disk storage (`IoWorker`) for uncached chunks.
-    /// 2. Generates all remaining new chunks and computes their initial block/sky light
-    ///    in parallel on the Rayon thread pool without blocking Tokio workers.
-    ///
-    /// Returns the number of newly loaded or generated chunks.
-    pub async fn ensure_tickets_loaded(&self, positions: &[ChunkPos]) -> usize {
-        let missing: Vec<ChunkPos> = {
-            let guard = self.chunks.read().expect("chunks lock poisoned");
-            positions
-                .iter()
-                .copied()
-                .filter(|p| !guard.contains_key(p))
-                .collect()
-        };
+    /// Returns `true` if `pos` is currently being loaded or generated by a background task.
+    pub fn is_in_flight_sync(&self, pos: ChunkPos) -> bool {
+        self.in_flight
+            .lock()
+            .expect("in_flight lock poisoned")
+            .contains_key(&pos)
+    }
+
+    /// Returns `true` if every chunk within Chebyshev `radius` of `center` (inclusive) is loaded.
+    /// Mirrors Paper/Moonrise `areNeighboursGenerated(x, z, radius)` before sending chunks to clients.
+    pub fn are_neighbours_loaded_sync(&self, center: ChunkPos, radius: i32) -> bool {
+        let guard = self.chunks.read().expect("chunks lock poisoned");
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if !guard.contains_key(&ChunkPos::new(center.x + dx, center.z + dz)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Ensures `TERRAIN`-stage chunks for all `positions` are present in `terrain_cache`,
+    /// deduplicating concurrent requests and computing missing terrain in parallel on Rayon.
+    async fn ensure_terrain_loaded(&self, positions: &[ChunkPos]) -> HashMap<ChunkPos, Arc<Chunk>> {
+        let mut unique: Vec<ChunkPos> = Vec::with_capacity(positions.len());
+        let mut seen: HashSet<ChunkPos> = HashSet::with_capacity(positions.len());
+        for &pos in positions {
+            if seen.insert(pos) {
+                unique.push(pos);
+            }
+        }
+
+        let mut result: HashMap<ChunkPos, Arc<Chunk>> = HashMap::with_capacity(unique.len());
+        let mut missing: Vec<ChunkPos> = Vec::new();
+        {
+            let cache = self
+                .terrain_cache
+                .read()
+                .expect("terrain_cache lock poisoned");
+            for pos in unique {
+                if let Some(chunk) = cache.get(pos) {
+                    result.insert(pos, chunk);
+                } else {
+                    missing.push(pos);
+                }
+            }
+        }
+
         if missing.is_empty() {
+            return result;
+        }
+
+        let mut waiting: Vec<(ChunkPos, oneshot::Receiver<Arc<Chunk>>)> = Vec::new();
+        let mut to_compute: Vec<ChunkPos> = Vec::new();
+        {
+            let mut inflight = self
+                .terrain_in_flight
+                .lock()
+                .expect("terrain_in_flight lock poisoned");
+            let cache = self
+                .terrain_cache
+                .read()
+                .expect("terrain_cache lock poisoned");
+            for pos in missing {
+                if let Some(chunk) = cache.get(pos) {
+                    result.insert(pos, chunk);
+                } else if let Some(waiters) = inflight.get_mut(&pos) {
+                    let (tx, rx) = oneshot::channel();
+                    waiters.push(tx);
+                    waiting.push((pos, rx));
+                } else {
+                    inflight.insert(pos, Vec::new());
+                    to_compute.push(pos);
+                }
+            }
+        }
+
+        if !to_compute.is_empty() {
+            let generator = Arc::clone(&self.generator);
+            let computed: Vec<(ChunkPos, Arc<Chunk>)> = tokio::task::spawn_blocking(move || {
+                use rayon::prelude::*;
+                to_compute
+                    .into_par_iter()
+                    .map(|pos| (pos, Arc::new(generator.generate_terrain(pos))))
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+
+            {
+                let mut cache = self
+                    .terrain_cache
+                    .write()
+                    .expect("terrain_cache lock poisoned");
+                for (pos, chunk) in &computed {
+                    cache.insert(*pos, Arc::clone(chunk));
+                }
+            }
+
+            let mut to_notify: Vec<TerrainNotify> = Vec::with_capacity(computed.len());
+            {
+                let mut inflight = self
+                    .terrain_in_flight
+                    .lock()
+                    .expect("terrain_in_flight lock poisoned");
+                for (pos, chunk) in computed {
+                    if let Some(waiters) = inflight.remove(&pos)
+                        && !waiters.is_empty()
+                    {
+                        to_notify.push((Arc::clone(&chunk), waiters));
+                    }
+                    result.insert(pos, chunk);
+                }
+            }
+            for (chunk, waiters) in to_notify {
+                for tx in waiters {
+                    let _ = tx.send(Arc::clone(&chunk));
+                }
+            }
+        }
+
+        for (pos, rx) in waiting {
+            if let Ok(chunk) = rx.await {
+                result.insert(pos, chunk);
+            } else {
+                // Fallback if the peer task was cancelled before notifying
+                let generator = Arc::clone(&self.generator);
+                if let Ok(chunk) =
+                    tokio::task::spawn_blocking(move || Arc::new(generator.generate_terrain(pos)))
+                        .await
+                {
+                    result.insert(pos, chunk);
+                }
+            }
+        }
+
+        result
+    }
+
+    /// Generates all uncached chunks in `positions` in parallel across Rayon worker threads
+    /// using the staged `TERRAIN` cache and `in_flight` deduplication.
+    pub async fn preload_chunks_parallel(&self, positions: &[ChunkPos]) -> usize {
+        self.ensure_tickets_loaded(positions).await
+    }
+
+    /// Fires a non-blocking background task to load/generate any uncached, non-in-flight chunks
+    /// in `positions`. Returns immediately without blocking the caller or tick loop.
+    pub fn schedule_chunks_background(self: &Arc<Self>, positions: Vec<ChunkPos>) {
+        if positions.is_empty() {
+            return;
+        }
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = mgr.ensure_tickets_loaded(&positions).await;
+        });
+    }
+
+    /// Ensures all `positions` are loaded in memory using a deduplicated two-stage pipeline:
+    /// 1. Claims uncached, non-in-flight chunks in `self.in_flight` (preventing duplicate work).
+    /// 2. Batch-checks disk storage (`IoWorker::load_batch`) for claimed chunks.
+    /// 3. Pre-computes/reuses cached `TERRAIN`-stage neighbor chunks on Rayon, then runs
+    ///    feature decoration in parallel on Rayon without blocking Tokio workers.
+    ///
+    /// Returns the number of newly loaded or generated chunks inserted by this call.
+    pub async fn ensure_tickets_loaded(&self, positions: &[ChunkPos]) -> usize {
+        let mut claimed: Vec<ChunkPos> = Vec::new();
+        {
+            let mut seen = HashSet::with_capacity(positions.len());
+            let chunks = self.chunks.read().expect("chunks lock poisoned");
+            let mut inflight = self.in_flight.lock().expect("in_flight lock poisoned");
+            for &pos in positions {
+                if !seen.insert(pos) || chunks.contains_key(&pos) || inflight.contains_key(&pos) {
+                    continue;
+                }
+                inflight.insert(pos, Vec::new());
+                claimed.push(pos);
+            }
+        }
+        if claimed.is_empty() {
             return 0;
         }
 
@@ -283,88 +493,134 @@ impl ChunkManager {
         let mut to_generate: Vec<ChunkPos> = Vec::new();
 
         if let Some(io) = &self.io {
-            for pos in missing {
-                match io.load(pos).await {
-                    Ok(Some(chunk)) => loaded_from_disk.push((pos, chunk)),
-                    _ => to_generate.push(pos),
+            match io.load_batch(claimed.clone()).await {
+                Ok(results) => {
+                    for (pos, res) in results {
+                        match res {
+                            Ok(Some(chunk)) => loaded_from_disk.push((pos, chunk)),
+                            _ => to_generate.push(pos),
+                        }
+                    }
+                }
+                Err(_) => {
+                    to_generate = claimed;
                 }
             }
         } else {
-            to_generate = missing;
+            to_generate = claimed;
         }
 
         let generated: Vec<(ChunkPos, Chunk)> = if to_generate.is_empty() {
             Vec::new()
         } else {
-            let generator = Arc::clone(&self.generator);
-            tokio::task::spawn_blocking(move || {
-                use rayon::prelude::*;
-                to_generate
-                    .into_par_iter()
-                    .map(|pos| {
-                        let mut chunk = generator.generate_chunk(pos);
-                        let mut region = BlockRegion::around(&chunk, 1, |_| None);
-                        region.propagate_block_light();
-                        let block_layers =
-                            region.extract_block_light(pos, chunk.min_y(), chunk.sections().len());
-                        chunk.set_block_light(block_layers);
-                        if chunk.has_skylight() {
-                            region.propagate_sky_light();
-                            let sky_layers = region.extract_sky_light(
-                                pos,
-                                chunk.min_y(),
-                                chunk.sections().len(),
-                            );
-                            chunk.set_sky_light(sky_layers);
+            let radius = self.generator.terrain_radius();
+            if radius > 0 {
+                let mut terrain_needed: Vec<ChunkPos> =
+                    Vec::with_capacity(to_generate.len() * ((2 * radius + 1) as usize));
+                for &pos in &to_generate {
+                    for dz in -radius..=radius {
+                        for dx in -radius..=radius {
+                            terrain_needed.push(ChunkPos::new(pos.x + dx, pos.z + dz));
                         }
-                        (pos, chunk)
-                    })
-                    .collect()
-            })
-            .await
-            .unwrap_or_default()
+                    }
+                }
+                let terrain_map = Arc::new(self.ensure_terrain_loaded(&terrain_needed).await);
+                let generator = Arc::clone(&self.generator);
+                tokio::task::spawn_blocking(move || {
+                    use rayon::prelude::*;
+                    to_generate
+                        .into_par_iter()
+                        .map(|pos| {
+                            let chunk = generator.generate_chunk_with_terrain(pos, &|p| {
+                                terrain_map
+                                    .get(&p)
+                                    .cloned()
+                                    .unwrap_or_else(|| Arc::new(generator.generate_terrain(p)))
+                            });
+                            (pos, chunk)
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                let generator = Arc::clone(&self.generator);
+                tokio::task::spawn_blocking(move || {
+                    use rayon::prelude::*;
+                    to_generate
+                        .into_par_iter()
+                        .map(|pos| (pos, generator.generate_chunk(pos)))
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            }
         };
 
         let total = loaded_from_disk.len() + generated.len();
-        if total > 0 {
-            let mut inserted_positions: std::collections::HashSet<ChunkPos> =
-                std::collections::HashSet::with_capacity(total);
-            let mut stale_neighbours: Vec<(ChunkPos, ChunkHandle)> = Vec::new();
-            {
-                let mut guard = self.chunks.write().expect("chunks lock poisoned");
-                for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
-                    if let std::collections::hash_map::Entry::Vacant(e) = guard.entry(pos) {
-                        e.insert(Arc::new(RwLock::new(chunk)));
+        let mut inserted: Vec<(ChunkPos, ChunkHandle)> = Vec::with_capacity(total);
+        let mut inserted_positions: HashSet<ChunkPos> = HashSet::with_capacity(total);
+        let mut stale_neighbours: Vec<(ChunkPos, ChunkHandle)> = Vec::new();
+        {
+            let mut guard = self.chunks.write().expect("chunks lock poisoned");
+            for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
+                let handle = match guard.entry(pos) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let h = Arc::new(RwLock::new(chunk));
+                        e.insert(Arc::clone(&h));
                         inserted_positions.insert(pos);
+                        h
                     }
-                }
-                let mut seen = std::collections::HashSet::new();
-                for &pos in &inserted_positions {
-                    for dz in -1..=1 {
-                        for dx in -1..=1 {
-                            if dx == 0 && dz == 0 {
-                                continue;
-                            }
-                            let nb = ChunkPos::new(pos.x + dx, pos.z + dz);
-                            if !inserted_positions.contains(&nb)
-                                && seen.insert(nb)
-                                && let Some(handle) = guard.get(&nb)
-                            {
-                                stale_neighbours.push((nb, Arc::clone(handle)));
-                            }
+                    std::collections::hash_map::Entry::Occupied(e) => Arc::clone(e.get()),
+                };
+                inserted.push((pos, handle));
+            }
+            let mut seen = HashSet::new();
+            for &pos in &inserted_positions {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dz == 0 {
+                            continue;
+                        }
+                        let nb = ChunkPos::new(pos.x + dx, pos.z + dz);
+                        if !inserted_positions.contains(&nb)
+                            && seen.insert(nb)
+                            && let Some(handle) = guard.get(&nb)
+                        {
+                            stale_neighbours.push((nb, Arc::clone(handle)));
                         }
                     }
                 }
             }
-            stale_neighbours.sort_by_key(|(p, _)| (p.x, p.z));
-            for (_, handle) in stale_neighbours {
-                handle
-                    .write()
-                    .expect("chunk lock poisoned")
-                    .invalidate_cached_packet();
+        }
+
+        // Release `in_flight` entries and notify any concurrent `get_or_load_chunk` waiters.
+        let mut notifications: Vec<(ChunkHandle, Vec<oneshot::Sender<Result<ChunkHandle>>>)> =
+            Vec::new();
+        {
+            let mut inflight = self.in_flight.lock().expect("in_flight lock poisoned");
+            for (pos, handle) in inserted {
+                if let Some(waiters) = inflight.remove(&pos)
+                    && !waiters.is_empty()
+                {
+                    notifications.push((handle, waiters));
+                }
             }
         }
-        total
+        for (handle, waiters) in notifications {
+            for tx in waiters {
+                let _ = tx.send(Ok(Arc::clone(&handle)));
+            }
+        }
+
+        stale_neighbours.sort_by_key(|(p, _)| (p.x, p.z));
+        for (_, handle) in stale_neighbours {
+            handle
+                .write()
+                .expect("chunk lock poisoned")
+                .invalidate_cached_packet();
+        }
+        inserted_positions.len()
     }
 
     /// Returns a loaded chunk immediately if cached, or loads it from disk / generates it
@@ -378,7 +634,7 @@ impl ChunkManager {
 
         // 2. Deduplication check
         let waiter_rx = {
-            let mut inflight = self.in_flight.lock().await;
+            let mut inflight = self.in_flight.lock().expect("in_flight lock poisoned");
             // Re-check cache under lock to avoid race with just-finished load
             if let Some(handle) = self.get_loaded_sync(pos) {
                 return Ok(handle);
@@ -418,7 +674,12 @@ impl ChunkManager {
         };
 
         // 4. Notify all deduplicated waiters
-        let waiters = self.in_flight.lock().await.remove(&pos).unwrap_or_default();
+        let waiters = self
+            .in_flight
+            .lock()
+            .expect("in_flight lock poisoned")
+            .remove(&pos)
+            .unwrap_or_default();
         match &result {
             Ok(handle) => {
                 for tx in waiters {
@@ -467,14 +728,40 @@ impl ChunkManager {
             return Ok(disk_chunk);
         }
 
-        let generator = Arc::clone(&self.generator);
-        tokio::task::spawn_blocking(move || generator.generate_chunk(pos))
+        let radius = self.generator.terrain_radius();
+        if radius > 0 {
+            let mut terrain_needed = Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    terrain_needed.push(ChunkPos::new(pos.x + dx, pos.z + dz));
+                }
+            }
+            let terrain_map = self.ensure_terrain_loaded(&terrain_needed).await;
+            let generator = Arc::clone(&self.generator);
+            tokio::task::spawn_blocking(move || {
+                generator.generate_chunk_with_terrain(pos, &|p| {
+                    terrain_map
+                        .get(&p)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(generator.generate_terrain(p)))
+                })
+            })
             .await
             .map_err(|e| {
                 WorldError::Io(std::io::Error::other(format!(
                     "chunk generator panicked: {e}"
                 )))
             })
+        } else {
+            let generator = Arc::clone(&self.generator);
+            tokio::task::spawn_blocking(move || generator.generate_chunk(pos))
+                .await
+                .map_err(|e| {
+                    WorldError::Io(std::io::Error::other(format!(
+                        "chunk generator panicked: {e}"
+                    )))
+                })
+        }
     }
 
     /// Saves all dirty chunks asynchronously to `.mca` storage and marks them clean.
@@ -569,7 +856,12 @@ impl ChunkManager {
     /// Drops `pos` from the in-memory cache, flushing it to `.mca` storage first when dirty.
     /// Returns `false` when the chunk is not loaded or a load for it is still in flight.
     pub async fn unload_chunk(&self, pos: ChunkPos) -> Result<bool> {
-        if self.in_flight.lock().await.contains_key(&pos) {
+        if self
+            .in_flight
+            .lock()
+            .expect("in_flight lock poisoned")
+            .contains_key(&pos)
+        {
             return Ok(false);
         }
         let Some(handle) = self
@@ -598,9 +890,9 @@ impl ChunkManager {
     /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Bytes`).
     /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
     ///
-    /// On a cache miss the packet is built with block light propagated across the 3x3 chunk
-    /// neighbourhood (loaded neighbours only) and, when Anti-Xray is enabled for this manager,
-    /// with obfuscated block sections.
+    /// On a cache miss, 3×3 block/sky light propagation, Anti-Xray obfuscation, and packet
+    /// serialization run on a blocking worker thread (`spawn_blocking`) so Tokio async workers
+    /// and the 20 TPS tick loop are never stalled by CPU-bound lighting or encoding.
     pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Bytes> {
         let handle = self.get_or_load_chunk(pos).await?;
         if let Some(cached) = handle
@@ -611,11 +903,12 @@ impl ChunkManager {
             return Ok(cached);
         }
 
-        let (encoded, block_layers, sky_layers) = {
-            let loaded = self.loaded_around_sync(pos, 1);
+        let loaded = self.loaded_around_sync(pos, 1);
+        let anti_xray = self.anti_xray.clone();
+        let (encoded, block_layers, sky_layers) = tokio::task::spawn_blocking(move || {
             let mut guards = Vec::with_capacity(loaded.len());
-            for (_, handle) in &loaded {
-                guards.push(handle.read().expect("chunk lock poisoned"));
+            for (_, h) in &loaded {
+                guards.push(h.read().expect("chunk lock poisoned"));
             }
             let center = loaded
                 .iter()
@@ -640,13 +933,15 @@ impl ChunkManager {
             };
             let light =
                 ChunkLightData::compute_with_sky(center, &block_layers, sky_layers.as_deref());
-            let anti_xray = self.anti_xray.as_deref().map(|engine| (engine, &region));
+            let ax = anti_xray.as_deref().map(|engine| (engine, &region));
             (
-                center.encode_chunk_packet(&light, anti_xray),
+                center.encode_chunk_packet(&light, ax),
                 block_layers,
                 sky_layers,
             )
-        };
+        })
+        .await
+        .map_err(|e| WorldError::Io(std::io::Error::other(format!("chunk encode panicked: {e}"))))?;
 
         let mut chunk = handle.write().expect("chunk lock poisoned");
         if let Some(cached) = chunk.get_cached_packet() {
@@ -659,6 +954,108 @@ impl ChunkManager {
         let encoded = Bytes::from(encoded);
         chunk.set_cached_packet(encoded.clone());
         Ok(encoded)
+    }
+
+    /// Batch-encodes multiple already-loaded chunks in parallel on Rayon and caches their packets.
+    /// Returns `(ChunkPos, Bytes)` in the exact input order for chunks that are loaded.
+    pub async fn encode_chunks_batch_parallel(&self, positions: &[ChunkPos]) -> Vec<(ChunkPos, Bytes)> {
+        let mut results: Vec<Option<(ChunkPos, Bytes)>> = vec![None; positions.len()];
+        let mut to_encode: Vec<ChunkEncodeItem> = Vec::new();
+
+        for (idx, &pos) in positions.iter().enumerate() {
+            let Some(handle) = self.get_loaded_sync(pos) else {
+                continue;
+            };
+            if let Some(cached) = handle
+                .read()
+                .expect("chunk lock poisoned")
+                .get_cached_packet()
+            {
+                results[idx] = Some((pos, cached));
+            } else {
+                let loaded = self.loaded_around_sync(pos, 1);
+                to_encode.push((idx, pos, handle, loaded));
+            }
+        }
+
+        if !to_encode.is_empty() {
+            let anti_xray = self.anti_xray.clone();
+            let encoded_batch = tokio::task::spawn_blocking(move || {
+                use rayon::prelude::*;
+                to_encode
+                    .into_par_iter()
+                    .map(|(idx, pos, handle, loaded)| {
+                        let (encoded, block_layers, sky_layers) = {
+                            let mut guards = Vec::with_capacity(loaded.len());
+                            for (_, h) in &loaded {
+                                guards.push(h.read().expect("chunk lock poisoned"));
+                            }
+                            let Some(center) = loaded
+                                .iter()
+                                .position(|(p, _)| *p == pos)
+                                .map(|i| &*guards[i])
+                            else {
+                                return (idx, pos, None);
+                            };
+                            let mut region = BlockRegion::around(center, 1, |p| {
+                                loaded
+                                    .iter()
+                                    .position(|(candidate, _)| *candidate == p)
+                                    .map(|i| &*guards[i])
+                            });
+                            region.propagate_block_light();
+                            let block_layers = region.extract_block_light(
+                                pos,
+                                center.min_y(),
+                                center.sections().len(),
+                            );
+                            let sky_layers = if center.has_skylight() {
+                                region.propagate_sky_light();
+                                Some(region.extract_sky_light(
+                                    pos,
+                                    center.min_y(),
+                                    center.sections().len(),
+                                ))
+                            } else {
+                                None
+                            };
+                            let light = ChunkLightData::compute_with_sky(
+                                center,
+                                &block_layers,
+                                sky_layers.as_deref(),
+                            );
+                            let ax = anti_xray.as_deref().map(|engine| (engine, &region));
+                            (
+                                center.encode_chunk_packet(&light, ax),
+                                block_layers,
+                                sky_layers,
+                            )
+                        };
+                        let mut chunk = handle.write().expect("chunk lock poisoned");
+                        if let Some(cached) = chunk.get_cached_packet() {
+                            return (idx, pos, Some(cached));
+                        }
+                        chunk.set_block_light(block_layers);
+                        if let Some(sky) = sky_layers {
+                            chunk.set_sky_light(sky);
+                        }
+                        let bytes = Bytes::from(encoded);
+                        chunk.set_cached_packet(bytes.clone());
+                        (idx, pos, Some(bytes))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+
+            for (idx, pos, maybe_bytes) in encoded_batch {
+                if let Some(bytes) = maybe_bytes {
+                    results[idx] = Some((pos, bytes));
+                }
+            }
+        }
+
+        results.into_iter().flatten().collect()
     }
 
     /// Recomputes block light and sky light around `center` after a block change and returns
