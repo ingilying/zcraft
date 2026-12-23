@@ -316,7 +316,8 @@ impl LegacyRandomSource {
         let upper = i64::from(self.next(26));
         let lower = i64::from(self.next(27));
         let combined = (upper << 27) + lower;
-        (combined as f64) * (1.110223e-16_f32 as f64)
+        // nextDouble uses all 53 bits in the server bytecode.
+        combined as f64 * 2.0_f64.powi(-53)
     }
 
     #[inline]
@@ -457,7 +458,13 @@ impl WorldgenRandom {
     }
 
     #[inline]
+    thread_local! {
+        /// Debug: when `ZCRAFT_TREE_TRACE` is set, counts RNG draws (read by the tree feature).
+        pub(crate) static RNG_TRACE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
     pub fn next(&mut self, bits: u32) -> i32 {
+        Self::RNG_TRACE_CALLS.with(|c| c.set(c.get().wrapping_add(1)));
         match &mut self.inner {
             VanillaRandom::Legacy(r) => r.next(bits),
             VanillaRandom::Xoroshiro(r) => (r.next_u64() >> (64 - bits)) as i32,
@@ -506,7 +513,8 @@ impl WorldgenRandom {
         let upper = i64::from(self.next(26));
         let lower = i64::from(self.next(27));
         let combined = (upper << 27) + lower;
-        (combined as f64) * (1.110223e-16_f32 as f64)
+        // nextDouble uses all 53 bits in the server bytecode.
+        combined as f64 * 2.0_f64.powi(-53)
     }
 
     pub fn set_decoration_seed(&mut self, seed: i64, min_block_x: i32, min_block_z: i32) -> i64 {
@@ -679,7 +687,7 @@ impl Xoroshiro128PlusPlus {
     /// Exact Paper `XoroshiroRandomSource.nextDouble()`.
     #[inline]
     pub fn next_f64(&mut self) -> f64 {
-        ((self.next_u64() >> 11) as f64) * (1.110223e-16_f32 as f64)
+        (self.next_u64() >> 11) as f64 * 2.0_f64.powi(-53)
     }
 }
 

@@ -49,35 +49,48 @@ pub struct BeardifierBox {
     pub max_z: i32,
     pub ground_level_delta: i32,
     pub bury: bool,
+    pub beard_box: bool,
+    pub junction: bool,
 }
 
 impl BeardifierBox {
     /// Evaluates the vanilla beard/bury density contribution at `(x, y, z)`.
     #[inline]
     pub fn contribution(&self, x: i32, y: i32, z: i32) -> f64 {
-        let dx = (self.min_x - x).max(0).max(x - self.max_x) as f64;
-        let dz = (self.min_z - z).max(0).max(z - self.max_z) as f64;
-        if dx > 12.0 || dz > 12.0 {
-            return 0.0;
-        }
-        let ground_y = self.min_y + self.ground_level_delta;
-        let dy = (y - ground_y) as f64;
+        let dx = if self.junction {
+            x - self.min_x
+        } else {
+            (self.min_x - x).max(0).max(x - self.max_x)
+        };
+        let dz = if self.junction {
+            z - self.min_z
+        } else {
+            (self.min_z - z).max(0).max(z - self.max_z)
+        };
+        let ground = self.min_y + self.ground_level_delta;
+        let offset = y - ground;
         if self.bury {
-            let dy_box = (self.min_y - y).max(0).max(y - self.max_y) as f64;
-            let dist = (dx * dx + dy_box * dy_box + dz * dz).sqrt();
-            return (1.0 - dist / 6.0).clamp(0.0, 1.0);
+            let distance = ((dx * dx + dz * dz) as f32 + (offset as f32 * 0.5).powi(2)).sqrt();
+            return (1.0 - distance / 6.0).max(0.0) as f64;
         }
-        if dy.abs() > 12.0 {
+        let dy = if self.beard_box {
+            (ground - y).max(0).max(y - self.max_y)
+        } else {
+            offset
+        };
+        if !(-12..12).contains(&dx) || !(-12..12).contains(&dy) || !(-12..12).contains(&dz) {
             return 0.0;
         }
-        let horiz = (dx * dx + dz * dz).sqrt();
-        if horiz > 12.0 {
-            return 0.0;
-        }
-        // Positive below ground_y (builds foundation pedestal), negative above (carves room)
-        let falloff = (1.0 - horiz / 12.0).max(0.0);
-        let vert = (-dy / 12.0).clamp(-1.0, 1.0);
-        falloff * vert * 0.8
+        // Paper Beardifier.getBeardContribution. The exponential uses distance
+        // to the box, while the signed term always measures distance to ground.
+        let horizontal = dx * dx + dz * dz;
+        let kernel = (-((horizontal as f64) + (dy as f64 + 0.5).powi(2)) / 16.0).exp() as f32;
+        let vertical = offset as f32 + 0.5;
+        let half = ((horizontal as f32 + vertical * vertical) * 0.5) as f64;
+        let inv = f64::from_bits(6910469410427058090 - (half.to_bits() >> 1));
+        let inv = (inv * (1.5 - 0.5 * half * inv * inv)) as f32;
+        let scale = if self.junction { 0.4 } else { 0.8 };
+        (-vertical * inv * 0.5 * kernel * scale) as f64
     }
 }
 
@@ -972,7 +985,9 @@ impl<'a> ChunkDensityContext<'a> {
 
     /// Evaluates `node` at world coordinate `(x, y, z)` using chunk caches and 4×8×4 interpolation.
     pub fn eval(&mut self, node: NodeId, x: i32, y: i32, z: i32) -> f64 {
-        match &self.arena.ops[node.0 as usize] {
+        // DensitySampler buffers store floats, including the output of each
+        // intermediate node. Noise coordinates themselves retain double precision.
+        let value = match &self.arena.ops[node.0 as usize] {
             DensityOp::Constant(v) => *v,
             DensityOp::Add(l, r) => self.eval(*l, x, y, z) + self.eval(*r, x, y, z),
             DensityOp::Sub(l, r) => self.eval(*l, x, y, z) - self.eval(*r, x, y, z),
@@ -1012,8 +1027,8 @@ impl<'a> ChunkDensityContext<'a> {
                 if v > 0.0 { v } else { v * 0.25 }
             }
             DensityOp::Squeeze(i) => {
-                let v = self.eval(*i, x, y, z).clamp(-1.0, 1.0);
-                v / 2.0 - v * v * v / 24.0
+                let v = self.eval(*i, x, y, z).clamp(-1.0, 1.0) as f32;
+                f64::from(v / 2.0 - v * v * v / 24.0)
             }
             DensityOp::Negate(i) => -self.eval(*i, x, y, z),
             DensityOp::Clamp { input, min, max } => self.eval(*input, x, y, z).clamp(*min, *max),
@@ -1030,7 +1045,7 @@ impl<'a> ChunkDensityContext<'a> {
                 } else {
                     let f = self.eval(*first, x, y, z);
                     let s = self.eval(*second, x, y, z);
-                    f + a * (s - f)
+                    f64::from(f as f32 + a as f32 * (s as f32 - f as f32))
                 }
             }
             DensityOp::Gradient {
@@ -1045,7 +1060,10 @@ impl<'a> ChunkDensityContext<'a> {
                     Axis::Y => f64::from(y),
                     Axis::Z => f64::from(z),
                 };
-                clamped_map(c, *from_coord, *to_coord, *from_val, *to_val)
+                let factor = (*to_val as f32 - *from_val as f32) / (*to_coord - *from_coord) as f32;
+                let relative =
+                    c.clamp(from_coord.min(*to_coord), from_coord.max(*to_coord)) - from_coord;
+                f64::from(*from_val as f32 + relative as f32 * factor)
             }
             DensityOp::RangeChoice {
                 input,
@@ -1080,7 +1098,7 @@ impl<'a> ChunkDensityContext<'a> {
                 let chosen = functions[idx.min(functions.len() - 1)];
                 self.eval(chosen, x, y, z)
             }
-            DensityOp::Spline(idx) => self.eval_spline(*idx, x, y, z),
+            DensityOp::Spline(idx) => f64::from(self.eval_spline(*idx, x, y, z)),
             DensityOp::DistanceToPoint { metric, point } => {
                 let dx = f64::from(x) - point[0];
                 let dy = f64::from(y) - point[1];
@@ -1181,41 +1199,40 @@ impl<'a> ChunkDensityContext<'a> {
                 }
                 f64::from(lo)
             }
-            DensityOp::Beardifier => {
-                let mut sum = 0.0;
-                for b in &self.beardifiers {
-                    sum += b.contribution(x, y, z);
-                }
-                sum
-            }
+            DensityOp::Beardifier => self
+                .beardifiers
+                .iter()
+                .map(|b| b.contribution(x, y, z) as f32)
+                .sum::<f32>() as f64,
             DensityOp::BlendAlpha => 1.0,
             DensityOp::BlendOffset => 0.0,
             DensityOp::BlendDensity(i) => self.eval(*i, x, y, z),
-        }
+        };
+        f64::from(value as f32)
     }
 
-    fn eval_spline(&mut self, spline_idx: u16, x: i32, y: i32, z: i32) -> f64 {
+    fn eval_spline(&mut self, spline_idx: u16, x: i32, y: i32, z: i32) -> f32 {
         let spline = &self.arena.splines[spline_idx as usize];
         if spline.points.is_empty() {
             return 0.0;
         }
-        let coord = self.eval(spline.coordinate, x, y, z);
+        let coord = self.eval(spline.coordinate, x, y, z) as f32;
         let points = &spline.points;
-        if coord <= points[0].location {
+        if coord <= points[0].location as f32 {
             let v0 = self.eval_spline_value(&points[0].value, x, y, z);
-            return v0 + points[0].derivative * (coord - points[0].location);
+            return v0 + points[0].derivative as f32 * (coord - points[0].location as f32);
         }
         let last = points.len() - 1;
-        if coord >= points[last].location {
+        if coord >= points[last].location as f32 {
             let vn = self.eval_spline_value(&points[last].value, x, y, z);
-            return vn + points[last].derivative * (coord - points[last].location);
+            return vn + points[last].derivative as f32 * (coord - points[last].location as f32);
         }
         // Binary search segment [lo, lo + 1]
         let mut lo = 0usize;
         let mut hi = last;
         while lo + 1 < hi {
             let mid = (lo + hi) / 2;
-            if coord < points[mid].location {
+            if coord < points[mid].location as f32 {
                 hi = mid;
             } else {
                 lo = mid;
@@ -1223,22 +1240,22 @@ impl<'a> ChunkDensityContext<'a> {
         }
         let p0 = &points[lo];
         let p1 = &points[lo + 1];
-        let dx = p1.location - p0.location;
+        let dx = p1.location as f32 - p0.location as f32;
         if dx.abs() < 1e-12 {
             return self.eval_spline_value(&p0.value, x, y, z);
         }
-        let t = (coord - p0.location) / dx;
+        let t = (coord - p0.location as f32) / dx;
         let v0 = self.eval_spline_value(&p0.value, x, y, z);
         let v1 = self.eval_spline_value(&p1.value, x, y, z);
-        let d0 = p0.derivative * dx - (v1 - v0);
-        let d1 = -p1.derivative * dx + (v1 - v0);
+        let d0 = p0.derivative as f32 * dx - (v1 - v0);
+        let d1 = -p1.derivative as f32 * dx + (v1 - v0);
         // Cubic Hermite interpolation matching vanilla `CubicSpline.Multipoint`
-        v0 + t * (v1 - v0) + t * (1.0 - t) * (d0 * (1.0 - t) + d1 * t)
+        v0 + t * (v1 - v0) + t * (1.0 - t) * (d0 + t * (d1 - d0))
     }
 
-    fn eval_spline_value(&mut self, val: &SplineValue, x: i32, y: i32, z: i32) -> f64 {
+    fn eval_spline_value(&mut self, val: &SplineValue, x: i32, y: i32, z: i32) -> f32 {
         match val {
-            SplineValue::Constant(c) => *c,
+            SplineValue::Constant(c) => *c as f32,
             SplineValue::Nested(idx) => self.eval_spline(*idx, x, y, z),
         }
     }
@@ -1296,42 +1313,50 @@ impl<'a> ChunkDensityContext<'a> {
         let gx = (ux / grid.cell_xz).min(grid.nx - 2);
         let gy = (uy / grid.cell_y).min(grid.ny - 2);
         let gz = (uz / grid.cell_xz).min(grid.nz - 2);
-        let fx = (ux - gx * grid.cell_xz) as f64 / grid.cell_xz as f64;
-        let fy = (uy - gy * grid.cell_y) as f64 / grid.cell_y as f64;
-        let fz = (uz - gz * grid.cell_xz) as f64 / grid.cell_xz as f64;
-
-        let at = |ix: usize, iy: usize, iz: usize| grid.values[(iy * grid.nz + iz) * grid.nx + ix];
-        let c000 = at(gx, gy, gz);
-        let c100 = at(gx + 1, gy, gz);
-        let c010 = at(gx, gy + 1, gz);
-        let c110 = at(gx + 1, gy + 1, gz);
-        let c001 = at(gx, gy, gz + 1);
-        let c101 = at(gx + 1, gy, gz + 1);
-        let c011 = at(gx, gy + 1, gz + 1);
-        let c111 = at(gx + 1, gy + 1, gz + 1);
-
-        let x00 = c000 + fx * (c100 - c000);
-        let x10 = c010 + fx * (c110 - c010);
-        let x01 = c001 + fx * (c101 - c001);
-        let x11 = c011 + fx * (c111 - c011);
-        let y0 = x00 + fy * (x10 - x00);
-        let y1 = x01 + fy * (x11 - x01);
-        y0 + fz * (y1 - y0)
+        // InterpolatedFunction fills each column by interpolating Z then X,
+        // followed by repeated float additions along Y.
+        let fx = (ux - gx * grid.cell_xz) as f32 / grid.cell_xz as f32;
+        let fz = (uz - gz * grid.cell_xz) as f32 / grid.cell_xz as f32;
+        let at = |ix: usize, iy: usize, iz: usize| {
+            grid.values[(iy * grid.nz + iz) * grid.nx + ix] as f32
+        };
+        let plane = |iy| {
+            let line = |ix| {
+                let a = at(ix, iy, gz);
+                a + fz * (at(ix, iy, gz + 1) - a)
+            };
+            let left = line(gx);
+            left + fx * (line(gx + 1) - left)
+        };
+        let mut value = plane(gy);
+        let step = (plane(gy + 1) - value) / grid.cell_y as f32;
+        for _ in 0..(uy - gy * grid.cell_y) {
+            value += step;
+        }
+        f64::from(value)
     }
-}
-
-#[inline]
-fn clamped_map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
-    if (from_max - from_min).abs() < 1e-12 {
-        return to_min;
-    }
-    let t = ((val - from_min) / (from_max - from_min)).clamp(0.0, 1.0);
-    to_min + t * (to_max - to_min)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paper_cave_surfaces_preserve_near_zero_density() {
+        let pack = DensityDataPack::load_from_datapack(Path::new("assets/vanilla/26.3/data"));
+        let arena = DensityArena::compile(42, &pack).unwrap();
+        let node = arena.get_named("minecraft:overworld/final_density").unwrap();
+        // Paper 26.3 sampleVolume. Rounding the noise offsets to f32 flips
+        // these signs and changes subsequent vegetation placement attempts.
+        for (x, y, z, expected) in [
+            (67, 4, -51, -1.0794029e-6_f32),
+            (83, 4, -49, -2.7664937e-6),
+            (-80, -28, 77, 4.2724423e-8),
+        ] {
+            let mut ctx = ChunkDensityContext::new(&arena, x & !15, -64, 384, z & !15);
+            assert_eq!(ctx.eval(node, x, y, z) as f32, expected);
+        }
+    }
 
     #[test]
     fn compiles_all_vanilla_26_3_density_functions_and_evaluates_overworld() {

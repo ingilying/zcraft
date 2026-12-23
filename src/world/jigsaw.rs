@@ -12,7 +12,7 @@ use crate::core::{BlockPos, ChunkPos};
 use super::chunk::Chunk;
 use super::density::BeardifierBox;
 use super::loot_table::LootTableRegistry;
-use super::noise::Xoroshiro128PlusPlus;
+use super::noise::WorldgenRandom;
 use super::structure::{StructureRotation, StructureTemplate};
 
 /// Axis-aligned 3D integer bounding box (`net.minecraft.world.level.levelgen.structure.BoundingBox`).
@@ -134,6 +134,7 @@ pub enum TerrainAdaptation {
 pub struct PoolElement {
     pub location: Option<String>, // None for empty_pool_element
     pub projection: Projection,
+    pub processors: Option<String>,
     pub weight: u32,
 }
 
@@ -151,6 +152,7 @@ pub struct JigsawStructureDef {
     pub size: usize,
     pub max_distance_from_center: i32,
     pub project_start_to_heightmap: bool,
+    pub use_expansion_hack: bool,
     pub terrain_adaptation: TerrainAdaptation,
 }
 
@@ -161,8 +163,10 @@ pub struct PlacedPiece {
     pub origin: BlockPos,
     pub rotation: StructureRotation,
     pub projection: Projection,
+    pub processors: Option<String>,
     pub bbox: BoundingBox,
     pub ground_level_delta: i32,
+    pub junctions: Vec<BlockPos>,
 }
 
 /// A fully assembled multi-piece structure anchored at `origin_chunk`.
@@ -194,7 +198,26 @@ impl StructureStart {
                 max_z: p.bbox.max_z,
                 ground_level_delta: p.ground_level_delta,
                 bury,
+                beard_box: self.terrain_adaptation == TerrainAdaptation::BeardBox,
+                junction: false,
             })
+            .chain(
+                self.pieces
+                    .iter()
+                    .flat_map(|p| &p.junctions)
+                    .map(|p| BeardifierBox {
+                        min_x: p.x,
+                        min_y: p.y,
+                        min_z: p.z,
+                        max_x: p.x,
+                        max_y: p.y,
+                        max_z: p.z,
+                        ground_level_delta: 0,
+                        bury: false,
+                        beard_box: false,
+                        junction: true,
+                    }),
+            )
             .collect()
     }
 
@@ -206,6 +229,17 @@ impl StructureStart {
         pack: &JigsawPack,
         loot: &LootTableRegistry,
         seed: i64,
+    ) -> usize {
+        self.stamp_with_surface(chunk, pack, loot, seed, None)
+    }
+
+    pub(super) fn stamp_with_surface(
+        &self,
+        chunk: &mut Chunk,
+        pack: &JigsawPack,
+        loot: &LootTableRegistry,
+        seed: i64,
+        surface: Option<&[i32; 256]>,
     ) -> usize {
         let chunk_min_x = chunk.pos().x * 16;
         let chunk_max_x = chunk_min_x + 15;
@@ -229,7 +263,32 @@ impl StructureStart {
                 continue;
             }
             if let Some(tpl) = pack.load_template(&piece.template_id) {
-                placed += tpl.place_in_chunk(chunk, piece.origin, piece.rotation, seed, Some(loot));
+                if piece.projection == Projection::TerrainMatching {
+                    placed += stamp_terrain_piece(chunk, piece, &tpl, surface);
+                } else if piece.processors.as_deref() == Some("minecraft:farm_savanna") {
+                    use super::overworld_decor::{block_name, st};
+                    let mut farm = (*tpl).clone();
+                    for b in &mut farm.blocks {
+                        if block_name(b.state_id) != "minecraft:wheat" {
+                            continue;
+                        }
+                        let (dx, dz) = piece.rotation.transform(b.x, b.z, tpl.size[0], tpl.size[2]);
+                        let pos = piece.origin;
+                        let mut rng = WorldgenRandom::new_legacy(super::noise::mth_get_seed(
+                            pos.x + dx,
+                            pos.y + b.y,
+                            pos.z + dz,
+                        ));
+                        if rng.next_f32() < 0.1 {
+                            b.state_id = st("minecraft:melon_stem");
+                        }
+                    }
+                    placed +=
+                        farm.place_in_chunk(chunk, piece.origin, piece.rotation, seed, Some(loot));
+                } else {
+                    placed +=
+                        tpl.place_in_chunk(chunk, piece.origin, piece.rotation, seed, Some(loot));
+                }
             }
         }
         if placed > 0 {
@@ -240,6 +299,61 @@ impl StructureStart {
         }
         placed
     }
+}
+
+fn stamp_terrain_piece(
+    chunk: &mut Chunk,
+    piece: &PlacedPiece,
+    tpl: &StructureTemplate,
+    snapshot: Option<&[i32; 256]>,
+) -> usize {
+    use super::overworld_decor::{is_air, is_water, st};
+    // GravityProcessor uses WORLD_SURFACE_WG - 1 plus local Y. Resolve the whole
+    // template before writing so one block cannot raise another in its column.
+    let mut pending = Vec::new();
+    let mut heights = [None; 256];
+    for b in &tpl.blocks {
+        let (dx, dz) = piece.rotation.transform(b.x, b.z, tpl.size[0], tpl.size[2]);
+        let (x, z) = (piece.origin.x + dx, piece.origin.z + dz);
+        if x >> 4 != chunk.pos().x || z >> 4 != chunk.pos().z {
+            continue;
+        }
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let surface = *heights[lx + 16 * lz].get_or_insert_with(|| {
+            if let Some(map) = snapshot {
+                return map[lx + 16 * lz] - 1;
+            }
+            (chunk.min_y()..chunk.max_y())
+                .rev()
+                .find(|&y| !is_air(chunk.get_block(lx, y, lz)))
+                .unwrap_or(chunk.min_y() - 1)
+        });
+        let y = surface + b.y;
+        let mut state = b.state_id;
+        if piece.processors.as_deref() == Some("minecraft:street_savanna") {
+            // RuleProcessor runs before the terrain projection's GravityProcessor.
+            let template_y = piece.origin.y + b.y;
+            let water = is_water(chunk.get_block(lx, template_y, lz));
+            if state == st("minecraft:dirt_path") {
+                let mut random =
+                    WorldgenRandom::new_legacy(super::noise::mth_get_seed(x, template_y, z));
+                if water {
+                    state = st("minecraft:acacia_planks");
+                } else if random.next_f32() < 0.2 {
+                    state = st("minecraft:grass_block");
+                }
+            } else if water
+                && (state == st("minecraft:dirt") || state == st("minecraft:grass_block"))
+            {
+                state = st("minecraft:water");
+            }
+        }
+        pending.push((lx, y, lz, state));
+    }
+    for &(x, y, z, state) in &pending {
+        chunk.set_block(x, y, z, state);
+    }
+    pending.len()
 }
 
 type StartCacheKey = (i64, String, i32, i32);
@@ -303,6 +417,7 @@ impl JigsawPack {
                             size,
                             max_distance_from_center,
                             project_start_to_heightmap,
+                            use_expansion_hack: val["use_expansion_hack"] == true,
                             terrain_adaptation,
                         },
                     );
@@ -327,14 +442,39 @@ impl JigsawPack {
         {
             return Some(Arc::clone(tpl));
         }
+        // FeaturePoolElement is a one-block box with a nameless downward connector.
+        if key.starts_with("feature:") {
+            return Some(Arc::new(StructureTemplate {
+                id: key,
+                size: [1; 3],
+                blocks: vec![],
+                chests: vec![],
+                jigsaws: vec![super::structure::JigsawConnector {
+                    pos: [0; 3],
+                    front: super::structure::Direction6::Down,
+                    name: String::new(),
+                    target: "minecraft:empty".into(),
+                    pool: "minecraft:empty".into(),
+                    final_state: 0,
+                    joint: "rollable".into(),
+                }],
+            }));
+        }
         let rel = key.strip_prefix("minecraft:").unwrap_or(&key);
         let path = self
             .data_dir
             .join("minecraft/structure")
             .join(format!("{rel}.nbt"));
-        let raw_tpl = StructureTemplate::from_file(&key, &path)
+        let mut raw_tpl = StructureTemplate::from_file(&key, &path)
             .ok()
             .or_else(|| super::structure::StructureRegistry::embedded_template(&key))?;
+        raw_tpl
+            .jigsaws
+            .sort_by_key(|j| (j.pos[1], j.pos[0], j.pos[2]));
+        // Legacy village elements use STRUCTURE_AND_AIR.
+        if key.starts_with("minecraft:village/") {
+            raw_tpl.blocks.retain(|b| b.state_id != 0);
+        }
         let tpl = Arc::new(raw_tpl);
         if let Ok(mut guard) = self.templates.write() {
             guard.insert(key, Arc::clone(&tpl));
@@ -361,7 +501,7 @@ impl JigsawPack {
         let start = Arc::new(assemble_jigsaw_structure(
             self,
             structure_id,
-            seed ^ ((i64::from(cell_x) << 32) ^ i64::from(cell_z)),
+            seed,
             start_pos,
             height_fn,
         )?);
@@ -382,19 +522,25 @@ pub fn assemble_jigsaw_structure(
 ) -> Option<StructureStart> {
     let def = pack.structures.get(&normalize_id(structure_id))?;
     let start_pool = pack.pools.get(&normalize_id(&def.start_pool))?;
-    let mut rng = Xoroshiro128PlusPlus::from_seed(seed ^ 0x4165_7A01_5EED);
+    let mut rng = WorldgenRandom::new_legacy(0);
+    let anchor = start_pos.chunk_pos();
+    rng.set_large_feature_seed(seed, anchor.x, anchor.z);
+    let first_rot = StructureRotation::from_hash(rng.next_u32_bounded(4) as u64);
 
     let first_elem = pick_weighted(&start_pool.elements, &mut rng)?;
     let first_loc = first_elem.location.as_deref()?;
     let first_tpl = pack.load_template(first_loc)?;
-    let first_rot = StructureRotation::from_hash(rng.next_u64());
     let (fw, fd) = first_rot.rotated_footprint(first_tpl.size[0], first_tpl.size[2]);
+    // The Java template rotates around local (0,0). Our transform uses the low corner.
+    let (ox, oz) = first_rot.transform(0, 0, first_tpl.size[0], first_tpl.size[2]);
+    let (x, z) = (start_pos.x - ox, start_pos.z - oz);
+    let center = ((2 * x + fw - 1) / 2, (2 * z + fd - 1) / 2);
     let base_y = if def.project_start_to_heightmap {
-        height_fn(start_pos.x, start_pos.z)
+        height_fn(center.0, center.1)
     } else {
         start_pos.y
     };
-    let origin = BlockPos::new(start_pos.x, base_y, start_pos.z);
+    let origin = BlockPos::new(x, base_y, z);
     let first_bbox = BoundingBox::from_origin_and_size(origin, fw, first_tpl.size[1], fd);
 
     let mut pieces = vec![PlacedPiece {
@@ -402,8 +548,10 @@ pub fn assemble_jigsaw_structure(
         origin,
         rotation: first_rot,
         projection: first_elem.projection,
+        processors: first_elem.processors.clone(),
         bbox: first_bbox,
-        ground_level_delta: 0,
+        ground_level_delta: 1,
+        junctions: Vec::new(),
     }];
     let mut total_bbox = first_bbox;
 
@@ -411,9 +559,12 @@ pub fn assemble_jigsaw_structure(
     let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
     queue.push_back((0, 0));
 
-    let max_pieces = 64usize;
+    // Inward connectors share the free space inside their parent. Descendants
+    // using outward connectors stay in that same space.
+    let mut spaces = vec![None::<usize>];
+    let mut expanded_heights = HashMap::new();
     while let Some((parent_idx, depth)) = queue.pop_front() {
-        if depth >= def.size || pieces.len() >= max_pieces {
+        if depth > def.size {
             continue;
         }
         let parent_piece = pieces[parent_idx].clone();
@@ -421,10 +572,9 @@ pub fn assemble_jigsaw_structure(
             continue;
         };
 
-        for parent_conn in &parent_tpl.jigsaws {
-            if pieces.len() >= max_pieces {
-                break;
-            }
+        let mut connectors: Vec<_> = parent_tpl.jigsaws.iter().collect();
+        shuffle(&mut connectors, &mut rng);
+        for parent_conn in connectors {
             let pool_id = normalize_id(&parent_conn.pool);
             if pool_id == "minecraft:empty" {
                 continue;
@@ -452,60 +602,40 @@ pub fn assemble_jigsaw_structure(
                 parent_world_pos.z + foff[2],
             );
 
-            // Check distance budget from center
-            if (target_world_pos.x - origin.x).abs() > def.max_distance_from_center
-                || (target_world_pos.z - origin.z).abs() > def.max_distance_from_center
-            {
-                continue;
-            }
-
+            // Even candidates outside the assembly bounds consume shuffle draws.
+            // Check the rotated box after selecting the candidate and connector.
             // Try main pool, then fallback pool
-            let mut candidate_pools: Vec<&TemplatePool> = vec![pool];
-            let fb_id = normalize_id(&pool.fallback);
-            if fb_id != "minecraft:empty"
-                && let Some(fb) = pack.pools.get(&fb_id)
-            {
-                candidate_pools.push(fb);
+            let mut source_height = None;
+            let mut candidates = Vec::new();
+            if depth < def.size {
+                candidates.extend(shuffled_pool(pool, &mut rng));
             }
-
-            let mut placed_child = false;
-            for cand_pool in candidate_pools {
-                if placed_child {
+            if let Some(fallback) = pack.pools.get(&normalize_id(&pool.fallback)) {
+                candidates.extend(shuffled_pool(fallback, &mut rng));
+            }
+            'candidate: for elem in candidates {
+                let Some(loc) = elem.location.as_deref() else {
                     break;
-                }
-                let mut indices: Vec<usize> = (0..cand_pool.elements.len()).collect();
-                // Deterministic Fisher-Yates shuffle
-                for i in (1..indices.len()).rev() {
-                    let j = rng.next_u32_bounded((i + 1) as u32) as usize;
-                    indices.swap(i, j);
-                }
-
-                for elem_idx in indices {
-                    if placed_child {
-                        break;
-                    }
-                    let elem = &cand_pool.elements[elem_idx];
-                    let Some(loc) = elem.location.as_deref() else {
-                        continue;
-                    };
-                    let Some(child_tpl) = pack.load_template(loc) else {
-                        continue;
-                    };
-                    let rotations = [
-                        StructureRotation::None,
-                        StructureRotation::Clockwise90,
-                        StructureRotation::Clockwise180,
-                        StructureRotation::Counterclockwise90,
-                    ];
-                    let rot_start = rng.next_u32_bounded(4) as usize;
-                    for r_off in 0..4 {
-                        let rot = rotations[(rot_start + r_off) % 4];
-                        let Some(child_conn) = child_tpl.jigsaws.iter().find(|c| {
-                            c.name == parent_conn.target
-                                && c.front.rotate(rot) == parent_front.opposite()
-                        }) else {
+                };
+                let Some(child_tpl) = pack.load_template(loc) else {
+                    continue;
+                };
+                let mut rotations = [
+                    StructureRotation::None,
+                    StructureRotation::Clockwise90,
+                    StructureRotation::Clockwise180,
+                    StructureRotation::Counterclockwise90,
+                ];
+                shuffle(&mut rotations, &mut rng);
+                for rot in rotations {
+                    let mut targets: Vec<_> = child_tpl.jigsaws.iter().collect();
+                    shuffle(&mut targets, &mut rng);
+                    for child_conn in targets {
+                        if (!child_conn.name.is_empty() && child_conn.name != parent_conn.target)
+                            || child_conn.front.rotate(rot) != parent_front.opposite()
+                        {
                             continue;
-                        };
+                        }
                         let (crx, crz) = rot.transform(
                             child_conn.pos[0],
                             child_conn.pos[2],
@@ -517,35 +647,94 @@ pub fn assemble_jigsaw_structure(
                             target_world_pos.y - child_conn.pos[1],
                             target_world_pos.z - crz,
                         );
-                        if elem.projection == Projection::TerrainMatching {
-                            child_origin.y = height_fn(child_origin.x, child_origin.z);
+                        if elem.projection == Projection::TerrainMatching
+                            || parent_piece.projection == Projection::TerrainMatching
+                        {
+                            child_origin.y = *source_height.get_or_insert_with(|| {
+                                height_fn(parent_world_pos.x, parent_world_pos.z) + 1
+                            }) - child_conn.pos[1];
                         }
                         let (cw, cd) = rot.rotated_footprint(child_tpl.size[0], child_tpl.size[2]);
-                        let child_bbox = BoundingBox::from_origin_and_size(
-                            child_origin,
-                            cw,
-                            child_tpl.size[1],
-                            cd,
-                        );
-                        // Non-overlap check against all previously placed pieces
+                        let h = if def.use_expansion_hack && child_tpl.size[1] <= 16 {
+                            *expanded_heights
+                                .entry(loc)
+                                .or_insert_with(|| expanded_height(pack, &child_tpl))
+                        } else {
+                            child_tpl.size[1]
+                        };
+                        let child_bbox = BoundingBox::from_origin_and_size(child_origin, cw, h, cd);
+                        // Children of an inward-facing connector must fit inside the parent.
+                        let inside = parent_piece.bbox.contains(target_world_pos);
+                        let space = if inside {
+                            Some(parent_idx)
+                        } else {
+                            spaces[parent_idx]
+                        };
+                        let bounds = if let Some(owner) = space {
+                            pieces[owner].bbox
+                        } else {
+                            let r = def.max_distance_from_center;
+                            BoundingBox::new(
+                                center.0 - r,
+                                base_y + 1 - r,
+                                center.1 - r,
+                                center.0 + r,
+                                base_y + 1 + r,
+                                center.1 + r,
+                            )
+                        };
+                        if !bounds.contains(child_origin)
+                            || !bounds.contains(BlockPos::new(
+                                child_bbox.max_x,
+                                child_bbox.max_y,
+                                child_bbox.max_z,
+                            ))
+                        {
+                            continue;
+                        }
+                        // Only siblings sharing a free space can obstruct each other.
                         let overlaps = pieces
                             .iter()
                             .enumerate()
-                            .any(|(idx, p)| idx != parent_idx && p.bbox.intersects(&child_bbox));
+                            .any(|(idx, p)| spaces[idx] == space && p.bbox.intersects(&child_bbox));
                         if !overlaps {
                             let new_idx = pieces.len();
                             total_bbox = total_bbox.union(&child_bbox);
+                            let delta_y = parent_conn.pos[1] - child_conn.pos[1] + foff[1];
+                            let ground_level_delta = if elem.projection == Projection::Rigid {
+                                parent_piece.ground_level_delta - delta_y
+                            } else {
+                                1
+                            };
+                            let junction_y = if parent_piece.projection == Projection::Rigid {
+                                parent_world_pos.y
+                            } else if elem.projection == Projection::Rigid {
+                                child_origin.y + child_conn.pos[1]
+                            } else {
+                                child_origin.y + child_conn.pos[1] + delta_y / 2
+                            };
+                            pieces[parent_idx].junctions.push(BlockPos::new(
+                                target_world_pos.x,
+                                junction_y - parent_conn.pos[1] + parent_piece.ground_level_delta,
+                                target_world_pos.z,
+                            ));
                             pieces.push(PlacedPiece {
                                 template_id: child_tpl.id.clone(),
                                 origin: child_origin,
                                 rotation: rot,
                                 projection: elem.projection,
+                                processors: elem.processors.clone(),
                                 bbox: child_bbox,
-                                ground_level_delta: 0,
+                                ground_level_delta,
+                                junctions: vec![BlockPos::new(
+                                    parent_world_pos.x,
+                                    junction_y - child_conn.pos[1] + ground_level_delta,
+                                    parent_world_pos.z,
+                                )],
                             });
+                            spaces.push(space);
                             queue.push_back((new_idx, depth + 1));
-                            placed_child = true;
-                            break;
+                            break 'candidate;
                         }
                     }
                 }
@@ -555,16 +744,55 @@ pub fn assemble_jigsaw_structure(
 
     Some(StructureStart {
         structure_id: def.id.clone(),
-        origin_chunk: origin.chunk_pos(),
+        origin_chunk: anchor,
         bbox: total_bbox,
         terrain_adaptation: def.terrain_adaptation,
         pieces,
     })
 }
 
+// JigsawPlacement reserves vertical space for templates reached by an
+// inward-facing connector. The test is invariant under horizontal rotation.
+fn expanded_height(pack: &JigsawPack, tpl: &StructureTemplate) -> i32 {
+    let mut height = tpl.size[1];
+    for j in &tpl.jigsaws {
+        let step = j.front.offset();
+        if !(0..3).all(|i| (0..tpl.size[i]).contains(&(j.pos[i] + step[i]))) {
+            continue;
+        }
+        let Some(pool) = pack.pools.get(&normalize_id(&j.pool)) else {
+            continue;
+        };
+        for p in std::iter::once(pool).chain(pack.pools.get(&normalize_id(&pool.fallback))) {
+            for e in &p.elements {
+                if let Some(t) = e.location.as_deref().and_then(|id| pack.load_template(id)) {
+                    height = height.max(t.size[1] + 2);
+                }
+            }
+        }
+    }
+    height
+}
+
+fn shuffle<T>(items: &mut [T], rng: &mut WorldgenRandom) {
+    for i in (1..items.len()).rev() {
+        items.swap(i, rng.next_u32_bounded((i + 1) as u32) as usize);
+    }
+}
+
+fn shuffled_pool<'a>(pool: &'a TemplatePool, rng: &mut WorldgenRandom) -> Vec<&'a PoolElement> {
+    let mut entries: Vec<_> = pool
+        .elements
+        .iter()
+        .flat_map(|e| std::iter::repeat_n(e, e.weight as usize))
+        .collect();
+    shuffle(&mut entries, rng);
+    entries
+}
+
 fn pick_weighted<'a>(
     elements: &'a [PoolElement],
-    rng: &mut Xoroshiro128PlusPlus,
+    rng: &mut WorldgenRandom,
 ) -> Option<&'a PoolElement> {
     let total: u32 = elements.iter().map(|e| e.weight).sum();
     if total == 0 {
@@ -599,7 +827,11 @@ fn parse_template_pool(id: &str, val: &Value) -> Option<TemplatePool> {
                 Some("terrain_matching") => Projection::TerrainMatching,
                 _ => Projection::Rigid,
             };
-            let location = if elem_type.ends_with("empty_pool_element") {
+            let location = if elem_type.ends_with("feature_pool_element") {
+                elem["feature"]
+                    .as_str()
+                    .map(|id| format!("feature:{}", normalize_id(id)))
+            } else if elem_type.ends_with("empty_pool_element") {
                 None
             } else {
                 elem.get("location")
@@ -608,6 +840,7 @@ fn parse_template_pool(id: &str, val: &Value) -> Option<TemplatePool> {
             };
             elements.push(PoolElement {
                 location,
+                processors: elem["processors"].as_str().map(normalize_id),
                 projection,
                 weight,
             });
@@ -652,6 +885,35 @@ fn normalize_id(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::world::chunk::{OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
+
+    #[test]
+    fn savanna_start_matches_paper() {
+        let pack = JigsawPack::load_from_datapack("assets/vanilla/26.3/data");
+        let start = assemble_jigsaw_structure(
+            &pack,
+            "minecraft:village_savanna",
+            100,
+            BlockPos::new(112, 68, 0),
+            |_, _| 68,
+        )
+        .unwrap();
+        assert!(start.pieces[2].template_id.ends_with("streets/straight_02"));
+        assert_eq!(
+            start.pieces[2].rotation,
+            StructureRotation::Counterclockwise90
+        );
+        assert!(start.pieces[9].template_id.ends_with("streets/straight_11"));
+        assert_eq!(start.pieces[9].origin, BlockPos::new(121, 68, 4));
+        assert!(
+            start.pieces[0]
+                .template_id
+                .ends_with("savanna_meeting_point_3")
+        );
+        assert_eq!(
+            start.pieces[0].bbox,
+            BoundingBox::new(112, 68, 0, 120, 73, 10)
+        );
+    }
 
     #[test]
     fn assembles_vanilla_village_plains_and_stamps_across_chunks_order_independently() {

@@ -50,6 +50,57 @@ impl StructureRotation {
         }
     }
 
+    /// Apply FRONT_BACK reflection before the template's clockwise rotation.
+    pub(super) fn transform_state(self, state: u32, mirror: bool, water: bool) -> u32 {
+        if !mirror && !water && self == Self::None {
+            return state;
+        }
+        let table = BlockStateTable::global();
+        let mut props = table.properties(state);
+        if props.is_empty() {
+            return state;
+        }
+        let turns = self as usize;
+        let directions = ["north", "east", "south", "west"];
+        let rotate = |dir: &str| {
+            directions.iter().position(|&d| d == dir).map(|i| {
+                let i = if mirror { (4 - i) % 4 } else { i };
+                directions[(i + turns) % 4]
+            })
+        };
+        for (key, value) in &mut props {
+            match key.as_str() {
+                "facing" => {
+                    if let Some(d) = rotate(value) {
+                        *value = d.to_owned();
+                    }
+                }
+                "axis" if turns % 2 == 1 && value != "y" => {
+                    *value = if value == "x" { "z" } else { "x" }.to_owned();
+                }
+                "waterlogged" if water => *value = "true".to_owned(),
+                "hinge" if mirror => {
+                    *value = if value == "left" { "right" } else { "left" }.to_owned()
+                }
+                "shape" if mirror && value.ends_with("_left") => {
+                    *value = value.replace("_left", "_right")
+                }
+                "shape" if mirror && value.ends_with("_right") => {
+                    *value = value.replace("_right", "_left")
+                }
+                _ => {
+                    if let Some(d) = rotate(key) {
+                        *key = d.to_owned();
+                    }
+                }
+            }
+        }
+        GameRegistries::global()
+            .block_name_from_state(state)
+            .and_then(|name| table.state_id(&name, &props))
+            .unwrap_or(state)
+    }
+
     #[inline]
     pub fn rotated_footprint(self, size_x: i32, size_z: i32) -> (i32, i32) {
         match self {
@@ -235,7 +286,6 @@ impl StructureTemplate {
         }
 
         let regs = GameRegistries::global();
-        let chest_state = regs.block_state_id("minecraft:chest").unwrap_or(u32::MAX);
 
         enum PaletteEntry {
             Block(u32),
@@ -320,7 +370,7 @@ impl StructureTemplate {
                             z: *z,
                             state_id: *state_id,
                         });
-                        if *state_id == chest_state {
+                        if regs.block_name_from_state(*state_id).as_deref() == Some("minecraft:chest") {
                             let loot_table = c
                                 .get_compound("nbt")
                                 .and_then(|nbt| nbt.get_string("LootTable"))
@@ -476,7 +526,7 @@ impl StructureTemplate {
                     (wx - min_wx) as usize,
                     wy,
                     (wz - min_wz) as usize,
-                    blk.state_id,
+                    rotation.transform_state(blk.state_id, false, false),
                 )
                 .is_some()
             {
@@ -528,10 +578,11 @@ pub struct StructureRule {
 impl StructureRule {
     /// Deterministic chunk origin inside a `(grid_x, grid_z)` placement cell.
     pub fn chunk_in_cell(&self, world_seed: i64, grid_x: i32, grid_z: i32) -> ChunkPos {
-        let h = coord_hash(world_seed ^ self.salt, grid_x, 0, grid_z);
-        let range = (self.spacing - self.separation).max(1) as u64;
-        let ox = (h % range) as i32;
-        let oz = ((h >> 16) % range) as i32;
+        let mut rng = super::noise::WorldgenRandom::new_legacy(0);
+        rng.set_large_feature_with_salt(world_seed, grid_x, grid_z, self.salt as i32);
+        let range = (self.spacing - self.separation).max(1) as u32;
+        let ox = rng.next_u32_bounded(range) as i32;
+        let oz = rng.next_u32_bounded(range) as i32;
         ChunkPos::new(grid_x * self.spacing + ox, grid_z * self.spacing + oz)
     }
 
@@ -834,7 +885,7 @@ impl StructureRegistry {
     }
 }
 
-fn resolve_biomes_field(
+pub(super) fn resolve_biomes_field(
     data_dir: &Path,
     field: Option<&serde_json::Value>,
     cache: &mut HashMap<String, Vec<String>>,
