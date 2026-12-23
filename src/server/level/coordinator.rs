@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::core::{Identifier, Vec3};
 use crate::entity::{Entity, EntityId};
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty,
-    encode_game_event, encode_player_info_add, encode_player_info_remove, encode_remove_entities,
+    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty, encode_game_event,
+    encode_player_info_add, encode_player_info_remove, encode_remove_entities,
     encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time,
     encode_system_chat, ids, obfuscate_seed,
 };
@@ -519,7 +519,9 @@ impl DimensionActor {
                             view_distance.clamp(0, 16),
                             HashSet::new(),
                         );
-                        dim.runtime.chunk_loader.tick(&target_chunks, &self.level.net);
+                        dim.runtime
+                            .chunk_loader
+                            .tick(&target_chunks, &self.level.net);
                     }
 
                     let tp_id = self.level.next_teleport_id();

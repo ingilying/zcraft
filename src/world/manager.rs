@@ -135,7 +135,10 @@ impl IoWorker {
         })?
     }
 
-    async fn load_batch(&self, positions: Vec<ChunkPos>) -> Result<Vec<(ChunkPos, Result<Option<Chunk>>)>> {
+    async fn load_batch(
+        &self,
+        positions: Vec<ChunkPos>,
+    ) -> Result<Vec<(ChunkPos, Result<Option<Chunk>>)>> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(IoCommand::LoadBatch {
@@ -730,7 +733,8 @@ impl ChunkManager {
 
         let radius = self.generator.terrain_radius();
         if radius > 0 {
-            let mut terrain_needed = Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
+            let mut terrain_needed =
+                Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
                     terrain_needed.push(ChunkPos::new(pos.x + dx, pos.z + dz));
@@ -941,7 +945,9 @@ impl ChunkManager {
             )
         })
         .await
-        .map_err(|e| WorldError::Io(std::io::Error::other(format!("chunk encode panicked: {e}"))))?;
+        .map_err(|e| {
+            WorldError::Io(std::io::Error::other(format!("chunk encode panicked: {e}")))
+        })?;
 
         let mut chunk = handle.write().expect("chunk lock poisoned");
         if let Some(cached) = chunk.get_cached_packet() {
@@ -958,7 +964,10 @@ impl ChunkManager {
 
     /// Batch-encodes multiple already-loaded chunks in parallel on Rayon and caches their packets.
     /// Returns `(ChunkPos, Bytes)` in the exact input order for chunks that are loaded.
-    pub async fn encode_chunks_batch_parallel(&self, positions: &[ChunkPos]) -> Vec<(ChunkPos, Bytes)> {
+    pub async fn encode_chunks_batch_parallel(
+        &self,
+        positions: &[ChunkPos],
+    ) -> Vec<(ChunkPos, Bytes)> {
         let mut results: Vec<Option<(ChunkPos, Bytes)>> = vec![None; positions.len()];
         let mut to_encode: Vec<ChunkEncodeItem> = Vec::new();
 

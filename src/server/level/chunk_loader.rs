@@ -97,7 +97,9 @@ impl PlayerChunkLoaderState {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
                 let dist_sq = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
                 load_list.push((dist_sq, pos));
-                if dx.abs() <= send_radius && dz.abs() <= send_radius && !self.sent_chunks.contains(&pos)
+                if dx.abs() <= send_radius
+                    && dz.abs() <= send_radius
+                    && !self.sent_chunks.contains(&pos)
                 {
                     send_list.push((dist_sq, pos));
                 }
@@ -283,7 +285,8 @@ impl PlayerChunkLoaderManager {
             }
 
             let max_to_send = state.batch_quota.floor() as usize;
-            let mut batch: Vec<ChunkPos> = Vec::with_capacity(max_to_send.min(state.pending_send.len()));
+            let mut batch: Vec<ChunkPos> =
+                Vec::with_capacity(max_to_send.min(state.pending_send.len()));
             let mut remaining: Vec<ChunkPos> = Vec::with_capacity(state.pending_send.len());
 
             for pos in state.pending_send.drain(..) {
@@ -413,6 +416,9 @@ mod tests {
         let state = mgr.players.get(&1).unwrap();
         assert_eq!(state.unacknowledged_batches, 0);
         assert_eq!(state.desired_chunks_per_tick, 16.0);
-        assert_eq!(state.max_unacknowledged_batches, MAX_UNACKNOWLEDGED_BATCHES_ACKED);
+        assert_eq!(
+            state.max_unacknowledged_batches,
+            MAX_UNACKNOWLEDGED_BATCHES_ACKED
+        );
     }
 }
