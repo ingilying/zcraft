@@ -2,10 +2,10 @@
 //! (Paper `EnchantmentHelper.selectEnchantment` / `EnchantmentMenu.getEnchantmentList`).
 
 use crate::core::GameplayTables;
-use crate::world::vanilla_registries::{
-    EnchantmentDef, VanillaRegistries, enchantments_compatible, enchanting_table_enchantments,
-};
 use crate::world::TagRegistry;
+use crate::world::vanilla_registries::{
+    EnchantmentDef, VanillaRegistries, enchanting_table_enchantments, enchantments_compatible,
+};
 
 use super::ItemStack;
 
@@ -22,11 +22,7 @@ impl JavaRandom {
     }
 
     fn next(&mut self, bits: u32) -> i32 {
-        self.seed = self
-            .seed
-            .wrapping_mul(0x5DEECE66D)
-            .wrapping_add(0xB)
-            & ((1i64 << 48) - 1);
+        self.seed = self.seed.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & ((1i64 << 48) - 1);
         (self.seed >> (48 - bits)) as i32
     }
 
@@ -34,7 +30,7 @@ impl JavaRandom {
         if bound <= 0 {
             return 0;
         }
-        if (bound & -bound) == bound {
+        if bound.isolate_lowest_one() == bound {
             return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
         }
         loop {
@@ -121,7 +117,10 @@ fn is_tool(short: &str) -> bool {
         || short.ends_with("_hoe")
 }
 
-fn weighted_pick<'a>(rng: &mut JavaRandom, candidates: &[EnchantmentInstance<'a>]) -> Option<usize> {
+fn weighted_pick<'a>(
+    rng: &mut JavaRandom,
+    candidates: &[EnchantmentInstance<'a>],
+) -> Option<usize> {
     if candidates.is_empty() {
         return None;
     }
@@ -216,11 +215,7 @@ fn select_enchantments<'a>(
 /// Generates enchantments for `stack` at the given XP `cost` and enchanting seed.
 pub fn enchant_item(stack: &ItemStack, cost: i16, seed: i32, button: i32) -> Vec<(u16, u8)> {
     let out = enchant_item_stack(stack, cost, seed, button);
-    let mut list = if out
-        .components
-        .stored_enchantments
-        .is_empty()
-    {
+    let mut list = if out.components.stored_enchantments.is_empty() {
         out.components.enchantments
     } else {
         out.components.stored_enchantments
@@ -284,13 +279,11 @@ pub fn enchant_item_stack_with(
         list.push((id as u16, instance.level));
     }
     list.sort_by_key(|(id, _)| *id);
-    if is_book {
-        if let Some(mut book) = ItemStack::from_name("minecraft:enchanted_book", out.count) {
-            book.components = out.components.clone();
-            book.components.stored_enchantments = list;
-            book.components.enchantments.clear();
-            return book;
-        }
+    if is_book && let Some(mut book) = ItemStack::from_name("minecraft:enchanted_book", out.count) {
+        book.components = out.components.clone();
+        book.components.stored_enchantments = list;
+        book.components.enchantments.clear();
+        return book;
     }
     out.components.enchantments = list;
     out

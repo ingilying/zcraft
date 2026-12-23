@@ -95,7 +95,11 @@ fn quote(s: &str) -> String {
 }
 
 fn gen_tags(tags: &TagRegistry) -> String {
-    fn emit_table(out: &mut String, static_name: &str, map: &std::collections::HashMap<String, std::collections::HashSet<String>>) {
+    fn emit_table(
+        out: &mut String,
+        static_name: &str,
+        map: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) {
         let mut names: Vec<&String> = map.keys().collect();
         names.sort();
         let _ = writeln!(out, "pub static {static_name}: &[TagTableStatic] = &[");
@@ -122,8 +126,10 @@ fn gen_tags(tags: &TagRegistry) -> String {
     emit_table(&mut out, "ENTITY_TAGS", tags.entity_tags());
     emit_table(&mut out, "DAMAGE_TAGS", tags.damage_tags());
 
-    let mut extra: Vec<(&String, &std::collections::HashMap<String, std::collections::HashSet<String>>)> =
-        tags.extra_categories().iter().collect();
+    let mut extra: Vec<(
+        &String,
+        &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    )> = tags.extra_categories().iter().collect();
     extra.sort_by(|a, b| a.0.cmp(b.0));
     let mut refs = Vec::new();
     for (category, map) in &extra {
@@ -411,7 +417,7 @@ fn gen_recipes(recipes: &RecipeRegistry) -> String {
                 ingredient_literal(fuel),
                 shapes
                     .iter()
-                    .map(|s| ingredient_literal(s))
+                    .map(ingredient_literal)
                     .collect::<Vec<_>>()
                     .join(", "),
                 ingredient_literal(trail),
@@ -528,7 +534,11 @@ fn gen_block_transformers(pack: &BlockTransformerPack) -> String {
     let mut out = header("block transformers");
     out.push_str("pub static BLOCK_TRANSFORMERS: &[BlockTransformerStatic] = &[\n");
     for t in pack.iter_sorted() {
-        let _ = writeln!(out, "    BlockTransformerStatic {{ id: {}, data: &[", quote(&t.id));
+        let _ = writeln!(
+            out,
+            "    BlockTransformerStatic {{ id: {}, data: &[",
+            quote(&t.id)
+        );
         for d in &t.data {
             let _ = writeln!(out, "        BlockTransformDataStatic {{");
             let _ = writeln!(out, "            rules: &[");

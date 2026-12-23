@@ -273,9 +273,7 @@ impl ServerLevel {
             || held_name.ends_with("_shovel")
         {
             let above_state = self.get_world_block_in(dim, pos.offset(0, 1, 0)).await;
-            let above_name = regs
-                .block_name_from_state(above_state)
-                .unwrap_or_default();
+            let above_name = regs.block_name_from_state(above_state).unwrap_or_default();
             let face = match direction {
                 Direction::Down => "down",
                 Direction::Up => "up",
@@ -297,7 +295,7 @@ impl ServerLevel {
                 } else {
                     &data.tags
                 };
-                pack.for_tool(&held_name).and_then(|datas| {
+                pack.for_tool(held_name).and_then(|datas| {
                     let ctx = TransformContext {
                         current_state: clicked_state,
                         current_name: clicked_name,

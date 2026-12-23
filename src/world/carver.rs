@@ -563,7 +563,8 @@ pub fn apply_overworld_carvers<F>(
                         let below = chunk.get_block(lx, wy - 1, lz);
                         if below == dirt {
                             let under_fluid = regs.is_fluid_state(st);
-                            if let Some(top) = top_material(chunk, ctx, wx, wy - 1, wz, under_fluid) {
+                            if let Some(top) = top_material(chunk, ctx, wx, wy - 1, wz, under_fluid)
+                            {
                                 chunk.set_block(lx, wy - 1, lz, top);
                             }
                         }

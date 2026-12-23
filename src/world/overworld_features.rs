@@ -156,7 +156,9 @@ impl JavaBlockPosSet {
 
     #[inline]
     pub(super) fn contains(&self, pos: (i32, i32, i32)) -> bool {
-        !self.buckets.is_empty() && self.buckets[Self::hash_pos(pos.0, pos.1, pos.2) & (self.buckets.len() - 1)].contains(&pos)
+        !self.buckets.is_empty()
+            && self.buckets[Self::hash_pos(pos.0, pos.1, pos.2) & (self.buckets.len() - 1)]
+                .contains(&pos)
     }
 
     /// Removes and returns the first element in `java.util.HashSet` bucket iteration order.
@@ -224,7 +226,13 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
     }
     impl Sim {
         fn new() -> Self {
-            Self { cap: 0, threshold: 0, len: 0, buckets: Vec::new(), nodes: Vec::new() }
+            Self {
+                cap: 0,
+                threshold: 0,
+                len: 0,
+                buckets: Vec::new(),
+                nodes: Vec::new(),
+            }
         }
         fn new_node(&mut self, pos: (i32, i32, i32), hash: u32, tree: bool) -> usize {
             let i = self.nodes.len();
@@ -321,7 +329,11 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
                             root = self.rotate_left(root, xp_v);
                             let new_xp = self.nodes[x].parent;
                             xp_v = new_xp;
-                            xpp_v = if new_xp == NONE { NONE } else { self.nodes[new_xp].parent };
+                            xpp_v = if new_xp == NONE {
+                                NONE
+                            } else {
+                                self.nodes[new_xp].parent
+                            };
                         }
                         if xp_v != NONE {
                             self.nodes[xp_v].red = false;
@@ -346,7 +358,11 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
                             root = self.rotate_right(root, xp_v);
                             let new_xp = self.nodes[x].parent;
                             xp_v = new_xp;
-                            xpp_v = if new_xp == NONE { NONE } else { self.nodes[new_xp].parent };
+                            xpp_v = if new_xp == NONE {
+                                NONE
+                            } else {
+                                self.nodes[new_xp].parent
+                            };
                         }
                         if xp_v != NONE {
                             self.nodes[xp_v].red = false;
@@ -382,7 +398,7 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
             self.nodes[root].next = first;
             self.nodes[root].prev = NONE;
         }
-        fn treeify_bucket_at(&mut self, index: usize, head: usize) {
+        fn treeify_bucket_at(&mut self, _index: usize, head: usize) {
             let mut root = NONE;
             let mut x = head;
             while x != NONE {
@@ -401,7 +417,11 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
                     loop {
                         let dir = cmp_key(self.nodes[p].hash, self.nodes[p].pos, h, pos);
                         let xp = p;
-                        let next_p = if dir <= 0 { self.nodes[p].left } else { self.nodes[p].right };
+                        let next_p = if dir <= 0 {
+                            self.nodes[p].left
+                        } else {
+                            self.nodes[p].right
+                        };
                         if next_p == NONE {
                             self.nodes[x].parent = xp;
                             if dir <= 0 {
@@ -546,7 +566,11 @@ pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i
                 if dir == 0 {
                     return;
                 }
-                let next_p = if dir <= 0 { self.nodes[p].left } else { self.nodes[p].right };
+                let next_p = if dir <= 0 {
+                    self.nodes[p].left
+                } else {
+                    self.nodes[p].right
+                };
                 if next_p == NONE {
                     let xp = p;
                     let xpn = self.nodes[xp].next;
@@ -893,7 +917,8 @@ impl LushBlocks {
 
         // Include every state (notably deepslate axes and cave vine ages).
         let moss_replaceable = super::overworld_decor::tag_states("minecraft:moss_replaceable");
-        let lush_ground_replaceable = super::overworld_decor::tag_states("minecraft:lush_ground_replaceable");
+        let lush_ground_replaceable =
+            super::overworld_decor::tag_states("minecraft:lush_ground_replaceable");
 
         let mut non_solid_plants = vec![
             moss_carpet,
@@ -1891,7 +1916,6 @@ fn apply_step9_for_chunk(
     }
 
     world.run_generic_range(pack, 81, 109, seed, cx, cz, min_y, height);
-
 }
 
 struct TreeBlocks {

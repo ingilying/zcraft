@@ -28,8 +28,8 @@ pub mod noise;
 pub mod ore_feature;
 pub mod overworld_decor;
 pub mod overworld_features;
-pub(crate) mod overworld_tree;
 pub mod overworld_gen;
+pub(crate) mod overworld_tree;
 pub mod palette;
 pub mod placement;
 pub mod recipe;
@@ -81,10 +81,6 @@ pub use recipe::{
     RecipeRegistry, ShapedRecipe, ShapelessRecipe, SmeltingRecipe, SmithingTransformRecipe,
     SmithingTrimRecipe, SpecialRecipe, SpecialRecipeKind, StonecuttingRecipe, TransmuteRecipe,
 };
-pub use vanilla_registries::{
-    BannerPattern, DecoratedPotPattern, EnchantmentDef, Instrument, JukeboxSong, PaintingVariant,
-    TrimMaterial, TrimPattern, VanillaRegistries,
-};
 pub use redstone::{
     LAVA_TICK_DELAY, MAX_REDSTONE_POWER, SimulationBlocks, WATER_TICK_DELAY, compute_fluid_spread,
     evaluate_redstone_power,
@@ -102,6 +98,10 @@ pub use tick_cache::TickChunkCache;
 pub use ticket::{ChunkLoadLevel, ChunkTicket, TicketKind, TicketManager};
 pub use ticks::{
     ChunkTicks, LevelTicks, MAX_SCHEDULED_TICKS_PER_TICK, ScheduledTick, TickKind, TickPriority,
+};
+pub use vanilla_registries::{
+    BannerPattern, DecoratedPotPattern, EnchantmentDef, Instrument, JukeboxSong, PaintingVariant,
+    TrimMaterial, TrimPattern, VanillaRegistries,
 };
 pub use worldgen_data::{BiomeRule, NoiseParams, OreRule, OverworldDataPack, TreeRule};
 

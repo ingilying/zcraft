@@ -1388,15 +1388,15 @@ mod tests {
         for step in 0..20 {
             let batch = 1 + (next_seed(&mut seed) % 4) as usize;
             for _ in 0..batch {
-                let (chunk, x) = if next_seed(&mut seed) % 2 == 0 {
-                    let x = if next_seed(&mut seed) % 2 == 0 {
+                let (chunk, x) = if next_seed(&mut seed).is_multiple_of(2) {
+                    let x = if next_seed(&mut seed).is_multiple_of(2) {
                         15
                     } else {
                         next_seed(&mut seed) % 16
                     };
                     (&mut center, x as usize)
                 } else {
-                    let x = if next_seed(&mut seed) % 2 == 0 {
+                    let x = if next_seed(&mut seed).is_multiple_of(2) {
                         0
                     } else {
                         next_seed(&mut seed) % 16

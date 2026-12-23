@@ -186,7 +186,7 @@ pub struct DecoratedPotPattern {
     pub asset_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VanillaRegistries {
     pub enchantments: Vec<EnchantmentDef>,
     pub trim_patterns: Vec<TrimPattern>,
@@ -196,21 +196,6 @@ pub struct VanillaRegistries {
     pub painting_variants: Vec<PaintingVariant>,
     pub banner_patterns: Vec<BannerPattern>,
     pub decorated_pot_patterns: Vec<DecoratedPotPattern>,
-}
-
-impl Default for VanillaRegistries {
-    fn default() -> Self {
-        Self {
-            enchantments: Vec::new(),
-            trim_patterns: Vec::new(),
-            trim_materials: Vec::new(),
-            jukebox_songs: Vec::new(),
-            instruments: Vec::new(),
-            painting_variants: Vec::new(),
-            banner_patterns: Vec::new(),
-            decorated_pot_patterns: Vec::new(),
-        }
-    }
 }
 
 impl VanillaRegistries {
@@ -322,9 +307,7 @@ impl VanillaRegistries {
     }
 
     pub fn enchantment(&self, id: &str) -> Option<&EnchantmentDef> {
-        self.enchantments
-            .iter()
-            .find(|e| normalize(id) == e.id)
+        self.enchantments.iter().find(|e| normalize(id) == e.id)
     }
 
     pub fn enchantment_by_index(&self, index: usize) -> Option<&EnchantmentDef> {
@@ -354,9 +337,7 @@ impl VanillaRegistries {
     }
 
     pub fn banner_pattern(&self, id: &str) -> Option<&BannerPattern> {
-        self.banner_patterns
-            .iter()
-            .find(|b| normalize(id) == b.id)
+        self.banner_patterns.iter().find(|b| normalize(id) == b.id)
     }
 
     pub fn decorated_pot_pattern(&self, id: &str) -> Option<&DecoratedPotPattern> {
@@ -411,9 +392,7 @@ fn load_enchantments(dir: &Path) -> Vec<EnchantmentDef> {
         .into_iter()
         .filter_map(|(id, json)| {
             let supported_items = Ingredient::from_json(json.get("supported_items")?)?;
-            let primary_items = json
-                .get("primary_items")
-                .and_then(Ingredient::from_json);
+            let primary_items = json.get("primary_items").and_then(Ingredient::from_json);
             let slots = json
                 .get("slots")
                 .and_then(|v| v.as_array())
@@ -639,7 +618,7 @@ pub fn enchanting_table_enchantments<'a>(
 
 /// Returns true when two enchantments may coexist on one item (`Enchantment.areCompatible`).
 pub fn enchantments_compatible(
-    reg: &VanillaRegistries,
+    _reg: &VanillaRegistries,
     tags: &TagRegistry,
     a: &EnchantmentDef,
     b: &EnchantmentDef,

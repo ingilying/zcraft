@@ -1345,7 +1345,9 @@ mod tests {
     fn paper_cave_surfaces_preserve_near_zero_density() {
         let pack = DensityDataPack::load_from_datapack(Path::new("assets/vanilla/26.3/data"));
         let arena = DensityArena::compile(42, &pack).unwrap();
-        let node = arena.get_named("minecraft:overworld/final_density").unwrap();
+        let node = arena
+            .get_named("minecraft:overworld/final_density")
+            .unwrap();
         // Paper 26.3 sampleVolume. Rounding the noise offsets to f32 flips
         // these signs and changes subsequent vegetation placement attempts.
         for (x, y, z, expected) in [

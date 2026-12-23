@@ -457,7 +457,6 @@ impl WorldgenRandom {
         }
     }
 
-    #[inline]
     thread_local! {
         /// Debug: when `ZCRAFT_TREE_TRACE` is set, counts RNG draws (read by the tree feature).
         pub(crate) static RNG_TRACE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

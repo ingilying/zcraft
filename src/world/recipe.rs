@@ -1028,9 +1028,7 @@ impl RecipeRegistry {
             stack_item_name(addition)?,
         );
         let recipe = self.smithing_transform.iter().find(|r| {
-            r.template.matches(&t, tags)
-                && r.base.matches(&b, tags)
-                && r.addition.matches(&a, tags)
+            r.template.matches(&t, tags) && r.base.matches(&b, tags) && r.addition.matches(&a, tags)
         })?;
         let mut out = ItemStack::from_name(&recipe.result_item, recipe.result_count)?;
         out.components = base.components.clone();
@@ -1051,9 +1049,7 @@ impl RecipeRegistry {
             stack_item_name(addition)?,
         );
         self.smithing_trim.iter().find(|r| {
-            r.template.matches(&t, tags)
-                && r.base.matches(&b, tags)
-                && r.addition.matches(&a, tags)
+            r.template.matches(&t, tags) && r.base.matches(&b, tags) && r.addition.matches(&a, tags)
         })
     }
 
@@ -1069,10 +1065,7 @@ impl RecipeRegistry {
         if grid.len() != width * height {
             return None;
         }
-        let names: Vec<Option<String>> = grid
-            .iter()
-            .map(|s| stack_item_name(s))
-            .collect();
+        let names: Vec<Option<String>> = grid.iter().map(stack_item_name).collect();
         let refs: Vec<Option<&str>> = names.iter().map(|n| n.as_deref()).collect();
         if let Some(out) = self.match_crafting(width, height, &refs, tags) {
             return Some(out);
@@ -1149,10 +1142,7 @@ impl RecipeRegistry {
                                 )
                             })
                             .collect();
-                        custom.insert(
-                            "pot_decorations",
-                            crate::nbt::NbtTag::List(decorations),
-                        );
+                        custom.insert("pot_decorations", crate::nbt::NbtTag::List(decorations));
                         out.components.custom_data = Some(custom);
                         return Some(out);
                     }
@@ -1256,9 +1246,7 @@ impl RecipeRegistry {
         }
 
         // `minecraft:crafting_special_bannerduplicate`: two matching banners -> copy.
-        if non_empty.len() == 2
-            && non_empty[0].item_id == non_empty[1].item_id
-        {
+        if non_empty.len() == 2 && non_empty[0].item_id == non_empty[1].item_id {
             let name = stack_item_name(non_empty[0])?;
             for recipe in &self.banner_duplicate {
                 if recipe.banner.matches(&name, tags) {
@@ -1271,7 +1259,9 @@ impl RecipeRegistry {
 
         // Remaining data-driven special recipes.
         for recipe in &self.special {
-            if let Some(out) = match_special_recipe(&recipe.kind, width, height, grid, &non_empty, tags) {
+            if let Some(out) =
+                match_special_recipe(&recipe.kind, width, height, grid, &non_empty, tags)
+            {
                 return Some(out);
             }
         }
@@ -1548,7 +1538,11 @@ fn potion_of(stack: &ItemStack) -> Option<&str> {
         name.as_str(),
         "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"
     ) {
-        stack.components.potion_id.as_deref().or(Some("minecraft:water"))
+        stack
+            .components
+            .potion_id
+            .as_deref()
+            .or(Some("minecraft:water"))
     } else {
         stack.components.potion_id.as_deref()
     }
@@ -1700,10 +1694,7 @@ fn parse_smithing_trim(id: &str, json: &serde_json::Value) -> Option<SmithingTri
 
 fn parse_transmute(id: &str, json: &serde_json::Value) -> Option<TransmuteRecipe> {
     let result = json.get("result")?;
-    let result_item = result
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
+    let result_item = result.get("id").and_then(|v| v.as_str()).map(str::to_owned);
     let result_count = result
         .get("count")
         .and_then(|v| v.as_u64())
@@ -2077,7 +2068,12 @@ mod tests {
         let mut pick2 = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
         pick2.components.damage = Some(1000);
         let repaired = recipes
-            .match_crafting_stacks(2, 2, &[pick1, pick2, ItemStack::empty(), ItemStack::empty()], &tags)
+            .match_crafting_stacks(
+                2,
+                2,
+                &[pick1, pick2, ItemStack::empty(), ItemStack::empty()],
+                &tags,
+            )
             .expect("repair two pickaxes");
         assert_eq!(
             crate::core::GameRegistries::global()
@@ -2096,7 +2092,10 @@ mod tests {
         let awkward = recipes
             .match_brewing(&water, &wart, &tags)
             .expect("water + nether_wart");
-        assert_eq!(awkward.components.potion_id.as_deref(), Some("minecraft:awkward"));
+        assert_eq!(
+            awkward.components.potion_id.as_deref(),
+            Some("minecraft:awkward")
+        );
         let gunpowder = ItemStack::from_name("minecraft:gunpowder", 1).unwrap();
         let splash = recipes
             .match_brewing(&awkward, &gunpowder, &tags)
@@ -2105,7 +2104,10 @@ mod tests {
             stack_item_name(&splash).as_deref(),
             Some("minecraft:splash_potion")
         );
-        assert_eq!(splash.components.potion_id.as_deref(), Some("minecraft:awkward"));
+        assert_eq!(
+            splash.components.potion_id.as_deref(),
+            Some("minecraft:awkward")
+        );
 
         // 5. Stonecutting: stone -> stone slab x2 (first sorted recipe)
         let stone = ItemStack::from_name("minecraft:stone", 1).unwrap();
@@ -2113,7 +2115,10 @@ mod tests {
         assert!(!cuts.is_empty());
         let first = cuts[0];
         let cut_out = recipes.match_stonecutter(&stone, 0, &tags).unwrap();
-        assert_eq!(stack_item_name(&cut_out).as_deref(), Some(first.result_item.as_str()));
+        assert_eq!(
+            stack_item_name(&cut_out).as_deref(),
+            Some(first.result_item.as_str())
+        );
         assert_eq!(cut_out.count, first.result_count);
 
         // 6. Smithing transform: diamond pickaxe -> netherite pickaxe preserving enchantments
@@ -2122,17 +2127,25 @@ mod tests {
             .enchantment_id("minecraft:efficiency")
             .unwrap() as u16;
         pick.components.enchantments.push((efficiency_id, 4));
-        let template = ItemStack::from_name("minecraft:netherite_upgrade_smithing_template", 1).unwrap();
+        let template =
+            ItemStack::from_name("minecraft:netherite_upgrade_smithing_template", 1).unwrap();
         let ingot = ItemStack::from_name("minecraft:netherite_ingot", 1).unwrap();
         let upgraded = recipes
             .match_smithing_transform(&template, &pick, &ingot, &tags)
             .expect("netherite upgrade");
-        assert_eq!(stack_item_name(&upgraded).as_deref(), Some("minecraft:netherite_pickaxe"));
-        assert_eq!(upgraded.components.enchantments, pick.components.enchantments);
+        assert_eq!(
+            stack_item_name(&upgraded).as_deref(),
+            Some("minecraft:netherite_pickaxe")
+        );
+        assert_eq!(
+            upgraded.components.enchantments,
+            pick.components.enchantments
+        );
 
         // 7. Smithing trim: sentry pattern + amethyst material
         let helmet = ItemStack::from_name("minecraft:diamond_helmet", 1).unwrap();
-        let trim_template = ItemStack::from_name("minecraft:sentry_armor_trim_smithing_template", 1).unwrap();
+        let trim_template =
+            ItemStack::from_name("minecraft:sentry_armor_trim_smithing_template", 1).unwrap();
         let amethyst = ItemStack::from_name("minecraft:amethyst_shard", 1).unwrap();
         let trim = recipes
             .match_smithing_trim(&trim_template, &helmet, &amethyst, &tags)
@@ -2144,15 +2157,31 @@ mod tests {
         shulker.components.custom_name = Some("Storage".to_owned());
         let white_dye = ItemStack::from_name("minecraft:white_dye", 1).unwrap();
         let transmuted = recipes
-            .match_crafting_stacks(2, 2, &[shulker, white_dye, ItemStack::empty(), ItemStack::empty()], &tags)
+            .match_crafting_stacks(
+                2,
+                2,
+                &[shulker, white_dye, ItemStack::empty(), ItemStack::empty()],
+                &tags,
+            )
             .expect("shulker transmute");
-        assert_eq!(stack_item_name(&transmuted).as_deref(), Some("minecraft:white_shulker_box"));
-        assert_eq!(transmuted.components.custom_name.as_deref(), Some("Storage"));
+        assert_eq!(
+            stack_item_name(&transmuted).as_deref(),
+            Some("minecraft:white_shulker_box")
+        );
+        assert_eq!(
+            transmuted.components.custom_name.as_deref(),
+            Some("Storage")
+        );
 
         let leather = ItemStack::from_name("minecraft:leather_chestplate", 1).unwrap();
         let red_dye = ItemStack::from_name("minecraft:red_dye", 1).unwrap();
         let dyed = recipes
-            .match_crafting_stacks(2, 2, &[leather, red_dye, ItemStack::empty(), ItemStack::empty()], &tags)
+            .match_crafting_stacks(
+                2,
+                2,
+                &[leather, red_dye, ItemStack::empty(), ItemStack::empty()],
+                &tags,
+            )
             .expect("leather dye");
         assert_eq!(dyed.components.dyed_color, Some(11546150));
 
@@ -2161,14 +2190,24 @@ mod tests {
         let arrow = ItemStack::from_name("minecraft:arrow", 1).unwrap();
         let mut grid = Vec::new();
         for i in 0..9 {
-            grid.push(if i == 4 { lingering.clone() } else { arrow.clone() });
+            grid.push(if i == 4 {
+                lingering.clone()
+            } else {
+                arrow.clone()
+            });
         }
         let tipped = recipes
             .match_crafting_stacks(3, 3, &grid, &tags)
             .expect("tipped arrow imbue");
-        assert_eq!(stack_item_name(&tipped).as_deref(), Some("minecraft:tipped_arrow"));
+        assert_eq!(
+            stack_item_name(&tipped).as_deref(),
+            Some("minecraft:tipped_arrow")
+        );
         assert_eq!(tipped.count, 8);
-        assert_eq!(tipped.components.potion_id.as_deref(), Some("minecraft:swiftness"));
+        assert_eq!(
+            tipped.components.potion_id.as_deref(),
+            Some("minecraft:swiftness")
+        );
 
         let sherd = ItemStack::from_name("minecraft:angler_pottery_sherd", 1).unwrap();
         let pot = recipes
@@ -2189,6 +2228,9 @@ mod tests {
                 &tags,
             )
             .expect("decorated pot");
-        assert_eq!(stack_item_name(&pot).as_deref(), Some("minecraft:decorated_pot"));
+        assert_eq!(
+            stack_item_name(&pot).as_deref(),
+            Some("minecraft:decorated_pot")
+        );
     }
 }

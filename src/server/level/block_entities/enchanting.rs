@@ -91,7 +91,10 @@ impl ServerLevel {
                 .get_mut(&entity_id)
                 .and_then(|e| e.player.as_mut())
                 && let Some(OpenMenu {
-                    kind: OpenMenuKind::Stonecutter { slots, selected, .. },
+                    kind:
+                        OpenMenuKind::Stonecutter {
+                            slots, selected, ..
+                        },
                     ..
                 }) = p.open_menu.as_mut()
             {

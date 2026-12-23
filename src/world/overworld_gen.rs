@@ -436,14 +436,22 @@ impl NoiseChunkGenerator {
         let mut ctx = ChunkDensityContext::new(&pipe.arena, x & !15, self.min_y, height, z & !15);
         let mut aquifer = pipe.aquifer.as_ref().map(|aq| {
             aq.create_for_volume(
-                self.seed, &mut ctx, x, self.min_y, z, x, self.min_y + height - 1, z,
+                self.seed,
+                &mut ctx,
+                x,
+                self.min_y,
+                z,
+                x,
+                self.min_y + height - 1,
+                z,
             )
         });
         let mut column = vec![0; height as usize];
         for y in (self.min_y..self.min_y + height).rev() {
             let density = ctx.eval(pipe.final_density, x, y, z);
             column[(y - self.min_y) as usize] = match &mut aquifer {
-                Some(aq) => aq.compute_substance(&mut ctx, x, y, z, density)
+                Some(aq) => aq
+                    .compute_substance(&mut ctx, x, y, z, density)
                     .unwrap_or(self.default_block),
                 None if density > 0.0 => self.default_block,
                 None if y < self.sea_level => self.default_fluid,
@@ -766,14 +774,16 @@ impl NoiseChunkGenerator {
                 let pv0 = prelim_c00 + fz * (prelim_c01 - prelim_c00);
                 let pv1 = prelim_c10 + fz * (prelim_c11 - prelim_c10);
                 let prelim = (pv0 + fx * (pv1 - pv0)).floor() as i32;
-                let surface_noise_val = pipe.arena.noises[pipe.surface_noise as usize]
-                    .sample(f64::from(x), 0.0, f64::from(z));
+                let surface_noise_val = pipe.arena.noises[pipe.surface_noise as usize].sample(
+                    f64::from(x),
+                    0.0,
+                    f64::from(z),
+                );
                 let surface_depth = (surface_noise_val * 2.75
                     + 3.0
                     + carver_noise_random.at(x, 0, z).next_f64() * 0.25)
                     as i32;
-                let surface_secondary = pipe.arena.noises
-                    [pipe.surface_secondary_noise as usize]
+                let surface_secondary = pipe.arena.noises[pipe.surface_secondary_noise as usize]
                     .sample(f64::from(x), 0.0, f64::from(z));
                 let height_at = |tx: i32, tz: i32| -> i32 {
                     let tlx = tx.clamp(0, 15) as usize;
@@ -786,10 +796,10 @@ impl NoiseChunkGenerator {
                     }
                     self.min_y - 1
                 };
-                let gradient_x = height_at(lx as i32 + 1, lz as i32)
-                    - height_at(lx as i32 - 1, lz as i32);
-                let gradient_z = height_at(lx as i32, lz as i32 + 1)
-                    - height_at(lx as i32, lz as i32 - 1);
+                let gradient_x =
+                    height_at(lx as i32 + 1, lz as i32) - height_at(lx as i32 - 1, lz as i32);
+                let gradient_z =
+                    height_at(lx as i32, lz as i32 + 1) - height_at(lx as i32, lz as i32 - 1);
                 let steep = gradient_x <= -4 || gradient_z >= 4;
                 let (qx, qy, qz) = biome_manager_quart(zoom_seed, x, y, z);
                 let qy = qy.clamp(min_qy, max_qy);
@@ -1010,7 +1020,11 @@ impl NoiseChunkGenerator {
                 let current = ChunkPos::new(cx, cz);
                 pipe.decor_features.place_portals(
                     &mut super::overworld_decor::DecoGrid::new(
-                        self.seed, pos, self.min_y, height, &mut ore_grid,
+                        self.seed,
+                        pos,
+                        self.min_y,
+                        height,
+                        &mut ore_grid,
                     ),
                     self.seed,
                     current,
@@ -1032,9 +1046,14 @@ impl NoiseChunkGenerator {
                         Some(&surface),
                     );
                     let mut world = super::overworld_decor::DecoGrid::new(
-                        self.seed, pos, self.min_y, height, &mut ore_grid,
+                        self.seed,
+                        pos,
+                        self.min_y,
+                        height,
+                        &mut ore_grid,
                     );
-                    pipe.decor_features.place_village_features(&mut world, self.seed, current, &start);
+                    pipe.decor_features
+                        .place_village_features(&mut world, self.seed, current, &start);
                 }
                 pipe.decor_features.apply_step_chunk(
                     4,

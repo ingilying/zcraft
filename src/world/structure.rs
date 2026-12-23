@@ -370,7 +370,9 @@ impl StructureTemplate {
                             z: *z,
                             state_id: *state_id,
                         });
-                        if regs.block_name_from_state(*state_id).as_deref() == Some("minecraft:chest") {
+                        if regs.block_name_from_state(*state_id).as_deref()
+                            == Some("minecraft:chest")
+                        {
                             let loot_table = c
                                 .get_compound("nbt")
                                 .and_then(|nbt| nbt.get_string("LootTable"))

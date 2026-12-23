@@ -77,7 +77,10 @@ impl TagRegistry {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if matches!(name.as_str(), "block" | "item" | "entity_type" | "damage_type") {
+                if matches!(
+                    name.as_str(),
+                    "block" | "item" | "entity_type" | "damage_type"
+                ) {
                     continue;
                 }
                 if name == "worldgen" {
@@ -87,10 +90,8 @@ impl TagRegistry {
                             if !sub_path.is_dir() {
                                 continue;
                             }
-                            let sub_name = format!(
-                                "worldgen/{}",
-                                sub.file_name().to_string_lossy()
-                            );
+                            let sub_name =
+                                format!("worldgen/{}", sub.file_name().to_string_lossy());
                             let map = load_category(&sub_path);
                             if !map.is_empty() {
                                 other_tags.insert(sub_name, map);

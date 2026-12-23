@@ -212,27 +212,27 @@ async fn end_to_end_status_ping_and_offline_play_join() {
             .unwrap();
 
         for _ in 0..3 {
-            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+            let (id, body) = read_next_non_periodic(&mut stream, &mut framer).await;
             assert_eq!(id, ids::PLAY_CB_FORGET_LEVEL_CHUNK);
             let pos = ChunkPos::from_long(PacketReader::new(&body).read_i64().unwrap());
             assert_eq!(pos.x, -1);
         }
 
-        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+        let (id, body) = read_next_non_periodic(&mut stream, &mut framer).await;
         assert_eq!(id, ids::PLAY_CB_SET_CHUNK_CACHE_CENTER);
         let mut r = PacketReader::new(&body);
         assert_eq!(r.read_varint().unwrap(), 1);
         assert_eq!(r.read_varint().unwrap(), 0);
 
-        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        let (id, _) = read_next_non_periodic(&mut stream, &mut framer).await;
         assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_START);
         for _ in 0..3 {
-            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+            let (id, body) = read_next_non_periodic(&mut stream, &mut framer).await;
             assert_eq!(id, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT);
             let mut r = PacketReader::new(&body);
             assert_eq!(r.read_i32().unwrap(), 2);
         }
-        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        let (id, _) = read_next_non_periodic(&mut stream, &mut framer).await;
         assert_eq!(id, ids::PLAY_CB_CHUNK_BATCH_FINISHED);
     }
 
@@ -556,6 +556,20 @@ fn is_phase5_additive(id: i32) -> bool {
             | ids::PLAY_CB_FORGET_LEVEL_CHUNK
             | ids::PLAY_CB_BLOCK_UPDATE
     )
+}
+
+/// Reads the next packet, skipping periodic time/keep-alive broadcasts that can
+/// interleave with movement-triggered chunk updates depending on tick timing.
+async fn read_next_non_periodic(
+    stream: &mut TcpStream,
+    framer: &mut PacketFramer,
+) -> (i32, Vec<u8>) {
+    loop {
+        let (id, body) = framer.read_packet(stream).await.unwrap();
+        if id != ids::PLAY_CB_SET_TIME && id != ids::PLAY_CB_KEEP_ALIVE {
+            return (id, body);
+        }
+    }
 }
 
 async fn read_expected(
@@ -1544,8 +1558,17 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
     let mut saw_respawn = false;
     let mut saw_nether_chunk = false;
     let mut saw_reply = false;
-    for _ in 0..20 {
-        let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !(saw_respawn && saw_nether_chunk && saw_reply) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(packet) = tokio::time::timeout(remaining, alice_f.read_packet(&mut alice_s)).await
+        else {
+            break;
+        };
+        let (id, body) = packet.unwrap();
         if id == ids::PLAY_CB_RESPAWN {
             let mut r = PacketReader::new(&body);
             let dim_type_id = r.read_varint().unwrap();
@@ -1560,11 +1583,11 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
             assert!(text.contains("minecraft:the_nether"), "got: {text}");
             saw_reply = true;
         }
-        if saw_respawn && saw_nether_chunk && saw_reply {
-            break;
-        }
     }
-    assert!(saw_respawn && saw_nether_chunk && saw_reply);
+    assert!(
+        saw_respawn && saw_nether_chunk && saw_reply,
+        "respawn={saw_respawn} nether_chunk={saw_nether_chunk} reply={saw_reply}"
+    );
 
     // 2. Break a block in Nether so chunk (0,0) becomes dirty in DIM-1
     let dig_nether = ServerboundPlayerAction {
@@ -1990,7 +2013,8 @@ async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconne
                 saw_disconnect = true;
             }
             Ok(Ok(_)) => {}
-            _ => break,
+            Ok(Err(_)) => break,
+            Err(_) => {}
         }
     }
     assert!(

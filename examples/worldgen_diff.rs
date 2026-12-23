@@ -13,9 +13,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use zcraft::core::{ChunkPos, GameRegistries};
-use zcraft::world::{
-    ChunkGenerator, NoiseChunkGenerator, OverworldDataPack, StructureRegistry,
-};
+use zcraft::world::{ChunkGenerator, NoiseChunkGenerator, OverworldDataPack, StructureRegistry};
 
 const PAPER_JAR: &str = "Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar";
 
@@ -35,8 +33,9 @@ fn paper_classpath() -> String {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() { walk(&p, out); }
-                else if p.extension().and_then(|s| s.to_str()) == Some("jar") {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("jar") {
                     out.push(p.to_string_lossy().into_owned());
                 }
             }
@@ -61,7 +60,11 @@ fn ensure_dumper() -> PathBuf {
             .arg(src)
             .output()
             .expect("javac");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     dir
 }
@@ -77,7 +80,10 @@ fn main() {
             ChunkPos::new(x.parse().unwrap(), z.parse().unwrap())
         })
         .collect();
-    let limit: usize = std::env::var("DIFF_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+    let limit: usize = std::env::var("DIFF_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12);
     let filter: Vec<String> = std::env::var("DIFF_BLOCKS")
         .ok()
         .map(|v| v.split(',').map(|s| s.to_owned()).collect())
@@ -99,9 +105,18 @@ fn main() {
         cmd.arg(format!("{},{}", c.x, c.z));
     }
     let run = cmd.output().expect("java");
-    assert!(run.status.success(), "stdout:\n{}\nstderr:\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
     if std::env::var("ZCRAFT_TREE_TRACE").is_ok() {
-        let java_out = format!("{}{}", String::from_utf8_lossy(&run.stderr), String::from_utf8_lossy(&run.stdout));
+        let java_out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stderr),
+            String::from_utf8_lossy(&run.stdout)
+        );
         for l in java_out.lines().filter(|l| l.contains(": J")) {
             println!("{}", l.rsplit(": J ").next().unwrap_or(""));
         }
@@ -139,14 +154,28 @@ fn main() {
                     let zs = chunk.get_block(lx, y, lz);
                     if ps != zs {
                         total += 1;
-                        let pn = regs.block_name_from_state(ps).unwrap_or_else(|| format!("#{ps}"));
-                        let zn = regs.block_name_from_state(zs).unwrap_or_else(|| format!("#{zs}"));
+                        let pn = regs
+                            .block_name_from_state(ps)
+                            .unwrap_or_else(|| format!("#{ps}"));
+                        let zn = regs
+                            .block_name_from_state(zs)
+                            .unwrap_or_else(|| format!("#{zs}"));
                         let key = (pn, zn);
                         *pairs.entry(key.clone()).or_default() += 1;
                         let list = samples.entry(key).or_default();
                         if list.len() < limit {
-                            let extra = if std::env::var("DIFF_IDS").is_ok() { format!(" #{}:{}", ps, zs) } else { String::new() };
-                            list.push(format!("({},{},{}){}", pos.x * 16 + lx as i32, y, pos.z * 16 + lz as i32, extra));
+                            let extra = if std::env::var("DIFF_IDS").is_ok() {
+                                format!(" #{}:{}", ps, zs)
+                            } else {
+                                String::new()
+                            };
+                            list.push(format!(
+                                "({},{},{}){}",
+                                pos.x * 16 + lx as i32,
+                                y,
+                                pos.z * 16 + lz as i32,
+                                extra
+                            ));
                         }
                     }
                 }
@@ -180,7 +209,14 @@ fn main() {
                             let n = name(at(lx, dy, lz));
                             let below = name(at(lx, dy - 1, lz));
                             if is_log(&n) && !is_log(&below) && below != "minecraft:air" {
-                                v.push(format!("({},{},{}) {} on {}", pos.x * 16 + lx as i32, p_min_y + dy as i32, pos.z * 16 + lz as i32, n, below));
+                                v.push(format!(
+                                    "({},{},{}) {} on {}",
+                                    pos.x * 16 + lx as i32,
+                                    p_min_y + dy as i32,
+                                    pos.z * 16 + lz as i32,
+                                    n,
+                                    below
+                                ));
                             }
                         }
                     }
@@ -193,11 +229,17 @@ fn main() {
         }
         if let Ok(bx) = std::env::var("DIFF_BOX") {
             let v: Vec<i32> = bx.split(',').map(|a| a.parse().unwrap()).collect();
-            let name = |x: usize, y: i32, z: usize| regs.block_name_from_state(chunk.get_block(x, y, z)).unwrap_or_default();
+            let name = |x: usize, y: i32, z: usize| {
+                regs.block_name_from_state(chunk.get_block(x, y, z))
+                    .unwrap_or_default()
+            };
             let pname = |x: usize, dy: usize, z: usize| {
                 let idx = (dy * 16 + z) * 16 + x;
                 let off = base + 8 + idx * 4;
-                regs.block_name_from_state(u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())).unwrap_or_default()
+                regs.block_name_from_state(u32::from_le_bytes(
+                    bytes[off..off + 4].try_into().unwrap(),
+                ))
+                .unwrap_or_default()
             };
             for y in v[4]..=v[1] {
                 println!("--- y={y}");
@@ -232,7 +274,10 @@ fn main() {
             }
         }
         if let Ok(col) = std::env::var("DIFF_COLUMN") {
-            let (cx, cz): (i32, i32) = col.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap();
+            let (cx, cz): (i32, i32) = col
+                .split_once(',')
+                .map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))
+                .unwrap();
             let lx = (cx - pos.x * 16) as usize;
             let lz = (cz - pos.z * 16) as usize;
             let name = |v: u32| regs.block_name_from_state(v).unwrap_or_default();
@@ -249,15 +294,26 @@ fn main() {
         }
         let mut sorted: Vec<_> = pairs.into_iter().collect();
         sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-        println!("\n=== chunk ({},{}) total diffs: {} (gen {:?}) ===", pos.x, pos.z, total, elapsed);
+        println!(
+            "\n=== chunk ({},{}) total diffs: {} (gen {:?}) ===",
+            pos.x, pos.z, total, elapsed
+        );
         for ((p, z), count) in sorted {
             if !filter.is_empty()
-                && !filter.iter().any(|f| p.contains(f.as_str()) || z.contains(f.as_str()))
+                && !filter
+                    .iter()
+                    .any(|f| p.contains(f.as_str()) || z.contains(f.as_str()))
             {
                 continue;
             }
-            let ps: Vec<&String> = samples.get(&(p.clone(), z.clone())).map(|v| v.iter().collect()).unwrap_or_default();
-            println!("{count:5}x paper={p} zcraft={z}  samples: {}", ps.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "));
+            let ps: Vec<&String> = samples
+                .get(&(p.clone(), z.clone()))
+                .map(|v| v.iter().collect())
+                .unwrap_or_default();
+            println!(
+                "{count:5}x paper={p} zcraft={z}  samples: {}",
+                ps.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")
+            );
         }
     }
 }

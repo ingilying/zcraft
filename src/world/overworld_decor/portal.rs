@@ -258,9 +258,10 @@ impl Portals {
                         );
                         // StructureTemplate.placeInWorld: a template block entity with NBT in a
                         // RandomizableContainer consumes `random.nextLong()` for LootTableSeed.
-                        if t.chests.iter().any(|c| {
-                            c.loot_table.is_some() && c.pos == [block.x, block.y, block.z]
-                        }) {
+                        if t.chests
+                            .iter()
+                            .any(|c| c.loot_table.is_some() && c.pos == [block.x, block.y, block.z])
+                        {
                             let _ = random.next_i64();
                         }
                     }

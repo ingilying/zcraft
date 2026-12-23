@@ -766,6 +766,14 @@ async fn run_play_loop(
         keepalive_timer.tick().await; // consume immediate first tick
 
         loop {
+            if *writer_shutdown.borrow() {
+                if let Ok(body) = encode_disconnect("Server closed") {
+                    let _ = pkt_writer
+                        .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
+                        .await;
+                }
+                return Ok(());
+            }
             tokio::select! {
                 maybe_pkt = out_rx.recv() => {
                     let Some(first) = maybe_pkt else {

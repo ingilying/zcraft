@@ -136,10 +136,7 @@ impl BlockTransformerPack {
                 .iter()
                 .map(convert_data_static)
                 .collect::<Vec<_>>();
-            transformers.insert(
-                id.clone(),
-                BlockTransformer { id, data },
-            );
+            transformers.insert(id.clone(), BlockTransformer { id, data });
         }
         Self { transformers }
     }
@@ -169,10 +166,7 @@ impl BlockTransformerPack {
             let Some(data) = parse_transformer(&json) else {
                 continue;
             };
-            transformers.insert(
-                id.clone(),
-                BlockTransformer { id, data },
-            );
+            transformers.insert(id.clone(), BlockTransformer { id, data });
         }
         Self { transformers }
     }
@@ -198,7 +192,9 @@ impl BlockTransformerPack {
 
     /// Resolves which transformer dataset applies to `tool_item_name` (axe/hoe/shovel suffix).
     pub fn for_tool(&self, tool_item_name: &str) -> Option<&[BlockTransformData]> {
-        let short = tool_item_name.strip_prefix("minecraft:").unwrap_or(tool_item_name);
+        let short = tool_item_name
+            .strip_prefix("minecraft:")
+            .unwrap_or(tool_item_name);
         let key = if short.ends_with("_axe") {
             "axe"
         } else if short.ends_with("_hoe") {
@@ -218,10 +214,12 @@ fn convert_predicate_static(p: &BlockPredicateStatic) -> BlockPredicate {
             blocks: blocks.iter().map(|b| (*b).to_owned()).collect(),
             offset: *offset,
         },
-        BlockPredicateStatic::MatchingBlockTag { tag, offset } => BlockPredicate::MatchingBlockTag {
-            tag: (*tag).to_owned(),
-            offset: *offset,
-        },
+        BlockPredicateStatic::MatchingBlockTag { tag, offset } => {
+            BlockPredicate::MatchingBlockTag {
+                tag: (*tag).to_owned(),
+                offset: *offset,
+            }
+        }
         BlockPredicateStatic::AllOf(list) => {
             BlockPredicate::AllOf(list.iter().map(convert_predicate_static).collect())
         }
@@ -276,9 +274,7 @@ fn parse_transformer(json: &Value) -> Option<Vec<BlockTransformData>> {
             .iter()
             .filter_map(parse_rule)
             .collect::<Vec<_>>();
-        let fallback = provider
-            .get("fallback")
-            .and_then(parse_state_provider);
+        let fallback = provider.get("fallback").and_then(parse_state_provider);
         let disallowed_faces = entry
             .get("disallowed_faces")
             .and_then(Value::as_array)
@@ -304,10 +300,7 @@ fn parse_transformer(json: &Value) -> Option<Vec<BlockTransformData>> {
                 .get("sound")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            loot: entry
-                .get("loot")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            loot: entry.get("loot").and_then(Value::as_str).map(str::to_owned),
         });
     }
     Some(out)
@@ -383,15 +376,15 @@ fn parse_properties(v: Option<&Value>) -> Vec<(String, String)> {
 }
 
 fn parse_state_provider(json: &Value) -> Option<StateProvider> {
-    if let Some(ty) = json.get("type").and_then(Value::as_str) {
-        if ty == "minecraft:copy_properties" {
-            let source = json.get("source")?;
-            let id = source.get("id").and_then(Value::as_str)?.to_owned();
-            return Some(StateProvider::CopyProperties {
-                id,
-                properties: parse_properties(source.get("properties")),
-            });
-        }
+    if let Some(ty) = json.get("type").and_then(Value::as_str)
+        && ty == "minecraft:copy_properties"
+    {
+        let source = json.get("source")?;
+        let id = source.get("id").and_then(Value::as_str)?.to_owned();
+        return Some(StateProvider::CopyProperties {
+            id,
+            properties: parse_properties(source.get("properties")),
+        });
     }
     if let Some(id) = json.get("id").and_then(Value::as_str) {
         return Some(StateProvider::Simple {
@@ -430,11 +423,7 @@ pub fn apply_transformer(
     let table = BlockStateTable::global();
     let regs = GameRegistries::global();
     for data in datas {
-        if data
-            .disallowed_faces
-            .iter()
-            .any(|f| f == ctx.clicked_face)
-        {
+        if data.disallowed_faces.iter().any(|f| f == ctx.clicked_face) {
             continue;
         }
         let provider = data
@@ -446,7 +435,7 @@ pub fn apply_transformer(
         let Some(provider) = provider else {
             continue;
         };
-        let Some(state) = resolve_provider(provider, ctx, &table, regs) else {
+        let Some(state) = resolve_provider(provider, ctx, table, regs) else {
             continue;
         };
         if state != ctx.current_state {
@@ -525,9 +514,7 @@ fn resolve_provider(
                     target_props.push((key.clone(), value.clone()));
                 }
             }
-            table
-                .state_id(id, &target_props)
-                .or(Some(base_state))
+            table.state_id(id, &target_props).or(Some(base_state))
         }
     }
 }

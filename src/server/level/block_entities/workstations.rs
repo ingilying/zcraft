@@ -333,10 +333,7 @@ impl ServerLevel {
                     fuel = 20;
                     slots[4] = items[4].clone();
                 }
-                if brew_time == 0
-                    && fuel > 0
-                    && can_brew_data(&items, &gameplay_data)
-                {
+                if brew_time == 0 && fuel > 0 && can_brew_data(&items, &gameplay_data) {
                     brew_time = 400;
                     fuel = fuel.saturating_sub(1);
                 }
@@ -405,7 +402,8 @@ impl ServerLevel {
                             }
                             slots = trial;
                             slots[0].split(1);
-                            slots[1] = compute_stonecutter_data(&slots[0], selected, &gameplay_data);
+                            slots[1] =
+                                compute_stonecutter_data(&slots[0], selected, &gameplay_data);
                         }
                     } else if mode == crate::entity::click_type::SWAP
                         && (button <= 8 || button == 40)
@@ -579,12 +577,7 @@ impl ServerLevel {
                     dropped = outcome.dropped;
                     offhand_changed = outcome.offhand_changed;
                 }
-                slots[3] = compute_smithing_data(
-                    &slots[0],
-                    &slots[1],
-                    &slots[2],
-                    &gameplay_data,
-                );
+                slots[3] = compute_smithing_data(&slots[0], &slots[1], &slots[2], &gameplay_data);
                 if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
@@ -823,9 +816,7 @@ impl ServerLevel {
                             let mut next_time = *brew_time - 1;
                             let mut next_items = items.clone();
                             let next_fuel = *fuel;
-                            if next_time == 0
-                                && can_brew_data(&next_items, &self.gameplay_data)
-                            {
+                            if next_time == 0 && can_brew_data(&next_items, &self.gameplay_data) {
                                 apply_brew_data(&mut next_items, &self.gameplay_data);
                             } else if !can_brew_data(&next_items, &self.gameplay_data) {
                                 next_time = 0;
@@ -1203,7 +1194,11 @@ fn compute_smithing_data(
 /// Checks if a brewing stand's ingredient + 3 bottle slots have at least one valid recipe.
 #[allow(dead_code)]
 pub fn can_brew(items: &[ItemStack; 5]) -> bool {
-    can_brew_with(items, crate::world::RecipeRegistry::global(), crate::world::TagRegistry::global())
+    can_brew_with(
+        items,
+        crate::world::RecipeRegistry::global(),
+        crate::world::TagRegistry::global(),
+    )
 }
 
 /// Recipe-registry-aware brewing readiness check.
