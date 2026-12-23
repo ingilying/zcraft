@@ -80,6 +80,8 @@ import net.minecraft.world.level.biome.TheEndBiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -131,6 +133,9 @@ public class PaperFullWorldgenDump {
         long t0 = System.currentTimeMillis();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        if (System.getenv("ZCRAFT_TREE_TRACE") != null) {
+            System.err.println("J TreeFeature from " + net.minecraft.world.level.levelgen.feature.TreeFeature.class.getProtectionDomain().getCodeSource().getLocation());
+        }
 
         // 1. Load vanilla 26.3 datapack registries + tags directly (no DedicatedServer!)
         PackRepository packRepo = ServerPacksSource.createVanillaTrustedRepository();
@@ -475,7 +480,18 @@ public class PaperFullWorldgenDump {
             if (isOutsideBuildHeight(pos)) return false;
             ProtoChunk c = getChunkIfPresent(pos.getX() >> 4, pos.getZ() >> 4);
             if (c == null) return false;
-            c.setBlockState(pos, state, flags);
+            BlockState oldState = c.setBlockState(pos, state, flags);
+            if (oldState != null && oldState.getBlock() != state.getBlock()) {
+                c.removeBlockEntity(pos);
+            }
+            if (state.hasBlockEntity()) {
+                CompoundTag tag = new CompoundTag();
+                tag.putInt("x", pos.getX());
+                tag.putInt("y", pos.getY());
+                tag.putInt("z", pos.getZ());
+                tag.putString("id", "DUMMY");
+                c.setBlockEntityNbt(tag);
+            }
             return true;
         }
 
@@ -502,7 +518,17 @@ public class PaperFullWorldgenDump {
         @Override
         public @Nullable BlockEntity getBlockEntity(BlockPos pos) {
             ProtoChunk c = getChunkIfPresent(pos.getX() >> 4, pos.getZ() >> 4);
-            return c != null ? c.getBlockEntity(pos) : null;
+            if (c == null) return null;
+            BlockEntity be = c.getBlockEntity(pos);
+            if (be != null) return be;
+            CompoundTag tag = c.getBlockEntityNbt(pos);
+            BlockState state = c.getBlockState(pos);
+            if (tag != null && "DUMMY".equals(tag.getStringOr("id", "")) && state.hasBlockEntity()) {
+                be = ((EntityBlock) state.getBlock()).newBlockEntity(pos, state);
+                if (be != null) c.setBlockEntity(be);
+                return be;
+            }
+            return null;
         }
 
         @Override public boolean addFreshEntity(Entity entity) { return true; }
