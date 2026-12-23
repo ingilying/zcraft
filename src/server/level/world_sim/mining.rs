@@ -600,22 +600,9 @@ impl ServerLevel {
             if let Some(block_name) = GameRegistries::global().block_name_from_state(previous_block)
             {
                 let seed = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
-                let tool_name = (!tool.is_empty())
-                    .then(|| {
-                        GameRegistries::global()
-                            .items
-                            .get_key_by_id(tool.item_id)
-                            .map(ToString::to_string)
-                    })
-                    .flatten();
-                let is_shears = tool_name.as_deref() == Some("minecraft:shears");
                 if is_shulker {
                     if let Some(mut stack) = crate::entity::ItemStack::from_name(&block_name, 1) {
                         stack.components.custom_data = shulker_items_nbt;
-                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
-                    }
-                } else if is_shears && block_name.ends_with("_leaves") {
-                    if let Some(stack) = crate::entity::ItemStack::from_name(&block_name, 1) {
                         self.spawn_item_entity_in(dim, stack, drop_pos, 10);
                     }
                 } else {

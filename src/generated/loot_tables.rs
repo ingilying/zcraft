@@ -3,7550 +3,7798 @@
 
 pub static LOOT_TABLES: &[LootTableStatic] = &[
     LootTableStatic { id: "minecraft:blocks/acacia_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:acacia_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:acacia_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/acacia_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/activator_rail", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:activator_rail", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:activator_rail", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/allium", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:allium", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:allium", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/amethyst_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:amethyst_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:amethyst_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/amethyst_cluster", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:amethyst_shard", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:amethyst_cluster", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:amethyst_shard", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/ancient_debris", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/andesite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:andesite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:andesite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/andesite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:andesite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:andesite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/andesite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:andesite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:andesite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/andesite_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:andesite_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:andesite_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/anvil", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:anvil", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:anvil", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/attached_melon_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:melon_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:melon_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/attached_pumpkin_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/azalea", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:azalea", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/azalea_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:azalea_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:azalea_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/azure_bluet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:azure_bluet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:azure_bluet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_mosaic", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_mosaic", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_mosaic", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_mosaic_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_mosaic_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_mosaic_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_mosaic_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_mosaic_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_mosaic_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bamboo_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/barrel", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:barrel", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:barrel", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/basalt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:basalt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:basalt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/beacon", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beacon", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:beacon", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bee_nest", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bee_nest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/beehive", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beehive", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:beehive", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:beehive", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/beetroots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beetroot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:beetroot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bell", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bell", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bell", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/big_dripleaf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:big_dripleaf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:big_dripleaf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/big_dripleaf_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:big_dripleaf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:big_dripleaf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:birch_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:birch_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/birch_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/black_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blackstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blackstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blackstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blackstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blackstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blackstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blackstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blackstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blackstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blackstone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blackstone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blackstone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blast_furnace", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blast_furnace", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blast_furnace", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_ice", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_ice", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_orchid", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_orchid", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_orchid", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/blue_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bone_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bookshelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 3, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:bookshelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 3, max_count: 3, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brain_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brain_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brain_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_brain_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:brain_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dead_brain_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brain_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brain_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brewing_stand", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brewing_stand", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brewing_stand", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_mushroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_mushroom_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:brown_mushroom_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/brown_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bubble_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bubble_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bubble_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_bubble_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:bubble_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dead_bubble_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bubble_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bubble_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bush", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bush", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cactus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cactus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cactus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cactus_flower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cactus_flower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cactus_flower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/calcite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:calcite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:calcite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/calibrated_sculk_sensor", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:calibrated_sculk_sensor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/campfire", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:charcoal", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:campfire", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:charcoal", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/carrots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cartography_table", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cartography_table", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cartography_table", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/carved_pumpkin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:carved_pumpkin", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:carved_pumpkin", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cauldron", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cave_vines", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glow_berries", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glow_berries", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cave_vines_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glow_berries", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glow_berries", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:cherry_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:cherry_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cherry_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chipped_anvil", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chipped_anvil", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chipped_anvil", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_bookshelf", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_bookshelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_cinnabar", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_cinnabar", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_cinnabar", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_deepslate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_deepslate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_nether_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_nether_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_nether_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_polished_blackstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_polished_blackstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_polished_blackstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_quartz_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_quartz_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_quartz_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_red_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_red_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_red_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_resin_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_resin_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_resin_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_stone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_stone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_sulfur", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_sulfur", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_sulfur", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_tuff", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_tuff", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_tuff", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chiseled_tuff_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chiseled_tuff_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_tuff_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/chorus_flower", pools: &[
     ] },
     LootTableStatic { id: "minecraft:blocks/chorus_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chorus_fruit", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chorus_fruit", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cinnabar_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cinnabar_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cinnabar_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/clay", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:clay_ball", weight: 1, min_count: 4, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:clay", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:clay_ball", weight: 1, min_count: 4, max_count: 4, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/closed_eyeblossom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:closed_eyeblossom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:closed_eyeblossom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/coal_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:coal_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/coal_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:coal_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/coarse_dirt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coarse_dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:coarse_dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobbled_deepslate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobbled_deepslate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobbled_deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobbled_deepslate_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobbled_deepslate_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobbled_deepslate_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobbled_deepslate_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobbled_deepslate_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobbled_deepslate_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobbled_deepslate_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobbled_deepslate_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobbled_deepslate_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobblestone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobblestone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobblestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobblestone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobblestone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobblestone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobblestone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobblestone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobblestone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobblestone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobblestone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobblestone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cobweb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobweb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:cobweb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cocoa", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cocoa_beans", weight: 1, min_count: 3, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cocoa_beans", weight: 1, min_count: 3, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/comparator", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:comparator", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:comparator", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/composter", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:composter", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:composter", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/conduit", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:conduit", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:conduit", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_copper", weight: 1, min_count: 2, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:copper_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_copper", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_torch", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_torch", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_torch", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cornflower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cornflower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cornflower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cracked_deepslate_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cracked_deepslate_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_deepslate_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cracked_deepslate_tiles", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cracked_deepslate_tiles", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_deepslate_tiles", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cracked_nether_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cracked_nether_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_nether_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cracked_polished_blackstone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cracked_polished_blackstone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_polished_blackstone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cracked_stone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cracked_stone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crafter", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crafter", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crafter", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crafting_table", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crafting_table", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crafting_table", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/creaking_heart", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_clump", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:creaking_heart", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:resin_clump", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/creeper_head", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:creeper_head", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:creeper_head", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_fungus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_hyphae", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_hyphae", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_hyphae", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_nylium", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:crimson_nylium", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_stem", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_stem", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crimson_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/crying_obsidian", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_red_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_red_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_red_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_red_sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_red_sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_red_sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cut_sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cut_sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cut_sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/cyan_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/damaged_anvil", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:damaged_anvil", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:damaged_anvil", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dandelion", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dandelion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dandelion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:dark_oak_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:dark_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:apple", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.005, 0.0055555557, 0.00625, 0.008333334, 0.025] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_prismarine", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_prismarine", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_prismarine", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_prismarine_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_prismarine_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_prismarine_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dark_prismarine_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_prismarine_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_prismarine_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/daylight_detector", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:daylight_detector", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:daylight_detector", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_brain_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_brain_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_brain_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_brain_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_brain_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_brain_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_brain_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_bubble_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_bubble_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_bubble_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_bubble_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_bubble_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_bubble_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_bubble_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_bush", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:dead_bush", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_fire_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_fire_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_fire_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_fire_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_fire_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_fire_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_fire_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_horn_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_horn_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_horn_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_horn_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_horn_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_horn_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_horn_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_tube_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_tube_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_tube_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_tube_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_tube_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dead_tube_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_tube_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/decorated_pot", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:decorated_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:decorated_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobbled_deepslate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:cobbled_deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_coal_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_coal_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_copper_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_copper", weight: 1, min_count: 2, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_copper_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_copper", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_diamond_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_diamond_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_emerald_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_emerald_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_gold_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_gold", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_gold_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_gold", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_iron_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_iron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_iron_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_iron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_lapis_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 4, max_count: 9 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_lapis_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 4, max_count: 9, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_redstone_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:deepslate_redstone_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 5, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_tile_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_tile_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_tile_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_tile_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_tile_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_tile_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_tile_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_tile_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_tile_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/deepslate_tiles", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:deepslate_tiles", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate_tiles", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/detector_rail", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:detector_rail", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:detector_rail", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diamond_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diamond_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:diamond_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diorite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diorite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diorite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diorite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diorite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diorite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diorite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diorite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diorite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/diorite_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diorite_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diorite_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dirt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dirt_path", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dispenser", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dispenser", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dispenser", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dragon_egg", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dragon_egg", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dragon_egg", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dragon_head", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dragon_head", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dragon_head", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dried_ghast", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dried_ghast", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dried_ghast", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dried_kelp_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dried_kelp_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dried_kelp_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dripstone_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dripstone_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dripstone_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/dropper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dropper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dropper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/emerald_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/emerald_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:emerald_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/enchanting_table", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:enchanting_table", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:enchanting_table", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_stone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_stone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_stone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_stone_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_stone_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_stone_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_stone_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_stone_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_stone_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_stone_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_stone_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_stone_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/end_stone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:end_stone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:end_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/ender_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 1, min_count: 8, max_count: 8 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:ender_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 1, min_count: 8, max_count: 8, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/exposed_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:exposed_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:exposed_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/farmland", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/fern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:fern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:fern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/fire_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:fire_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/fire_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_fire_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:fire_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dead_fire_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/fire_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:fire_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/firefly_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:firefly_bush", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:firefly_bush", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/fletching_table", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:fletching_table", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:fletching_table", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/flower_pot", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/flowering_azalea", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flowering_azalea", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flowering_azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/flowering_azalea_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flowering_azalea_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:flowering_azalea_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:flowering_azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/furnace", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:furnace", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:furnace", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gilded_blackstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.1, 0.14285715, 0.25, 1.0] } }, LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/glow_lichen", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glow_lichen", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glow_lichen", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanShear },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/glowstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glowstone_dust", weight: 1, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:glowstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:glowstone_dust", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gold_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gold_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_gold", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:gold_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_gold", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/golden_dandelion", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_dandelion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_dandelion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/granite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:granite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:granite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/granite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:granite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:granite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/granite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:granite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:granite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/granite_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:granite_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:granite_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/grass_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:grass_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gravel", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flint", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:gravel", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:flint", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.1, 0.14285715, 0.25, 1.0] } }, LootEntryStatic::Item { item_id: "minecraft:gravel", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/gray_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/green_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/grindstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:grindstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:grindstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/hanging_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:hanging_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:hanging_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/hay_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:hay_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:hay_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/heavy_core", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:heavy_core", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:heavy_core", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/heavy_weighted_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:heavy_weighted_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:heavy_weighted_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/honey_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:honey_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:honey_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/honeycomb_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:honeycomb_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:honeycomb_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/hopper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:hopper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:hopper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/horn_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:horn_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/horn_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_horn_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:horn_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dead_horn_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/horn_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:horn_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/ice", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ice", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_chiseled_stone_bricks", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chiseled_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_cobblestone", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cobblestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_cracked_stone_bricks", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cracked_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_deepslate", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_mossy_stone_bricks", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_stone", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/infested_stone_bricks", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_iron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:iron_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:raw_iron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/iron_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jack_o_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jack_o_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jack_o_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jukebox", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jukebox", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jukebox", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:jungle_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:jungle_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.025, 0.027777778, 0.03125, 0.041666668, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/jungle_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/kelp", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:kelp", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:kelp", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/kelp_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:kelp", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:kelp", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/ladder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ladder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ladder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lapis_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lapis_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lapis_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lapis_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 4, max_count: 9 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:lapis_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 4, max_count: 9, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/large_amethyst_bud", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:large_amethyst_bud", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/large_fern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:fern", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:fern", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:fern", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:fern", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lava_cauldron", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/leaf_litter", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leaf_litter", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leaf_litter", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lectern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lectern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lectern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lever", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lever", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lever", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_blue_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_gray_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/light_weighted_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_weighted_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_weighted_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lilac", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lilac", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lilac", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lily_of_the_valley", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lily_of_the_valley", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lily_of_the_valley", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lily_pad", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lily_pad", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lily_pad", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lime_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/lodestone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lodestone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lodestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/loom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:loom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:loom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magenta_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/magma_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magma_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magma_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:mangrove_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_propagule", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_propagule", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_propagule", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mangrove_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/medium_amethyst_bud", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:medium_amethyst_bud", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/melon", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:melon_slice", weight: 1, min_count: 3, max_count: 7 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:melon", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:melon_slice", weight: 1, min_count: 3, max_count: 7, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/melon_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:melon_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:melon_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/moss_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:moss_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:moss_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/moss_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:moss_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:moss_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_cobblestone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_cobblestone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_cobblestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_cobblestone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_cobblestone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_cobblestone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_cobblestone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_cobblestone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_cobblestone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_cobblestone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_cobblestone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_cobblestone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_stone_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_stone_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_stone_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_stone_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_stone_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_stone_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_stone_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_stone_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_stone_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mossy_stone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mossy_stone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mossy_stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mud", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mud", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mud", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mud_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mud_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mud_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mud_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mud_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mud_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mud_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mud_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mud_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mud_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mud_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mud_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/muddy_mangrove_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:muddy_mangrove_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:muddy_mangrove_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mushroom_stem", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mushroom_stem", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/mycelium", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:mycelium", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_brick_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_brick_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_brick_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_gold_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 6 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:nether_gold_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 6, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_quartz_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:nether_quartz_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:quartz", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_sprouts", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_sprouts", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_sprouts", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_wart", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_wart", weight: 1, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_wart", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/nether_wart_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:nether_wart_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nether_wart_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/netherite_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:netherite_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/netherrack", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/note_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:note_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:note_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:oak_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:apple", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.005, 0.0055555557, 0.00625, 0.008333334, 0.025] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/observer", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:observer", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:observer", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/obsidian", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/ochre_froglight", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ochre_froglight", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ochre_froglight", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/open_eyeblossom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:open_eyeblossom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:open_eyeblossom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_poplar_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_poplar_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:orange_poplar_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/orange_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxeye_daisy", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxeye_daisy", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxeye_daisy", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/oxidized_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxidized_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxidized_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/packed_ice", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:packed_ice", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/packed_mud", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:packed_mud", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:packed_mud", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_hanging_moss", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_hanging_moss", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_hanging_moss", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_moss_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_moss_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_moss_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_moss_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_moss_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_moss_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:pale_oak_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:pale_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pale_oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pearlescent_froglight", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pearlescent_froglight", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pearlescent_froglight", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/peony", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:peony", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:peony", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/petrified_oak_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:petrified_oak_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:petrified_oak_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/piglin_head", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:piglin_head", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:piglin_head", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_petals", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_petals", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_petals", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pink_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/piston", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:piston", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:piston", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pitcher_crop", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pitcher_pod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:pitcher_pod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:pitcher_pod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:pitcher_pod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:pitcher_pod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:pitcher_plant", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pitcher_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pitcher_plant", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pitcher_plant", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/player_head", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:player_head", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:player_head", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/podzol", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:podzol", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pointed_dripstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pointed_dripstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pointed_dripstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_andesite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_andesite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_andesite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_andesite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_andesite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_andesite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_andesite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_andesite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_andesite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_basalt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_basalt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_basalt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_blackstone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_blackstone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_blackstone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_cinnabar", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_cinnabar", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_cinnabar", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_cinnabar_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_cinnabar_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_cinnabar_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_cinnabar_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_cinnabar_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_cinnabar_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_cinnabar_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_cinnabar_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_cinnabar_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_deepslate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_deepslate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_deepslate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_deepslate_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_deepslate_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_deepslate_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_deepslate_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_deepslate_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_deepslate_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_deepslate_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_deepslate_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_deepslate_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_diorite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_diorite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_diorite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_diorite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_diorite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_diorite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_diorite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_diorite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_diorite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_granite", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_granite", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_granite", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_granite_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_granite_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_granite_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_granite_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_granite_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_granite_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_sulfur", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_sulfur", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_sulfur", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_sulfur_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_sulfur_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_sulfur_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_sulfur_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_sulfur_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_sulfur_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_sulfur_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_sulfur_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_sulfur_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_tuff", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_tuff", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_tuff", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_tuff_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_tuff_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_tuff_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_tuff_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_tuff_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_tuff_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/polished_tuff_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:polished_tuff_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:polished_tuff_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poplar_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/poppy", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potatoes", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poisonous_potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poisonous_potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.02) },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potent_sulfur", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:potent_sulfur", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:potent_sulfur", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_acacia_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:acacia_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:acacia_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_allium", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:allium", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:allium", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_azalea_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:azalea", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_azure_bluet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:azure_bluet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:azure_bluet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_bamboo", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_birch_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:birch_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:birch_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_blue_orchid", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_orchid", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_orchid", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_brown_mushroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_mushroom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_cactus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cactus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cactus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_cherry_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cherry_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cherry_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_closed_eyeblossom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:closed_eyeblossom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:closed_eyeblossom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_cornflower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cornflower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cornflower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_crimson_fungus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_crimson_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crimson_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crimson_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_dandelion", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dandelion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dandelion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_dark_oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_dead_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_bush", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dead_bush", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_fern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:fern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:fern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_flowering_azalea_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flowering_azalea", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flowering_azalea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_golden_dandelion", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_dandelion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_dandelion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_jungle_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:jungle_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:jungle_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_lily_of_the_valley", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lily_of_the_valley", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lily_of_the_valley", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_mangrove_propagule", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mangrove_propagule", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_propagule", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_open_eyeblossom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:open_eyeblossom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:open_eyeblossom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_orange_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_oxeye_daisy", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:oxeye_daisy", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:oxeye_daisy", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_pale_oak_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pale_oak_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pale_oak_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_pink_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_poplar_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_poppy", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_red_mushroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_mushroom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_mushroom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_red_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_spruce_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_torchflower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:torchflower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:torchflower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_warped_fungus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_fungus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_fungus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_warped_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_white_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/potted_wither_rose", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wither_rose", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wither_rose", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/powder_snow_cauldron", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/powered_rail", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:powered_rail", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:powered_rail", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/prismarine_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pumpkin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pumpkin", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/pumpkin_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purple_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purpur_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purpur_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purpur_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purpur_pillar", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purpur_pillar", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purpur_pillar", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purpur_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purpur_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purpur_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/purpur_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purpur_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purpur_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/quartz_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:quartz_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/quartz_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:quartz_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/quartz_pillar", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz_pillar", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:quartz_pillar", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/quartz_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:quartz_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/quartz_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:quartz_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:quartz_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/rail", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rail", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rail", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/raw_copper_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_copper_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:raw_copper_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/raw_gold_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_gold_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:raw_gold_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/raw_iron_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:raw_iron_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:raw_iron_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_mushroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_mushroom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_mushroom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_mushroom_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_mushroom", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:red_mushroom_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:red_mushroom", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_nether_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_nether_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_nether_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_nether_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_nether_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_nether_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_nether_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_nether_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_nether_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_nether_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_nether_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_nether_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_poplar_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_poplar_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:red_poplar_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_sand", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_sand", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_sand", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_sandstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_sandstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_sandstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_sandstone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_sandstone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_sandstone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_shrub", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_shrub", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_shrub", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/red_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/redstone_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/redstone_lamp", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone_lamp", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone_lamp", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/redstone_ore", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:redstone_ore", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 5, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/redstone_torch", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone_torch", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone_torch", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/redstone_wire", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/repeater", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:repeater", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:repeater", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/resin_clump", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:resin_clump", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:resin_clump", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/respawn_anchor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:respawn_anchor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:respawn_anchor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/rooted_dirt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rooted_dirt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rooted_dirt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/rose_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rose_bush", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rose_bush", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sand", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sand", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sand", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sandstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sandstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sandstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sandstone_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sandstone_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sandstone_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/scaffolding", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:scaffolding", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:scaffolding", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sculk", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sculk_catalyst", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk_catalyst", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sculk_sensor", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk_sensor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sculk_shrieker", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk_shrieker", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sculk_vein", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk_vein", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sea_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_crystals", weight: 1, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:sea_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:prismarine_crystals", weight: 1, min_count: 2, max_count: 3, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sea_pickle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sea_pickle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sea_pickle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/seagrass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:seagrass", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:seagrass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/shelf_mushroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:shelf_mushroom", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:shelf_mushroom", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/short_dry_grass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:short_dry_grass", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:short_dry_grass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/short_grass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:short_grass", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:short_grass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/shroomlight", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:shroomlight", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:shroomlight", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/skeleton_skull", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:skeleton_skull", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:skeleton_skull", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/slime_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:slime_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:slime_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/small_amethyst_bud", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:small_amethyst_bud", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/small_dripleaf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:small_dripleaf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:small_dripleaf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smithing_table", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smithing_table", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smithing_table", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smoker", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smoker", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smoker", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_basalt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_basalt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_basalt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_quartz", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_quartz", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_quartz", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_quartz_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_quartz_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_quartz_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_quartz_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_quartz_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_quartz_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_red_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_red_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_red_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_red_sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_red_sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_red_sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_red_sandstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_red_sandstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_red_sandstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_sandstone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_sandstone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_sandstone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_sandstone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_sandstone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_sandstone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_sandstone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_sandstone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_sandstone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_stone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_stone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_stone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/smooth_stone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:smooth_stone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:smooth_stone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sniffer_egg", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sniffer_egg", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sniffer_egg", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/snow", pools: &[
     ] },
     LootTableStatic { id: "minecraft:blocks/snow_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snowball", weight: 1, min_count: 4, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:snow_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:snowball", weight: 1, min_count: 4, max_count: 4, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/soul_campfire", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:soul_soil", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:soul_campfire", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:soul_soil", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/soul_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:soul_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:soul_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/soul_sand", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:soul_sand", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:soul_sand", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/soul_soil", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:soul_soil", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:soul_soil", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/soul_torch", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:soul_torch", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:soul_torch", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sponge", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sponge", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sponge", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spore_blossom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spore_blossom", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spore_blossom", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:spruce_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:spruce_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_sapling", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_sapling", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/spruce_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spruce_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spruce_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sticky_piston", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sticky_piston", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sticky_piston", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cobblestone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:stone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:cobblestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stone_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stonecutter", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stonecutter", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stonecutter", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/straw_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:straw_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:straw_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_acacia_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_acacia_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_acacia_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_acacia_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_acacia_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_acacia_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_bamboo_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_bamboo_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_bamboo_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_birch_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_birch_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_birch_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_birch_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_birch_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_birch_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_cherry_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_cherry_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_cherry_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_cherry_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_cherry_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_cherry_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_crimson_hyphae", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_crimson_hyphae", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_crimson_hyphae", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_crimson_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_crimson_stem", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_crimson_stem", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_dark_oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_dark_oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_dark_oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_dark_oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_dark_oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_dark_oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_jungle_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_jungle_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_jungle_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_jungle_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_jungle_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_jungle_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_mangrove_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_mangrove_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_mangrove_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_mangrove_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_mangrove_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_mangrove_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_pale_oak_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_pale_oak_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_pale_oak_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_pale_oak_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_pale_oak_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_pale_oak_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_poplar_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_poplar_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_poplar_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_poplar_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_poplar_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_poplar_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_spruce_log", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_spruce_log", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_spruce_log", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_spruce_wood", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_spruce_wood", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_spruce_wood", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_warped_hyphae", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_warped_hyphae", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_warped_hyphae", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/stripped_warped_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stripped_warped_stem", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stripped_warped_stem", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sugar_cane", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sugar_cane", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sugar_cane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_spike", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_spike", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_spike", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sulfur_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sulfur_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sulfur_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sunflower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sunflower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sunflower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/sweet_berry_bush", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sweet_berries", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sweet_berries", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sweet_berries", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sweet_berries", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tall_dry_grass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tall_dry_grass", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tall_dry_grass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tall_grass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:short_grass", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:short_grass", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:short_grass", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:short_grass", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::CanShear }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::RandomChance(0.125) }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tall_seagrass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:seagrass", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:seagrass", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/target", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:target", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:target", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tinted_glass", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tinted_glass", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tinted_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tnt", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tnt", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tnt", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/torch", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:torch", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:torch", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/torchflower", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:torchflower", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:torchflower", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/torchflower_crop", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:torchflower_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:torchflower_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/trapped_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:trapped_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:trapped_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tripwire", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tripwire_hook", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tripwire_hook", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tripwire_hook", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tube_coral", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tube_coral", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tube_coral_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dead_tube_coral_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:tube_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:dead_tube_coral_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tube_coral_fan", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tube_coral_fan", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_brick_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_brick_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_brick_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_brick_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_brick_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_brick_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_brick_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_brick_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_brick_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_bricks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_bricks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_bricks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/tuff_wall", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tuff_wall", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tuff_wall", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/turtle_egg", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:turtle_egg", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/twisting_vines", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.33, 0.55, 0.77, 1.0] } }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/twisting_vines_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:twisting_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.33, 0.55, 0.77, 1.0] } }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/verdant_froglight", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:verdant_froglight", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:verdant_froglight", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/vine", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:vine", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanShear, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:vine", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_button", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_button", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_button", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_fence", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_fence", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_fence", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_fence_gate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_fence_gate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_fence_gate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_fungus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_fungus", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_fungus", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_hanging_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_hanging_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_hanging_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_hyphae", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_hyphae", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_hyphae", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_nylium", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:warped_nylium", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::CanSilkTouch }, LootEntryStatic::Item { item_id: "minecraft:netherrack", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_planks", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_planks", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_planks", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_pressure_plate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_pressure_plate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_pressure_plate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_roots", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_roots", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_roots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_shelf", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_shelf", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_shelf", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_sign", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_sign", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_stem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_stem", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_stem", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/warped_wart_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:warped_wart_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:warped_wart_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/water_cauldron", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cauldron", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_block", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_exposed_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_exposed_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_exposed_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_oxidized_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_oxidized_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_oxidized_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/waxed_weathered_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:waxed_weathered_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:waxed_weathered_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_chiseled_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_chiseled_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_chiseled_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_bars", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_bars", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_bars", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_bulb", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_bulb", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_bulb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_chain", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_chain", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_chain", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_chest", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_chest", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_door", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_door", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_door", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_golem_statue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_golem_statue", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_golem_statue", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_grate", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_grate", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_grate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_lantern", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_lantern", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_lantern", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_copper_trapdoor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_copper_trapdoor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_copper_trapdoor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_cut_copper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_cut_copper", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_cut_copper", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_cut_copper_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_cut_copper_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_cut_copper_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_cut_copper_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_cut_copper_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weathered_lightning_rod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weathered_lightning_rod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:weathered_lightning_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weeping_vines", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.33, 0.55, 0.77, 1.0] } }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/weeping_vines_plant", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:weeping_vines", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.33, 0.55, 0.77, 1.0] } }], condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/wet_sponge", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wet_sponge", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wet_sponge", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/wheat", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }, LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_tulip", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_tulip", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_tulip", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/white_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/wildflowers", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wildflowers", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wildflowers", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/wither_rose", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wither_rose", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wither_rose", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/wither_skeleton_skull", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wither_skeleton_skull", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wither_skeleton_skull", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_banner", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_banner", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_banner", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_bed", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_bed", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_bed", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_candle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_candle", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_candle", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_candle_cake", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_candle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_candle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_carpet", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_carpet", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_carpet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_concrete", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_concrete", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_concrete", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_concrete_powder", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_concrete_powder", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_concrete_powder", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_concrete_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_concrete_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_concrete_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_concrete_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_concrete_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_concrete_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_glazed_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_glazed_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_glazed_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_poplar_leaves", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_poplar_leaves", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Alternatives { children: &[LootEntryStatic::Item { item_id: "minecraft:yellow_poplar_leaves", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch]) }, LootEntryStatic::Item { item_id: "minecraft:poplar_sapling", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.05, 0.0625, 0.083333336, 0.1] } }], condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Inverted(&LootConditionStatic::AnyOf(&[LootConditionStatic::CanShear, LootConditionStatic::CanSilkTouch])), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::TableBonus { enchantment: "minecraft:fortune", chances: &[0.02, 0.022222223, 0.025, 0.033333335, 0.1] } },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_shulker_box", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_shulker_box", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_shulker_box", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_stained_glass", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_stained_glass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_stained_glass_pane", pools: &[
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::CanSilkTouch, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_stained_glass_pane", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+        ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_terracotta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_terracotta", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_terracotta", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_wool", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_wool_slab", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_wool_slab", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_wool_slab", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/yellow_wool_stairs", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_wool_stairs", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_wool_stairs", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:blocks/zombie_head", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:zombie_head", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:zombie_head", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/abandoned_camp_common_chest", pools: &[
-        LootPoolStatic { min_rolls: 4, max_rolls: 6, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 4, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:cobweb", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 1, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:fishing_rod", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:flint_and_steel", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:glass_bottle", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:lead", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:rabbit_hide", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:white_candle", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 6, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 4, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cobweb", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:fishing_rod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flint_and_steel", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glass_bottle", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lead", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rabbit_hide", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:white_candle", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bow", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_boots", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_leggings", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_spear", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_sword", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:spyglass", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:shears", weight: 1, min_count: 1, max_count: 1 },
-        ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:abandoned_camp_map", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bow", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_boots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_leggings", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_spear", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_sword", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spyglass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:shears", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/abandoned_camp_secret_chest", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 4, max_rolls: 6, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 6, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 0, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_boots", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_leggings", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_spear", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 0, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_boots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_leggings", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_spear", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:buried_ancient_city_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:buried_trial_chambers_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:buried_mineshaft_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:desert_pyramid_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:jungle_pyramid_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:warm_ocean_ruins_map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:woodland_mansion_map", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:buried_ancient_city_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:buried_trial_chambers_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:buried_mineshaft_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:desert_pyramid_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:jungle_pyramid_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:warm_ocean_ruins_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:woodland_mansion_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/abandoned_mineshaft", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:name_tag", weight: 30, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:name_tag", weight: 30, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:lapis_lazuli", weight: 5, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 10, min_count: 3, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:glow_berries", weight: 15, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lapis_lazuli", weight: 5, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 10, min_count: 3, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glow_berries", weight: 15, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rail", weight: 20, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:powered_rail", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:detector_rail", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:activator_rail", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:torch", weight: 15, min_count: 1, max_count: 16 },
-            LootEntryStatic { item_id: "minecraft:music_disc_bounce", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rail", weight: 20, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:powered_rail", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:detector_rail", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:activator_rail", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:torch", weight: 15, min_count: 1, max_count: 16, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_bounce", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/ancient_city", pools: &[
-        LootPoolStatic { min_rolls: 5, max_rolls: 10, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:music_disc_otherside", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:compass", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:sculk_catalyst", weight: 2, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:diamond_hoe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:lead", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 2, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:music_disc_13", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_cat", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_leggings", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:sculk", weight: 3, min_count: 4, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:sculk_sensor", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:candle", weight: 3, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:amethyst_shard", weight: 3, min_count: 1, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:experience_bottle", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:glow_berries", weight: 3, min_count: 1, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:iron_leggings", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:echo_shard", weight: 4, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:disc_fragment_5", weight: 4, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 5, min_count: 3, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:bone", weight: 5, min_count: 1, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:soul_torch", weight: 5, min_count: 1, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 7, min_count: 6, max_count: 15 },
+        LootPoolStatic { min_rolls: 5, max_rolls: 10, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_otherside", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sculk_catalyst", weight: 2, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_hoe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lead", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 2, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_13", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_cat", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_leggings", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sculk", weight: 3, min_count: 4, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sculk_sensor", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:candle", weight: 3, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:amethyst_shard", weight: 3, min_count: 1, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:experience_bottle", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glow_berries", weight: 3, min_count: 1, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_leggings", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:echo_shard", weight: 4, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:disc_fragment_5", weight: 4, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 5, min_count: 3, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 5, min_count: 1, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:soul_torch", weight: 5, min_count: 1, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 7, min_count: 6, max_count: 15, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ward_armor_trim_smithing_template", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:silence_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 75, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ward_armor_trim_smithing_template", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:silence_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/ancient_city_ice_box", pools: &[
-        LootPoolStatic { min_rolls: 4, max_rolls: 10, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:suspicious_stew", weight: 1, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:golden_carrot", weight: 1, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:baked_potato", weight: 1, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:packed_ice", weight: 2, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:snowball", weight: 4, min_count: 2, max_count: 6 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 10, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:suspicious_stew", weight: 1, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_carrot", weight: 1, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:baked_potato", weight: 1, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:packed_ice", weight: 2, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snowball", weight: 4, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/bastion_bridge", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lodestone", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lodestone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:spectral_arrow", weight: 1, min_count: 10, max_count: 28 },
-            LootEntryStatic { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 8, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 3, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:golden_sword", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_leggings", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spectral_arrow", weight: 1, min_count: 10, max_count: 28, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 8, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 3, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_sword", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_leggings", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 1, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 5, max_count: 17 },
-            LootEntryStatic { item_id: "minecraft:iron_nugget", weight: 1, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 6 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 1, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 5, max_count: 17, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nugget", weight: 1, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 11, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/bastion_hoglin_stable", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond_shovel", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_pickaxe", weight: 12, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:netherite_scrap", weight: 8, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 12, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 5, min_count: 2, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 12, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 16, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:golden_carrot", weight: 10, min_count: 8, max_count: 17 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond_shovel", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_pickaxe", weight: 12, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_scrap", weight: 8, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 12, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 5, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 12, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 16, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_carrot", weight: 10, min_count: 8, max_count: 17, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:glowstone", weight: 1, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:soul_sand", weight: 1, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:crimson_nylium", weight: 1, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 5, max_count: 17 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 3, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:porkchop", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:cooked_porkchop", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:crimson_roots", weight: 1, min_count: 2, max_count: 7 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glowstone", weight: 1, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:soul_sand", weight: 1, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crimson_nylium", weight: 1, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 5, max_count: 17, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 3, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:porkchop", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cooked_porkchop", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crimson_fungus", weight: 1, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crimson_roots", weight: 1, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 11, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/bastion_other", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond_pickaxe", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_shovel", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 12, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:netherite_scrap", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:spectral_arrow", weight: 10, min_count: 10, max_count: 22 },
-            LootEntryStatic { item_id: "minecraft:piglin_banner_pattern", weight: 9, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_pigstep", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_carrot", weight: 12, min_count: 6, max_count: 17 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 9, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond_pickaxe", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_shovel", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 12, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_scrap", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spectral_arrow", weight: 10, min_count: 10, max_count: 22, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:piglin_banner_pattern", weight: 9, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_pigstep", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_carrot", weight: 12, min_count: 6, max_count: 17, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 9, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_sword", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_block", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 2, min_count: 1, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 2, min_count: 1, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:golden_sword", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_leggings", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crying_obsidian", weight: 2, min_count: 1, max_count: 5 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_sword", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_block", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 2, min_count: 1, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 2, min_count: 1, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_sword", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_leggings", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_boots", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crying_obsidian", weight: 2, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gilded_blackstone", weight: 2, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:iron_chain", weight: 1, min_count: 2, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:magma_cream", weight: 2, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:bone_block", weight: 1, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:iron_nugget", weight: 1, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 1, min_count: 4, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 4, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 2, min_count: 5, max_count: 17 },
-            LootEntryStatic { item_id: "minecraft:cooked_porkchop", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 2, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_chain", weight: 1, min_count: 2, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:magma_cream", weight: 2, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone_block", weight: 1, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nugget", weight: 1, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 1, min_count: 4, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 4, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 2, min_count: 5, max_count: 17, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cooked_porkchop", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 11, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/bastion_treasure", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_ingot", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:netherite_scrap", weight: 8, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ancient_debris", weight: 4, min_count: 2, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:diamond_sword", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_spear", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_helmet", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_leggings", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_boots", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_sword", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_spear", weight: 6, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_helmet", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_boots", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_leggings", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:netherite_ingot", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:netherite_scrap", weight: 8, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ancient_debris", weight: 4, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_sword", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_spear", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_helmet", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_leggings", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_boots", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_sword", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_spear", weight: 6, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_helmet", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_boots", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_leggings", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spectral_arrow", weight: 1, min_count: 12, max_count: 25 },
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:iron_block", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 3, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 3, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 3, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:quartz", weight: 1, min_count: 8, max_count: 23 },
-            LootEntryStatic { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 5, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:magma_cream", weight: 1, min_count: 3, max_count: 8 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spectral_arrow", weight: 1, min_count: 12, max_count: 25, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_block", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 3, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 3, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crying_obsidian", weight: 1, min_count: 3, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:quartz", weight: 1, min_count: 8, max_count: 23, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gilded_blackstone", weight: 1, min_count: 5, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:magma_cream", weight: 1, min_count: 3, max_count: 8, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 11, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snout_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:netherite_upgrade_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/buried_treasure", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:heart_of_the_sea", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:heart_of_the_sea", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 5, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 20, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:tnt", weight: 5, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 5, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 20, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tnt", weight: 5, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 5, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:prismarine_crystals", weight: 5, min_count: 1, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 5, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_crystals", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 0, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_sword", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_spear", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 0, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_sword", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_spear", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cooked_cod", weight: 1, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:cooked_salmon", weight: 1, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cooked_cod", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cooked_salmon", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 0, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 0, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/desert_pyramid", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 15, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bone", weight: 25, min_count: 4, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:spider_eye", weight: 25, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 25, min_count: 3, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 20, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 15, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 25, min_count: 4, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spider_eye", weight: 25, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 25, min_count: 3, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 20, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 15, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 4, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:sand", weight: 10, min_count: 1, max_count: 8 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sand", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dune_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:dune_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/end_city_treasure", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 6, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 2, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 5, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_sword", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_spear", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_boots", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_leggings", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_helmet", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_pickaxe", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_shovel", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_sword", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_boots", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_chestplate", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_leggings", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_helmet", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_shovel", weight: 3, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 6, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 2, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 5, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_sword", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_spear", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_boots", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_leggings", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_helmet", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_pickaxe", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_shovel", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_sword", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_boots", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_chestplate", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_leggings", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_helmet", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_shovel", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spire_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 14, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spire_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/igloo_chest", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/jungle_temple", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 6, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bone", weight: 20, min_count: 4, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 16, min_count: 3, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 3, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 6, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 15, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 20, min_count: 4, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 16, min_count: 3, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 3, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wild_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wild_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/jungle_temple_dispenser", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 2, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 30, min_count: 2, max_count: 7 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 2, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 30, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/nether_bridge", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 5, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:golden_sword", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_chestplate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:flint_and_steel", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:nether_wart", weight: 5, min_count: 3, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 8, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 2, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_sword", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_chestplate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flint_and_steel", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:nether_wart", weight: 5, min_count: 3, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 8, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 2, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rib_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 14, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rib_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/pillager_outpost", pools: &[
-        LootPoolStatic { min_rolls: 0, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 0, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 7, min_count: 3, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 5, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 5, min_count: 3, max_count: 5 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 7, min_count: 3, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 5, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 5, min_count: 3, max_count: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:dark_oak_log", weight: 1, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_log", weight: 1, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:experience_bottle", weight: 7, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 4, min_count: 1, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 4, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:tripwire_hook", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:experience_bottle", weight: 7, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 4, min_count: 1, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 4, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tripwire_hook", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 0, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:goat_horn", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 0, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:goat_horn", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sentry_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sentry_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/ruined_portal", pools: &[
-        LootPoolStatic { min_rolls: 4, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 40, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:flint", weight: 40, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:iron_nugget", weight: 40, min_count: 9, max_count: 18 },
-            LootEntryStatic { item_id: "minecraft:flint_and_steel", weight: 40, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:fire_charge", weight: 40, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 15, min_count: 4, max_count: 24 },
-            LootEntryStatic { item_id: "minecraft:golden_sword", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_axe", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_hoe", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_shovel", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_pickaxe", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_boots", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_chestplate", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_helmet", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_leggings", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:glistering_melon_slice", weight: 5, min_count: 4, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:light_weighted_pressure_plate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_carrot", weight: 5, min_count: 4, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:clock", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:bell", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 40, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flint", weight: 40, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nugget", weight: 40, min_count: 9, max_count: 18, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flint_and_steel", weight: 40, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:fire_charge", weight: 40, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 15, min_count: 4, max_count: 24, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_sword", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_axe", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_hoe", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_shovel", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_pickaxe", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_boots", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_chestplate", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_helmet", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_leggings", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glistering_melon_slice", weight: 5, min_count: 4, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:light_weighted_pressure_plate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_carrot", weight: 5, min_count: 4, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:clock", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bell", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_block", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lodestone", weight: 2, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lodestone", weight: 2, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/shipwreck_map", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:buried_treasure_map", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:buried_treasure_map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:clock", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:paper", weight: 20, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:feather", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 5 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:clock", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:paper", weight: 20, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:feather", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/shipwreck_supply", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 10, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:paper", weight: 8, min_count: 1, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 7, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:moss_block", weight: 7, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:poisonous_potato", weight: 7, min_count: 2, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 7, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 7, min_count: 8, max_count: 21 },
-            LootEntryStatic { item_id: "minecraft:suspicious_stew", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 6, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 5, min_count: 5, max_count: 24 },
-            LootEntryStatic { item_id: "minecraft:pumpkin", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 3, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:tnt", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:leather_helmet", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_chestplate", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_leggings", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_boots", weight: 3, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 10, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:paper", weight: 8, min_count: 1, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 7, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:moss_block", weight: 7, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:poisonous_potato", weight: 7, min_count: 2, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 7, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 7, min_count: 8, max_count: 21, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:suspicious_stew", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 6, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 5, min_count: 5, max_count: 24, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 3, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tnt", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_helmet", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_chestplate", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_leggings", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_boots", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/shipwreck_treasure", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 6, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 90, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 40, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:experience_bottle", weight: 5, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 6, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 90, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 40, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:experience_bottle", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 2, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_nugget", weight: 50, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:lapis_lazuli", weight: 20, min_count: 1, max_count: 10 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_nugget", weight: 50, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lapis_lazuli", weight: 20, min_count: 1, max_count: 10, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coast_armor_trim_smithing_template", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/simple_dungeon", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 20, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_otherside", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_13", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_cat", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:name_tag", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 20, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_otherside", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_13", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_cat", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:name_tag", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 20, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bucket", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 20, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bucket", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/spawn_bonus_chest", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wooden_axe", weight: 3, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wooden_axe", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stone_pickaxe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wooden_pickaxe", weight: 3, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stone_pickaxe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wooden_pickaxe", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:apple", weight: 5, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 3, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:salmon", weight: 3, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 5, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 3, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:salmon", weight: 3, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 4, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:stick", weight: 10, min_count: 1, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:oak_planks", weight: 10, min_count: 1, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:oak_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:spruce_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:birch_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:jungle_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:acacia_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:dark_oak_log", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:mangrove_log", weight: 3, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 4, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 10, min_count: 1, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:oak_planks", weight: 10, min_count: 1, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:oak_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spruce_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:birch_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:jungle_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:acacia_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:dark_oak_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:mangrove_log", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/stronghold_corridor", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ender_pearl", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_sword", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_chestplate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_helmet", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_leggings", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_boots", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_otherside", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ender_pearl", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_sword", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_chestplate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_helmet", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_leggings", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_boots", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_otherside", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:eye_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:eye_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/stronghold_crossing", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 10, min_count: 3, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 5, min_count: 4, max_count: 9, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 10, min_count: 3, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/stronghold_library", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 10, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:book", weight: 20, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:paper", weight: 20, min_count: 2, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 10, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 20, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:paper", weight: 20, min_count: 2, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:eye_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:eye_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/corridor", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:honeycomb", weight: 1, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stone_pickaxe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ender_pearl", weight: 2, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:bamboo_hanging_sign", weight: 2, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bamboo_planks", weight: 2, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:scaffolding", weight: 2, min_count: 2, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:torch", weight: 2, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:tuff", weight: 3, min_count: 8, max_count: 20 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:honeycomb", weight: 1, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_pickaxe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ender_pearl", weight: 2, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_hanging_sign", weight: 2, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_planks", weight: 2, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:scaffolding", weight: 2, min_count: 2, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:torch", weight: 2, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tuff", weight: 3, min_count: 8, max_count: 20, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/entrance", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:trial_key", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stick", weight: 5, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:wooden_axe", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:honeycomb", weight: 10, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 10, min_count: 5, max_count: 10 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:trial_key", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 5, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wooden_axe", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:honeycomb", weight: 10, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 10, min_count: 5, max_count: 10, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/intersection", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald_block", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:diamond_axe", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_pickaxe", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 10, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:cake", weight: 20, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:amethyst_shard", weight: 20, min_count: 8, max_count: 20 },
-            LootEntryStatic { item_id: "minecraft:iron_block", weight: 20, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald_block", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_axe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_pickaxe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 10, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cake", weight: 20, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:amethyst_shard", weight: 20, min_count: 8, max_count: 20, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_block", weight: 20, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/intersection_barrel", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond_axe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_pickaxe", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:golden_axe", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_pickaxe", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bamboo_planks", weight: 10, min_count: 5, max_count: 15 },
-            LootEntryStatic { item_id: "minecraft:baked_potato", weight: 10, min_count: 6, max_count: 10 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_pickaxe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_axe", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_pickaxe", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bamboo_planks", weight: 10, min_count: 5, max_count: 15, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:baked_potato", weight: 10, min_count: 6, max_count: 10, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward", pools: &[
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_common", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 4, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 4, min_count: 2, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 4, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:wind_charge", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 3, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:honey_bottle", weight: 3, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:ominous_bottle", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wind_charge", weight: 1, min_count: 4, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 4, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 4, min_count: 2, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 4, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wind_charge", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 3, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:honey_bottle", weight: 3, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ominous_bottle", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wind_charge", weight: 1, min_count: 4, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_ominous", pools: &[
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_ominous_common", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 5, min_count: 4, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:wind_charge", weight: 4, min_count: 8, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 3, min_count: 4, max_count: 12 },
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 2, min_count: 2, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:ominous_bottle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 5, min_count: 4, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wind_charge", weight: 4, min_count: 8, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 3, min_count: 4, max_count: 12, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 2, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:ominous_bottle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_ominous_rare", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald_block", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_block", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_axe", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald_block", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_block", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_axe", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_block", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_ominous_unique", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:flow_armor_trim_smithing_template", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:flow_banner_pattern", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_creator", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:heavy_core", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flow_armor_trim_smithing_template", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flow_banner_pattern", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_creator", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:heavy_core", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_rare", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 3, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:shield", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bow", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:crossbow", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_axe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_chestplate", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_carrot", weight: 2, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_axe", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 3, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:shield", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bow", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:crossbow", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_axe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_chestplate", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_carrot", weight: 2, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_axe", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/reward_unique", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bolt_armor_trim_smithing_template", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:guster_banner_pattern", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_precipice", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:trident", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bolt_armor_trim_smithing_template", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:guster_banner_pattern", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_precipice", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:trident", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/trial_chambers/supply", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 2, min_count: 4, max_count: 14 },
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 4, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:baked_potato", weight: 2, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:glow_berries", weight: 2, min_count: 2, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:acacia_planks", weight: 1, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:moss_block", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 2, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:tuff", weight: 1, min_count: 5, max_count: 10 },
-            LootEntryStatic { item_id: "minecraft:torch", weight: 1, min_count: 3, max_count: 6 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 2, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:potion", weight: 1, min_count: 2, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:stone_pickaxe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:milk_bucket", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 2, min_count: 4, max_count: 14, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:baked_potato", weight: 2, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glow_berries", weight: 2, min_count: 2, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:acacia_planks", weight: 1, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:moss_block", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tuff", weight: 1, min_count: 5, max_count: 10, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:torch", weight: 1, min_count: 3, max_count: 6, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potion", weight: 1, min_count: 2, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_pickaxe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:milk_bucket", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/underwater_ruin_big", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stone_spear", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 10, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_spear", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:fishing_rod", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:buried_treasure_map", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:fishing_rod", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:buried_treasure_map", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/underwater_ruin_small", pools: &[
-        LootPoolStatic { min_rolls: 2, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stone_spear", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 2, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_axe", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_spear", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 10, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:fishing_rod", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:buried_treasure_map", weight: 5, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather_chestplate", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_helmet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:fishing_rod", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:buried_treasure_map", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 148, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_nautilus_armor", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_nautilus_armor", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_nautilus_armor", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_nautilus_armor", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_armorer", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 4, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:iron_helmet", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 4, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_helmet", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_butcher", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:porkchop", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:beef", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:mutton", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 3, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:porkchop", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beef", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:mutton", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_cartographer", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:map", weight: 10, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:paper", weight: 15, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:compass", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:stick", weight: 5, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:map", weight: 10, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:paper", weight: 15, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:compass", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 5, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_desert_house", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:clay_ball", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:green_dye", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:cactus", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 10, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:dead_bush", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:clay_ball", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:green_dye", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cactus", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 10, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:dead_bush", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_fisher", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:cod", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:salmon", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:water_bucket", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:barrel", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:wheat_seeds", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 2, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:salmon", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:water_bucket", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:barrel", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_fletcher", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:feather", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:egg", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:flint", weight: 6, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:stick", weight: 6, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:feather", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:egg", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flint", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 6, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_mason", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:clay_ball", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stone", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:stone_bricks", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 4, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:yellow_dye", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:smooth_stone", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:clay_ball", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:flower_pot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stone_bricks", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 4, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:yellow_dye", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:smooth_stone", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_plains_house", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:dandelion", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:apple", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:feather", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:oak_sapling", weight: 5, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:dandelion", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:poppy", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:feather", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:oak_sapling", weight: 5, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_savanna_house", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:short_grass", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:tall_grass", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:wheat_seeds", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:acacia_sapling", weight: 10, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:torch", weight: 1, min_count: 1, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:short_grass", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tall_grass", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat_seeds", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:acacia_sapling", weight: 10, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:torch", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bucket", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_shepherd", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_wool", weight: 6, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:black_wool", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:gray_wool", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:brown_wool", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:light_gray_wool", weight: 2, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:shears", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 6, min_count: 1, max_count: 6 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_wool", weight: 6, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:black_wool", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gray_wool", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:brown_wool", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_wool", weight: 2, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:shears", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 6, min_count: 1, max_count: 6, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_snowy_house", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_ice", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:snow_block", weight: 4, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:beetroot_soup", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:furnace", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:snowball", weight: 10, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 5, min_count: 1, max_count: 4 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_ice", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snow_block", weight: 4, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_soup", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:furnace", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:snowball", weight: 10, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_taiga_house", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_nugget", weight: 1, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:fern", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:large_fern", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:sweet_berries", weight: 5, min_count: 1, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 5, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:pumpkin_pie", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:spruce_sapling", weight: 5, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:spruce_sign", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:spruce_log", weight: 10, min_count: 1, max_count: 5 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_nugget", weight: 1, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:fern", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:large_fern", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 10, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sweet_berries", weight: 5, min_count: 1, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_pie", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 2, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spruce_sapling", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spruce_sign", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spruce_log", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_tannery", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 5, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:leather_chestplate", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_boots", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:leather_helmet", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:leather_leggings", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 5, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_chestplate", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_boots", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_helmet", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:leather_leggings", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_temple", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 2, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 7, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 7, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 2, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 7, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 7, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:lapis_lazuli", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_toolsmith", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 5, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:stick", weight: 20, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_shovel", weight: 5, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 5, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 20, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_shovel", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/village/village_weaponsmith", pools: &[
-        LootPoolStatic { min_rolls: 3, max_rolls: 8, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3 },
-            LootEntryStatic { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_sword", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_spear", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_spear", weight: 7, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_chestplate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_helmet", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_leggings", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_boots", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:obsidian", weight: 5, min_count: 3, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:oak_sapling", weight: 5, min_count: 3, max_count: 7 },
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 8, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:diamond", weight: 3, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 5, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:apple", weight: 15, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_pickaxe", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_sword", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_spear", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_spear", weight: 7, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_chestplate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_helmet", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_leggings", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_boots", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:obsidian", weight: 5, min_count: 3, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:oak_sapling", weight: 5, min_count: 3, max_count: 7, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:copper_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:iron_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_horse_armor", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bundle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:chests/woodland_mansion", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lead", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_13", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:music_disc_cat", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:chainmail_chestplate", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_hoe", weight: 15, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:diamond_chestplate", weight: 5, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lead", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:golden_apple", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:enchanted_golden_apple", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_13", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:music_disc_cat", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:chainmail_chestplate", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_hoe", weight: 15, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:diamond_chestplate", weight: 5, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:book", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 4, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bread", weight: 20, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:wheat", weight: 20, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:bucket", weight: 10, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4 },
-            LootEntryStatic { item_id: "minecraft:resin_clump", weight: 50, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 4, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 10, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 5, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bread", weight: 20, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:wheat", weight: 20, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:bucket", weight: 10, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 15, min_count: 1, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:melon_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:pumpkin_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:beetroot_seeds", weight: 10, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:resin_clump", weight: 50, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 3, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8 },
-            LootEntryStatic { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8 },
+        LootPoolStatic { min_rolls: 3, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 10, min_count: 1, max_count: 8, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:vex_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:vex_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/blaze", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blaze_rod", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blaze_rod", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/bogged", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/breeze", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:breeze_rod", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:breeze_rod", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/camel_husk", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/cat", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/cave_spider", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/chicken", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:feather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:feather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:chicken", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:chicken", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/cod", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cod", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.05, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::RandomChance(0.05), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/copper_golem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/cow", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beef", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:beef", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/creeper", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/dolphin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cod", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/donkey", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/drowned", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.11, entries: &[
-            LootEntryStatic { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.11, enchanted_base: 0.13, enchanted_per_level: 0.02 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:copper_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/elder_guardian", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_shard", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_shard", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cod", weight: 3, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:prismarine_crystals", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 3, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_crystals", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:wet_sponge", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wet_sponge", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tide_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Empty { weight: 4, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:tide_armor_trim_smithing_template", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/enderman", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ender_pearl", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ender_pearl", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/evoker", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:totem_of_undying", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:totem_of_undying", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/ghast", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ghast_tear", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ghast_tear", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2 },
-        ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:music_disc_tears", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/glow_squid", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glow_ink_sac", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glow_ink_sac", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/guardian", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:prismarine_shard", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_shard", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cod", weight: 2, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:prismarine_crystals", weight: 2, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:prismarine_crystals", weight: 2, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Empty { weight: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/hoglin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:porkchop", weight: 1, min_count: 2, max_count: 4 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:porkchop", weight: 1, min_count: 2, max_count: 4, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/horse", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/husk", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.025, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.025, enchanted_base: 0.035, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/iron_golem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:poppy", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:poppy", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 3, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 3, max_count: 5, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/llama", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/magma_cube", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pearlescent_froglight", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:verdant_froglight", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:ochre_froglight", weight: 1, min_count: 1, max_count: 1 },
-        ] },
     ] },
     LootTableStatic { id: "minecraft:entities/mooshroom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:beef", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:beef", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/mule", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/nautilus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.05, entries: &[
-            LootEntryStatic { item_id: "minecraft:nautilus_shell", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.05, enchanted_base: 0.060000002, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:nautilus_shell", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/panda", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bamboo", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/parched", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/parrot", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:feather", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:feather", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/phantom", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:phantom_membrane", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:phantom_membrane", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/pig", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:porkchop", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:porkchop", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/pillager", pools: &[
     ] },
     LootTableStatic { id: "minecraft:entities/polar_bear", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cod", weight: 3, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:salmon", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cod", weight: 3, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:salmon", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/pufferfish", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pufferfish", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pufferfish", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.05, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::RandomChance(0.05), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/rabbit", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rabbit_hide", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rabbit_hide", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rabbit", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rabbit", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.1, entries: &[
-            LootEntryStatic { item_id: "minecraft:rabbit_foot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.1, enchanted_base: 0.13, enchanted_per_level: 0.03 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rabbit_foot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/ravager", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:saddle", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/salmon", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:salmon", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:salmon", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.05, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::RandomChance(0.05), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:mutton", weight: 1, min_count: 1, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:mutton", weight: 1, min_count: 1, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/black", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:black_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:black_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/blue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:blue_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:blue_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/brown", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:brown_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:brown_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/cyan", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:cyan_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:cyan_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/gray", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gray_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gray_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/green", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:green_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:green_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/light_blue", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_blue_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_blue_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/light_gray", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:light_gray_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:light_gray_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/lime", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:lime_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:lime_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/magenta", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:magenta_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:magenta_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/orange", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:orange_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:orange_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/pink", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:pink_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:pink_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/purple", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:purple_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:purple_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/red", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:red_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:red_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/white", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:white_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:white_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/sheep/yellow", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:yellow_wool", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:yellow_wool", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/shulker", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.5, entries: &[
-            LootEntryStatic { item_id: "minecraft:shulker_shell", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.5, enchanted_base: 0.5625, enchanted_per_level: 0.0625 }, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:shulker_shell", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/skeleton", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/skeleton_horse", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/slime", pools: &[
     ] },
     LootTableStatic { id: "minecraft:entities/snow_golem", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:snowball", weight: 1, min_count: 0, max_count: 15 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:snowball", weight: 1, min_count: 0, max_count: 15, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/spider", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/squid", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:ink_sac", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:ink_sac", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/stray", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:arrow", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tipped_arrow", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/strider", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:string", weight: 1, min_count: 2, max_count: 5 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:string", weight: 1, min_count: 2, max_count: 5, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/trader_llama", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:leather", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/tropical_fish", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:tropical_fish", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:tropical_fish", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.05, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::RandomChance(0.05), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone_meal", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/turtle", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:seagrass", weight: 3, min_count: 0, max_count: 2 },
-        ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bowl", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:seagrass", weight: 3, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/vindicator", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:emerald", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:emerald", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/warden", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:sculk_catalyst", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:sculk_catalyst", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/witch", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 3, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:glowstone_dust", weight: 1, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:sugar", weight: 1, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:glass_bottle", weight: 1, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2 },
-            LootEntryStatic { item_id: "minecraft:stick", weight: 2, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 3, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:glowstone_dust", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:sugar", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:spider_eye", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:glass_bottle", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:gunpowder", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:stick", weight: 2, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 8 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:redstone", weight: 1, min_count: 4, max_count: 8, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/wither_skeleton", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:coal", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:coal", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:bone", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.025, entries: &[
-            LootEntryStatic { item_id: "minecraft:wither_skeleton_skull", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.025, enchanted_base: 0.035, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:wither_skeleton_skull", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zoglin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 1, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 1, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zombie", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.025, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.025, enchanted_base: 0.035, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zombie_horse", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 2, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 2, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zombie_nautilus", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 3 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::KilledByPlayer, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 3, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zombie_villager", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 2, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.025, entries: &[
-            LootEntryStatic { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1 },
-            LootEntryStatic { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.025, enchanted_base: 0.035, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:iron_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:carrot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
+            LootEntryStatic::Item { item_id: "minecraft:potato", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
     LootTableStatic { id: "minecraft:entities/zombified_piglin", pools: &[
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:rotten_flesh", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 1.0, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_nugget", weight: 1, min_count: 0, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::Always, entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gold_nugget", weight: 1, min_count: 0, max_count: 1, condition: LootConditionStatic::Always },
         ] },
-        LootPoolStatic { min_rolls: 1, max_rolls: 1, chance: 0.025, entries: &[
-            LootEntryStatic { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 1 },
+        LootPoolStatic { min_rolls: 1, max_rolls: 1, condition: LootConditionStatic::AllOf(&[LootConditionStatic::KilledByPlayer, LootConditionStatic::RandomChanceWithEnchantedBonus { enchantment: "minecraft:looting", unenchanted_chance: 0.025, enchanted_base: 0.035, enchanted_per_level: 0.01 }]), entries: &[
+            LootEntryStatic::Item { item_id: "minecraft:gold_ingot", weight: 1, min_count: 1, max_count: 1, condition: LootConditionStatic::Always },
         ] },
     ] },
 ];

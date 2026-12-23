@@ -13,7 +13,7 @@ use std::path::Path;
 
 use zcraft::world::damage_type::DamageTypeRegistry;
 use zcraft::world::dimension::DimensionNoiseSettings;
-use zcraft::world::loot_table::LootTableRegistry;
+use zcraft::world::loot_table::{LootCondition, LootEntry, LootTableRegistry};
 use zcraft::world::recipe::{Ingredient, RecipeRegistry};
 use zcraft::world::structure::StructureRegistry;
 use zcraft::world::tags::TagRegistry;
@@ -213,6 +213,93 @@ fn gen_recipes(recipes: &RecipeRegistry) -> String {
     out
 }
 
+fn fmt_loot_condition(cond: &LootCondition) -> String {
+    match cond {
+        LootCondition::Always => "LootConditionStatic::Always".to_owned(),
+        LootCondition::Never => "LootConditionStatic::Never".to_owned(),
+        LootCondition::CanSilkTouch => "LootConditionStatic::CanSilkTouch".to_owned(),
+        LootCondition::CanShear => "LootConditionStatic::CanShear".to_owned(),
+        LootCondition::KilledByPlayer => "LootConditionStatic::KilledByPlayer".to_owned(),
+        LootCondition::RandomChance(c) => format!("LootConditionStatic::RandomChance({c:?})"),
+        LootCondition::TableBonus {
+            enchantment,
+            chances,
+        } => {
+            let cs = chances
+                .iter()
+                .map(|c| format!("{c:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "LootConditionStatic::TableBonus {{ enchantment: {}, chances: &[{cs}] }}",
+                quote(enchantment)
+            )
+        }
+        LootCondition::RandomChanceWithEnchantedBonus {
+            enchantment,
+            unenchanted_chance,
+            enchanted_base,
+            enchanted_per_level,
+        } => format!(
+            "LootConditionStatic::RandomChanceWithEnchantedBonus {{ enchantment: {}, unenchanted_chance: {unenchanted_chance:?}, enchanted_base: {enchanted_base:?}, enchanted_per_level: {enchanted_per_level:?} }}",
+            quote(enchantment)
+        ),
+        LootCondition::AllOf(terms) => {
+            let ts = terms
+                .iter()
+                .map(fmt_loot_condition)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("LootConditionStatic::AllOf(&[{ts}])")
+        }
+        LootCondition::AnyOf(terms) => {
+            let ts = terms
+                .iter()
+                .map(fmt_loot_condition)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("LootConditionStatic::AnyOf(&[{ts}])")
+        }
+        LootCondition::Inverted(inner) => {
+            format!("LootConditionStatic::Inverted(&{})", fmt_loot_condition(inner))
+        }
+    }
+}
+
+fn fmt_loot_entry(entry: &LootEntry) -> String {
+    match entry {
+        LootEntry::Item {
+            item_id,
+            weight,
+            min_count,
+            max_count,
+            condition,
+        } => format!(
+            "LootEntryStatic::Item {{ item_id: {}, weight: {weight}, min_count: {min_count}, max_count: {max_count}, condition: {} }}",
+            quote(item_id),
+            fmt_loot_condition(condition)
+        ),
+        LootEntry::Empty { weight, condition } => format!(
+            "LootEntryStatic::Empty {{ weight: {weight}, condition: {} }}",
+            fmt_loot_condition(condition)
+        ),
+        LootEntry::Alternatives {
+            children,
+            condition,
+        } => {
+            let ch = children
+                .iter()
+                .map(fmt_loot_entry)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "LootEntryStatic::Alternatives {{ children: &[{ch}], condition: {} }}",
+                fmt_loot_condition(condition)
+            )
+        }
+    }
+}
+
 fn gen_loot_tables(loot: &LootTableRegistry) -> String {
     let mut entries: Vec<_> = loot.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
@@ -223,18 +310,13 @@ fn gen_loot_tables(loot: &LootTableRegistry) -> String {
         for pool in &table.pools {
             let _ = writeln!(
                 out,
-                "        LootPoolStatic {{ min_rolls: {}, max_rolls: {}, chance: {:?}, entries: &[",
-                pool.min_rolls, pool.max_rolls, pool.chance
+                "        LootPoolStatic {{ min_rolls: {}, max_rolls: {}, condition: {}, entries: &[",
+                pool.min_rolls,
+                pool.max_rolls,
+                fmt_loot_condition(&pool.condition)
             );
             for e in &pool.entries {
-                let _ = writeln!(
-                    out,
-                    "            LootEntryStatic {{ item_id: {}, weight: {}, min_count: {}, max_count: {} }},",
-                    quote(&e.item_id),
-                    e.weight,
-                    e.min_count,
-                    e.max_count,
-                );
+                let _ = writeln!(out, "            {},", fmt_loot_entry(e));
             }
             out.push_str("        ] },\n");
         }
