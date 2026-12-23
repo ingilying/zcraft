@@ -27,6 +27,7 @@ pub mod noise;
 pub mod ore_feature;
 pub mod overworld_decor;
 pub mod overworld_features;
+pub(crate) mod overworld_tree;
 pub mod overworld_gen;
 pub mod palette;
 pub mod placement;

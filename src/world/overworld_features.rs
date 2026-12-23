@@ -86,14 +86,14 @@ fn sample_trapezoid(rng: &mut WorldgenRandom, min: i32, max: i32, plateau: i32) 
 
 /// Exact replica of Java `HashSet<BlockPos>` iteration order (JDK `HashMap` table layout,
 /// `Vec3i.hashCode() = (y + z * 31) * 31 + x`, `spread(h) = h ^ (h >>> 16)`).
-struct JavaBlockPosSet {
+pub(super) struct JavaBlockPosSet {
     buckets: Vec<Vec<(i32, i32, i32)>>,
     len: usize,
     threshold: usize,
 }
 
 impl JavaBlockPosSet {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             buckets: Vec::new(),
             len: 0,
@@ -131,7 +131,7 @@ impl JavaBlockPosSet {
         self.threshold = new_threshold;
     }
 
-    fn insert(&mut self, pos: (i32, i32, i32)) {
+    pub(super) fn insert(&mut self, pos: (i32, i32, i32)) {
         if self.buckets.is_empty() {
             self.resize();
         }
@@ -146,16 +146,21 @@ impl JavaBlockPosSet {
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
         self.buckets.iter().flat_map(|b| b.iter().copied())
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[inline]
+    pub(super) fn contains(&self, pos: (i32, i32, i32)) -> bool {
+        !self.buckets.is_empty() && self.buckets[Self::hash_pos(pos.0, pos.1, pos.2) & (self.buckets.len() - 1)].contains(&pos)
+    }
+
     /// Removes and returns the first element in `java.util.HashSet` bucket iteration order.
-    fn pop_first(&mut self) -> Option<(i32, i32, i32)> {
+    pub(super) fn pop_first(&mut self) -> Option<(i32, i32, i32)> {
         if self.len == 0 {
             return None;
         }
@@ -167,6 +172,459 @@ impl JavaBlockPosSet {
         }
         None
     }
+}
+
+/// Exact insertion-only `java.util.HashSet<BlockPos>` iteration order, including
+/// HashMap treeification / red-black balancing when a bucket exceeds the JDK
+/// thresholds. Needed because feature RNG is consumed in HashSet iteration order.
+pub(super) fn java_hashset_iter_order(points: &[(i32, i32, i32)]) -> Vec<(i32, i32, i32)> {
+    const NONE: usize = usize::MAX;
+    struct Node {
+        pos: (i32, i32, i32),
+        hash: u32,
+        next: usize,
+        prev: usize,
+        parent: usize,
+        left: usize,
+        right: usize,
+        red: bool,
+        tree: bool,
+    }
+    struct Sim {
+        cap: usize,
+        threshold: usize,
+        len: usize,
+        buckets: Vec<usize>,
+        nodes: Vec<Node>,
+    }
+    fn spread(pos: (i32, i32, i32)) -> u32 {
+        let h = pos
+            .1
+            .wrapping_add(pos.2.wrapping_mul(31))
+            .wrapping_mul(31)
+            .wrapping_add(pos.0) as u32;
+        h ^ (h >> 16)
+    }
+    fn cmp_key(h1: u32, p1: (i32, i32, i32), h2: u32, p2: (i32, i32, i32)) -> i32 {
+        // `dir` for inserting new key (h2, p2) relative to existing node (h1, p1):
+        // hash first, then BlockPos.compareTo (y, z, x).
+        if h1 > h2 {
+            -1
+        } else if h1 < h2 {
+            1
+        } else if p2.1 != p1.1 {
+            if p2.1 < p1.1 { -1 } else { 1 }
+        } else if p2.2 != p1.2 {
+            if p2.2 < p1.2 { -1 } else { 1 }
+        } else if p2.0 != p1.0 {
+            if p2.0 < p1.0 { -1 } else { 1 }
+        } else {
+            0
+        }
+    }
+    impl Sim {
+        fn new() -> Self {
+            Self { cap: 0, threshold: 0, len: 0, buckets: Vec::new(), nodes: Vec::new() }
+        }
+        fn new_node(&mut self, pos: (i32, i32, i32), hash: u32, tree: bool) -> usize {
+            let i = self.nodes.len();
+            self.nodes.push(Node {
+                pos,
+                hash,
+                next: NONE,
+                prev: NONE,
+                parent: NONE,
+                left: NONE,
+                right: NONE,
+                red: false,
+                tree,
+            });
+            i
+        }
+        fn rotate_left(&mut self, root: usize, p: usize) -> usize {
+            let mut root = root;
+            let r = self.nodes[p].right;
+            if p == NONE || r == NONE {
+                return root;
+            }
+            let rl = self.nodes[r].left;
+            self.nodes[p].right = rl;
+            if rl != NONE {
+                self.nodes[rl].parent = p;
+            }
+            let pp = self.nodes[p].parent;
+            self.nodes[r].parent = pp;
+            if pp == NONE {
+                root = r;
+                self.nodes[r].red = false;
+            } else if self.nodes[pp].left == p {
+                self.nodes[pp].left = r;
+            } else {
+                self.nodes[pp].right = r;
+            }
+            self.nodes[r].left = p;
+            self.nodes[p].parent = r;
+            root
+        }
+        fn rotate_right(&mut self, root: usize, p: usize) -> usize {
+            let mut root = root;
+            let l = self.nodes[p].left;
+            if p == NONE || l == NONE {
+                return root;
+            }
+            let lr = self.nodes[l].right;
+            self.nodes[p].left = lr;
+            if lr != NONE {
+                self.nodes[lr].parent = p;
+            }
+            let pp = self.nodes[p].parent;
+            self.nodes[l].parent = pp;
+            if pp == NONE {
+                root = l;
+                self.nodes[l].red = false;
+            } else if self.nodes[pp].right == p {
+                self.nodes[pp].right = l;
+            } else {
+                self.nodes[pp].left = l;
+            }
+            self.nodes[l].right = p;
+            self.nodes[p].parent = l;
+            root
+        }
+        fn balance_insertion(&mut self, root: usize, x: usize) -> usize {
+            let mut root = root;
+            let mut x = x;
+            self.nodes[x].red = true;
+            loop {
+                let xp = self.nodes[x].parent;
+                if xp == NONE {
+                    self.nodes[x].red = false;
+                    return x;
+                }
+                let xpp = self.nodes[xp].parent;
+                if !self.nodes[xp].red || xpp == NONE {
+                    return root;
+                }
+                let xppl = self.nodes[xpp].left;
+                if xp == xppl {
+                    let xppr = self.nodes[xpp].right;
+                    if xppr != NONE && self.nodes[xppr].red {
+                        self.nodes[xppr].red = false;
+                        self.nodes[xp].red = false;
+                        self.nodes[xpp].red = true;
+                        x = xpp;
+                    } else {
+                        let mut xp_v = xp;
+                        let mut xpp_v = xpp;
+                        if x == self.nodes[xp_v].right {
+                            x = xp_v;
+                            root = self.rotate_left(root, xp_v);
+                            let new_xp = self.nodes[x].parent;
+                            xp_v = new_xp;
+                            xpp_v = if new_xp == NONE { NONE } else { self.nodes[new_xp].parent };
+                        }
+                        if xp_v != NONE {
+                            self.nodes[xp_v].red = false;
+                            if xpp_v != NONE {
+                                self.nodes[xpp_v].red = true;
+                                root = self.rotate_right(root, xpp_v);
+                            }
+                        }
+                    }
+                } else {
+                    let xpp_l = self.nodes[xpp].left;
+                    if xpp_l != NONE && self.nodes[xpp_l].red {
+                        self.nodes[xpp_l].red = false;
+                        self.nodes[xp].red = false;
+                        self.nodes[xpp].red = true;
+                        x = xpp;
+                    } else {
+                        let mut xp_v = xp;
+                        let mut xpp_v = xpp;
+                        if x == self.nodes[xp_v].left {
+                            x = xp_v;
+                            root = self.rotate_right(root, xp_v);
+                            let new_xp = self.nodes[x].parent;
+                            xp_v = new_xp;
+                            xpp_v = if new_xp == NONE { NONE } else { self.nodes[new_xp].parent };
+                        }
+                        if xp_v != NONE {
+                            self.nodes[xp_v].red = false;
+                            if xpp_v != NONE {
+                                self.nodes[xpp_v].red = true;
+                                root = self.rotate_left(root, xpp_v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fn move_root_to_front(&mut self, index: usize, root: usize) {
+            if root == NONE {
+                return;
+            }
+            let first = self.buckets[index];
+            if root == first {
+                return;
+            }
+            self.buckets[index] = root;
+            let rp = self.nodes[root].prev;
+            let rn = self.nodes[root].next;
+            if rn != NONE {
+                self.nodes[rn].prev = rp;
+            }
+            if rp != NONE {
+                self.nodes[rp].next = rn;
+            }
+            if first != NONE {
+                self.nodes[first].prev = root;
+            }
+            self.nodes[root].next = first;
+            self.nodes[root].prev = NONE;
+        }
+        fn treeify_bucket_at(&mut self, index: usize, head: usize) {
+            let mut root = NONE;
+            let mut x = head;
+            while x != NONE {
+                let next = self.nodes[x].next;
+                self.nodes[x].tree = true;
+                self.nodes[x].left = NONE;
+                self.nodes[x].right = NONE;
+                if root == NONE {
+                    self.nodes[x].parent = NONE;
+                    self.nodes[x].red = false;
+                    root = x;
+                } else {
+                    let h = self.nodes[x].hash;
+                    let pos = self.nodes[x].pos;
+                    let mut p = root;
+                    loop {
+                        let dir = cmp_key(self.nodes[p].hash, self.nodes[p].pos, h, pos);
+                        let xp = p;
+                        let next_p = if dir <= 0 { self.nodes[p].left } else { self.nodes[p].right };
+                        if next_p == NONE {
+                            self.nodes[x].parent = xp;
+                            if dir <= 0 {
+                                self.nodes[xp].left = x;
+                            } else {
+                                self.nodes[xp].right = x;
+                            }
+                            root = self.balance_insertion(root, x);
+                            break;
+                        }
+                        p = next_p;
+                    }
+                }
+                x = next;
+            }
+            let idx = (self.cap - 1) & (self.nodes[root].hash as usize);
+            self.move_root_to_front(idx, root);
+        }
+        fn treeify_bin(&mut self, index: usize, _hash: u32) {
+            if self.cap < 64 {
+                self.resize();
+                return;
+            }
+            let head = self.buckets[index];
+            if head != NONE {
+                self.treeify_bucket_at(index, head);
+            }
+        }
+        fn split_tree(&mut self, start: usize, old_index: usize, bit: usize) {
+            let mut lo = Vec::new();
+            let mut hi = Vec::new();
+            let mut e = start;
+            while e != NONE {
+                let next = self.nodes[e].next;
+                if (self.nodes[e].hash as usize & bit) == 0 {
+                    lo.push(e);
+                } else {
+                    hi.push(e);
+                }
+                e = next;
+            }
+            for (list, idx) in [(lo, old_index), (hi, old_index + bit)] {
+                if list.is_empty() {
+                    continue;
+                }
+                let mut prev = NONE;
+                for &n in &list {
+                    self.nodes[n].prev = prev;
+                    if prev != NONE {
+                        self.nodes[prev].next = n;
+                    }
+                    prev = n;
+                }
+                self.nodes[prev].next = NONE;
+                let head = list[0];
+                let count = list.len();
+                self.buckets[idx] = head;
+                if count <= 6 {
+                    for &n in &list {
+                        self.nodes[n].tree = false;
+                        self.nodes[n].left = NONE;
+                        self.nodes[n].right = NONE;
+                        self.nodes[n].parent = NONE;
+                    }
+                } else {
+                    self.treeify_bucket_at(idx, head);
+                }
+            }
+        }
+        fn resize(&mut self) {
+            let old_buckets = std::mem::take(&mut self.buckets);
+            let old_cap = old_buckets.len();
+            let old_thr = self.threshold;
+            let (new_cap, mut new_thr) = if old_cap > 0 {
+                let nc = old_cap * 2;
+                let nt = if old_cap >= 16 { old_thr * 2 } else { 0 };
+                (nc, nt)
+            } else if old_thr > 0 {
+                (old_thr, 0)
+            } else {
+                (16, 12)
+            };
+            if new_thr == 0 {
+                new_thr = ((new_cap as f32 * 0.75) as usize).max(1);
+            }
+            self.cap = new_cap;
+            self.threshold = new_thr;
+            self.buckets = vec![NONE; new_cap];
+            if old_cap == 0 {
+                return;
+            }
+            for (j, head) in old_buckets.into_iter().enumerate() {
+                if head == NONE {
+                    continue;
+                }
+                if self.nodes[head].next == NONE {
+                    let idx = (self.nodes[head].hash as usize) & (new_cap - 1);
+                    self.buckets[idx] = head;
+                } else if self.nodes[head].tree {
+                    self.split_tree(head, j, old_cap);
+                } else {
+                    let mut lo_head = NONE;
+                    let mut lo_tail = NONE;
+                    let mut hi_head = NONE;
+                    let mut hi_tail = NONE;
+                    let mut e = head;
+                    while e != NONE {
+                        let next = self.nodes[e].next;
+                        self.nodes[e].next = NONE;
+                        if (self.nodes[e].hash as usize & old_cap) == 0 {
+                            if lo_tail == NONE {
+                                lo_head = e;
+                            } else {
+                                self.nodes[lo_tail].next = e;
+                            }
+                            self.nodes[e].prev = lo_tail;
+                            lo_tail = e;
+                        } else {
+                            if hi_tail == NONE {
+                                hi_head = e;
+                            } else {
+                                self.nodes[hi_tail].next = e;
+                            }
+                            self.nodes[e].prev = hi_tail;
+                            hi_tail = e;
+                        }
+                        e = next;
+                    }
+                    if lo_head != NONE {
+                        self.buckets[j] = lo_head;
+                    }
+                    if hi_head != NONE {
+                        self.buckets[j + old_cap] = hi_head;
+                    }
+                }
+            }
+        }
+        fn put_tree_val(&mut self, index: usize, root: usize, hash: u32, pos: (i32, i32, i32)) {
+            let mut p = root;
+            loop {
+                let dir = cmp_key(self.nodes[p].hash, self.nodes[p].pos, hash, pos);
+                if dir == 0 {
+                    return;
+                }
+                let next_p = if dir <= 0 { self.nodes[p].left } else { self.nodes[p].right };
+                if next_p == NONE {
+                    let xp = p;
+                    let xpn = self.nodes[xp].next;
+                    let n = self.new_node(pos, hash, true);
+                    if dir <= 0 {
+                        self.nodes[xp].left = n;
+                    } else {
+                        self.nodes[xp].right = n;
+                    }
+                    self.nodes[xp].next = n;
+                    self.nodes[n].next = xpn;
+                    self.nodes[n].parent = xp;
+                    self.nodes[n].prev = xp;
+                    if xpn != NONE {
+                        self.nodes[xpn].prev = n;
+                    }
+                    let new_root = self.balance_insertion(root, n);
+                    self.move_root_to_front(index, new_root);
+                    return;
+                }
+                p = next_p;
+            }
+        }
+        fn insert(&mut self, pos: (i32, i32, i32)) {
+            if self.cap == 0 {
+                self.resize();
+            }
+            let hash = spread(pos);
+            let index = (hash as usize) & (self.cap - 1);
+            let head = self.buckets[index];
+            if head == NONE {
+                let n = self.new_node(pos, hash, false);
+                self.buckets[index] = n;
+            } else if self.nodes[head].tree {
+                self.put_tree_val(index, head, hash, pos);
+            } else {
+                let mut p = head;
+                let mut bin_count = 0usize;
+                loop {
+                    let next = self.nodes[p].next;
+                    if next == NONE {
+                        let n = self.new_node(pos, hash, false);
+                        self.nodes[p].next = n;
+                        self.nodes[n].prev = p;
+                        if bin_count >= 7 {
+                            self.treeify_bin(index, hash);
+                        }
+                        break;
+                    }
+                    if self.nodes[next].hash == hash && self.nodes[next].pos == pos {
+                        return;
+                    }
+                    p = next;
+                    bin_count += 1;
+                }
+            }
+            self.len += 1;
+            if self.len > self.threshold {
+                self.resize();
+            }
+        }
+        fn iteration_order(self) -> Vec<(i32, i32, i32)> {
+            let mut out = Vec::with_capacity(self.len);
+            for head in self.buckets {
+                let mut e = head;
+                while e != NONE {
+                    out.push(self.nodes[e].pos);
+                    e = self.nodes[e].next;
+                }
+            }
+            out
+        }
+    }
+    let mut sim = Sim::new();
+    for &p in points {
+        sim.insert(p);
+    }
+    sim.iteration_order()
 }
 
 struct OwGrid<'a> {
@@ -237,6 +695,7 @@ impl<'a> OwGrid<'a> {
             max_y: self.max_y,
             zoom_seed: self.zoom_seed,
             grid: self.grid,
+            wg_heights: Some((&self.world_surface_wg, &self.ocean_floor_wg)),
         };
         pack.apply_step9_range(&mut dg, seed, min_y, height, cx, cz, lo, hi);
     }
@@ -432,35 +891,9 @@ impl LushBlocks {
             }
         }
 
-        // #minecraft:moss_replaceable = #base_stone_overworld, #cave_vines, #dirt, mud, moss_blocks, grass_blocks
-        let mut moss_replaceable = vec![
-            st("minecraft:stone"),
-            st("minecraft:granite"),
-            st("minecraft:diorite"),
-            st("minecraft:andesite"),
-            st("minecraft:tuff"),
-            st("minecraft:deepslate"),
-            st("minecraft:dirt"),
-            st("minecraft:grass_block"),
-            st("minecraft:podzol"),
-            st("minecraft:coarse_dirt"),
-            st("minecraft:mycelium"),
-            st("minecraft:rooted_dirt"),
-            st("minecraft:mud"),
-            st("minecraft:muddy_mangrove_roots"),
-            moss_block,
-            st("minecraft:pale_moss_block"),
-            cave_vines_plant,
-            cave_vines_plant_berries,
-        ];
-        for b in &cave_vines_head {
-            moss_replaceable.extend_from_slice(b);
-        }
-
-        let mut lush_ground_replaceable = moss_replaceable.clone();
-        lush_ground_replaceable.push(clay);
-        lush_ground_replaceable.push(st("minecraft:gravel"));
-        lush_ground_replaceable.push(st("minecraft:sand"));
+        // Include every state (notably deepslate axes and cave vine ages).
+        let moss_replaceable = super::overworld_decor::tag_states("minecraft:moss_replaceable");
+        let lush_ground_replaceable = super::overworld_decor::tag_states("minecraft:lush_ground_replaceable");
 
         let mut non_solid_plants = vec![
             moss_carpet,
@@ -833,8 +1266,7 @@ fn place_vegetation_patch(
     let inwards: i32 = if ceiling { 1 } else { -1 };
     let outwards: i32 = -inwards;
 
-    let mut surface = JavaBlockPosSet::new();
-
+    let mut surface: Vec<(i32, i32, i32)> = Vec::new();
     for dx in -x_radius..=x_radius {
         let is_x_edge = dx == -x_radius || dx == x_radius;
         for dz in -z_radius..=z_radius {
@@ -887,7 +1319,7 @@ fn place_vegetation_patch(
                         }
                     }
                     if placed {
-                        surface.insert((px, by, pz));
+                        surface.push((px, by, pz));
                     }
                 }
             }
@@ -898,27 +1330,28 @@ fn place_vegetation_patch(
         return;
     }
 
-    let veg_surface = if waterlogged {
-        let mut water_surface = JavaBlockPosSet::new();
-        for (sx, sy, sz) in surface.iter() {
+    let surface_order = java_hashset_iter_order(&surface);
+    let veg_surface: Vec<(i32, i32, i32)> = if waterlogged {
+        let mut water_insert: Vec<(i32, i32, i32)> = Vec::new();
+        for &(sx, sy, sz) in &surface_order {
             let exposed = !b.is_solid(world.get(sx, sy, sz - 1))
                 || !b.is_solid(world.get(sx + 1, sy, sz))
                 || !b.is_solid(world.get(sx, sy, sz + 1))
                 || !b.is_solid(world.get(sx - 1, sy, sz))
                 || !b.is_solid(world.get(sx, sy - 1, sz));
             if !exposed {
-                water_surface.insert((sx, sy, sz));
+                water_insert.push((sx, sy, sz));
             }
         }
-        for (sx, sy, sz) in water_surface.iter() {
+        for &(sx, sy, sz) in &water_insert {
             world.set(sx, sy, sz, b.water);
         }
-        water_surface
+        java_hashset_iter_order(&water_insert)
     } else {
-        surface
+        surface_order
     };
 
-    for (sx, sy, sz) in veg_surface.iter() {
+    for (sx, sy, sz) in veg_surface {
         if veg_chance > 0.0 && rng.next_f32() < veg_chance {
             let (vx, vy, vz) = if waterlogged {
                 (sx, sy, sz)
@@ -966,7 +1399,6 @@ pub fn apply_overworld_step9_chunk(
     let mut has_dark_forest = false;
     let mut has_forest = false;
     let mut has_birch_forest = false;
-    let mut has_river = false;
     let mut has_bush_biome = false;
     for c in grid.iter() {
         for sec in c.sections() {
@@ -982,8 +1414,6 @@ pub fn apply_overworld_step9_chunk(
                             has_forest = true;
                         } else if bid == tb.birch_forest_biome {
                             has_birch_forest = true;
-                        } else if bid == tb.river_biome {
-                            has_river = true;
                         }
                         if is_patch_bush_biome(bid, &tb) {
                             has_bush_biome = true;
@@ -1017,7 +1447,6 @@ pub fn apply_overworld_step9_chunk(
         has_dark_forest,
         has_forest,
         has_birch_forest,
-        has_river,
         has_bush_biome,
     );
 }
@@ -1039,7 +1468,6 @@ pub fn apply_overworld_step9_features(
     let mut has_dark_forest = false;
     let mut has_forest = false;
     let mut has_birch_forest = false;
-    let mut has_river = false;
     let mut has_bush_biome = false;
     for c in grid.iter() {
         for sec in c.sections() {
@@ -1055,8 +1483,6 @@ pub fn apply_overworld_step9_features(
                             has_forest = true;
                         } else if bid == tb.birch_forest_biome {
                             has_birch_forest = true;
-                        } else if bid == tb.river_biome {
-                            has_river = true;
                         }
                         if is_patch_bush_biome(bid, &tb) {
                             has_bush_biome = true;
@@ -1086,7 +1512,6 @@ pub fn apply_overworld_step9_features(
                 has_dark_forest,
                 has_forest,
                 has_birch_forest,
-                has_river,
                 has_bush_biome,
             );
         }
@@ -1109,7 +1534,6 @@ fn apply_step9_for_chunk(
     has_dark_forest: bool,
     has_forest: bool,
     has_birch_forest: bool,
-    has_river: bool,
     has_bush_biome: bool,
 ) {
     let origin_x = cx * 16;
@@ -1131,9 +1555,9 @@ fn apply_step9_for_chunk(
         }
     }
 
-    world.run_generic_range(pack, 1, 20, seed, cx, cz, min_y, height);
+    world.run_generic_range(pack, 1, 21, seed, cx, cz, min_y, height);
     // Step 9, index 20: minecraft:dark_forest_vegetation
-    if has_dark_forest {
+    if has_dark_forest && !super::overworld_decor::generic_idx_override(20) {
         rng.set_feature_seed(dec_seed, 20, 9);
         for _ in 0..16 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
@@ -1151,45 +1575,9 @@ fn apply_step9_for_chunk(
     }
 
     world.run_generic_range(pack, 21, 24, seed, cx, cz, min_y, height);
-    // Step 9, index 24: minecraft:forest_flowers
-    if has_dark_forest || has_forest || has_birch_forest {
-        rng.set_feature_seed(dec_seed, 24, 9);
-        if rng.next_f32() < 1.0_f32 / 7.0_f32 {
-            let x = origin_x + rng.next_u32_bounded(16) as i32;
-            let z = origin_z + rng.next_u32_bounded(16) as i32;
-            let y = world.motion_blocking_y(x, z, b, tb);
-            let cnt = next_inclusive(&mut rng, -3, 1).clamp(0, 1);
-            for _ in 0..cnt {
-                let bid = world.get_biome(x, y, z);
-                if bid == tb.dark_forest_biome
-                    || bid == tb.forest_biome
-                    || bid == tb.birch_forest_biome
-                {
-                    let kind = rng.next_u32_bounded(4);
-                    for _ in 0..96 {
-                        let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                        let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                        let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                        if world.in_bounds(ox, oy, oz)
-                            && b.is_air(world.get(ox, oy, oz))
-                            && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                        {
-                            if kind == 3 {
-                                world.set(ox, oy, oz, tb.lily_of_the_valley);
-                            } else if b.is_air(world.get(ox, oy + 1, oz)) {
-                                let (lo, hi) = tb.tall_flowers[kind as usize];
-                                world.set(ox, oy, oz, lo);
-                                world.set(ox, oy + 1, oz, hi);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    world.run_generic_range(pack, 24, 28, seed, cx, cz, min_y, height);
     // Step 9, index 25: minecraft:wildflowers_birch_forest
-    if has_birch_forest {
+    if has_birch_forest && !super::overworld_decor::generic_idx_override(25) {
         rng.set_feature_seed(dec_seed, 25, 9);
         for _ in 0..3 {
             if rng.next_f32() >= 0.5_f32 {
@@ -1216,7 +1604,7 @@ fn apply_step9_for_chunk(
     }
 
     // Step 9, index 27: minecraft:trees_birch
-    if has_birch_forest {
+    if has_birch_forest && !super::overworld_decor::generic_idx_override(27) {
         rng.set_feature_seed(dec_seed, 27, 9);
         let count = if rng.next_u32_bounded(10) < 9 { 10 } else { 11 };
         for _ in 0..count {
@@ -1237,7 +1625,8 @@ fn apply_step9_for_chunk(
     }
 
     // Step 9, index 28: minecraft:trees_birch_and_oak_leaf_litter
-    if has_forest {
+    world.run_generic_range(pack, 28, 29, seed, cx, cz, min_y, height);
+    if has_forest && !super::overworld_decor::generic_idx_override(28) {
         rng.set_feature_seed(dec_seed, 28, 9);
         let count = if rng.next_u32_bounded(10) < 9 { 10 } else { 11 };
         for _ in 0..count {
@@ -1255,10 +1644,11 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 29, 30, seed, cx, cz, min_y, height);
+
     // Step 9, indices 30..=35: Lush Caves
     if has_lush {
-        world.run_generic_range(pack, 29, 30, seed, cx, cz, min_y, height);
-    // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
+        // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
         rng.set_feature_seed(dec_seed, 30, 9);
         for _ in 0..125 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
@@ -1401,7 +1791,7 @@ fn apply_step9_for_chunk(
             }
         }
 
-    world.run_generic_range(pack, 34, 35, seed, cx, cz, min_y, height);
+        world.run_generic_range(pack, 34, 35, seed, cx, cz, min_y, height);
         // Step 9, index 35: minecraft:spore_blossom
         rng.set_feature_seed(dec_seed, 35, 9);
         for _ in 0..25 {
@@ -1474,101 +1864,7 @@ fn apply_step9_for_chunk(
         }
     }
 
-    // Step 9, index 60: minecraft:flower_default
-    if has_forest || has_dark_forest || has_birch_forest {
-        rng.set_feature_seed(dec_seed, 60, 9);
-        if rng.next_f32() < 1.0_f32 / 32.0_f32 {
-            let x = origin_x + rng.next_u32_bounded(16) as i32;
-            let z = origin_z + rng.next_u32_bounded(16) as i32;
-            let y = world.motion_blocking_y(x, z, b, tb);
-            let bid = world.get_biome(x, y, z);
-            if bid == tb.forest_biome || bid == tb.dark_forest_biome || bid == tb.birch_forest_biome
-            {
-                for _ in 0..64 {
-                    let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                    let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                    if world.in_bounds(ox, oy, oz)
-                        && b.is_air(world.get(ox, oy, oz))
-                        && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                    {
-                        let f = if rng.next_u32_bounded(3) < 2 {
-                            tb.poppy
-                        } else {
-                            tb.dandelion
-                        };
-                        world.set(ox, oy, oz, f);
-                    }
-                }
-            }
-        }
-    }
-
-    world.run_generic_range(pack, 55, 60, seed, cx, cz, min_y, height);
-    world.run_generic_range(pack, 61, 62, seed, cx, cz, min_y, height);
-    // Step 9, index 62: minecraft:patch_grass_forest
-    if has_forest || has_dark_forest || has_birch_forest {
-        rng.set_feature_seed(dec_seed, 62, 9);
-        for _ in 0..2 {
-            let x = origin_x + rng.next_u32_bounded(16) as i32;
-            let z = origin_z + rng.next_u32_bounded(16) as i32;
-            let y = world.world_surface_wg_y(x, z, b);
-            let bid = world.get_biome(x, y, z);
-            if bid == tb.forest_biome || bid == tb.dark_forest_biome || bid == tb.birch_forest_biome
-            {
-                for _ in 0..32 {
-                    let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                    let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                    if world.in_bounds(ox, oy, oz)
-                        && b.is_air(world.get(ox, oy, oz))
-                        && tb.is_dirt_like(world.get(ox, oy - 1, oz))
-                    {
-                        world.set(ox, oy, oz, b.short_grass);
-                    }
-                }
-            }
-        }
-    }
-
-    world.run_generic_range(pack, 63, 76, seed, cx, cz, min_y, height);
-    // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
-    // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
-    if has_forest || has_dark_forest || has_birch_forest {
-        for &(fidx, chance, m_state) in &[
-            (76i32, 256.0_f32, tb.brown_mushroom),
-            (77i32, 512.0_f32, tb.red_mushroom),
-        ] {
-            rng.set_feature_seed(dec_seed, fidx, 9);
-            if rng.next_f32() < 1.0_f32 / chance {
-                let x = origin_x + rng.next_u32_bounded(16) as i32;
-                let z = origin_z + rng.next_u32_bounded(16) as i32;
-                let y = world.motion_blocking_y(x, z, b, tb);
-                let bid = world.get_biome(x, y, z);
-                if bid == tb.forest_biome
-                    || bid == tb.dark_forest_biome
-                    || bid == tb.birch_forest_biome
-                {
-                    for _ in 0..96 {
-                        let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
-                        let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
-                        let oz = z + sample_trapezoid(&mut rng, -7, 7, 0);
-                        if world.in_bounds(ox, oy, oz) && b.is_air(world.get(ox, oy, oz)) {
-                            let below = world.get(ox, oy - 1, oz);
-                            if b.is_solid(below)
-                                && !tb.is_leaves(below)
-                                && !tb.is_non_solid_decor(below)
-                            {
-                                world.set(ox, oy, oz, m_state);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    world.run_generic_range(pack, 78, 80, seed, cx, cz, min_y, height);
+    world.run_generic_range(pack, 55, 80, seed, cx, cz, min_y, height);
     // Step 9, index 80: minecraft:patch_leaf_litter (dark_forest only)
     if has_dark_forest {
         rng.set_feature_seed(dec_seed, 80, 9);
@@ -1594,38 +1890,8 @@ fn apply_step9_for_chunk(
         }
     }
 
-    world.run_generic_range(pack, 81, 93, seed, cx, cz, min_y, height);
-    // Step 9, index 93: minecraft:seagrass_river
-    if has_river {
-        rng.set_feature_seed(dec_seed, 93, 9);
-        let bx = origin_x + rng.next_u32_bounded(16) as i32;
-        let bz = origin_z + rng.next_u32_bounded(16) as i32;
-        for _ in 0..48 {
-            let ox = bx + sample_trapezoid(&mut rng, -7, 7, 0);
-            let _oy_off = sample_trapezoid(&mut rng, 0, 0, 0);
-            let oz = bz + sample_trapezoid(&mut rng, -7, 7, 0);
-            let oy = world.ocean_floor_y(ox, oz, b, tb);
-            if world.in_bounds(ox, oy, oz)
-                && world.get(ox, oy, oz) == b.water
-                && world.get_biome(ox, oy, oz) == tb.river_biome
-            {
-                let pick = rng.next_u32_bounded(100);
-                let below = world.get(ox, oy - 1, oz);
-                if b.is_solid(below) && below != tb.magma_block {
-                    if pick < 40 {
-                        if world.get(ox, oy + 1, oz) == b.water {
-                            world.set(ox, oy, oz, tb.tall_seagrass_lower);
-                            world.set(ox, oy + 1, oz, tb.tall_seagrass_upper);
-                        }
-                    } else {
-                        world.set(ox, oy, oz, tb.seagrass);
-                    }
-                }
-            }
-        }
-    }
+    world.run_generic_range(pack, 81, 109, seed, cx, cz, min_y, height);
 
-    world.run_generic_range(pack, 94, 109, seed, cx, cz, min_y, height);
 }
 
 struct TreeBlocks {
@@ -1664,12 +1930,11 @@ struct TreeBlocks {
     red_mushroom_cap: [u32; 32],
     /// `brown_mushroom_block` with `up=true, down=false`, indexed by `(west<<3)|(east<<2)|(north<<1)|south`
     brown_mushroom_cap: [u32; 16],
+    poppy: u32,
+    dandelion: u32,
     seagrass: u32,
     tall_seagrass_lower: u32,
     tall_seagrass_upper: u32,
-    magma_block: u32,
-    poppy: u32,
-    dandelion: u32,
     lily_of_the_valley: u32,
     /// `[lilac, rose_bush, peony]` as `(lower, upper)`
     tall_flowers: [(u32, u32); 3],
@@ -1817,12 +2082,11 @@ impl TreeBlocks {
             mushroom_stem,
             red_mushroom_cap,
             brown_mushroom_cap,
+            poppy: st("minecraft:poppy"),
+            dandelion: st("minecraft:dandelion"),
             seagrass: st("minecraft:seagrass"),
             tall_seagrass_lower: st_props("minecraft:tall_seagrass", &[("half", "lower")]),
             tall_seagrass_upper: st_props("minecraft:tall_seagrass", &[("half", "upper")]),
-            magma_block: st("minecraft:magma_block"),
-            poppy: st("minecraft:poppy"),
-            dandelion: st("minecraft:dandelion"),
             lily_of_the_valley: st("minecraft:lily_of_the_valley"),
             tall_flowers: [
                 (

@@ -3,6 +3,11 @@
 //! (`net.minecraft.world.level.levelgen.feature.*`), evaluated over a 3x3 chunk region inside
 //! the 5x5 terrain grid after terrain generation.
 
+mod extra;
+mod portal;
+#[cfg(test)]
+mod tests;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -13,12 +18,13 @@ use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier, TagRegi
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
+use super::overworld_tree::{parse_fallen_tree, parse_huge_mushroom, parse_tree};
 
 // ---------------------------------------------------------------------------
 // Block state helpers
 // ---------------------------------------------------------------------------
 
-fn st(name: &str) -> u32 {
+pub(super) fn st(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
 }
 
@@ -32,7 +38,7 @@ fn st_props(name: &str, props: &[(&str, &str)]) -> u32 {
         .unwrap_or_else(|| st(name))
 }
 
-fn biome_id(name: &str) -> u32 {
+pub(super) fn biome_id(name: &str) -> u32 {
     let regs = GameRegistries::global();
     Identifier::parse(name)
         .ok()
@@ -40,7 +46,7 @@ fn biome_id(name: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn normalize_id(s: &str) -> String {
+pub(super) fn normalize_id(s: &str) -> String {
     if s.contains(':') {
         s.to_owned()
     } else {
@@ -49,7 +55,7 @@ fn normalize_id(s: &str) -> String {
 }
 
 /// All block-state ids whose block belongs to `tag` (recursively resolved via `TagRegistry`).
-fn tag_states(tag: &str) -> Vec<u32> {
+pub(super) fn tag_states(tag: &str) -> Vec<u32> {
     let regs = GameRegistries::global();
     let tags = TagRegistry::global();
     let Some(members) = tags.block_tags_map().get(tag) else {
@@ -66,7 +72,7 @@ fn tag_states(tag: &str) -> Vec<u32> {
     out
 }
 
-fn parse_state_list(val: &Value) -> Vec<u32> {
+pub(super) fn parse_state_list(val: &Value) -> Vec<u32> {
     let regs = GameRegistries::global();
     match val {
         Value::String(s) => {
@@ -90,7 +96,7 @@ fn parse_state_list(val: &Value) -> Vec<u32> {
     }
 }
 
-fn parse_tag_or_blocks(val: &Value) -> Vec<u32> {
+pub(super) fn parse_tag_or_blocks(val: &Value) -> Vec<u32> {
     if let Some(s) = val.as_str() {
         if let Some(tag) = s.strip_prefix('#') {
             return tag_states(&normalize_id(tag));
@@ -116,12 +122,12 @@ fn sin_table() -> &'static [f32; 65536] {
 }
 
 #[inline]
-fn mth_sin(v: f32) -> f32 {
+pub(super) fn mth_sin(v: f32) -> f32 {
     sin_table()[((v * 10430.378_f32) as i32 as usize) & 65535]
 }
 
 #[inline]
-fn mth_cos(v: f32) -> f32 {
+pub(super) fn mth_cos(v: f32) -> f32 {
     sin_table()[((v * 10430.378_f32 + 16384.0_f32) as i32 as usize) & 65535]
 }
 
@@ -131,7 +137,7 @@ fn java_pow(base: f64, exp: f64) -> f64 {
 }
 
 #[inline]
-fn random_between_inclusive(rng: &mut WorldgenRandom, min: i32, max: i32) -> i32 {
+pub(super) fn random_between_inclusive(rng: &mut WorldgenRandom, min: i32, max: i32) -> i32 {
     if max < min {
         return min;
     }
@@ -163,7 +169,7 @@ fn mth_clamped_map_f32(value: f32, from_min: f32, from_max: f32, to_min: f32, to
 }
 
 #[derive(Clone, Copy, Debug)]
-enum FloatProv {
+pub(super) enum FloatProv {
     Const(f32),
     Uniform { min: f32, max_exclusive: f32 },
     ClampedNormal { mean: f32, deviation: f32, min: f32, max: f32 },
@@ -201,7 +207,7 @@ impl FloatProv {
         }
     }
 
-    fn sample(&self, rng: &mut WorldgenRandom) -> f32 {
+    pub(super) fn sample(&self, rng: &mut WorldgenRandom) -> f32 {
         match *self {
             FloatProv::Const(v) => v,
             FloatProv::Uniform { min, max_exclusive } => {
@@ -221,7 +227,7 @@ impl FloatProv {
 }
 
 #[derive(Clone, Debug)]
-enum IntProv {
+pub(super) enum IntProv {
     Const(i32),
     Uniform { min: i32, max: i32 },
     Trapezoid { min: i32, max: i32, plateau: i32 },
@@ -233,7 +239,7 @@ enum IntProv {
 }
 
 impl IntProv {
-    fn parse(v: &Value) -> Option<Self> {
+    pub(super) fn parse(v: &Value) -> Option<Self> {
         if let Some(n) = v.as_i64() {
             return Some(IntProv::Const(n as i32));
         }
@@ -293,7 +299,7 @@ impl IntProv {
         }
     }
 
-    fn sample(&self, rng: &mut WorldgenRandom) -> i32 {
+    pub(super) fn sample(&self, rng: &mut WorldgenRandom) -> i32 {
         match self {
             IntProv::Const(v) => *v,
             IntProv::Uniform { min, max } => random_between_inclusive(rng, *min, *max),
@@ -476,7 +482,7 @@ impl HeightProv {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum BPred {
+pub(super) enum BPred {
     AlwaysTrue,
     MatchingBlocks { blocks: Vec<u32>, offset: (i32, i32, i32) },
     MatchingBlockTag { blocks: Vec<u32>, offset: (i32, i32, i32) },
@@ -517,7 +523,7 @@ fn parse_direction_name(s: &str) -> [i32; 3] {
     }
 }
 
-fn parse_bpred(v: &Value) -> BPred {
+pub(super) fn parse_bpred(v: &Value) -> BPred {
     let Some(ty) = v.get("type").and_then(Value::as_str) else {
         return BPred::AlwaysTrue;
     };
@@ -628,6 +634,7 @@ fn parse_bpred(v: &Value) -> BPred {
 
 #[derive(Clone, Debug)]
 enum Pm {
+    RandomOffset(Vec<[IntProv; 3]>),
     Count(IntProv),
     RarityFilter(u32),
     InSquare,
@@ -666,7 +673,7 @@ enum Pm {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HmKind {
+pub(crate) enum HmKind {
     WorldSurfaceWg,
     WorldSurface,
     OceanFloorWg,
@@ -733,6 +740,13 @@ fn parse_pm(v: &Value) -> Option<Pm> {
                 .and_then(Value::as_i64)
                 .unwrap_or(i32::MAX as i64) as i32,
         }),
+        "minecraft:randomly_selected" => {
+            let offsets = v["placements"].as_array()?.iter().map(|p| match parse_pm(p)? {
+                Pm::Offset { x, y, z } => Some([x, y, z]),
+                _ => None,
+            }).collect::<Option<Vec<_>>>()?;
+            (!offsets.is_empty()).then_some(Pm::RandomOffset(offsets))
+        }
         "minecraft:offset" => Some(Pm::Offset {
             x: IntProv::parse(v.get("x")?).unwrap_or(IntProv::Const(0)),
             y: IntProv::parse(v.get("y")?).unwrap_or(IntProv::Const(0)),
@@ -776,6 +790,7 @@ pub struct DecoGrid<'a> {
     pub max_y: i32,
     pub zoom_seed: i64,
     pub grid: &'a mut [Chunk],
+    pub(super) wg_heights: Option<(&'a [i32], &'a [i32])>,
 }
 
 impl<'a> DecoGrid<'a> {
@@ -789,6 +804,7 @@ impl<'a> DecoGrid<'a> {
             min_y,
             max_y: min_y + height - 1,
             zoom_seed: obfuscate_seed_sha256(seed),
+            wg_heights: None,
             grid,
         }
     }
@@ -854,28 +870,14 @@ impl<'a> DecoGrid<'a> {
     }
 
     pub fn heightmap(&self, kind: HmKind, wx: i32, wz: i32) -> i32 {
-        let tag_flags = |tag: &'static str| -> &'static Vec<bool> {
-            // Cached per-tag full-state membership table.
-            static CACHE: OnceLock<std::sync::Mutex<HashMap<&'static str, Vec<bool>>>> = OnceLock::new();
-            let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-            let mut guard = cache.lock().unwrap();
-            if !guard.contains_key(tag) {
-                let total = GameRegistries::global().total_block_states() as usize;
-                let mut v = vec![false; total];
-                for st_id in tag_states(tag) {
-                    if let Some(slot) = v.get_mut(st_id as usize) {
-                        *slot = true;
-                    }
-                }
-                guard.insert(tag, v);
-            }
-            // SAFETY-free leak-free access: keep lock via leaked clone is not possible; instead
-            // return from a thread-local copy.
-            let v = guard.get(tag).unwrap().clone();
-            let leaked: &'static Vec<bool> = Box::leak(Box::new(v));
-            leaked
-        };
-        let _ = tag_flags;
+        if let Some((surface, floor)) = self.wg_heights
+            && matches!(kind, HmKind::WorldSurfaceWg | HmKind::OceanFloorWg)
+            && self.in_bounds(wx, self.min_y, wz)
+        {
+            let map = if kind == HmKind::WorldSurfaceWg { surface } else { floor };
+            let i = (wz - self.min_cz * 16) * self.dim * 16 + wx - self.min_cx * 16;
+            if let Some(&y) = map.get(i as usize) { return y; }
+        }
         let motion_in = heightmap_tag("minecraft:blocks_motion_in_heightmap");
         let motion_no_leaves = heightmap_tag("minecraft:blocks_motion_in_heightmap_no_leaves");
         let mut top = self.min_y;
@@ -929,7 +931,7 @@ impl<'a> DecoGrid<'a> {
         )
     }
 
-    fn test_bpred(&self, pred: &BPred, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn test_bpred(&self, pred: &BPred, x: i32, y: i32, z: i32) -> bool {
         match pred {
             BPred::AlwaysTrue => true,
             BPred::MatchingBlocks { blocks, offset } | BPred::MatchingBlockTag { blocks, offset } => {
@@ -1123,13 +1125,16 @@ struct SculkPatchCfg {
 }
 
 #[derive(Clone, Debug)]
-enum FeatureKind {
+pub(super) enum FeatureKind {
     Noop,
     SculkPatch(SculkPatchCfg),
     Geode(GeodeCfg),
     Speleothem(SpeleothemCfg),
     SpeleothemCluster(SpeleothemClusterCfg),
     LargeDripstone(LargeDripstoneCfg),
+    Tree(super::overworld_tree::TreeCfg),
+    FallenTree(super::overworld_tree::FallenTreeCfg),
+    HugeMushroom(super::overworld_tree::HugeMushroomCfg),
     BlockBlob { state: u32, can_place_on: BPred },
     BlueIce,
     Spike { state: u32, can_place_on: BPred, can_replace: BPred },
@@ -1145,10 +1150,11 @@ enum FeatureKind {
     RandomBooleanSelector { t: Box<PlacedCfg>, f: Box<PlacedCfg> },
     WeightedRandomSelector(Vec<(PlacedCfg, i32)>),
     RandomSelector { features: Vec<(PlacedCfg, f32)>, default: Box<PlacedCfg> },
-    Template { templates: Vec<(String, i32)> },
+    Extra(Box<extra::Extra>),
+    Overlay(Vec<PlacedCfg>),
 }
 
-fn parse_simple_state_val(v: &Value) -> u32 {
+pub(super) fn parse_simple_state_val(v: &Value) -> u32 {
     if let Some(s) = v.as_str() {
         return st(&normalize_id(s));
     }
@@ -1173,20 +1179,25 @@ fn parse_simple_state_val(v: &Value) -> u32 {
     }
 }
 
-fn parse_placed_cfg(v: &Value) -> PlacedCfg {
-    let feature = parse_feature(v.get("feature").unwrap_or(v));
-    let placements = parse_placements(v.get("placement"));
-    PlacedCfg {
-        feature: Box::new(feature),
-        placements,
-    }
+fn parse_placed_cfg(ldr: &mut Loader, v: &Value) -> PlacedCfg {
+    ldr.placed(v)
 }
 
-fn parse_feature(v: &Value) -> FeatureKind {
+fn parse_feature(ldr: &mut Loader, v: &Value) -> FeatureKind {
     let Some(ty) = v.get("type").and_then(Value::as_str) else {
         return FeatureKind::Noop;
     };
     match normalize_id(ty).as_str() {
+        "minecraft:tree" => {
+            let mut cfg = parse_tree(v, &|rel: &str| ldr.json(rel));
+            if cfg.uses_pale_moss() {
+                let id = Value::String("minecraft:pale_moss_patch".to_owned());
+                cfg.pale_moss_patch = Some(Box::new(super::overworld_tree::PaleMossPatch::new(ldr.feature(&id))));
+            }
+            FeatureKind::Tree(cfg)
+        }
+        "minecraft:fallen_tree" => FeatureKind::FallenTree(parse_fallen_tree(v, &|rel: &str| ldr.json(rel))),
+        "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" => FeatureKind::HugeMushroom(parse_huge_mushroom(v)),
         "minecraft:sculk_patch" => FeatureKind::SculkPatch(SculkPatchCfg {
             charge_count: parse_int(v, "charge_count", 10),
             amount_per_charge: parse_int(v, "amount_per_charge", 32),
@@ -1225,14 +1236,14 @@ fn parse_feature(v: &Value) -> FeatureKind {
                 .map(parse_bpred)
                 .unwrap_or(BPred::AlwaysTrue),
         }),
-        "minecraft:root_system" => parse_root_system(v),
+        "minecraft:root_system" => parse_root_system(ldr, v),
         "minecraft:simple_block" => FeatureKind::SimpleBlock {
             provider: v
                 .get("to_place")
-                .map(parse_state_provider)
+                .map(|value| ldr.provider(value))
                 .unwrap_or(StateProvider::Simple(0)),
         },
-        "minecraft:block_column" => parse_block_column(v),
+        "minecraft:block_column" => parse_block_column(ldr, v),
         "minecraft:vines" => FeatureKind::Vines,
         "minecraft:speleothem" => parse_speleothem(v),
         "minecraft:speleothem_cluster" => parse_speleothem_cluster(v),
@@ -1241,7 +1252,7 @@ fn parse_feature(v: &Value) -> FeatureKind {
             let items = v
                 .get("features")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().map(parse_placed_cfg).collect())
+                .map(|a| a.iter().map(|x| parse_placed_cfg(ldr, x)).collect())
                 .unwrap_or_default();
             FeatureKind::Sequence(items)
         }
@@ -1249,13 +1260,13 @@ fn parse_feature(v: &Value) -> FeatureKind {
             let items = v
                 .get("features")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().map(parse_placed_cfg).collect())
+                .map(|a| a.iter().map(|x| parse_placed_cfg(ldr, x)).collect())
                 .unwrap_or_default();
             FeatureKind::SimpleRandomSelector(items)
         }
         "minecraft:random_boolean_selector" => FeatureKind::RandomBooleanSelector {
-            t: Box::new(parse_placed_cfg(v.get("feature_true").unwrap_or(v))),
-            f: Box::new(parse_placed_cfg(v.get("feature_false").unwrap_or(v))),
+            t: Box::new(parse_placed_cfg(ldr, v.get("feature_true").unwrap_or(v))),
+            f: Box::new(parse_placed_cfg(ldr, v.get("feature_false").unwrap_or(v))),
         },
         "minecraft:weighted_random_selector" => {
             let items = v
@@ -1266,7 +1277,7 @@ fn parse_feature(v: &Value) -> FeatureKind {
                         .filter_map(|item| {
                             let weight = item.get("weight").and_then(Value::as_i64).unwrap_or(1) as i32;
                             let data = item.get("data").unwrap_or(item);
-                            Some((parse_placed_cfg(data), weight))
+                            Some((parse_placed_cfg(ldr, data), weight))
                         })
                         .collect()
                 })
@@ -1281,16 +1292,7 @@ fn parse_feature(v: &Value) -> FeatureKind {
                     a.iter()
                         .filter_map(|item| {
                             let chance = item.get("chance").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                            let pf = item.get("feature").map(|f| {
-                                if f.get("feature").is_some() {
-                                    parse_placed_cfg(f)
-                                } else {
-                                    PlacedCfg {
-                                        feature: Box::new(parse_feature(f)),
-                                        placements: Vec::new(),
-                                    }
-                                }
-                            })?;
+                            let pf = item.get("feature").map(|f| parse_placed_cfg(ldr, f))?;
                             Some((pf, chance))
                         })
                         .collect()
@@ -1298,16 +1300,7 @@ fn parse_feature(v: &Value) -> FeatureKind {
                 .unwrap_or_default();
             let default = v
                 .get("default")
-                .map(|d| {
-                    if d.get("feature").is_some() {
-                        parse_placed_cfg(d)
-                    } else {
-                        PlacedCfg {
-                            feature: Box::new(parse_feature(d)),
-                            placements: Vec::new(),
-                        }
-                    }
-                })
+                .map(|d| parse_placed_cfg(ldr, d))
                 .unwrap_or(PlacedCfg {
                     feature: Box::new(FeatureKind::Noop),
                     placements: Vec::new(),
@@ -1317,23 +1310,10 @@ fn parse_feature(v: &Value) -> FeatureKind {
                 default: Box::new(default),
             }
         }
-        "minecraft:template" => {
-            let templates = v
-                .get("templates")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|item| {
-                            let weight = item.get("weight").and_then(Value::as_i64).unwrap_or(1) as i32;
-                            let data = item.get("data").unwrap_or(item);
-                            let id = data.get("id").and_then(Value::as_str)?.to_owned();
-                            Some((normalize_id(&id), weight))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            FeatureKind::Template { templates }
-        }
+        "minecraft:overlay" => FeatureKind::Overlay(v["features"].as_array().into_iter()
+            .flatten().map(|x| ldr.placed(x)).collect()),
+        "minecraft:template" | "minecraft:fossil" | "minecraft:disk" | "minecraft:bamboo" | "minecraft:block_pile" | "minecraft:vegetation_patch" =>
+            extra::parse(ldr, v).map(|e| FeatureKind::Extra(Box::new(e))).unwrap_or(FeatureKind::Noop),
         _ => FeatureKind::Noop,
     }
 }
@@ -1540,9 +1520,9 @@ fn parse_multiface(v: &Value) -> FeatureKind {
     })
 }
 
-fn parse_root_system(v: &Value) -> FeatureKind {
+fn parse_root_system(ldr: &mut Loader, v: &Value) -> FeatureKind {
     FeatureKind::RootSystem(RootSystemCfg {
-        tree_feature: Box::new(parse_placed_cfg(v.get("feature").unwrap_or(v))),
+        tree_feature: Box::new(parse_placed_cfg(ldr, v.get("feature").unwrap_or(v))),
         required_vertical_space_for_tree: parse_int(v, "required_vertical_space_for_tree", 1),
         level_test_distance: parse_int(v, "level_test_distance", 0),
         max_level_deviation: parse_int(v, "max_level_deviation", 0),
@@ -1584,8 +1564,83 @@ struct CompiledPlaced {
     biomes: HashSet<u32>,
 }
 
+/// Datapack loader with caching, resolving inline/`"minecraft:id"` feature and
+/// placed-feature references exactly like the registry does.
+pub(super) struct Loader {
+    dir: std::path::PathBuf,
+    json: std::cell::RefCell<HashMap<String, Value>>,
+    features: HashMap<String, FeatureKind>,
+    loading: HashSet<String>,
+}
+
+impl Loader {
+    pub(super) fn new(dir: std::path::PathBuf) -> Self {
+        Self { dir, json: std::cell::RefCell::new(HashMap::new()), features: HashMap::new(), loading: HashSet::new() }
+    }
+
+    /// Reads `data/minecraft/<rel>` (cached); missing files yield `None`.
+    pub(super) fn json(&self, rel: &str) -> Option<Value> {
+        if let Some(v) = self.json.borrow().get(rel) {
+            return Some(v.clone());
+        }
+        let text = std::fs::read_to_string(self.dir.join(rel)).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        self.json.borrow_mut().insert(rel.to_owned(), value.clone());
+        Some(value)
+    }
+
+    fn provider(&self, value: &Value) -> StateProvider {
+        let data = value.as_str().and_then(|id| self.json(&format!(
+            "worldgen/block_state_provider/{}.json", id.trim_start_matches("minecraft:")
+        )));
+        let source = data.as_ref().unwrap_or(value);
+        extra::FlowerNoise::parse(source)
+            .map(|noise| StateProvider::FlowerNoise(Box::new(noise)))
+            .unwrap_or_else(|| parse_state_provider(source))
+    }
+
+    /// Parses a placed feature (inline object or `"minecraft:id"` reference).
+    pub(super) fn placed(&mut self, v: &Value) -> PlacedCfg {
+        if let Value::String(s) = v {
+            let id = normalize_id(s);
+            let name = id.strip_prefix("minecraft:").unwrap_or(&id);
+            if let Some(j) = self.json(&format!("worldgen/placed_feature/{name}.json")) {
+                return self.placed(&j);
+            }
+        }
+        PlacedCfg {
+            feature: Box::new(self.feature(v.get("feature").unwrap_or(v))),
+            placements: parse_placements(v.get("placement")),
+        }
+    }
+
+    fn feature(&mut self, v: &Value) -> FeatureKind {
+        if let Value::String(s) = v {
+            let id = normalize_id(s);
+            if let Some(f) = self.features.get(&id) {
+                return f.clone();
+            }
+            if self.loading.contains(&id) {
+                return FeatureKind::Noop;
+            }
+            let name = id.strip_prefix("minecraft:").unwrap_or(&id);
+            self.loading.insert(id.clone());
+            let kind = match self.json(&format!("worldgen/feature/{name}.json")) {
+                Some(j) => parse_feature(self, &j),
+                None => FeatureKind::Noop,
+            };
+            self.loading.remove(&id);
+            self.features.insert(id, kind.clone());
+            return kind;
+        }
+        parse_feature(self, v)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OverworldDecorPack {
+    village_features: HashMap<String, PlacedCfg>,
+    portals: Option<portal::Portals>,
     features: Vec<CompiledPlaced>,
 }
 
@@ -1805,10 +1860,20 @@ fn load_biome_feature_info(
 }
 
 impl OverworldDecorPack {
+    pub(super) fn place_portals(
+        &self, world: &mut DecoGrid<'_>, seed: i64, chunk: ChunkPos,
+        column: impl Fn(i32, i32) -> Vec<u32>,
+    ) {
+        if let Some(portals) = &self.portals {
+            portals.place(world, seed, chunk.x, chunk.z, column);
+        }
+    }
+
     pub fn load_from_datapack(data_dir: &Path) -> Self {
         let mc = data_dir.join("minecraft");
         let (biome_map, _) = load_biome_feature_info(&mc.join("worldgen/biome"));
         let mut features = Vec::new();
+        let mut ldr = Loader::new(mc.clone());
         for &(step, list) in STEP_LISTS {
             for &(index, pf_id) in list {
                 let pf_name = pf_id.strip_prefix("minecraft:").unwrap_or(pf_id);
@@ -1819,21 +1884,7 @@ impl OverworldDecorPack {
                 let Ok(pf_json) = serde_json::from_str::<Value>(&pf_text) else {
                     continue;
                 };
-                let Some(feat_id) = pf_json.get("feature").and_then(Value::as_str) else {
-                    continue;
-                };
-                let feat_name = feat_id.strip_prefix("minecraft:").unwrap_or(feat_id);
-                let feat_path = mc.join(format!("worldgen/feature/{feat_name}.json"));
-                let Ok(feat_text) = std::fs::read_to_string(&feat_path) else {
-                    continue;
-                };
-                let Ok(feat_json) = serde_json::from_str::<Value>(&feat_text) else {
-                    continue;
-                };
-                let cfg = PlacedCfg {
-                    feature: Box::new(parse_feature(&feat_json)),
-                    placements: parse_placements(pf_json.get("placement")),
-                };
+                let cfg = ldr.placed(&pf_json);
                 let biomes = biome_map
                     .get(&(step, normalize_id(pf_id)))
                     .cloned()
@@ -1855,21 +1906,7 @@ impl OverworldDecorPack {
             let Ok(pf_json) = serde_json::from_str::<Value>(&pf_text) else {
                 continue;
             };
-            let Some(feat_id) = pf_json.get("feature").and_then(Value::as_str) else {
-                continue;
-            };
-            let feat_name = feat_id.strip_prefix("minecraft:").unwrap_or(feat_id);
-            let feat_path = mc.join(format!("worldgen/feature/{feat_name}.json"));
-            let Ok(feat_text) = std::fs::read_to_string(&feat_path) else {
-                continue;
-            };
-            let Ok(feat_json) = serde_json::from_str::<Value>(&feat_text) else {
-                continue;
-            };
-            let cfg = PlacedCfg {
-                feature: Box::new(parse_feature(&feat_json)),
-                placements: parse_placements(pf_json.get("placement")),
-            };
+            let cfg = ldr.placed(&pf_json);
             let biomes = biome_map
                 .get(&(9, normalize_id(pf_id)))
                 .cloned()
@@ -1881,7 +1918,16 @@ impl OverworldDecorPack {
                 biomes,
             });
         }
-        Self { features }
+        let village_features = [
+            "acacia", "flower_plain", "oak", "patch_berry_bush", "patch_cactus",
+            "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon", "pile_pumpkin",
+            "pile_snow", "pine", "spruce",
+        ].into_iter().map(|name| {
+            let id = normalize_id(name);
+            let cfg = ldr.placed(&Value::String(id.clone()));
+            (id, cfg)
+        }).collect();
+        Self { features, village_features, portals: portal::Portals::load(&ldr) }
     }
 
     /// Runs generic (data-driven) step 9 features with global index in `[lo, hi)` for chunk `(cx, cz)`.
@@ -1901,6 +1947,9 @@ impl OverworldDecorPack {
             .iter()
             .filter(|f| f.step == 9 && f.index >= lo && f.index < hi && !step9_handled_existing(f.index))
             .collect();
+        if std::env::var("ZCRAFT_TREE_TRACE").is_ok() {
+            eprintln!("s9 range {lo}..{hi}: {} of {} feats", list.len(), self.features.iter().filter(|f| f.step == 9).count());
+        }
         if list.is_empty() {
             return;
         }
@@ -1921,10 +1970,15 @@ impl OverworldDecorPack {
         let mut rng = WorldgenRandom::new_xoroshiro(0);
         let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
         for feat in list {
+            if std::env::var("ZCRAFT_TREE_TRACE").is_ok() {
+                eprintln!("s9 idx {} biomes={} present={}", feat.index, feat.biomes.len(), feat.biomes.iter().filter(|b| present.contains(b)).count());
+            }
             if feat.biomes.is_empty() || !feat.biomes.iter().any(|b| present.contains(b)) {
                 continue;
             }
             rng.set_feature_seed(dec_seed, feat.index, 9);
+            let trace = std::env::var("ZCRAFT_TREE_TRACE").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
+            TRACE_IDX.with(|t| t.set(i32::from(trace == feat.index)));
             eval_placed(
                 world,
                 &mut rng,
@@ -1992,14 +2046,32 @@ impl OverworldDecorPack {
     }
 }
 
+/// Debug override: `ZCRAFT_GENERIC_IDX=20,27` forces the generic engine for those step 9 indices.
+thread_local! {
+    static TRACE_IDX: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn generic_idx_override(index: i32) -> bool {
+    static CACHE: OnceLock<HashSet<i32>> = OnceLock::new();
+    let set = CACHE.get_or_init(|| {
+        std::env::var("ZCRAFT_GENERIC_IDX")
+            .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default()
+    });
+    set.contains(&index)
+}
+
 fn step9_handled_existing(index: i32) -> bool {
+    if generic_idx_override(index) {
+        return false;
+    }
     matches!(
         index,
-        0 | 20 | 24 | 25 | 27 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 54 | 60 | 62 | 76 | 77 | 80 | 93
+        0 | 20 | 25 | 27 | 28 | 30 | 31 | 32 | 33 | 35 | 36 | 54 | 80
     )
 }
 
-fn eval_placed(
+pub(super) fn eval_placed(
     world: &mut DecoGrid<'_>,
     rng: &mut WorldgenRandom,
     cfg: &PlacedCfg,
@@ -2040,6 +2112,10 @@ fn eval_placed(
         }
         Pm::Heightmap(kind) => {
             let h = world.heightmap(*kind, pos.0, pos.2);
+            if TRACE_IDX.with(|t| t.get() != 0) {
+                let b = world.get(pos.0, h - 1, pos.2);
+                eprintln!("  hm {pos:?} -> y={h} below={} biome_ok={}", block_name(b), biomes.contains(&world.get_biome(pos.0, h, pos.2)));
+            }
             if h > min_y {
                 eval_placed(world, rng, cfg, pm_idx + 1, (pos.0, h, pos.2), min_y, height, biomes, top_level)
             } else {
@@ -2054,7 +2130,11 @@ fn eval_placed(
             }
         }
         Pm::BlockPredicateFilter(pred) => {
-            if world.test_bpred(pred, pos.0, pos.1, pos.2) {
+            let ok = world.test_bpred(pred, pos.0, pos.1, pos.2);
+            if TRACE_IDX.with(|t| t.get() != 0) {
+                eprintln!("  bpred at {pos:?} -> {ok}");
+            }
+            if ok {
                 eval_placed(world, rng, cfg, pm_idx + 1, pos, min_y, height, biomes, top_level)
             } else {
                 false
@@ -2086,6 +2166,9 @@ fn eval_placed(
                     found = Some(p);
                 }
             }
+            if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && p.0 >= -97 && p.0 <= -92 && p.2 >= 93 && p.2 <= 96 && matches!(cfg.feature.as_ref(), FeatureKind::Sequence(_) | FeatureKind::Speleothem(_) | FeatureKind::SimpleBlock{..}) {
+                eprintln!("env_scan dtrace start {:?} dir {:?} -> found {:?}", pos, dir, found);
+            }
             if let Some(q) = found {
                 eval_placed(world, rng, cfg, pm_idx + 1, q, min_y, height, biomes, top_level)
             } else {
@@ -2105,6 +2188,11 @@ fn eval_placed(
             } else {
                 false
             }
+        }
+        Pm::RandomOffset(offsets) => {
+            let [x,y,z] = &offsets[rng.next_u32_bounded(offsets.len() as u32) as usize];
+            let p = (pos.0+x.sample(rng), pos.1+y.sample(rng), pos.2+z.sample(rng));
+            eval_placed(world, rng, cfg, pm_idx+1, p, min_y, height, biomes, top_level)
         }
         Pm::Offset { x, y, z } => {
             let nx = pos.0 + x.sample(rng);
@@ -2158,7 +2246,7 @@ fn eval_placed(
     }
 }
 
-fn place_kind(
+pub(super) fn place_kind(
     world: &mut DecoGrid<'_>,
     rng: &mut WorldgenRandom,
     kind: &FeatureKind,
@@ -2168,6 +2256,9 @@ fn place_kind(
 ) -> bool {
     match kind {
         FeatureKind::Noop => true,
+        FeatureKind::Tree(cfg) => super::overworld_tree::place_tree(world, rng, cfg, pos, min_y, min_y + height - 1),
+        FeatureKind::FallenTree(cfg) => super::overworld_tree::place_fallen_tree(world, rng, cfg, pos),
+        FeatureKind::HugeMushroom(cfg) => super::overworld_tree::place_huge_mushroom(world, rng, cfg, pos, min_y, min_y + height - 1),
         FeatureKind::SculkPatch(cfg) => place_sculk_patch(world, rng, cfg, pos),
         FeatureKind::Geode(cfg) => place_geode(world, rng, cfg, pos),
         FeatureKind::Speleothem(cfg) => place_speleothem(world, rng, cfg, pos),
@@ -2187,7 +2278,7 @@ fn place_kind(
         FeatureKind::RootSystem(cfg) => place_root_system(world, rng, cfg, pos, min_y, height),
         FeatureKind::SimpleBlock { provider } => place_simple_block(world, rng, provider, pos),
         FeatureKind::BlockColumn(cfg) => place_block_column(world, rng, cfg, pos),
-        FeatureKind::Vines => place_vines(world, pos, min_y),
+        FeatureKind::Vines => place_vines(world, pos),
         FeatureKind::Multiface(cfg) => place_multiface(world, rng, cfg, pos),
         FeatureKind::Sequence(items) => {
             for item in items {
@@ -2240,7 +2331,14 @@ fn place_kind(
             }
             eval_placed(world, rng, default, 0, pos, min_y, height, &HashSet::new(), false)
         }
-        FeatureKind::Template { .. } => true,
+        FeatureKind::Extra(extra) => extra.place(world, rng, pos),
+        FeatureKind::Overlay(items) => {
+            let mut any = false;
+            for item in items {
+                any |= eval_placed(world, rng, item, 0, pos, min_y, height, &HashSet::new(), false);
+            }
+            any
+        }
     }
 }
 
@@ -2248,11 +2346,11 @@ fn place_kind(
 // Individual feature implementations
 // ---------------------------------------------------------------------------
 
-fn is_air(id: u32) -> bool {
+pub(super) fn is_air(id: u32) -> bool {
     DecoGrid::is_air_state(id)
 }
 
-fn is_water(id: u32) -> bool {
+pub(super) fn is_water(id: u32) -> bool {
     GameRegistries::global()
         .block_name_from_state(id)
         .as_deref()
@@ -2271,7 +2369,7 @@ fn is_fluid(id: u32) -> bool {
 }
 
 fn solid_block(id: u32) -> bool {
-    id != 0 && !GameRegistries::global().is_fluid_state(id)
+    !is_air(id) && !GameRegistries::global().is_fluid_state(id)
 }
 
 fn place_simple_block_old(world: &mut DecoGrid<'_>, state: u32, pos: (i32, i32, i32)) -> bool {
@@ -2436,6 +2534,7 @@ fn place_geode(
         (-1, 0, 0),
         (1, 0, 0),
     ];
+    if cfg.inner_placements.is_empty() { return true; }
     let water_source = st_props("minecraft:water", &[("level", "0")]);
     for &crystal_pos in &potential {
         let base_state = cfg.inner_placements
@@ -2605,6 +2704,9 @@ fn place_speleothem(
         cfg.base_block,
         &cfg.replaceable,
     );
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -100 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 118 {
+        eprintln!("speleothem origin {:?} above {:?} below {:?}", origin, world.get(origin.0, origin.1+1, origin.2), world.get(origin.0, origin.1-1, origin.2));
+    }
     let dir = if can_place_above && can_place_below {
         if rng.next_bool() { SpeleoDir::Down } else { SpeleoDir::Up }
     } else if can_place_above {
@@ -2764,6 +2866,9 @@ fn place_speleothem_cluster(
     cfg: &SpeleothemClusterCfg,
     origin: (i32, i32, i32),
 ) -> bool {
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -100 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 118 {
+        eprintln!("cluster origin {:?} state {:?}", origin, world.get(origin.0, origin.1, origin.2));
+    }
     let os = world.get(origin.0, origin.1, origin.2);
     if !(is_air(os) || is_water(os)) {
         return false;
@@ -3137,6 +3242,9 @@ fn place_large_dripstone(
     cfg: &LargeDripstoneCfg,
     origin: (i32, i32, i32),
 ) -> bool {
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -125 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 130 {
+        eprintln!("large_dripstone origin {:?} state {:?}", origin, world.get(origin.0, origin.1, origin.2));
+    }
     let os = world.get(origin.0, origin.1, origin.2);
     if !(is_air(os) || is_water(os)) {
         return false;
@@ -3155,10 +3263,16 @@ fn place_large_dripstone(
     ) else {
         return false;
     };
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -125 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 130 {
+        eprintln!("large_dripstone column at {:?}: floor {:?} ceiling {:?}", origin, column.floor, column.ceiling);
+    }
     let (Some(floor), Some(ceiling)) = (column.floor, column.ceiling) else {
         return false;
     };
     let col_height = ceiling - floor - 1;
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -125 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 130 {
+        eprintln!("  col_height {col_height}");
+    }
     if col_height < 4 {
         return false;
     }
@@ -3193,6 +3307,9 @@ fn place_large_dripstone(
     };
     let st_base = stalactite.move_back_until_base_inside(world, &wind);
     let sg_base = stalagmite.move_back_until_base_inside(world, &wind);
+    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok() && origin.0 >= -125 && origin.0 <= -64 && origin.2 >= 76 && origin.2 <= 130 {
+        eprintln!("  radius {radius} st_base {st_base} root {:?} sg_base {sg_base} root {:?}", stalactite.root, stalagmite.root);
+    }
     if st_base {
         stalactite.place_blocks(world, rng, &wind);
     }
@@ -3996,9 +4113,7 @@ fn place_root_system(
                 - rng.next_u32_bounded(cfg.hanging_root_radius as u32) as i32;
             let p = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
             if is_air(world.get(p.0, p.1, p.2)) {
-                let can_survive = solid_block(world.get(p.0, p.1 - 1, p.2));
-                let sturdy_above = solid_block(world.get(p.0, p.1 + 1, p.2));
-                if can_survive && sturdy_above {
+                if mf_full_face(world, (p.0, p.1 + 1, p.2)) {
                     world.set(p.0, p.1, p.2, cfg.hanging_root_state);
                 }
             }
@@ -4050,9 +4165,9 @@ fn root_place_dirt_and_tree(
     min_y: i32,
     height: i32,
 ) -> bool {
+    let hs = world.heightmap(HmKind::WorldSurface, working.0, working.2);
     for y in 0..cfg.root_column_max_height {
         working.1 += 1;
-        let hs = world.heightmap(HmKind::WorldSurface, working.0, working.2);
         if hs < working.1 {
             return false;
         }
@@ -4193,7 +4308,7 @@ fn mf_is_replaceable_any(state: u32) -> bool {
         || TagRegistry::global().has_block_tag("minecraft:replaceable_by_trees", &name)
 }
 
-fn mf_full_face(world: &DecoGrid<'_>, pos: (i32, i32, i32)) -> bool {
+pub(super) fn mf_full_face(world: &DecoGrid<'_>, pos: (i32, i32, i32)) -> bool {
     let s = world.get(pos.0, pos.1, pos.2);
     if s == 0 || is_fluid(s) || is_air(s) {
         return false;
@@ -5339,23 +5454,33 @@ fn biome_info_noise() -> &'static BiomeInfoNoise {
 // ----- Block state providers -------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum StateProvider {
+pub(super) enum StateProvider {
+    Rotated([u32; 3]),
     Simple(u32),
+    FlowerNoise(Box<extra::FlowerNoise>),
     Weighted(Vec<(StateProvider, i32)>),
     RandomizedInt {
-        name: String,
-        props: Vec<(String, String)>,
+        source: Box<StateProvider>,
         property: String,
         values: IntProv,
     },
+    /// `RuleBasedBlockStateProvider`: first rule whose predicate holds provides the state.
+    RuleBased {
+        rules: Vec<(BPred, StateProvider)>,
+        fallback: Option<Box<StateProvider>>,
+    },
 }
 
-fn parse_state_provider(v: &Value) -> StateProvider {
+pub(super) fn parse_state_provider(v: &Value) -> StateProvider {
     match v {
         Value::String(s) => StateProvider::Simple(st(&normalize_id(s))),
         Value::Object(_) => {
             let ty = v.get("type").and_then(Value::as_str).map(normalize_id);
             match ty.as_deref() {
+                Some("minecraft:rotated") => {
+                    let name = block_name(parse_simple_state_val(&v["state"]));
+                    StateProvider::Rotated(["x", "y", "z"].map(|axis| st_props(&name, &[("axis", axis)])))
+                }
                 Some("minecraft:weighted") | Some("minecraft:weighted_state_provider") => {
                     let entries = v
                         .get("entries")
@@ -5374,22 +5499,8 @@ fn parse_state_provider(v: &Value) -> StateProvider {
                 }
                 Some("minecraft:randomized_int")
                 | Some("minecraft:randomized_int_state_provider") => {
-                    let src = v.get("source").cloned().unwrap_or(Value::Null);
-                    let name = src
-                        .get("id")
-                        .or_else(|| src.get("Name"))
-                        .and_then(Value::as_str)
-                        .map(normalize_id)
-                        .unwrap_or_default();
-                    let mut props = Vec::new();
-                    if let Some(obj) = src.get("properties").and_then(Value::as_object) {
-                        for (k, val) in obj {
-                            props.push((k.clone(), val.as_str().unwrap_or("").to_owned()));
-                        }
-                    }
                     StateProvider::RandomizedInt {
-                        name,
-                        props,
+                        source: Box::new(parse_state_provider(&v["source"])),
                         property: v
                             .get("property")
                             .and_then(Value::as_str)
@@ -5401,6 +5512,26 @@ fn parse_state_provider(v: &Value) -> StateProvider {
                             .unwrap_or(IntProv::Const(0)),
                     }
                 }
+                Some("minecraft:rule_based") | Some("minecraft:rule_based_state_provider") => {
+                    let rules = v
+                        .get("rules")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|r| {
+                                    let pred = r.get("if_true").map(parse_bpred)?;
+                                    let then = r.get("then").map(parse_state_provider)?;
+                                    Some((pred, then))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let fallback = v
+                        .get("fallback")
+                        .filter(|f| !f.is_null())
+                        .map(|f| Box::new(parse_state_provider(f)));
+                    StateProvider::RuleBased { rules, fallback }
+                }
                 _ => StateProvider::Simple(parse_simple_state_val(v)),
             }
         }
@@ -5409,8 +5540,9 @@ fn parse_state_provider(v: &Value) -> StateProvider {
 }
 
 impl StateProvider {
-    fn sample(&self, rng: &mut WorldgenRandom) -> u32 {
+    pub(super) fn sample(&self, rng: &mut WorldgenRandom) -> u32 {
         match self {
+            StateProvider::Rotated(states) => states[rng.next_u32_bounded(3) as usize],
             StateProvider::Simple(s) => *s,
             StateProvider::Weighted(entries) => {
                 let total: i32 = entries.iter().map(|(_, w)| *w).sum();
@@ -5426,36 +5558,48 @@ impl StateProvider {
                 }
                 0
             }
-            StateProvider::RandomizedInt {
-                name,
-                props,
-                property,
-                values,
-            } => {
-                let val = values.sample(rng);
-                let mut owned: Vec<(String, String)> = props
-                    .iter()
-                    .filter(|(k, _)| k != property)
-                    .cloned()
-                    .collect();
-                owned.push((property.clone(), val.to_string()));
-                BlockStateTable::global()
-                    .state_id(name, &owned)
-                    .unwrap_or_else(|| st(name))
+            StateProvider::RandomizedInt { source, property, values } => {
+                let base = source.sample(rng);
+                let table = BlockStateTable::global();
+                let mut props = table.properties(base);
+                let Some((_, value)) = props.iter_mut().find(|(key, _)| key == property) else {
+                    return base;
+                };
+                *value = values.sample(rng).to_string();
+                table.state_id(&block_name(base), &props).unwrap_or(base)
             }
+            StateProvider::RuleBased { .. } | StateProvider::FlowerNoise(_) => 0,
+        }
+    }
+
+    /// `BlockStateProvider.getOptionalState(level, random, pos)`.
+    pub(super) fn get_optional(&self, world: &DecoGrid<'_>, rng: &mut WorldgenRandom, pos: (i32, i32, i32)) -> Option<u32> {
+        match self {
+            StateProvider::FlowerNoise(noise) => Some(noise.sample(rng, pos)),
+            StateProvider::RuleBased { rules, fallback } => {
+                for (pred, then) in rules {
+                    if world.test_bpred(pred, pos.0, pos.1, pos.2) {
+                        if let Some(s) = then.get_optional(world, rng, pos) {
+                            return Some(s);
+                        }
+                    }
+                }
+                fallback.as_ref().and_then(|f| f.get_optional(world, rng, pos))
+            }
+            _ => Some(self.sample(rng)),
         }
     }
 }
 
 // ----- Block survival --------------------------------------------------------
 
-fn block_name(state: u32) -> String {
+pub(super) fn block_name(state: u32) -> String {
     GameRegistries::global()
         .block_name_from_state(state)
         .unwrap_or_default()
 }
 
-fn state_tag_contains(tag: &str, state: u32) -> bool {
+pub(super) fn state_tag_contains(tag: &str, state: u32) -> bool {
     let name = block_name(state);
     TagRegistry::global().has_block_tag(tag, &name)
 }
@@ -5483,7 +5627,7 @@ fn state_is_would_survive(world: &DecoGrid<'_>, state: u32, pos: (i32, i32, i32)
         "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" => {
             // Seagrass canSurvive: below is solid (not water) and this pos is water
             let here_fluid = is_water(world.get(pos.0, pos.1, pos.2));
-            here_fluid && solid_block(below) && !state_tag_contains("minecraft:magma_block_below", below)
+            here_fluid && solid_block(below) && below != st("minecraft:magma_block")
         }
         "sugar_cane" => {
             if block_name(below) == "minecraft:sugar_cane" {
@@ -5512,6 +5656,8 @@ fn state_is_would_survive(world: &DecoGrid<'_>, state: u32, pos: (i32, i32, i32)
         }
         "sea_pickle" => mf_full_face(world, (pos.0, pos.1 - 1, pos.2)),
         "potent_sulfur" => true,
+        // `VegetationBlock.canSurvive` (`#supports_vegetation` below).
+        _ if short.ends_with("_sapling") => state_tag_contains("minecraft:supports_vegetation", below),
         _ => {
             // default: allow if replaceable air above solid or explicitly handled by predicate
             true
@@ -5528,10 +5674,9 @@ fn place_simple_block(
     if !world.in_bounds(pos.0, pos.1, pos.2) {
         return false;
     }
-    let state = provider.sample(rng);
-    if state == 0 {
+    let Some(state) = provider.get_optional(world, rng, pos) else {
         return false;
-    }
+    };
     let name = block_name(state);
     let short = name.strip_prefix("minecraft:").unwrap_or(&name);
     if !state_is_would_survive(world, state, pos) {
@@ -5593,7 +5738,7 @@ struct BlockColumnCfg {
     prioritize_tip: bool,
 }
 
-fn parse_block_column(v: &Value) -> FeatureKind {
+fn parse_block_column(ldr: &Loader, v: &Value) -> FeatureKind {
     let up = v.get("direction").and_then(Value::as_str).unwrap_or("up") == "up";
     let layers = v
         .get("layers")
@@ -5607,7 +5752,7 @@ fn parse_block_column(v: &Value) -> FeatureKind {
                         .unwrap_or(IntProv::Const(1));
                     let provider = layer
                         .get("provider")
-                        .map(parse_state_provider)
+                        .map(|v| ldr.provider(v))
                         .unwrap_or(StateProvider::Simple(0));
                     (height, provider)
                 })
@@ -5690,48 +5835,17 @@ fn place_block_column(
 
 // ----- Vines ----------------------------------------------------------------
 
-fn place_vines(world: &mut DecoGrid<'_>, origin: (i32, i32, i32), min_y: i32) -> bool {
-    // VinesFeature.java
-    let mut pos = origin;
-    for _ in 0..64 {
-        let p = (pos.0, pos.1, pos.2);
-        // 4 faces: South, North, East, West (Direction enum order? VinesFeature loops HORIZONTAL)
-        let mut placed = false;
-        if world.in_bounds(p.0, p.1, p.2) && is_air(world.get(p.0, p.1, p.2)) {
-            let dirs: [(&str, (i32, i32, i32)); 4] = [
-                ("south", (0, 0, 1)),
-                ("north", (0, 0, -1)),
-                ("east", (1, 0, 0)),
-                ("west", (-1, 0, 0)),
-            ];
-            // VinesFeature: if no neighbor full face, keep scanning down
-            for &(face, d) in &dirs {
-                let nb = world.get(p.0 + d.0, p.1 + d.1, p.2 + d.2);
-                if mf_full_face(world, (p.0 + d.0, p.1 + d.1, p.2 + d.2)) {
-                    let _ = nb;
-                    let state = st_props("minecraft:vine", &[(face, "true")]);
-                    world.set(p.0, p.1, p.2, state);
-                    placed = true;
-                    break;
-                }
-            }
-            if !placed {
-                pos.1 -= 1;
-                if pos.1 < min_y {
-                    break;
-                }
-            } else {
-                pos.1 -= 1;
-                if pos.1 < min_y {
-                    break;
-                }
-            }
-        } else {
-            pos.1 -= 1;
-            if pos.1 < min_y {
-                break;
-            }
+fn place_vines(world: &mut DecoGrid<'_>, (x,y,z): (i32,i32,i32)) -> bool {
+    if !world.in_bounds(x,y,z) || !is_air(world.get(x,y,z)) { return false; }
+    // Direction.values(), excluding DOWN. Each placement makes at most one vine.
+    for (face, neighbor) in [
+        ("up", (x,y+1,z)), ("north", (x,y,z-1)), ("south", (x,y,z+1)),
+        ("west", (x-1,y,z)), ("east", (x+1,y,z)),
+    ] {
+        if mf_full_face(world, neighbor) {
+            world.set(x,y,z,st_props("minecraft:vine", &[(face,"true")]));
+            return true;
         }
     }
-    true
+    false
 }
