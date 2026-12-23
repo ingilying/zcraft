@@ -59,6 +59,18 @@ impl BlockLightTable {
             != 0
     }
 
+    /// Whether the block state's collision shape has a full top face
+    /// (`Block.isFaceFull(collisionShape, Direction.UP)`), matching vanilla
+    /// `PlayerSpawnFinder.getLevelRespawnPos`'s floor test.
+    #[inline]
+    pub fn is_top_face_full(&self, state_id: u32) -> bool {
+        generated::TOP_FULL
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
     /// Whether a block state changes block light when placed (`emission` or `dampening` differs).
     pub fn has_different_light_properties(&self, old_state: u32, new_state: u32) -> bool {
         old_state != new_state

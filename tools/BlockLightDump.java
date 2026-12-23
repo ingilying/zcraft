@@ -8,7 +8,9 @@
 //
 // Columns: `emission` = `BlockState.getLightEmission()` (0..15), `dampening` = `getLightDampening()`
 // (light opacity, 15 = fully opaque), `solid` = `canOcclude() && !useShapeForLightOcclusion()`
-// (approximates Paper Anti-Xray's `isRedstoneConductor` "solid neighbour" test).
+// (approximates Paper Anti-Xray's `isRedstoneConductor` "solid neighbour" test),
+// `top_full` = `Block.isFaceFull(state.getCollisionShape(EmptyBlockGetter, ZERO), Direction.UP)`
+// (vanilla `PlayerSpawnFinder.getLevelRespawnPos` floor test).
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -16,10 +18,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class BlockLightDump {
     public static void main(String[] args) throws IOException {
@@ -30,6 +36,7 @@ public class BlockLightDump {
         int[] emission = new int[total];
         int[] dampening = new int[total];
         int[] solid = new int[total];
+        int[] topFull = new int[total];
 
         int maxId = -1;
         for (Block block : BuiltInRegistries.BLOCK) {
@@ -39,6 +46,8 @@ public class BlockLightDump {
                 emission[id] = state.getLightEmission();
                 dampening[id] = state.getLightDampening();
                 solid[id] = (state.canOcclude() && !state.useShapeForLightOcclusion()) ? 1 : 0;
+                VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+                topFull[id] = Block.isFaceFull(shape, Direction.UP) ? 1 : 0;
             }
         }
 
@@ -47,6 +56,7 @@ public class BlockLightDump {
         appendArray(sb, "emission", emission);
         appendArray(sb, "dampening", dampening);
         appendArray(sb, "solid", solid);
+        appendArray(sb, "top_full", topFull);
         sb.setLength(sb.length() - 2); // drop the trailing ",\n"
         sb.append("\n}\n");
 

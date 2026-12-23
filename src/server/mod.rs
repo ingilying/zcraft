@@ -19,8 +19,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::core::{
-    BlockPos, ChunkPos, GameRegistries, MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData,
-    TICKS_PER_SECOND, Vec3, WORLD_VERSION,
+    BlockPos, ChunkPos, MC_VERSION, PROTOCOL_VERSION, RuntimeSynchronizedData, TICKS_PER_SECOND,
+    Vec3, WORLD_VERSION,
 };
 use crate::world::{
     AntiXrayEngine, BiomeSpawnTable, BlockLightTable, ChunkGenerator, ChunkManager, DIM_OVERWORLD,
@@ -271,12 +271,10 @@ impl ZCraftServer {
                     ..Default::default()
                 };
                 if !level_dat_existed && !is_void {
-                    defaults.spawn_pos = find_safe_surface_spawn(
+                    defaults.spawn_pos = find_vanilla_world_spawn(
                         &chunks,
                         overworld_dim_type.min_y,
-                        overworld_dim_type.min_y + overworld_dim_type.height,
-                        sea_level,
-                        is_flat,
+                        overworld_dim_type.height,
                     )
                     .await;
                 }
@@ -289,12 +287,10 @@ impl ZCraftServer {
                     ..Default::default()
                 };
                 if !is_void {
-                    defaults.spawn_pos = find_safe_surface_spawn(
+                    defaults.spawn_pos = find_vanilla_world_spawn(
                         &chunks,
                         overworld_dim_type.min_y,
-                        overworld_dim_type.min_y + overworld_dim_type.height,
-                        sea_level,
-                        is_flat,
+                        overworld_dim_type.height,
                     )
                     .await;
                 }
@@ -309,12 +305,10 @@ impl ZCraftServer {
             && loaded_level_data.spawn_pos == BlockPos::new(0, -48, 0)
             && is_spawn_obstructed(&chunks, loaded_level_data.spawn_pos).await
         {
-            let new_spawn = find_safe_surface_spawn(
+            let new_spawn = find_vanilla_world_spawn(
                 &chunks,
                 overworld_dim_type.min_y,
-                overworld_dim_type.min_y + overworld_dim_type.height,
-                sea_level,
-                false,
+                overworld_dim_type.height,
             )
             .await;
             info!(
@@ -572,37 +566,6 @@ fn apply_anti_xray(chunks: ChunkManager, config: &ServerConfig, dimension: &str)
     chunks.with_anti_xray(engine)
 }
 
-fn is_air_state(state_id: u32) -> bool {
-    if state_id == 0 {
-        return true;
-    }
-    matches!(
-        GameRegistries::global()
-            .block_name_from_state(state_id)
-            .as_deref(),
-        Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
-    )
-}
-
-fn is_hazardous_spawn_floor(state_id: u32) -> bool {
-    matches!(
-        GameRegistries::global()
-            .block_name_from_state(state_id)
-            .as_deref(),
-        Some(
-            "minecraft:lava"
-                | "minecraft:cactus"
-                | "minecraft:magma_block"
-                | "minecraft:fire"
-                | "minecraft:soul_fire"
-                | "minecraft:campfire"
-                | "minecraft:soul_campfire"
-                | "minecraft:powder_snow"
-                | "minecraft:sweet_berry_bush"
-        )
-    )
-}
-
 async fn is_spawn_obstructed(chunks: &ChunkManager, pos: BlockPos) -> bool {
     let Ok(handle) = chunks.get_or_load_chunk(pos.chunk_pos()).await else {
         return false;
@@ -615,71 +578,82 @@ async fn is_spawn_obstructed(chunks: &ChunkManager, pos: BlockPos) -> bool {
     light_table.is_solid(feet) || light_table.is_solid(head)
 }
 
-/// Searches around `(0, 0)` from the top of actual generated chunks for a safe, dry surface
-/// standing position (`feet` and `head` passable, solid non-hazardous floor below).
-async fn find_safe_surface_spawn(
-    chunks: &ChunkManager,
-    min_y: i32,
-    max_y: i32,
-    sea_level: i32,
-    is_flat: bool,
-) -> BlockPos {
-    let regs = GameRegistries::global();
-    let light_table = BlockLightTable::global();
+/// Vanilla `MinecraftServer.setInitialSpawn` world spawn determination:
+/// 1. Ask the generator for its spawn origin chunk (`ChunkGenerator#getOrigin`, i.e. the
+///    climate-fitness `NoiseSpawnFinder` result for vanilla noise worlds, `(0, 0)` otherwise)
+///    and start at that chunk's center column at the generator's `getSpawnHeight` Y.
+/// 2. Walk the vanilla 11x11 chunk spiral (offsets within `-5..=5`) around the origin chunk
+///    and return the first `PlayerSpawnFinder.getSpawnPosInChunk` surface standing position.
+///    Chunks are only materialized one at a time in spiral order (no eager 49-chunk sweep);
+///    valid land chunks normally succeed on the very first column of the first chunk.
+async fn find_vanilla_world_spawn(chunks: &ChunkManager, min_y: i32, height: i32) -> BlockPos {
+    let generator = chunks.generator();
+    let spawn_chunk = generator.spawn_origin_chunk();
+    let spawn_height = generator.spawn_height(min_y, height).max(min_y);
+    let initial = BlockPos::new(spawn_chunk.x * 16 + 8, spawn_height, spawn_chunk.z * 16 + 8);
 
-    // Candidate offsets: `(0, 0)` first, then expanding square rings up to radius 64 in 4-block steps.
-    let mut candidates = vec![(0i32, 0i32)];
-    if !is_flat {
-        for r in (4..=64).step_by(4) {
-            for dx in (-r..=r).step_by(4) {
-                candidates.push((dx, -r));
-                candidates.push((dx, r));
-            }
-            for dz in (-r + 4..=r - 4).step_by(4) {
-                candidates.push((-r, dz));
-                candidates.push((r, dz));
+    for (x_off, z_off) in vanilla_spawn_chunk_offsets() {
+        let cpos = ChunkPos::new(spawn_chunk.x + x_off, spawn_chunk.z + z_off);
+        if let Ok(handle) = chunks.get_or_load_chunk(cpos).await {
+            let found = {
+                let chunk = handle.read().expect("chunk lock poisoned");
+                chunk.find_spawn_pos_in_chunk()
+            };
+            if let Some(found) = found {
+                return found;
             }
         }
     }
 
-    let mut fallback: Option<BlockPos> = None;
+    initial
+}
 
-    for (x, z) in candidates {
-        let cpos = ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
-        let Ok(handle) = chunks.get_or_load_chunk(cpos).await else {
-            continue;
-        };
-        let lx = x.rem_euclid(16) as usize;
-        let lz = z.rem_euclid(16) as usize;
-        let chunk = handle.read().expect("chunk lock poisoned");
-
-        for y in (min_y + 1..max_y - 2).rev() {
-            let state = chunk.get_block(lx, y, lz);
-            if is_air_state(state) {
-                continue;
-            }
-            let safe_floor = light_table.is_solid(state)
-                && !regs.is_fluid_state(state)
-                && !is_hazardous_spawn_floor(state);
-            let above1 = chunk.get_block(lx, y + 1, lz);
-            let above2 = chunk.get_block(lx, y + 2, lz);
-            let clear_headroom = !light_table.is_solid(above1)
-                && !regs.is_fluid_state(above1)
-                && !light_table.is_solid(above2)
-                && !regs.is_fluid_state(above2);
-
-            if safe_floor && clear_headroom {
-                let stand = BlockPos::new(x, y + 1, z);
-                if is_flat || y >= sea_level - 1 {
-                    return stand;
-                }
-                if fallback.is_none() {
-                    fallback = Some(stand);
-                }
-            }
-            break;
+/// Exact vanilla `MinecraftServer.setInitialSpawn` chunk spiral: 121 `(dx, dz)` offsets in
+/// `-5..=5` starting at `(0, 0)`, then right/up rings.
+fn vanilla_spawn_chunk_offsets() -> Vec<(i32, i32)> {
+    let mut offsets = Vec::with_capacity(121);
+    let mut x_off = 0i32;
+    let mut z_off = 0i32;
+    let mut dx = 0i32;
+    let mut dz = -1i32;
+    for _ in 0..121 {
+        if (-5..=5).contains(&x_off) && (-5..=5).contains(&z_off) {
+            offsets.push((x_off, z_off));
         }
+        if x_off == z_off || (x_off < 0 && x_off == -z_off) || (x_off > 0 && x_off == 1 - z_off) {
+            let old_dx = dx;
+            dx = -dz;
+            dz = old_dx;
+        }
+        x_off += dx;
+        z_off += dz;
     }
+    offsets
+}
 
-    fallback.unwrap_or_else(|| BlockPos::new(0, sea_level.max(64), 0))
+#[cfg(test)]
+mod spawn_tests {
+    use super::vanilla_spawn_chunk_offsets;
+
+    #[test]
+    fn vanilla_spawn_chunk_spiral_visits_11x11_square_in_order() {
+        let offsets = vanilla_spawn_chunk_offsets();
+        assert_eq!(offsets.len(), 121);
+        assert_eq!(
+            &offsets[..8],
+            &[
+                (0, 0),
+                (1, 0),
+                (1, 1),
+                (0, 1),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+                (0, -1)
+            ]
+        );
+        assert_eq!(offsets[120], (5, -5));
+        let unique: std::collections::HashSet<_> = offsets.iter().copied().collect();
+        assert_eq!(unique.len(), 121);
+    }
 }

@@ -3,7 +3,9 @@
 //! (`net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator`).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use rayon::prelude::*;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries};
 
@@ -37,6 +39,34 @@ pub struct VanillaOverworldPipeline {
     material_rules: CompiledMaterialRules,
     jigsaw_pack: Arc<JigsawPack>,
     ore_features: Arc<OreFeaturePack>,
+    spawn_targets: Vec<SpawnTargetPoint>,
+}
+
+/// One vanilla `spawn_target` point (`NoiseGeneratorSettings.spawnTarget`): a set of density
+/// functions and quantized `Climate.Parameter` intervals used by `NoiseSpawnFinder`.
+#[derive(Debug, Clone)]
+struct SpawnTargetPoint {
+    params: Vec<SpawnTargetParam>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SpawnTargetParam {
+    node: NodeId,
+    min: i64,
+    max: i64,
+}
+
+/// Vanilla `Climate.quantizeCoord(float)`: `(long)(coord * 10000.0F)`.
+#[inline]
+fn quantize_spawn_coord(coord: f32) -> i64 {
+    (coord * 10000.0_f32) as i64
+}
+
+/// Vanilla `NoiseSpawnFinder.Result`.
+#[derive(Debug, Clone, Copy)]
+struct SpawnSearchResult {
+    location: (i32, i32),
+    fitness: i64,
 }
 
 impl VanillaOverworldPipeline {
@@ -87,6 +117,7 @@ impl VanillaOverworldPipeline {
         )?;
         let jigsaw_pack = Arc::new(JigsawPack::load_from_datapack(data_dir));
         let ore_features = Arc::new(OreFeaturePack::load_from_datapack(data_dir));
+        let spawn_targets = compile_spawn_targets(&arena, &settings_json);
 
         Ok(Self {
             arena: Arc::new(arena),
@@ -104,8 +135,153 @@ impl VanillaOverworldPipeline {
             material_rules,
             jigsaw_pack,
             ore_features,
+            spawn_targets,
         })
     }
+
+    /// Vanilla `NoiseBasedChunkGenerator#getOrigin` → `NoiseSpawnFinder.findSpawnPosition`.
+    /// Pure density-function/climate sampling (no chunks generated); returns the spawn chunk.
+    pub fn find_spawn_chunk(&self) -> ChunkPos {
+        if self.spawn_targets.is_empty() {
+            return ChunkPos::ZERO;
+        }
+        let result = self.find_spawn_position();
+        ChunkPos::new(result.location.0 >> 4, result.location.1 >> 4)
+    }
+
+    /// Vanilla `NoiseSpawnFinder`: starts at `(0, 0)` then runs two radial refinement passes
+    /// (maxRadius 2048 / increment 512, then maxRadius 512 / increment 32).
+    fn find_spawn_position(&self) -> SpawnSearchResult {
+        let mut result = SpawnSearchResult {
+            location: (0, 0),
+            fitness: self.sample_spawn_fitness(0, 0),
+        };
+        self.radial_search(&mut result, 2048.0, 512.0);
+        self.radial_search(&mut result, 512.0, 32.0);
+        result
+    }
+
+    fn radial_search(
+        &self,
+        result: &mut SpawnSearchResult,
+        max_radius: f32,
+        radius_increment: f32,
+    ) {
+        let origin = result.location;
+        let mut angle = 0.0_f32;
+        let mut radius = radius_increment;
+        let mut candidates: Vec<(i32, i32)> = Vec::new();
+        while radius <= max_radius {
+            let x = origin.0 + ((f64::from(angle)).sin() * f64::from(radius)) as i32;
+            let z = origin.1 + ((f64::from(angle)).cos() * f64::from(radius)) as i32;
+            candidates.push((x, z));
+            angle += radius_increment / radius;
+            if f64::from(angle) > std::f64::consts::PI * 2.0 {
+                angle = 0.0;
+                radius += radius_increment;
+            }
+        }
+
+        // Each candidate's fitness is independent; evaluate in parallel while preserving the
+        // original sequential order for strict `<` best updates (exact vanilla tie behaviour).
+        let arena = &self.arena;
+        let fitnesses: Vec<i64> = candidates
+            .par_iter()
+            .map_init(
+                || ChunkDensityContext::new(arena, 0, 0, 16, 0),
+                |ctx, &(x, z)| self.sample_spawn_fitness_in(ctx, x, z),
+            )
+            .collect();
+
+        let mut best = *result;
+        for (&(x, z), &fitness) in candidates.iter().zip(fitnesses.iter()) {
+            if fitness < best.fitness {
+                best.location = (x, z);
+                best.fitness = fitness;
+            }
+        }
+        *result = best;
+    }
+
+    fn sample_spawn_fitness(&self, block_x: i32, block_z: i32) -> i64 {
+        let mut ctx = ChunkDensityContext::new(&self.arena, 0, 0, 16, 0);
+        self.sample_spawn_fitness_in(&mut ctx, block_x, block_z)
+    }
+
+    fn sample_spawn_fitness_in(
+        &self,
+        ctx: &mut ChunkDensityContext<'_>,
+        block_x: i32,
+        block_z: i32,
+    ) -> i64 {
+        // Vanilla `getSpawnPositionAndFitness` evaluates density functions on the quart grid.
+        let quart_x = block_x & !3;
+        let quart_z = block_z & !3;
+        ctx.rebase(quart_x & !15, quart_z & !15);
+
+        let mut min_fitness = i64::MAX;
+        for point in &self.spawn_targets {
+            let mut fitness: i64 = 0;
+            for param in &point.params {
+                let value = quantize_spawn_coord(ctx.eval(param.node, quart_x, 0, quart_z) as f32);
+                let above = value.wrapping_sub(param.max);
+                let below = param.min.wrapping_sub(value);
+                let distance = if above > 0 { above } else { below.max(0) };
+                fitness = fitness.wrapping_add(distance.wrapping_mul(distance));
+            }
+            min_fitness = min_fitness.min(fitness);
+        }
+        let bx = i64::from(block_x);
+        let bz = i64::from(block_z);
+        let distance_bias = bx.wrapping_mul(bx).wrapping_add(bz.wrapping_mul(bz));
+        min_fitness
+            .wrapping_mul(2048_i64 * 2048_i64)
+            .wrapping_add(distance_bias)
+    }
+}
+
+/// Parses `noise_settings.spawn_target` into quantized `SpawnTargetPoint`s.
+fn compile_spawn_targets(
+    arena: &DensityArena,
+    settings_json: &serde_json::Value,
+) -> Vec<SpawnTargetPoint> {
+    let mut targets = Vec::new();
+    let Some(list) = settings_json
+        .get("spawn_target")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return targets;
+    };
+    for point in list {
+        let Some(obj) = point.as_object() else {
+            continue;
+        };
+        let mut params = Vec::with_capacity(obj.len());
+        for (name, range) in obj {
+            let Some(node) = arena.get_named(name) else {
+                tracing::warn!(density_function = %name, "unknown spawn_target density function");
+                continue;
+            };
+            let Some(range) = range.as_array() else {
+                continue;
+            };
+            let min = range
+                .first()
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(-1.0);
+            let max = range
+                .get(1)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(1.0);
+            params.push(SpawnTargetParam {
+                node,
+                min: quantize_spawn_coord(min as f32),
+                max: quantize_spawn_coord(max as f32),
+            });
+        }
+        targets.push(SpawnTargetPoint { params });
+    }
+    targets
 }
 
 /// Vanilla Overworld sea level default (`Y = 63`).
@@ -141,6 +317,7 @@ pub struct NoiseChunkGenerator {
     plains_idx: usize,
     structures: Arc<StructureRegistry>,
     vanilla_pipeline: Option<Arc<VanillaOverworldPipeline>>,
+    spawn_origin_chunk: OnceLock<ChunkPos>,
 }
 
 impl NoiseChunkGenerator {
@@ -201,6 +378,7 @@ impl NoiseChunkGenerator {
             plains_idx,
             structures,
             vanilla_pipeline: None,
+            spawn_origin_chunk: OnceLock::new(),
         }
     }
 
@@ -910,6 +1088,17 @@ impl ChunkGenerator for NoiseChunkGenerator {
         }
     }
 
+    /// Vanilla `NoiseBasedChunkGenerator#getOrigin`: climate-fitness spawn chunk search
+    /// (`NoiseSpawnFinder`) when the vanilla 3D pipeline with `spawn_target` is loaded.
+    fn spawn_origin_chunk(&self) -> ChunkPos {
+        *self.spawn_origin_chunk.get_or_init(|| {
+            self.vanilla_pipeline
+                .as_ref()
+                .map(|pipe| pipe.find_spawn_chunk())
+                .unwrap_or(ChunkPos::ZERO)
+        })
+    }
+
     fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
         if let Some(pipe) = &self.vanilla_pipeline {
             return self.generate_terrain_vanilla_3d(pos, pipe);
@@ -1023,6 +1212,33 @@ mod tests {
         StructureBlock, StructureChest, StructureRule, StructureTemplate,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn quantize_spawn_coord_matches_vanilla_float_cast() {
+        assert_eq!(quantize_spawn_coord(-0.11), -1100);
+        assert_eq!(quantize_spawn_coord(0.16), 1600);
+        assert_eq!(quantize_spawn_coord(1.0), 10000);
+        assert_eq!(quantize_spawn_coord(-1.0), -10000);
+    }
+
+    #[test]
+    fn noise_spawn_origin_matches_vanilla_reference_seeds() {
+        let dir = std::path::Path::new("assets/vanilla/26.3/data");
+        if !dir
+            .join("minecraft/worldgen/noise_settings/overworld.json")
+            .is_file()
+        {
+            return;
+        }
+        for (seed, expected) in [
+            (42i64, ChunkPos::new(-2, 0)),
+            (12345, ChunkPos::new(6, -2)),
+            (-1, ChunkPos::new(31, 24)),
+        ] {
+            let pipe = VanillaOverworldPipeline::load(seed, dir).unwrap();
+            assert_eq!(pipe.find_spawn_chunk(), expected, "seed {seed}");
+        }
+    }
 
     #[test]
     fn noise_generator_produces_deterministic_terrain_biomes_and_data_driven_structures() {

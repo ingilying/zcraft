@@ -956,6 +956,20 @@ impl<'a> ChunkDensityContext<'a> {
         self.beardifiers = boxes;
     }
 
+    /// Rebases this context to another chunk origin so a single context can be reused across
+    /// unrelated point samples (invalidates chunk-origin-scoped caches).
+    pub fn rebase(&mut self, base_x: i32, base_z: i32) {
+        if self.base_x == base_x && self.base_z == base_z {
+            return;
+        }
+        self.base_x = base_x;
+        self.base_z = base_z;
+        self.cache2d.fill(f64::NAN);
+        for grid in &mut self.interp_grids {
+            *grid = None;
+        }
+    }
+
     /// Evaluates `node` at world coordinate `(x, y, z)` using chunk caches and 4×8×4 interpolation.
     pub fn eval(&mut self, node: NodeId, x: i32, y: i32, z: i32) -> f64 {
         match &self.arena.ops[node.0 as usize] {

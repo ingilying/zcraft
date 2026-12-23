@@ -2,17 +2,18 @@
 //! (`net.minecraft.world.level.chunk.{LevelChunkSection, LevelChunk}`).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use bytes::Bytes;
 
-use crate::core::{BlockPos, ChunkPos};
+use crate::core::{BlockPos, ChunkPos, GameRegistries, TagRegistry};
 use crate::nbt::{NbtCompound, NbtTag};
 use crate::protocol::{PacketReader, PacketWriter, Result};
 
 use super::anti_xray::AntiXrayEngine;
 use super::block_entity::BlockEntity;
 use super::jigsaw::BoundingBox;
-use super::light::{ChunkBlockView, ChunkLightData, DataLayer, LightWorld};
+use super::light::{BlockLightTable, ChunkBlockView, ChunkLightData, DataLayer, LightWorld};
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
 /// Default Overworld minimum Y coordinate (`-64`).
@@ -28,6 +29,62 @@ pub enum HeightmapType {
     WorldSurface = 1,
     MotionBlocking = 4,
     MotionBlockingNoLeaves = 5,
+}
+
+/// Per-`BlockState` bitflags for vanilla `Heightmap.Types` predicates, precomputed once
+/// from block tags / fluid ranges so per-column heightmap scans avoid string lookups.
+struct HeightmapFlags {
+    flags: Vec<u8>,
+}
+
+const HM_NOT_AIR: u8 = 1;
+const HM_MOTION_IN_HEIGHTMAP: u8 = 2;
+const HM_FLUID: u8 = 4;
+
+impl HeightmapFlags {
+    fn global() -> &'static Self {
+        static INSTANCE: OnceLock<HeightmapFlags> = OnceLock::new();
+        INSTANCE.get_or_init(Self::build)
+    }
+
+    fn build() -> Self {
+        let regs = GameRegistries::global();
+        let tags = TagRegistry::global();
+        let total = regs.total_block_states() as usize;
+        let mut flags = vec![0u8; total];
+        for (_, ident, _) in regs.blocks.iter() {
+            let name = ident.to_string();
+            let not_air = !matches!(
+                name.as_str(),
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            );
+            let motion = tags.has_block_tag("minecraft:blocks_motion_in_heightmap", &name);
+            let Some((first, count, _)) = regs.block_state_range(&name) else {
+                continue;
+            };
+            for id in first..first + count {
+                let mut f = 0u8;
+                if not_air {
+                    f |= HM_NOT_AIR;
+                }
+                if motion {
+                    f |= HM_MOTION_IN_HEIGHTMAP;
+                }
+                if regs.is_fluid_state(id) {
+                    f |= HM_FLUID;
+                }
+                if let Some(slot) = flags.get_mut(id as usize) {
+                    *slot = f;
+                }
+            }
+        }
+        Self { flags }
+    }
+
+    #[inline]
+    fn get(&self, state_id: u32) -> u8 {
+        self.flags.get(state_id as usize).copied().unwrap_or(0)
+    }
 }
 
 /// A 16x16x16 chunk section (`net.minecraft.world.level.chunk.LevelChunkSection`).
@@ -393,6 +450,83 @@ impl Chunk {
         arr
     }
 
+    /// Vanilla `PlayerSpawnFinder.getLevelRespawnPos` for one column: primes the live
+    /// `WORLD_SURFACE` / `MOTION_BLOCKING` / `OCEAN_FLOOR` heightmaps for `(local_x, local_z)`
+    /// on the fly and scans for a fluid-free block whose collision shape has a full top face.
+    /// Returns the standing feet Y, or `None` when the column is open water / empty.
+    pub fn spawn_surface_y(&self, local_x: usize, local_z: usize) -> Option<i32> {
+        let flags = HeightmapFlags::global();
+        let light = BlockLightTable::global();
+        let min_y = self.min_y;
+        let local_x = local_x & 15;
+        let local_z = local_z & 15;
+
+        let mut world_surface: Option<i32> = None;
+        let mut motion_blocking: Option<i32> = None;
+        let mut ocean_floor: Option<i32> = None;
+
+        'sections: for (sec_idx, section) in self.sections.iter().enumerate().rev() {
+            if section.is_empty() {
+                continue;
+            }
+            for local_y in (0..16usize).rev() {
+                let y = min_y + (sec_idx * 16 + local_y) as i32;
+                let state = section.get_block(local_x, local_y, local_z);
+                let f = flags.get(state);
+                if f & HM_NOT_AIR != 0 && world_surface.is_none() {
+                    world_surface = Some(y);
+                }
+                if f & HM_MOTION_IN_HEIGHTMAP != 0 && ocean_floor.is_none() {
+                    ocean_floor = Some(y);
+                }
+                if f & (HM_MOTION_IN_HEIGHTMAP | HM_FLUID) != 0 && motion_blocking.is_none() {
+                    motion_blocking = Some(y);
+                }
+                if world_surface.is_some() && motion_blocking.is_some() && ocean_floor.is_some() {
+                    break 'sections;
+                }
+            }
+        }
+
+        let top_y = motion_blocking.unwrap_or(min_y - 1);
+        if top_y < min_y {
+            return None;
+        }
+        let surface = world_surface.unwrap_or(min_y - 1);
+        let ocean = ocean_floor.unwrap_or(min_y - 1);
+        if surface <= top_y && surface > ocean {
+            return None;
+        }
+
+        for y in (min_y..=top_y + 1).rev() {
+            let state = self.get_block(local_x, y, local_z);
+            if flags.get(state) & HM_FLUID != 0 {
+                break;
+            }
+            if light.is_top_face_full(state) {
+                return Some(y + 1);
+            }
+        }
+        None
+    }
+
+    /// Vanilla `PlayerSpawnFinder.getSpawnPosInChunk`: first valid standing position in the
+    /// chunk, scanning `x` outer ascending and `z` inner ascending like vanilla.
+    pub fn find_spawn_pos_in_chunk(&self) -> Option<BlockPos> {
+        for local_x in 0..16usize {
+            for local_z in 0..16usize {
+                if let Some(y) = self.spawn_surface_y(local_x, local_z) {
+                    return Some(BlockPos::new(
+                        self.pos.x * 16 + local_x as i32,
+                        y,
+                        self.pos.z * 16 + local_z as i32,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// Returns the already-cached encoded chunk packet if valid (usable under a shared read lock).
     pub fn get_cached_packet(&self) -> Option<Bytes> {
         self.cached_packet.clone()
@@ -741,6 +875,66 @@ mod tests {
         assert_eq!(r.read_i32().unwrap(), 2);
         assert_eq!(r.read_i32().unwrap(), -3);
         assert_eq!(r.read_varint().unwrap(), 2); // 2 heightmaps
+    }
+
+    #[test]
+    fn vanilla_spawn_surface_follows_heightmap_and_full_top_face_rules() {
+        use crate::core::GameRegistries;
+        use crate::world::BlockLightTable;
+
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let water = regs.block_state_id("minecraft:water").unwrap();
+        let poppy = regs.block_state_id("minecraft:poppy").unwrap();
+        let slab = regs.block_state_id("minecraft:oak_slab").unwrap();
+        let farmland = regs.block_state_id("minecraft:farmland").unwrap();
+        let light = BlockLightTable::global();
+        assert!(light.is_top_face_full(stone));
+        assert!(!light.is_top_face_full(water));
+        assert!(!light.is_top_face_full(slab));
+        assert!(!light.is_top_face_full(farmland));
+
+        let mut chunk = Chunk::new_empty(ChunkPos::new(2, -3), -64, 24);
+        // Stone floor at y=-50 with water on top: heightmap rejects open water columns.
+        chunk.set_block(0, -50, 0, stone);
+        chunk.set_block(0, -49, 0, water);
+        assert_eq!(chunk.spawn_surface_y(0, 0), None);
+
+        // Non-motion flower above ground: scan from MOTION_BLOCKING+1 returns the ground top.
+        chunk.set_block(0, -49, 0, poppy);
+        assert_eq!(chunk.spawn_surface_y(0, 0), Some(-49));
+
+        // Bottom slab is motion-blocking but not full-face; floor falls through to stone below.
+        chunk.set_block(0, -49, 0, slab);
+        assert_eq!(chunk.spawn_surface_y(0, 0), Some(-49));
+
+        // Plain stone floor: standing position is directly above it.
+        chunk.set_block(0, -49, 0, 0);
+        assert_eq!(chunk.spawn_surface_y(0, 0), Some(-49));
+        // Empty column has no MOTION_BLOCKING top (`topY < minY`) and is rejected.
+        chunk.set_block(0, -50, 0, 0);
+        assert_eq!(chunk.spawn_surface_y(0, 0), None);
+        // Chunk scan order is x-outer / z-inner ascending.
+        chunk.set_block(0, -50, 1, stone);
+        chunk.set_block(1, -50, 0, stone);
+        assert_eq!(
+            chunk.find_spawn_pos_in_chunk(),
+            Some(BlockPos::new(2 * 16, -49, -3 * 16 + 1))
+        );
+    }
+
+    #[test]
+    fn superflat_generator_spawn_height_matches_floor_top() {
+        use crate::world::generator::{ChunkGenerator, SuperflatGenerator};
+
+        let generator = SuperflatGenerator::default();
+        assert_eq!(generator.spawn_height(OVERWORLD_MIN_Y, 24 * 16), -48);
+        assert_eq!(generator.spawn_origin_chunk(), ChunkPos::ZERO);
+        let chunk = generator.generate_chunk(ChunkPos::ZERO);
+        assert_eq!(
+            chunk.find_spawn_pos_in_chunk(),
+            Some(BlockPos::new(0, -48, 0))
+        );
     }
 
     #[test]

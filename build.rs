@@ -162,6 +162,7 @@ fn gen_block_light(path: &Path, out_path: &str) {
         ("EMISSION", "emission"),
         ("DAMPENING", "dampening"),
         ("SOLID", "solid"),
+        ("TOP_FULL", "top_full"),
     ] {
         let values: Vec<String> = raw[key]
             .as_array()

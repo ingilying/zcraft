@@ -245,6 +245,11 @@ impl ChunkManager {
         self
     }
 
+    /// Returns the chunk generator backing this manager (used for world spawn queries).
+    pub fn generator(&self) -> &Arc<dyn ChunkGenerator> {
+        &self.generator
+    }
+
     /// Returns a handle to `pos` if already loaded in memory (without triggering disk/gen I/O).
     pub fn get_loaded_sync(&self, pos: ChunkPos) -> Option<ChunkHandle> {
         self.chunks

@@ -40,6 +40,19 @@ pub trait ChunkGenerator: Send + Sync {
         let _ = get_terrain;
         self.generate_chunk(pos)
     }
+
+    /// Vanilla `ChunkGenerator#getOrigin(RandomState)`: the chunk used as the world spawn
+    /// origin before the 11x11 `setInitialSpawn` surface search. Defaults to `(0, 0)`.
+    fn spawn_origin_chunk(&self) -> ChunkPos {
+        ChunkPos::ZERO
+    }
+
+    /// Vanilla `ChunkGenerator#getSpawnHeight(LevelHeightAccessor)`: initial spawn Y used as
+    /// the fallback before the 11x11 chunk spiral search. Vanilla's default is `64`.
+    fn spawn_height(&self, min_y: i32, height: i32) -> i32 {
+        let _ = (min_y, height);
+        64
+    }
 }
 
 /// Superflat generator filling the bottom section (`Y = -64..-48`) with `floor_block_state_id`.
@@ -64,6 +77,12 @@ impl ChunkGenerator for SuperflatGenerator {
             sections.push(ChunkSection::new_empty());
         }
         Chunk::from_parts(pos, OVERWORLD_MIN_Y, sections)
+    }
+
+    /// Vanilla `FlatLevelSource#getSpawnHeight`: `minY + min(height, layers)`. This generator
+    /// fills exactly one 16-block-tall bottom section, so the standing layer is `min_y + 16`.
+    fn spawn_height(&self, min_y: i32, height: i32) -> i32 {
+        min_y + height.min(16)
     }
 }
 
