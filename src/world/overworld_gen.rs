@@ -408,7 +408,7 @@ impl NoiseChunkGenerator {
     fn sample_vanilla_surface_y(&self, pipe: &VanillaOverworldPipeline, wx: i32, wz: i32) -> i32 {
         let height = (self.section_count * 16) as i32;
         let max_y = self.min_y + height - 1;
-        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx, self.min_y, height, wz);
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx & !15, self.min_y, height, wz & !15);
         let prelim = ctx.eval(pipe.preliminary_surface, wx, 0, wz).floor() as i32;
         let scan_top = (prelim + 48).clamp(self.min_y, max_y);
         let mut y = scan_top;
@@ -430,6 +430,29 @@ impl NoiseChunkGenerator {
         prelim.clamp(self.min_y, max_y)
     }
 
+    /// NoiseBasedChunkGenerator.getBaseColumn samples a single unmodified column.
+    fn base_column(&self, pipe: &VanillaOverworldPipeline, x: i32, z: i32) -> Vec<u32> {
+        let height = (self.section_count * 16) as i32;
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, x & !15, self.min_y, height, z & !15);
+        let mut aquifer = pipe.aquifer.as_ref().map(|aq| {
+            aq.create_for_volume(
+                self.seed, &mut ctx, x, self.min_y, z, x, self.min_y + height - 1, z,
+            )
+        });
+        let mut column = vec![0; height as usize];
+        for y in (self.min_y..self.min_y + height).rev() {
+            let density = ctx.eval(pipe.final_density, x, y, z);
+            column[(y - self.min_y) as usize] = match &mut aquifer {
+                Some(aq) => aq.compute_substance(&mut ctx, x, y, z, density)
+                    .unwrap_or(self.default_block),
+                None if density > 0.0 => self.default_block,
+                None if y < self.sea_level => self.default_fluid,
+                None => 0,
+            };
+        }
+        column
+    }
+
     /// Samples the 3D vanilla biome ID string at `(wx, wy, wz)` via `ClimateRTree`.
     fn sample_vanilla_biome_name(
         &self,
@@ -439,7 +462,7 @@ impl NoiseChunkGenerator {
         wz: i32,
     ) -> String {
         let height = (self.section_count * 16) as i32;
-        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx, self.min_y, height, wz);
+        let mut ctx = ChunkDensityContext::new(&pipe.arena, wx & !15, self.min_y, height, wz & !15);
         let pt = ClimatePoint::from_floats(
             ctx.eval(pipe.temperature, wx, wy, wz) as f32,
             ctx.eval(pipe.vegetation, wx, wy, wz) as f32,
@@ -574,18 +597,32 @@ impl NoiseChunkGenerator {
         let mut external_biomes: std::collections::HashMap<(i32, i32, i32), u32> =
             std::collections::HashMap::new();
 
+        // MaterialSystem samples `minecraft:overworld/chunk_surface_level`, which wraps
+        // `preliminary_surface_level` in Interpolated(cell_size_xz=16, cell_size_y=1).
+        // Cells align with chunk boundaries, so all 16x16 columns share these 4 corners.
+        let prelim_c00 = ctx.eval(pipe.preliminary_surface, base_wx, 0, base_wz) as f32;
+        let prelim_c10 = ctx.eval(pipe.preliminary_surface, base_wx + 16, 0, base_wz) as f32;
+        let prelim_c01 = ctx.eval(pipe.preliminary_surface, base_wx, 0, base_wz + 16) as f32;
+        let prelim_c11 = ctx.eval(pipe.preliminary_surface, base_wx + 16, 0, base_wz + 16) as f32;
+
         for lz in 0..16usize {
             let wz = base_wz + lz as i32;
             for lx in 0..16usize {
                 let wx = base_wx + lx as i32;
-                let prelim = ctx.eval(pipe.preliminary_surface, wx, 0, wz).floor() as i32;
+                let fx = lx as f32 / 16.0;
+                let fz = lz as f32 / 16.0;
+                let prelim_v0 = prelim_c00 + fz * (prelim_c01 - prelim_c00);
+                let prelim_v1 = prelim_c10 + fz * (prelim_c11 - prelim_c10);
+                let prelim = (prelim_v0 + fx * (prelim_v1 - prelim_v0)).floor() as i32;
 
                 // Surface gradient (steepness) from WORLD_SURFACE_WG matching MaterialSystem
                 let h_n = world_surface[lz.saturating_sub(1)][lx];
                 let h_s = world_surface[(lz + 1).min(15)][lx];
                 let h_w = world_surface[lz][lx.saturating_sub(1)];
                 let h_e = world_surface[lz][(lx + 1).min(15)];
-                let steep = (h_s - h_n).abs() >= 4 || (h_e - h_w).abs() >= 4;
+                let gradient_x = h_e - h_w;
+                let gradient_z = h_s - h_n;
+                let steep = gradient_x <= -4 || gradient_z >= 4;
 
                 let surface_noise_val = pipe.arena.noises[pipe.surface_noise as usize].sample(
                     f64::from(wx),
@@ -703,6 +740,82 @@ impl NoiseChunkGenerator {
         }
 
         if run_carvers {
+            let regs = GameRegistries::global();
+            let air_ids = [
+                0u32,
+                regs.block_state_id("minecraft:cave_air").unwrap_or(2),
+                regs.block_state_id("minecraft:void_air").unwrap_or(3),
+            ];
+            let carver_noise_random = XoroshiroPositionalRandomFactory::from_world_seed(self.seed);
+            let chunk_qx0 = base_wx >> 2;
+            let chunk_qz0 = base_wz >> 2;
+            let min_qy = self.min_y >> 2;
+            let max_qy = (self.min_y + height - 1) >> 2;
+            let max_y = self.min_y + height - 1;
+            let mut top_material = |chunk: &Chunk,
+                                    df_ctx: &mut ChunkDensityContext<'_>,
+                                    x: i32,
+                                    y: i32,
+                                    z: i32,
+                                    under_fluid: bool|
+             -> Option<u32> {
+                let lx = (x - base_wx).clamp(0, 15) as usize;
+                let lz = (z - base_wz).clamp(0, 15) as usize;
+                let fx = lx as f32 / 16.0;
+                let fz = lz as f32 / 16.0;
+                let pv0 = prelim_c00 + fz * (prelim_c01 - prelim_c00);
+                let pv1 = prelim_c10 + fz * (prelim_c11 - prelim_c10);
+                let prelim = (pv0 + fx * (pv1 - pv0)).floor() as i32;
+                let surface_noise_val = pipe.arena.noises[pipe.surface_noise as usize]
+                    .sample(f64::from(x), 0.0, f64::from(z));
+                let surface_depth = (surface_noise_val * 2.75
+                    + 3.0
+                    + carver_noise_random.at(x, 0, z).next_f64() * 0.25)
+                    as i32;
+                let surface_secondary = pipe.arena.noises
+                    [pipe.surface_secondary_noise as usize]
+                    .sample(f64::from(x), 0.0, f64::from(z));
+                let height_at = |tx: i32, tz: i32| -> i32 {
+                    let tlx = tx.clamp(0, 15) as usize;
+                    let tlz = tz.clamp(0, 15) as usize;
+                    for ty in (self.min_y..=max_y).rev() {
+                        let st = chunk.get_block(tlx, ty, tlz);
+                        if !air_ids.contains(&st) {
+                            return ty;
+                        }
+                    }
+                    self.min_y - 1
+                };
+                let gradient_x = height_at(lx as i32 + 1, lz as i32)
+                    - height_at(lx as i32 - 1, lz as i32);
+                let gradient_z = height_at(lx as i32, lz as i32 + 1)
+                    - height_at(lx as i32, lz as i32 - 1);
+                let steep = gradient_x <= -4 || gradient_z >= 4;
+                let (qx, qy, qz) = biome_manager_quart(zoom_seed, x, y, z);
+                let qy = qy.clamp(min_qy, max_qy);
+                let rel_qy = qy - min_qy;
+                let sec_idx = (rel_qy >> 2) as usize;
+                let local_qy = (rel_qy & 3) as usize;
+                let biome_id = chunk.sections()[sec_idx].get_biome(
+                    (qx - chunk_qx0).clamp(0, 3) as usize,
+                    local_qy,
+                    (qz - chunk_qz0).clamp(0, 3) as usize,
+                );
+                let surf_ctx = SurfaceContext {
+                    x,
+                    y,
+                    z,
+                    stone_depth_above: 1,
+                    stone_depth_below: 1,
+                    water_height: if under_fluid { y + 1 } else { i32::MIN },
+                    surface_depth,
+                    surface_secondary,
+                    preliminary_surface: prelim,
+                    steep,
+                    biome_id,
+                };
+                pipe.material_rules.evaluate(&surf_ctx, df_ctx)
+            };
             super::carver::apply_overworld_carvers(
                 self.seed,
                 pos,
@@ -713,6 +826,7 @@ impl NoiseChunkGenerator {
                 chunk,
                 ctx,
                 aquifer.as_mut(),
+                &mut top_material,
             );
         }
 
@@ -758,8 +872,8 @@ impl NoiseChunkGenerator {
                     if (struct_chunk.x - pos.x).abs() > 6 || (struct_chunk.z - pos.z).abs() > 6 {
                         continue;
                     }
-                    let origin_wx = struct_chunk.x * 16 + 8;
-                    let origin_wz = struct_chunk.z * 16 + 8;
+                    let origin_wx = struct_chunk.x * 16;
+                    let origin_wz = struct_chunk.z * 16;
                     let surface_y = self.sample_vanilla_surface_y(pipe, origin_wx, origin_wz);
                     let biome_id =
                         self.sample_vanilla_biome_name(pipe, origin_wx, surface_y, origin_wz);
@@ -773,10 +887,20 @@ impl NoiseChunkGenerator {
                         cx,
                         cz,
                         start_pos,
-                        |wx, wz| self.sample_vanilla_surface_y(pipe, wx, wz),
+                        // WORLD_SURFACE_WG includes the water above submerged terrain.
+                        |wx, wz| {
+                            self.sample_vanilla_surface_y(pipe, wx, wz)
+                                .max(self.sea_level - 1)
+                        },
                     ) && start.bbox.intersects(&chunk_bb)
                     {
-                        beardifiers.extend(start.beardifier_boxes());
+                        beardifiers.extend(start.beardifier_boxes().into_iter().filter(|b| {
+                            let radius = if b.junction { 11 } else { 12 };
+                            b.min_x <= chunk_bb.max_x + radius
+                                && b.max_x >= chunk_bb.min_x - radius
+                                && b.min_z <= chunk_bb.max_z + radius
+                                && b.max_z >= chunk_bb.min_z - radius
+                        }));
                         active_jigsaws.push((rule.id.clone(), struct_chunk, start));
                     }
                 }
@@ -810,7 +934,6 @@ impl NoiseChunkGenerator {
         get_terrain: &dyn Fn(ChunkPos) -> Arc<Chunk>,
     ) -> Chunk {
         let height = (self.section_count * 16) as i32;
-        let (_, active_jigsaws) = self.collect_active_jigsaws(pos, pipe);
 
         // Assemble 5x5 terrain grid from cached TERRAIN-stage chunks so each of the
         // 3x3 decorated chunks around `pos` has a full 3x3 WorldGenRegion without recomputing noise.
@@ -884,6 +1007,35 @@ impl NoiseChunkGenerator {
                     cx,
                     cz,
                 );
+                let current = ChunkPos::new(cx, cz);
+                pipe.decor_features.place_portals(
+                    &mut super::overworld_decor::DecoGrid::new(
+                        self.seed, pos, self.min_y, height, &mut ore_grid,
+                    ),
+                    self.seed,
+                    current,
+                    |x, z| self.base_column(pipe, x, z),
+                );
+                let (_, starts) = self.collect_active_jigsaws(current, pipe);
+                let surface = std::array::from_fn(|i| {
+                    let x = (dx + 2) as usize * 16 + i % 16;
+                    let z = (dz + 2) as usize * 16 + i / 16;
+                    world_surface_wg[z * 80 + x]
+                });
+                for (_, _, start) in starts {
+                    let chunk = &mut ore_grid[((dz + 2) * 5 + dx + 2) as usize];
+                    start.stamp_with_surface(
+                        chunk,
+                        &pipe.jigsaw_pack,
+                        self.structures.loot_tables(),
+                        self.seed,
+                        Some(&surface),
+                    );
+                    let mut world = super::overworld_decor::DecoGrid::new(
+                        self.seed, pos, self.min_y, height, &mut ore_grid,
+                    );
+                    pipe.decor_features.place_village_features(&mut world, self.seed, current, &start);
+                }
                 pipe.decor_features.apply_step_chunk(
                     4,
                     self.seed,
@@ -953,18 +1105,6 @@ impl NoiseChunkGenerator {
         }
         let mut chunk = ore_grid.swap_remove(12);
 
-        for (struct_id, anchor_chunk, start) in &active_jigsaws {
-            start.stamp_into_chunk(
-                &mut chunk,
-                &pipe.jigsaw_pack,
-                self.structures.loot_tables(),
-                self.seed,
-            );
-            if *anchor_chunk == pos {
-                chunk.set_structure_start(struct_id.clone(), start.bbox);
-            }
-            chunk.add_structure_reference(struct_id, *anchor_chunk);
-        }
         self.place_structures_filtered(&mut chunk, Some(&pipe.jigsaw_pack));
         chunk
     }
@@ -1119,7 +1259,8 @@ impl NoiseChunkGenerator {
 
         for rule in self.structures.rules() {
             if let Some(jp) = skip_jigsaw
-                && jp.structures.contains_key(&rule.id)
+                && (jp.structures.contains_key(&rule.id)
+                    || rule.id.starts_with("minecraft:ruined_portal"))
             {
                 continue;
             }

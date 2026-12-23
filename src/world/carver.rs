@@ -483,7 +483,7 @@ fn carve_overworld_canyon(
 
 /// Runs Paper 26.3 Overworld carvers (`cave`, `cave_extra_underground`, `canyon`) and applies
 /// the resulting `CarvingMask` through `NoiseBasedAquifer`.
-pub fn apply_overworld_carvers(
+pub fn apply_overworld_carvers<F>(
     seed: i64,
     pos: ChunkPos,
     min_y: i32,
@@ -493,7 +493,10 @@ pub fn apply_overworld_carvers(
     chunk: &mut Chunk,
     ctx: &mut ChunkDensityContext<'_>,
     aquifer: Option<&mut NoiseBasedAquifer<'_>>,
-) {
+    mut top_material: F,
+) where
+    F: FnMut(&Chunk, &mut ChunkDensityContext<'_>, i32, i32, i32, bool) -> Option<u32>,
+{
     let max_carve_y = min_y + gen_depth - 1 - 7;
     let mut mask = CarvingMask::new(min_y + 1, max_carve_y);
     let cave = CaveConfig::overworld_cave(min_y);
@@ -558,8 +561,11 @@ pub fn apply_overworld_carvers(
                     chunk.set_block(lx, wy, lz, st);
                     if has_grass && wy > min_y {
                         let below = chunk.get_block(lx, wy - 1, lz);
-                        if below == dirt && !regs.is_fluid_state(st) {
-                            chunk.set_block(lx, wy - 1, lz, grass_block);
+                        if below == dirt {
+                            let under_fluid = regs.is_fluid_state(st);
+                            if let Some(top) = top_material(chunk, ctx, wx, wy - 1, wz, under_fluid) {
+                                chunk.set_block(lx, wy - 1, lz, top);
+                            }
                         }
                     }
                 }
