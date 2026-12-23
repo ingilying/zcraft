@@ -5,7 +5,9 @@
 //! - Lush Caves: `lush_caves_ceiling_vegetation` (idx 30), `cave_vines` (idx 31),
 //!   `lush_caves_clay` (idx 32), `lush_caves_vegetation` (idx 33), `spore_blossom` (idx 35).
 
-use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
+use std::sync::OnceLock;
+
+use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier, TagRegistry};
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
@@ -30,6 +32,31 @@ fn biome_id(name: &str) -> u32 {
         .ok()
         .and_then(|id| regs.biomes.id_of(&id))
         .unwrap_or(0)
+}
+
+fn load_wildflowers() -> [u32; 16] {
+    let mut states = [0u32; 16];
+    // `feature/wildflower.json` weighted list order: plain default state (`facing=north`,
+    // `flower_amount=1`), amount 1 east/south/west, then amounts 2..=4 north/east/south/west.
+    states[0] = st("minecraft:wildflowers");
+    let mut idx = 1usize;
+    for facing in ["east", "south", "west"] {
+        states[idx] = st_props(
+            "minecraft:wildflowers",
+            &[("facing", facing), ("flower_amount", "1")],
+        );
+        idx += 1;
+    }
+    for amount in ["2", "3", "4"] {
+        for facing in ["north", "east", "south", "west"] {
+            states[idx] = st_props(
+                "minecraft:wildflowers",
+                &[("facing", facing), ("flower_amount", amount)],
+            );
+            idx += 1;
+        }
+    }
+    states
 }
 
 #[inline]
@@ -909,7 +936,9 @@ pub fn apply_overworld_step9_chunk(
     let mut has_lush = false;
     let mut has_dark_forest = false;
     let mut has_forest = false;
+    let mut has_birch_forest = false;
     let mut has_river = false;
+    let mut has_bush_biome = false;
     for c in grid.iter() {
         for sec in c.sections() {
             for by in 0..4 {
@@ -922,8 +951,13 @@ pub fn apply_overworld_step9_chunk(
                             has_dark_forest = true;
                         } else if bid == tb.forest_biome {
                             has_forest = true;
+                        } else if bid == tb.birch_forest_biome {
+                            has_birch_forest = true;
                         } else if bid == tb.river_biome {
                             has_river = true;
+                        }
+                        if is_patch_bush_biome(bid, &tb) {
+                            has_bush_biome = true;
                         }
                     }
                 }
@@ -951,7 +985,9 @@ pub fn apply_overworld_step9_chunk(
         has_lush,
         has_dark_forest,
         has_forest,
+        has_birch_forest,
         has_river,
+        has_bush_biome,
     );
 }
 
@@ -970,7 +1006,9 @@ pub fn apply_overworld_step9_features(
     let mut has_lush = false;
     let mut has_dark_forest = false;
     let mut has_forest = false;
+    let mut has_birch_forest = false;
     let mut has_river = false;
+    let mut has_bush_biome = false;
     for c in grid.iter() {
         for sec in c.sections() {
             for by in 0..4 {
@@ -983,8 +1021,13 @@ pub fn apply_overworld_step9_features(
                             has_dark_forest = true;
                         } else if bid == tb.forest_biome {
                             has_forest = true;
+                        } else if bid == tb.birch_forest_biome {
+                            has_birch_forest = true;
                         } else if bid == tb.river_biome {
                             has_river = true;
+                        }
+                        if is_patch_bush_biome(bid, &tb) {
+                            has_bush_biome = true;
                         }
                     }
                 }
@@ -1008,7 +1051,9 @@ pub fn apply_overworld_step9_features(
                 has_lush,
                 has_dark_forest,
                 has_forest,
+                has_birch_forest,
                 has_river,
+                has_bush_biome,
             );
         }
     }
@@ -1027,7 +1072,9 @@ fn apply_step9_for_chunk(
     has_lush: bool,
     has_dark_forest: bool,
     has_forest: bool,
+    has_birch_forest: bool,
     has_river: bool,
+    has_bush_biome: bool,
 ) {
     let origin_x = cx * 16;
     let origin_z = cz * 16;
@@ -1067,7 +1114,7 @@ fn apply_step9_for_chunk(
     }
 
     // Step 9, index 24: minecraft:forest_flowers
-    if has_dark_forest || has_forest {
+    if has_dark_forest || has_forest || has_birch_forest {
         rng.set_feature_seed(dec_seed, 24, 9);
         if rng.next_f32() < 1.0_f32 / 7.0_f32 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
@@ -1076,7 +1123,10 @@ fn apply_step9_for_chunk(
             let cnt = next_inclusive(&mut rng, -3, 1).clamp(0, 1);
             for _ in 0..cnt {
                 let bid = world.get_biome(x, y, z);
-                if bid == tb.dark_forest_biome || bid == tb.forest_biome {
+                if bid == tb.dark_forest_biome
+                    || bid == tb.forest_biome
+                    || bid == tb.birch_forest_biome
+                {
                     let kind = rng.next_u32_bounded(4);
                     for _ in 0..96 {
                         let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
@@ -1096,6 +1146,54 @@ fn apply_step9_for_chunk(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Step 9, index 25: minecraft:wildflowers_birch_forest
+    if has_birch_forest {
+        rng.set_feature_seed(dec_seed, 25, 9);
+        for _ in 0..3 {
+            if rng.next_f32() >= 0.5_f32 {
+                continue;
+            }
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.motion_blocking_y(x, z, b, tb);
+            if world.get_biome(x, y, z) != tb.birch_forest_biome {
+                continue;
+            }
+            for _ in 0..64 {
+                let ox = x + sample_trapezoid(&mut rng, -6, 6, 0);
+                let oy = y + sample_trapezoid(&mut rng, -2, 2, 0);
+                let oz = z + sample_trapezoid(&mut rng, -6, 6, 0);
+                if world.in_bounds(ox, oy, oz) && b.is_air(world.get(ox, oy, oz)) {
+                    let state = tb.wildflowers[rng.next_u32_bounded(16) as usize];
+                    if tb.is_dirt_like(world.get(ox, oy - 1, oz)) {
+                        world.set(ox, oy, oz, state);
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 9, index 27: minecraft:trees_birch
+    if has_birch_forest {
+        rng.set_feature_seed(dec_seed, 27, 9);
+        let count = if rng.next_u32_bounded(10) < 9 { 10 } else { 11 };
+        for _ in 0..count {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let surface_y = world.world_surface_y(x, z, b);
+            let ocean_y = world.ocean_floor_y(x, z, b, tb);
+            if surface_y - ocean_y > 0 {
+                continue;
+            }
+            let y = ocean_y;
+            let biome = world.get_biome(x, y, z);
+            let below = world.get(x, y - 1, z);
+            if biome == tb.birch_forest_biome && tb.is_dirt_like(below) {
+                place_birch_tree(world, &mut rng, b, tb, x, y, z);
             }
         }
     }
@@ -1311,15 +1409,40 @@ fn apply_step9_for_chunk(
         }
     } // end if has_lush
 
+    // Step 9, index 54: minecraft:patch_bush
+    if has_bush_biome {
+        rng.set_feature_seed(dec_seed, 54, 9);
+        if rng.next_f32() < 1.0_f32 / 4.0_f32 {
+            let x = origin_x + rng.next_u32_bounded(16) as i32;
+            let z = origin_z + rng.next_u32_bounded(16) as i32;
+            let y = world.motion_blocking_y(x, z, b, tb);
+            let bid = world.get_biome(x, y, z);
+            if is_patch_bush_biome(bid, tb) {
+                for _ in 0..24 {
+                    let ox = x + sample_trapezoid(&mut rng, -5, 5, 0);
+                    let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
+                    let oz = z + sample_trapezoid(&mut rng, -5, 5, 0);
+                    if world.in_bounds(ox, oy, oz)
+                        && b.is_air(world.get(ox, oy, oz))
+                        && tb.is_dirt_like(world.get(ox, oy - 1, oz))
+                    {
+                        world.set(ox, oy, oz, tb.bush);
+                    }
+                }
+            }
+        }
+    }
+
     // Step 9, index 60: minecraft:flower_default
-    if has_forest || has_dark_forest {
+    if has_forest || has_dark_forest || has_birch_forest {
         rng.set_feature_seed(dec_seed, 60, 9);
         if rng.next_f32() < 1.0_f32 / 32.0_f32 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
             let z = origin_z + rng.next_u32_bounded(16) as i32;
             let y = world.motion_blocking_y(x, z, b, tb);
             let bid = world.get_biome(x, y, z);
-            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+            if bid == tb.forest_biome || bid == tb.dark_forest_biome || bid == tb.birch_forest_biome
+            {
                 for _ in 0..64 {
                     let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
                     let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
@@ -1341,14 +1464,15 @@ fn apply_step9_for_chunk(
     }
 
     // Step 9, index 62: minecraft:patch_grass_forest
-    if has_forest || has_dark_forest {
+    if has_forest || has_dark_forest || has_birch_forest {
         rng.set_feature_seed(dec_seed, 62, 9);
         for _ in 0..2 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
             let z = origin_z + rng.next_u32_bounded(16) as i32;
             let y = world.world_surface_wg_y(x, z, b);
             let bid = world.get_biome(x, y, z);
-            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+            if bid == tb.forest_biome || bid == tb.dark_forest_biome || bid == tb.birch_forest_biome
+            {
                 for _ in 0..32 {
                     let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
                     let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
@@ -1366,7 +1490,7 @@ fn apply_step9_for_chunk(
 
     // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
     // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
-    if has_forest || has_dark_forest {
+    if has_forest || has_dark_forest || has_birch_forest {
         for &(fidx, chance, m_state) in &[
             (76i32, 256.0_f32, tb.brown_mushroom),
             (77i32, 512.0_f32, tb.red_mushroom),
@@ -1377,7 +1501,10 @@ fn apply_step9_for_chunk(
                 let z = origin_z + rng.next_u32_bounded(16) as i32;
                 let y = world.motion_blocking_y(x, z, b, tb);
                 let bid = world.get_biome(x, y, z);
-                if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+                if bid == tb.forest_biome
+                    || bid == tb.dark_forest_biome
+                    || bid == tb.birch_forest_biome
+                {
                     for _ in 0..96 {
                         let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
                         let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
@@ -1498,9 +1625,46 @@ struct TreeBlocks {
     lily_of_the_valley: u32,
     /// `[lilac, rose_bush, peony]` as `(lower, upper)`
     tall_flowers: [(u32, u32); 3],
+    /// `minecraft:wildflowers` states in vanilla weighted-list order (default first,
+    /// then `flower_amount` 1..=4 x remaining facings east/south/west).
+    wildflowers: [u32; 16],
+    bush: u32,
     dark_forest_biome: u32,
     forest_biome: u32,
+    birch_forest_biome: u32,
     river_biome: u32,
+    plains_biome: u32,
+    frozen_river_biome: u32,
+    old_growth_birch_forest_biome: u32,
+    windswept_forest_biome: u32,
+    windswept_hills_biome: u32,
+    windswept_gravelly_hills_biome: u32,
+}
+
+/// Exact `BlockTags.REPLACEABLE_BY_TREES` state membership (`TreeFeature.validTreePos`,
+/// excluding the separate `isAir()` check). Built once from the vanilla block tag table.
+fn replaceable_by_trees_state(state: u32) -> bool {
+    static FLAGS: OnceLock<Vec<bool>> = OnceLock::new();
+    let flags = FLAGS.get_or_init(|| {
+        let regs = GameRegistries::global();
+        let tags = TagRegistry::global();
+        let mut flags = vec![false; regs.total_block_states() as usize];
+        for (_, ident, _) in regs.blocks.iter() {
+            let name = ident.to_string();
+            if !tags.has_block_tag("minecraft:replaceable_by_trees", &name) {
+                continue;
+            }
+            if let Some((first, count, _)) = regs.block_state_range(&name) {
+                for id in first..first + count {
+                    if let Some(slot) = flags.get_mut(id as usize) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        flags
+    });
+    flags.get(state as usize).copied().unwrap_or(false)
 }
 
 impl TreeBlocks {
@@ -1626,9 +1790,18 @@ impl TreeBlocks {
                     st_props("minecraft:peony", &[("half", "upper")]),
                 ),
             ],
+            wildflowers: load_wildflowers(),
+            bush: st("minecraft:bush"),
             dark_forest_biome: biome_id("minecraft:dark_forest"),
             forest_biome: biome_id("minecraft:forest"),
+            birch_forest_biome: biome_id("minecraft:birch_forest"),
             river_biome: biome_id("minecraft:river"),
+            plains_biome: biome_id("minecraft:plains"),
+            frozen_river_biome: biome_id("minecraft:frozen_river"),
+            old_growth_birch_forest_biome: biome_id("minecraft:old_growth_birch_forest"),
+            windswept_forest_biome: biome_id("minecraft:windswept_forest"),
+            windswept_hills_biome: biome_id("minecraft:windswept_hills"),
+            windswept_gravelly_hills_biome: biome_id("minecraft:windswept_gravelly_hills"),
         }
     }
 
@@ -1642,6 +1815,9 @@ impl TreeBlocks {
             || s == self.rooted_dirt
             || s == self.moss_block
             || s == self.mud
+            || s == st("minecraft:farmland")
+            || s == st("minecraft:muddy_mangrove_roots")
+            || s == st("minecraft:pale_moss_block")
     }
 
     /// Matches `minecraft:soil_beneath_tree`: replaces any block NOT in
@@ -1681,8 +1857,15 @@ impl TreeBlocks {
     }
 
     #[inline]
+    fn is_wildflowers(&self, s: u32) -> bool {
+        self.wildflowers.contains(&s)
+    }
+
+    #[inline]
     fn is_non_solid_decor(&self, s: u32) -> bool {
         self.is_leaf_litter(s)
+            || self.is_wildflowers(s)
+            || s == self.bush
             || s == self.seagrass
             || s == self.tall_seagrass_lower
             || s == self.tall_seagrass_upper
@@ -1701,13 +1884,7 @@ impl TreeBlocks {
 
     #[inline]
     fn is_replaceable_by_trees(&self, b: &LushBlocks, s: u32) -> bool {
-        b.is_air(s)
-            || self.is_leaves(s)
-            || self.is_non_solid_decor(s)
-            || s == b.short_grass
-            || s == b.tall_grass_lower
-            || s == b.tall_grass_upper
-            || s == b.water
+        b.is_air(s) || replaceable_by_trees_state(s)
     }
 
     #[inline]
@@ -1823,6 +2000,19 @@ impl<'a> OwGrid<'a> {
         }
         self.min_y
     }
+}
+
+#[inline]
+fn is_patch_bush_biome(bid: u32, tb: &TreeBlocks) -> bool {
+    bid == tb.forest_biome
+        || bid == tb.birch_forest_biome
+        || bid == tb.plains_biome
+        || bid == tb.river_biome
+        || bid == tb.frozen_river_biome
+        || bid == tb.old_growth_birch_forest_biome
+        || bid == tb.windswept_forest_biome
+        || bid == tb.windswept_hills_biome
+        || bid == tb.windswept_gravelly_hills_biome
 }
 
 fn place_dark_forest_vegetation(
@@ -2033,6 +2223,39 @@ fn place_forest_tree(
             tb.oak_log,
             tb.oak_leaves[6],
             true,
+            true,
+        );
+    }
+}
+
+fn place_birch_tree(
+    world: &mut OwGrid<'_>,
+    rng: &mut WorldgenRandom,
+    b: &LushBlocks,
+    tb: &TreeBlocks,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    // Configured `trees_birch`: RandomSelector(chance 0.0125 fallen_birch_tree) ->
+    // default `birch_bees_0002` (StraightTrunkPlacer(5, 2, 0), BlobFoliagePlacer(2, 0, 3),
+    // beehive decorator only).
+    if rng.next_f32() < 0.0125_f32 {
+        place_fallen_tree(world, rng, b, tb, x, y, z, false);
+    } else {
+        place_simple_tree(
+            world,
+            rng,
+            b,
+            tb,
+            x,
+            y,
+            z,
+            5,
+            2,
+            tb.birch_log,
+            tb.birch_leaves[6],
+            false,
             true,
         );
     }
