@@ -59,6 +59,36 @@ impl BlockLightTable {
             != 0
     }
 
+    /// `BlockStateBase.isSolidRender()` (vanilla `PlaceOnGroundDecorator` floor test).
+    #[inline]
+    pub fn is_solid_render(&self, state_id: u32) -> bool {
+        generated::SOLID_RENDER
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
+    /// `BlockStateBase.canBeReplaced()`.
+    #[inline]
+    pub fn is_replaceable(&self, state_id: u32) -> bool {
+        generated::REPLACEABLE
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
+    /// `BlockStateBase.isFaceSturdy(level, pos, Direction.UP)` (`SupportType.FULL` over the occlusion shape).
+    #[inline]
+    pub fn is_face_sturdy_up(&self, state_id: u32) -> bool {
+        generated::FACE_STURDY_UP
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
     /// Whether the block state's collision shape has a full top face
     /// (`Block.isFaceFull(collisionShape, Direction.UP)`), matching vanilla
     /// `PlayerSpawnFinder.getLevelRespawnPos`'s floor test.

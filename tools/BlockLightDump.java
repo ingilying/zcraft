@@ -10,7 +10,9 @@
 // (light opacity, 15 = fully opaque), `solid` = `canOcclude() && !useShapeForLightOcclusion()`
 // (approximates Paper Anti-Xray's `isRedstoneConductor` "solid neighbour" test),
 // `top_full` = `Block.isFaceFull(state.getCollisionShape(EmptyBlockGetter, ZERO), Direction.UP)`
-// (vanilla `PlayerSpawnFinder.getLevelRespawnPos` floor test).
+// (vanilla `PlayerSpawnFinder.getLevelRespawnPos` floor test), `solid_render` = `isSolidRender()`
+// (worldgen `PlaceOnGroundDecorator`), `replaceable` = `canBeReplaced()`, `face_sturdy_up` =
+// `isFaceSturdy(EmptyBlockGetter, ZERO, UP)` (`SupportType.FULL`, worldgen fallen logs / saplings).
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +39,9 @@ public class BlockLightDump {
         int[] dampening = new int[total];
         int[] solid = new int[total];
         int[] topFull = new int[total];
+        int[] solidRender = new int[total];
+        int[] replaceable = new int[total];
+        int[] faceSturdyUp = new int[total];
 
         int maxId = -1;
         for (Block block : BuiltInRegistries.BLOCK) {
@@ -48,6 +53,9 @@ public class BlockLightDump {
                 solid[id] = (state.canOcclude() && !state.useShapeForLightOcclusion()) ? 1 : 0;
                 VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
                 topFull[id] = Block.isFaceFull(shape, Direction.UP) ? 1 : 0;
+                solidRender[id] = state.isSolidRender() ? 1 : 0;
+                replaceable[id] = state.canBeReplaced() ? 1 : 0;
+                faceSturdyUp[id] = state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP) ? 1 : 0;
             }
         }
 
@@ -57,6 +65,9 @@ public class BlockLightDump {
         appendArray(sb, "dampening", dampening);
         appendArray(sb, "solid", solid);
         appendArray(sb, "top_full", topFull);
+        appendArray(sb, "solid_render", solidRender);
+        appendArray(sb, "replaceable", replaceable);
+        appendArray(sb, "face_sturdy_up", faceSturdyUp);
         sb.setLength(sb.length() - 2); // drop the trailing ",\n"
         sb.append("\n}\n");
 
