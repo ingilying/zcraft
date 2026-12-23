@@ -1524,15 +1524,15 @@ fn apply_step9_for_chunk(
         }
     }
 
-    // Step 9, index 80: minecraft:patch_leaf_litter
-    if has_forest || has_dark_forest {
+    // Step 9, index 80: minecraft:patch_leaf_litter (dark_forest only)
+    if has_dark_forest {
         rng.set_feature_seed(dec_seed, 80, 9);
         for _ in 0..2 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
             let z = origin_z + rng.next_u32_bounded(16) as i32;
             let y = world.world_surface_wg_y(x, z, b);
             let bid = world.get_biome(x, y, z);
-            if bid == tb.forest_biome || bid == tb.dark_forest_biome {
+            if bid == tb.dark_forest_biome {
                 for _ in 0..32 {
                     let ox = x + sample_trapezoid(&mut rng, -7, 7, 0);
                     let oy = y + sample_trapezoid(&mut rng, -3, 3, 0);
@@ -2033,134 +2033,60 @@ fn place_dark_forest_vegetation(
     // 0.0125 fallen_oak_tree
     // 0.1   fancy_oak_leaf_litter
     // default oak_leaf_litter
-    let trace =
-        std::env::var("ZCRAFT_DF_TRACE").is_ok() && x.div_euclid(16) == -6 && z.div_euclid(16) == 3;
-    let sel = rng.next_f32();
-    if trace {
-        eprint!("DF at {} {} {}: brown={}", x, y, z, sel);
-    }
-    if sel < 0.025_f32 {
-        if trace {
-            eprintln!(" -> brown");
-        }
+    if rng.next_f32() < 0.025_f32 {
         place_huge_brown_mushroom(world, rng, b, tb, x, y, z);
-    } else {
-        let s2 = rng.next_f32();
-        if trace {
-            eprint!(" red={}", s2);
+    } else if rng.next_f32() < 0.05_f32 {
+        place_huge_red_mushroom(world, rng, b, tb, x, y, z);
+    } else if rng.next_f32() < 0.6666667_f32 {
+        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+            place_dark_oak_tree(world, rng, b, tb, x, y, z);
         }
-        if s2 < 0.05_f32 {
-            if trace {
-                eprintln!(" -> red");
-            }
-            place_huge_red_mushroom(world, rng, b, tb, x, y, z);
-        } else {
-            let s3 = rng.next_f32();
-            if trace {
-                eprint!(" darkoak={}", s3);
-            }
-            if s3 < 0.6666667_f32 {
-                if trace {
-                    eprintln!(
-                        " -> darkoak dirt={}",
-                        tb.is_dirt_like(world.get(x, y - 1, z))
-                    );
-                }
-                if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                    place_dark_oak_tree(world, rng, b, tb, x, y, z);
-                }
-            } else {
-                let s4 = rng.next_f32();
-                if trace {
-                    eprint!(" fallen_birch={}", s4);
-                }
-                if s4 < 0.0025_f32 {
-                    if trace {
-                        eprintln!(" -> fallen_birch");
-                    }
-                    if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                        place_fallen_tree(world, rng, b, tb, x, y, z, false);
-                    }
-                } else {
-                    let s5 = rng.next_f32();
-                    if trace {
-                        eprint!(" birch={}", s5);
-                    }
-                    if s5 < 0.2_f32 {
-                        if trace {
-                            eprintln!(" -> birch");
-                        }
-                        if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                            place_simple_tree(
-                                world,
-                                rng,
-                                b,
-                                tb,
-                                x,
-                                y,
-                                z,
-                                5,
-                                2,
-                                tb.birch_log,
-                                tb.birch_leaves[6],
-                                true,
-                                false,
-                            );
-                        }
-                    } else {
-                        let s6 = rng.next_f32();
-                        if trace {
-                            eprint!(" fallen_oak={}", s6);
-                        }
-                        if s6 < 0.0125_f32 {
-                            if trace {
-                                eprintln!(" -> fallen_oak");
-                            }
-                            if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                                place_fallen_tree(world, rng, b, tb, x, y, z, true);
-                            }
-                        } else {
-                            let s7 = rng.next_f32();
-                            if trace {
-                                eprint!(" fancy={}", s7);
-                            }
-                            if s7 < 0.1_f32 {
-                                if trace {
-                                    eprintln!(" -> fancy");
-                                }
-                                if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                                    place_fancy_oak_tree(world, rng, b, tb, x, y, z, true, false);
-                                }
-                            } else {
-                                if trace {
-                                    eprintln!(
-                                        " -> oak dirt={}",
-                                        tb.is_dirt_like(world.get(x, y - 1, z))
-                                    );
-                                }
-                                if tb.is_dirt_like(world.get(x, y - 1, z)) {
-                                    place_simple_tree(
-                                        world,
-                                        rng,
-                                        b,
-                                        tb,
-                                        x,
-                                        y,
-                                        z,
-                                        4,
-                                        2,
-                                        tb.oak_log,
-                                        tb.oak_leaves[6],
-                                        true,
-                                        false,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    } else if rng.next_f32() < 0.0025_f32 {
+        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+            place_fallen_tree(world, rng, b, tb, x, y, z, false);
         }
+    } else if rng.next_f32() < 0.2_f32 {
+        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+            place_simple_tree(
+                world,
+                rng,
+                b,
+                tb,
+                x,
+                y,
+                z,
+                5,
+                2,
+                tb.birch_log,
+                tb.birch_leaves[6],
+                true,
+                false,
+            );
+        }
+    } else if rng.next_f32() < 0.0125_f32 {
+        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+            place_fallen_tree(world, rng, b, tb, x, y, z, true);
+        }
+    } else if rng.next_f32() < 0.1_f32 {
+        if tb.is_dirt_like(world.get(x, y - 1, z)) {
+            place_fancy_oak_tree(world, rng, b, tb, x, y, z, true, false);
+        }
+    } else if tb.is_dirt_like(world.get(x, y - 1, z)) {
+        place_simple_tree(
+            world,
+            rng,
+            b,
+            tb,
+            x,
+            y,
+            z,
+            4,
+            2,
+            tb.oak_log,
+            tb.oak_leaves[6],
+            true,
+            false,
+        );
     }
 }
 
