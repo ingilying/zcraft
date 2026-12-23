@@ -16,7 +16,10 @@ use super::density::{BeardifierBox, ChunkDensityContext, DensityArena, DensityDa
 use super::generator::ChunkGenerator;
 use super::jigsaw::{BoundingBox, JigsawPack, StructureStart};
 use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
-use super::noise::{OctaveNoise, XoroshiroPositionalRandomFactory, coord_hash};
+use super::noise::{
+    OctaveNoise, XoroshiroPositionalRandomFactory, biome_manager_quart, coord_hash,
+    obfuscate_seed_sha256,
+};
 use super::ore_feature::OreFeaturePack;
 use super::structure::{StructureRegistry, StructureRotation};
 use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
@@ -555,6 +558,17 @@ impl NoiseChunkGenerator {
         let mut heights = [[self.min_y; 16]; 16];
         let mut biome_indices = [[self.plains_idx; 16]; 16];
         let mut stone_depth_below_col = vec![0i32; height_usize];
+        // Paper `MaterialSystem.buildSurface` passes `biomeManager::getBiome` to
+        // `MaterialRuleContext`, so biome conditions (e.g. underground `sulfur_caves`)
+        // use the zoomed BiomeManager lookup, not the raw quart-cell container entry.
+        let zoom_seed = obfuscate_seed_sha256(self.seed);
+        let min_qy = self.min_y >> 2;
+        let max_qy = self.min_y + height - 1;
+        let max_qy = max_qy >> 2;
+        let chunk_qx0 = base_wx >> 2;
+        let chunk_qz0 = base_wz >> 2;
+        let mut external_biomes: std::collections::HashMap<(i32, i32, i32), u32> =
+            std::collections::HashMap::new();
 
         for lz in 0..16usize {
             let wz = base_wz + lz as i32;
@@ -614,9 +628,35 @@ impl NoiseChunkGenerator {
                         if top_solid_y == self.min_y {
                             top_solid_y = y;
                         }
-                        let sec_idx = dy >> 4;
-                        let biome_id =
-                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
+                        let (qx, qy, qz) = biome_manager_quart(zoom_seed, wx, y, wz);
+                        let qy = qy.clamp(min_qy, max_qy);
+                        let biome_id = if (chunk_qx0..chunk_qx0 + 4).contains(&qx)
+                            && (chunk_qz0..chunk_qz0 + 4).contains(&qz)
+                        {
+                            let rel_qy = qy - min_qy;
+                            let sec_idx = (rel_qy >> 2) as usize;
+                            let local_qy = (rel_qy & 3) as usize;
+                            chunk.sections()[sec_idx].get_biome(
+                                (qx - chunk_qx0) as usize,
+                                local_qy,
+                                (qz - chunk_qz0) as usize,
+                            )
+                        } else {
+                            *external_biomes.entry((qx, qy, qz)).or_insert_with(|| {
+                                let wxq = qx * 4;
+                                let wyq = qy * 4;
+                                let wzq = qz * 4;
+                                let pt = ClimatePoint::from_floats(
+                                    ctx.eval(pipe.temperature, wxq, wyq, wzq) as f32,
+                                    ctx.eval(pipe.vegetation, wxq, wyq, wzq) as f32,
+                                    ctx.eval(pipe.continents, wxq, wyq, wzq) as f32,
+                                    ctx.eval(pipe.erosion, wxq, wyq, wzq) as f32,
+                                    ctx.eval(pipe.depth, wxq, wyq, wzq) as f32,
+                                    ctx.eval(pipe.ridges, wxq, wyq, wzq) as f32,
+                                );
+                                climate.sample(pt)
+                            })
+                        };
                         let surf_ctx = SurfaceContext {
                             x: wx,
                             y,
