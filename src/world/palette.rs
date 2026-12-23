@@ -169,6 +169,17 @@ impl PalettedContainer {
         }
     }
 
+    /// Fast palette-level predicate check (`PalettedContainer.maybeHas`).
+    /// Returns `false` if no entry in the palette matches `predicate`; returns `true` for
+    /// `Direct` storage without scanning all 4096 entries.
+    pub fn maybe_has(&self, mut predicate: impl FnMut(u32) -> bool) -> bool {
+        match &self.inner {
+            PaletteStorage::Single(v) => predicate(*v),
+            PaletteStorage::Indirect { palette, .. } => palette.iter().any(|&v| predicate(v)),
+            PaletteStorage::Direct { .. } => true,
+        }
+    }
+
     pub fn get(&self, index: usize) -> u32 {
         debug_assert!(index < self.config.entry_count);
         match &self.inner {

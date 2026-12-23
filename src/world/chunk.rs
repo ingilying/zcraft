@@ -12,7 +12,7 @@ use crate::protocol::{PacketReader, PacketWriter, Result};
 use super::anti_xray::AntiXrayEngine;
 use super::block_entity::BlockEntity;
 use super::jigsaw::BoundingBox;
-use super::light::{BlockRegion, ChunkLightData, DataLayer};
+use super::light::{ChunkBlockView, ChunkLightData, DataLayer, LightWorld};
 use super::palette::{PackedLongArray, PaletteConfig, PalettedContainer};
 
 /// Default Overworld minimum Y coordinate (`-64`).
@@ -199,6 +199,8 @@ pub struct Chunk {
     block_light: Option<Vec<DataLayer>>,
     /// Last propagated sky light of this chunk (persisted in Anvil `SkyLight`).
     sky_light: Option<Vec<DataLayer>>,
+    /// Block changes made after this chunk first received light, waiting for incremental update.
+    pending_light_updates: Vec<(BlockPos, u32, u32)>,
     /// Entity NBT of entities unloaded together with this chunk (persisted as `entities`).
     saved_entities: Vec<NbtCompound>,
     /// Structure starts anchored in this chunk (`structure_id -> BoundingBox`), persisted in Anvil `structures.starts`.
@@ -232,6 +234,7 @@ impl Chunk {
             has_skylight: true,
             block_light: None,
             sky_light: None,
+            pending_light_updates: Vec::new(),
             saved_entities: Vec::new(),
             structure_starts: HashMap::new(),
             structure_references: HashMap::new(),
@@ -249,6 +252,7 @@ impl Chunk {
             has_skylight: true,
             block_light: None,
             sky_light: None,
+            pending_light_updates: Vec::new(),
             saved_entities: Vec::new(),
             structure_starts: HashMap::new(),
             structure_references: HashMap::new(),
@@ -303,7 +307,10 @@ impl Chunk {
     }
 
     pub fn sections_mut(&mut self) -> &mut [ChunkSection] {
-        self.invalidate_cached_packet();
+        self.cached_packet = None;
+        self.block_light = None;
+        self.sky_light = None;
+        self.pending_light_updates.clear();
         &mut self.sections
     }
 
@@ -335,9 +342,14 @@ impl Chunk {
         let old = self.sections[sec_idx].set_block(local_x & 15, local_y, local_z & 15, state_id);
         if old != state_id {
             self.dirty = true;
-            // Keep `block_light`: it is the last light clients were given and is needed to
-            // decide whether a `ClientboundLightUpdatePacket` must be sent after re-propagation.
             self.cached_packet = None;
+            if self.block_light.is_some() || self.sky_light.is_some() {
+                self.pending_light_updates.push((
+                    BlockPos::new((local_x & 15) as i32, y, (local_z & 15) as i32),
+                    old,
+                    state_id,
+                ));
+            }
         }
         Some(old)
     }
@@ -435,11 +447,10 @@ impl Chunk {
             .collect()
     }
 
-    /// Drops the cached encoded chunk packet (and its light caches) so it is rebuilt on next send.
+    /// Drops the cached encoded chunk packet so it is rebuilt on next send.
+    /// Propagated light layers are kept for incremental seam/correction updates.
     pub fn invalidate_cached_packet(&mut self) {
         self.cached_packet = None;
-        self.block_light = None;
-        self.sky_light = None;
     }
 
     /// Stores an encoded chunk packet body as the shared zero-copy cache entry.
@@ -485,30 +496,123 @@ impl Chunk {
         self.cached_packet = None;
     }
 
+    /// Mutable block-light layers for in-place propagation.
+    pub fn block_light_mut(&mut self) -> Option<&mut [DataLayer]> {
+        self.cached_packet = None;
+        self.block_light.as_deref_mut()
+    }
+
+    /// Mutable sky-light layers for in-place propagation.
+    pub fn sky_light_mut(&mut self) -> Option<&mut [DataLayer]> {
+        self.cached_packet = None;
+        self.sky_light.as_deref_mut()
+    }
+
+    /// Whether both required light channels have storage allocated.
+    pub fn is_light_initialized(&self) -> bool {
+        self.block_light.is_some() && (!self.has_skylight || self.sky_light.is_some())
+    }
+
+    /// Allocates fresh zeroed DataLayer storage for this chunk's required channels.
+    pub(crate) fn reset_light_layers(&mut self) {
+        let count = self.sections.len();
+        self.block_light = Some(vec![DataLayer::default(); count]);
+        self.sky_light = self.has_skylight.then(|| vec![DataLayer::default(); count]);
+        self.pending_light_updates.clear();
+        self.cached_packet = None;
+    }
+
+    /// Block light at chunk-local `(x, y, z)`; `0` when uninitialized or out of bounds.
+    pub fn block_light_at(&self, local_x: usize, y: i32, local_z: usize) -> u8 {
+        let Some((sec_idx, ly)) = self.section_coords(y) else {
+            return 0;
+        };
+        let Some(layer) = self.block_light.as_ref().and_then(|l| l.get(sec_idx)) else {
+            return 0;
+        };
+        layer.get(local_x & 15, ly, local_z & 15)
+    }
+
+    /// Sky light at chunk-local `(x, y, z)`; `0` when uninitialized or out of bounds.
+    pub fn sky_light_at(&self, local_x: usize, y: i32, local_z: usize) -> u8 {
+        if !self.has_skylight {
+            return 0;
+        }
+        let Some((sec_idx, ly)) = self.section_coords(y) else {
+            return 0;
+        };
+        let Some(layer) = self.sky_light.as_ref().and_then(|l| l.get(sec_idx)) else {
+            return 0;
+        };
+        layer.get(local_x & 15, ly, local_z & 15)
+    }
+
+    pub(crate) fn set_block_light_at(&mut self, local_x: usize, y: i32, local_z: usize, level: u8) {
+        let Some((sec_idx, ly)) = self.section_coords(y) else {
+            return;
+        };
+        let Some(layer) = self.block_light.as_mut().and_then(|l| l.get_mut(sec_idx)) else {
+            return;
+        };
+        layer.set(local_x & 15, ly, local_z & 15, level);
+        self.cached_packet = None;
+    }
+
+    pub(crate) fn set_sky_light_at(&mut self, local_x: usize, y: i32, local_z: usize, level: u8) {
+        if !self.has_skylight {
+            return;
+        }
+        let Some((sec_idx, ly)) = self.section_coords(y) else {
+            return;
+        };
+        let Some(layer) = self.sky_light.as_mut().and_then(|l| l.get_mut(sec_idx)) else {
+            return;
+        };
+        layer.set(local_x & 15, ly, local_z & 15, level);
+        self.cached_packet = None;
+    }
+
+    /// Drains pending block changes recorded after light initialization.
+    pub(crate) fn take_pending_light_updates(&mut self) -> Vec<(BlockPos, u32, u32)> {
+        std::mem::take(&mut self.pending_light_updates)
+    }
+
+    /// Whether block edits are waiting for incremental light propagation.
+    pub fn has_pending_light_updates(&self) -> bool {
+        !self.pending_light_updates.is_empty()
+    }
+
+    /// Runs single-chunk initial block and sky lighting in place.
+    pub fn initialize_light(&mut self) {
+        let pos = self.pos;
+        let _ = LightWorld::new(std::iter::once(self)).ensure_chunk_initialized(pos);
+    }
+
     /// Returns a cached zero-copy `Bytes` of the encoded MC 26.3
-    /// `ClientboundLevelChunkWithLightPacket` body, computing and caching it on first access.
+    /// `ClientboundLevelChunkWithLightPacket` body, initializing light on first access.
     pub fn cached_chunk_with_light_packet(&mut self) -> Bytes {
         if let Some(cached) = &self.cached_packet {
             return cached.clone();
+        }
+        if !self.is_light_initialized() {
+            self.initialize_light();
         }
         let encoded = Bytes::from(self.encode_chunk_with_light_packet());
         self.cached_packet = Some(encoded.clone());
         encoded
     }
 
-    /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body, computing block
-    /// light from this chunk alone (no neighbour light).
+    /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body using this
+    /// chunk's in-place DataLayers, running single-chunk initialization if needed.
     pub fn encode_chunk_with_light_packet(&self) -> Vec<u8> {
-        let mut region = BlockRegion::around(self, 1, |_| None);
-        region.propagate_block_light();
-        let block_layers = region.extract_block_light(self.pos, self.min_y, self.sections().len());
-        let sky_layers = if self.has_skylight {
-            region.propagate_sky_light();
-            Some(region.extract_sky_light(self.pos, self.min_y, self.sections().len()))
-        } else {
-            None
-        };
-        let light = ChunkLightData::compute_with_sky(self, &block_layers, sky_layers.as_deref());
+        if !self.is_light_initialized() {
+            let mut standalone = self.clone();
+            standalone.initialize_light();
+            return standalone.encode_chunk_with_light_packet();
+        }
+        let block_layers = self.block_light.as_deref().unwrap_or(&[]);
+        let sky_layers = self.sky_light.as_deref();
+        let light = ChunkLightData::compute_with_sky(self, block_layers, sky_layers);
         self.encode_chunk_packet(&light, None)
     }
 
@@ -517,7 +621,7 @@ impl Chunk {
     pub fn encode_chunk_packet(
         &self,
         light: &ChunkLightData,
-        anti_xray: Option<(&AntiXrayEngine, &BlockRegion)>,
+        anti_xray: Option<(&AntiXrayEngine, &ChunkBlockView<'_>)>,
     ) -> Vec<u8> {
         let mut w = PacketWriter::with_capacity(4096);
         w.write_i32(self.pos.x);

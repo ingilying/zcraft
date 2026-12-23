@@ -18,7 +18,7 @@ use super::anvil::RegionStorage;
 use super::chunk::{Chunk, OVERWORLD_SECTIONS};
 use super::error::{Result, WorldError};
 use super::generator::ChunkGenerator;
-use super::light::{BlockRegion, ChunkLightData};
+use super::light::{ChunkBlockView, ChunkLightData, LightWorld};
 
 type TerrainNotify = (Arc<Chunk>, Vec<oneshot::Sender<Arc<Chunk>>>);
 type ChunkEncodeItem = (usize, ChunkPos, ChunkHandle, Vec<(ChunkPos, ChunkHandle)>);
@@ -891,12 +891,63 @@ impl ChunkManager {
         Ok(true)
     }
 
+    /// Initializes light on every already-loaded chunk in `loaded`, applies pending
+    /// incremental edits for `center`, and reconciles `center`'s seams with its neighbours.
+    fn prepare_loaded_light(loaded: &[(ChunkPos, ChunkHandle)]) {
+        let mut guards: Vec<std::sync::RwLockWriteGuard<'_, Chunk>> = loaded
+            .iter()
+            .map(|(_, h)| h.write().expect("chunk lock poisoned"))
+            .collect();
+        let changed: Vec<ChunkPos> = {
+            let mut world = LightWorld::new(guards.iter_mut().map(|g| &mut **g));
+            let newly_initialized: Vec<ChunkPos> = loaded
+                .iter()
+                .map(|&(pos, _)| pos)
+                .filter(|&pos| world.ensure_chunk_initialized(pos))
+                .collect();
+            for &(pos, _) in loaded {
+                world.apply_pending_changes(pos);
+            }
+            for pos in newly_initialized {
+                world.check_chunk_edges(pos);
+            }
+            world.changed_chunks().iter().copied().collect()
+        };
+        for ((pos, _), guard) in loaded.iter().zip(guards.iter_mut()) {
+            if changed.contains(pos) && guard.get_cached_packet().is_some() {
+                guard.invalidate_cached_packet();
+            }
+        }
+    }
+
+    /// Encodes `center` from already-initialized in-place light layers without copying blocks.
+    fn encode_loaded_center(
+        loaded: &[(ChunkPos, ChunkHandle)],
+        center: ChunkPos,
+        anti_xray: Option<&AntiXrayEngine>,
+    ) -> Option<Vec<u8>> {
+        let guards: Vec<std::sync::RwLockReadGuard<'_, Chunk>> = loaded
+            .iter()
+            .map(|(_, h)| h.read().expect("chunk lock poisoned"))
+            .collect();
+        let center_idx = loaded.iter().position(|(p, _)| *p == center)?;
+        let view = ChunkBlockView::new(guards.iter().map(|g| &**g));
+        let chunk = &*guards[center_idx];
+        let block_light = chunk.block_light()?;
+        if chunk.has_skylight() && chunk.sky_light().is_none() {
+            return None;
+        }
+        let light = ChunkLightData::compute_with_sky(chunk, block_light, chunk.sky_light());
+        let ax = anti_xray.map(|engine| (engine, &view));
+        Some(chunk.encode_chunk_packet(&light, ax))
+    }
+
     /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Bytes`).
     /// Uses a shared read-lock fast path so concurrent players never contend on cached chunks.
     ///
-    /// On a cache miss, 3×3 block/sky light propagation, Anti-Xray obfuscation, and packet
-    /// serialization run on a blocking worker thread (`spawn_blocking`) so Tokio async workers
-    /// and the 20 TPS tick loop are never stalled by CPU-bound lighting or encoding.
+    /// On a cache miss, single-chunk lighting, boundary seam checks, Anti-Xray obfuscation,
+    /// and packet serialization run on a blocking worker thread (`spawn_blocking`) so Tokio
+    /// async workers and the 20 TPS tick loop are never stalled.
     pub async fn encode_chunk_cached(&self, pos: ChunkPos) -> Result<Bytes> {
         let handle = self.get_or_load_chunk(pos).await?;
         if let Some(cached) = handle
@@ -909,53 +960,23 @@ impl ChunkManager {
 
         let loaded = self.loaded_around_sync(pos, 1);
         let anti_xray = self.anti_xray.clone();
-        let (encoded, block_layers, sky_layers) = tokio::task::spawn_blocking(move || {
-            let mut guards = Vec::with_capacity(loaded.len());
-            for (_, h) in &loaded {
-                guards.push(h.read().expect("chunk lock poisoned"));
-            }
-            let center = loaded
-                .iter()
-                .position(|(p, _)| *p == pos)
-                .map(|i| &*guards[i])
-                .expect("center chunk must be loaded");
-
-            let mut region = BlockRegion::around(center, 1, |p| {
-                loaded
-                    .iter()
-                    .position(|(candidate, _)| *candidate == p)
-                    .map(|i| &*guards[i])
-            });
-            region.propagate_block_light();
-            let block_layers =
-                region.extract_block_light(pos, center.min_y(), center.sections().len());
-            let sky_layers = if center.has_skylight() {
-                region.propagate_sky_light();
-                Some(region.extract_sky_light(pos, center.min_y(), center.sections().len()))
-            } else {
-                None
-            };
-            let light =
-                ChunkLightData::compute_with_sky(center, &block_layers, sky_layers.as_deref());
-            let ax = anti_xray.as_deref().map(|engine| (engine, &region));
-            (
-                center.encode_chunk_packet(&light, ax),
-                block_layers,
-                sky_layers,
-            )
+        let encoded = tokio::task::spawn_blocking(move || {
+            Self::prepare_loaded_light(&loaded);
+            Self::encode_loaded_center(&loaded, pos, anti_xray.as_deref())
         })
         .await
         .map_err(|e| {
             WorldError::Io(std::io::Error::other(format!("chunk encode panicked: {e}")))
         })?;
 
+        let Some(encoded) = encoded else {
+            return Err(WorldError::Io(std::io::Error::other(
+                "chunk light was not initialized during encode",
+            )));
+        };
         let mut chunk = handle.write().expect("chunk lock poisoned");
         if let Some(cached) = chunk.get_cached_packet() {
             return Ok(cached);
-        }
-        chunk.set_block_light(block_layers);
-        if let Some(sky) = sky_layers {
-            chunk.set_sky_light(sky);
         }
         let encoded = Bytes::from(encoded);
         chunk.set_cached_packet(encoded.clone());
@@ -994,59 +1015,15 @@ impl ChunkManager {
                 to_encode
                     .into_par_iter()
                     .map(|(idx, pos, handle, loaded)| {
-                        let (encoded, block_layers, sky_layers) = {
-                            let mut guards = Vec::with_capacity(loaded.len());
-                            for (_, h) in &loaded {
-                                guards.push(h.read().expect("chunk lock poisoned"));
-                            }
-                            let Some(center) = loaded
-                                .iter()
-                                .position(|(p, _)| *p == pos)
-                                .map(|i| &*guards[i])
-                            else {
-                                return (idx, pos, None);
-                            };
-                            let mut region = BlockRegion::around(center, 1, |p| {
-                                loaded
-                                    .iter()
-                                    .position(|(candidate, _)| *candidate == p)
-                                    .map(|i| &*guards[i])
-                            });
-                            region.propagate_block_light();
-                            let block_layers = region.extract_block_light(
-                                pos,
-                                center.min_y(),
-                                center.sections().len(),
-                            );
-                            let sky_layers = if center.has_skylight() {
-                                region.propagate_sky_light();
-                                Some(region.extract_sky_light(
-                                    pos,
-                                    center.min_y(),
-                                    center.sections().len(),
-                                ))
-                            } else {
-                                None
-                            };
-                            let light = ChunkLightData::compute_with_sky(
-                                center,
-                                &block_layers,
-                                sky_layers.as_deref(),
-                            );
-                            let ax = anti_xray.as_deref().map(|engine| (engine, &region));
-                            (
-                                center.encode_chunk_packet(&light, ax),
-                                block_layers,
-                                sky_layers,
-                            )
+                        Self::prepare_loaded_light(&loaded);
+                        let Some(encoded) =
+                            Self::encode_loaded_center(&loaded, pos, anti_xray.as_deref())
+                        else {
+                            return (idx, pos, None);
                         };
                         let mut chunk = handle.write().expect("chunk lock poisoned");
                         if let Some(cached) = chunk.get_cached_packet() {
                             return (idx, pos, Some(cached));
-                        }
-                        chunk.set_block_light(block_layers);
-                        if let Some(sky) = sky_layers {
-                            chunk.set_sky_light(sky);
                         }
                         let bytes = Bytes::from(encoded);
                         chunk.set_cached_packet(bytes.clone());
@@ -1067,88 +1044,55 @@ impl ChunkManager {
         results.into_iter().flatten().collect()
     }
 
-    /// Recomputes block light and sky light around `center` after a block change and returns
-    /// `ClientboundLightUpdatePacket` bodies for every loaded chunk whose light changed.
+    /// Applies queued block changes incrementally around `center` and returns
+    /// `ClientboundLightUpdatePacket` bodies for loaded chunks whose light changed.
     pub fn relight_around_sync(&self, center: ChunkPos) -> Vec<(ChunkPos, Vec<u8>)> {
-        let loaded = self.loaded_around_sync(center, 2);
+        let loaded = self.loaded_around_sync(center, 1);
         if loaded.is_empty() {
             return Vec::new();
         }
+        let mut guards: Vec<std::sync::RwLockWriteGuard<'_, Chunk>> = loaded
+            .iter()
+            .map(|(_, h)| h.write().expect("chunk lock poisoned"))
+            .collect();
 
-        // Read phase: propagate both light channels over the 5x5 neighbourhood in one pass.
-        type ChunkLightEntry = (
-            ChunkPos,
-            Vec<super::light::DataLayer>,
-            Option<Vec<super::light::DataLayer>>,
-        );
-        let computed: Vec<ChunkLightEntry> = {
-            let mut guards = Vec::with_capacity(loaded.len());
-            for (_, handle) in &loaded {
-                guards.push(handle.read().expect("chunk lock poisoned"));
-            }
-            let Some(center_chunk) = loaded
-                .iter()
-                .position(|(p, _)| *p == center)
-                .map(|i| &*guards[i])
-            else {
-                return Vec::new();
-            };
-            let mut region = BlockRegion::around(center_chunk, 2, |p| {
-                loaded
-                    .iter()
-                    .position(|(candidate, _)| *candidate == p)
-                    .map(|i| &*guards[i])
-            });
-            region.propagate_block_light();
-            let has_skylight = center_chunk.has_skylight();
-            if has_skylight {
-                region.propagate_sky_light();
-            }
+        let was_initialized: HashSet<ChunkPos> = loaded
+            .iter()
+            .zip(guards.iter())
+            .filter(|(_, chunk)| chunk.is_light_initialized())
+            .map(|((pos, _), _)| *pos)
+            .collect();
 
-            loaded
+        let changed: HashSet<ChunkPos> = {
+            let mut world = LightWorld::new(guards.iter_mut().map(|g| &mut **g));
+            let newly_initialized: Vec<ChunkPos> = loaded
                 .iter()
-                .filter(|(p, _)| (p.x - center.x).abs() <= 1 && (p.z - center.z).abs() <= 1)
-                .map(|(p, _)| {
-                    let chunk = &*guards[loaded.iter().position(|(c, _)| c == p).unwrap()];
-                    let block_layers =
-                        region.extract_block_light(*p, chunk.min_y(), chunk.sections().len());
-                    let sky_layers = if chunk.has_skylight() && has_skylight {
-                        Some(region.extract_sky_light(*p, chunk.min_y(), chunk.sections().len()))
-                    } else {
-                        None
-                    };
-                    (*p, block_layers, sky_layers)
-                })
-                .collect()
+                .map(|&(pos, _)| pos)
+                .filter(|&pos| world.ensure_chunk_initialized(pos))
+                .collect();
+            for &(pos, _) in &loaded {
+                world.apply_pending_changes(pos);
+            }
+            for pos in newly_initialized {
+                world.check_chunk_edges(pos);
+            }
+            world.changed_chunks().clone()
         };
 
-        // Write phase: store changed light and encode update packets (sorted lock order).
         let mut updates = Vec::new();
-        for (pos, block_layers, sky_layers) in computed {
-            let Some((_, handle)) = loaded.iter().find(|(p, _)| *p == pos) else {
-                continue;
-            };
-            let mut chunk = handle.write().expect("chunk lock poisoned");
-            let never_sent = chunk.block_light().is_none()
-                && (!chunk.has_skylight() || chunk.sky_light().is_none());
-            if never_sent {
-                chunk.set_block_light(block_layers);
-                if let Some(sky) = sky_layers {
-                    chunk.set_sky_light(sky);
-                }
+        for ((pos, _), chunk) in loaded.iter().zip(guards.iter_mut()) {
+            if !was_initialized.contains(pos) {
+                chunk.invalidate_cached_packet();
                 continue;
             }
-            let block_changed = chunk.block_light() != Some(block_layers.as_slice());
-            let sky_changed = chunk.has_skylight() && chunk.sky_light() != sky_layers.as_deref();
-            if block_changed || sky_changed {
+            if changed.contains(pos) {
+                let chunk_pos = *pos;
+                chunk.invalidate_cached_packet();
+                let block_layers = chunk.block_light().unwrap_or(&[]);
                 let light =
-                    ChunkLightData::compute_with_sky(&chunk, &block_layers, sky_layers.as_deref());
-                let body = light.encode_light_update_packet(pos);
-                chunk.set_block_light(block_layers);
-                if let Some(sky) = sky_layers {
-                    chunk.set_sky_light(sky);
-                }
-                updates.push((pos, body));
+                    ChunkLightData::compute_with_sky(chunk, block_layers, chunk.sky_light());
+                let body = light.encode_light_update_packet(chunk_pos);
+                updates.push((chunk_pos, body));
             }
         }
         updates
@@ -1434,6 +1378,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relight_around_updates_neighbour_chunk_block_light_across_border() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let center_pos = ChunkPos::ZERO;
+        let east_pos = ChunkPos::new(1, 0);
+        // Initialize both chunks and reconcile their shared seam.
+        mgr.encode_chunk_cached(center_pos).await.unwrap();
+        mgr.encode_chunk_cached(east_pos).await.unwrap();
+
+        let east = mgr.get_or_load_chunk(east_pos).await.unwrap();
+        east.write()
+            .unwrap()
+            .set_block(1, -48, 8, state("minecraft:torch"));
+        let updates = mgr.relight_around(east_pos).await;
+        let changed: Vec<ChunkPos> = updates.iter().map(|(pos, _)| *pos).collect();
+        assert!(changed.contains(&east_pos));
+        assert!(changed.contains(&center_pos));
+
+        let center = mgr.get_or_load_chunk(center_pos).await.unwrap();
+        assert_eq!(center.read().unwrap().block_light_at(15, -48, 8), 12);
+        assert_eq!(east.read().unwrap().block_light_at(1, -48, 8), 14);
+
+        east.write().unwrap().set_block(1, -48, 8, 0);
+        let updates = mgr.relight_around(east_pos).await;
+        let changed: Vec<ChunkPos> = updates.iter().map(|(pos, _)| *pos).collect();
+        assert!(changed.contains(&east_pos));
+        assert!(changed.contains(&center_pos));
+        assert_eq!(center.read().unwrap().block_light_at(15, -48, 8), 0);
+        assert_eq!(east.read().unwrap().block_light_at(1, -48, 8), 0);
+    }
+
+    #[tokio::test]
     async fn anti_xray_obfuscates_buried_ore_in_cached_chunk_packet() {
         let ore = state("minecraft:diamond_ore");
         let stone = state("minecraft:stone");
@@ -1467,5 +1442,74 @@ mod tests {
 
         assert_eq!(build(false).await, ore);
         assert_eq!(build(true).await, state("minecraft:deepslate"));
+    }
+
+    #[tokio::test]
+    #[ignore = "stress test; run with cargo test --release --lib relight_around_stress -- --ignored --nocapture"]
+    async fn relight_around_stress() {
+        use std::time::{Duration, Instant};
+
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                mgr.get_or_load_chunk(ChunkPos::new(dx, dz)).await.unwrap();
+            }
+        }
+        mgr.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+        let handle = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+        let choices = [
+            0,
+            state("minecraft:stone"),
+            state("minecraft:glass"),
+            state("minecraft:water"),
+            state("minecraft:torch"),
+            state("minecraft:glowstone"),
+        ];
+        let steps = 1000u32;
+        let mut seed = 0x0bad_f00du32;
+        let mut durations: Vec<Duration> = Vec::with_capacity(steps as usize);
+        let mut total_updates = 0usize;
+        let mut total_edits = 0usize;
+        for _ in 0..steps {
+            let batch = 1 + (seed % 4) as usize;
+            let mut edits = 0usize;
+            {
+                let mut chunk = handle.write().unwrap();
+                for _ in 0..batch {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let x = (seed >> 8) as usize % 16;
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let z = (seed >> 8) as usize % 16;
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let y = -50 + ((seed >> 8) % 14) as i32;
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let state_id = choices[((seed >> 8) as usize) % choices.len()];
+                    if chunk.set_block(x, y, z, state_id).is_some() {
+                        edits += 1;
+                    }
+                }
+            }
+            total_edits += edits;
+            let start = Instant::now();
+            let updates = mgr.relight_around_sync(ChunkPos::ZERO);
+            durations.push(start.elapsed());
+            total_updates += updates.len();
+        }
+        durations.sort_unstable();
+        let total: Duration = durations.iter().sum();
+        let n = durations.len();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        println!(
+            "[stress-manager] steps={} edits={} updates={} avg={:.3}ms p50={:.3}ms p95={:.3}ms p99={:.3}ms total={:.3}ms relight/s={:.0}",
+            steps,
+            total_edits,
+            total_updates,
+            ms(total) / steps as f64,
+            ms(durations[n / 2]),
+            ms(durations[n * 95 / 100]),
+            ms(durations[n * 99 / 100]),
+            ms(total),
+            steps as f64 / total.as_secs_f64()
+        );
     }
 }

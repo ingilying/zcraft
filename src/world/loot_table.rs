@@ -180,7 +180,9 @@ impl LootCondition {
             LootConditionStatic::AnyOf(terms) => {
                 Self::AnyOf(terms.iter().map(Self::from_static).collect())
             }
-            LootConditionStatic::Inverted(inner) => Self::Inverted(Box::new(Self::from_static(inner))),
+            LootConditionStatic::Inverted(inner) => {
+                Self::Inverted(Box::new(Self::from_static(inner)))
+            }
         }
     }
 
@@ -460,8 +462,7 @@ impl LootTable {
                 } = *picked
                 {
                     let c_span = u32::from(max_count.saturating_sub(min_count)) + 1;
-                    let count =
-                        (u32::from(min_count) + rng.next_u32_bounded(c_span)).min(64) as u8;
+                    let count = (u32::from(min_count) + rng.next_u32_bounded(c_span)).min(64) as u8;
                     if count > 0
                         && let Some(stack) = ItemStack::from_name(item_id, count)
                     {

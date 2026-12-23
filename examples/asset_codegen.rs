@@ -261,7 +261,10 @@ fn fmt_loot_condition(cond: &LootCondition) -> String {
             format!("LootConditionStatic::AnyOf(&[{ts}])")
         }
         LootCondition::Inverted(inner) => {
-            format!("LootConditionStatic::Inverted(&{})", fmt_loot_condition(inner))
+            format!(
+                "LootConditionStatic::Inverted(&{})",
+                fmt_loot_condition(inner)
+            )
         }
     }
 }

@@ -5,9 +5,9 @@
 //! `from_level - max(1, neighbour_light_dampening)`, emitter cells start at their own emission,
 //! and shape-based face occlusion (`useShapeForLightOcclusion`) is intentionally ignored.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::core::{BitSet, ChunkPos};
+use crate::core::{BitSet, BlockPos, ChunkPos};
 use crate::protocol::PacketWriter;
 
 use super::chunk::Chunk;
@@ -68,10 +68,20 @@ impl BlockLightTable {
 }
 
 /// 4-bit nibble array storing light levels (`0..=15`) for a 16x16x16 section.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DataLayer {
     data: [u8; DATA_LAYER_BYTES],
+    /// Cached uniform nibble value when every cell has the same level.
+    uniform: Option<u8>,
 }
+
+impl PartialEq for DataLayer {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
+    }
+}
+
+impl Eq for DataLayer {}
 
 impl Default for DataLayer {
     fn default() -> Self {
@@ -85,7 +95,16 @@ impl DataLayer {
         let packed = clamped | (clamped << 4);
         Self {
             data: [packed; DATA_LAYER_BYTES],
+            uniform: Some(clamped),
         }
+    }
+
+    fn compute_uniform(data: &[u8; DATA_LAYER_BYTES]) -> Option<u8> {
+        let first = data[0];
+        if (first & 0x0F) != (first >> 4) {
+            return None;
+        }
+        data.iter().all(|&b| b == first).then_some(first & 0x0F)
     }
 
     #[inline]
@@ -114,10 +133,22 @@ impl DataLayer {
         } else {
             self.data[byte_idx] = (self.data[byte_idx] & 0x0F) | (clamped << 4);
         }
+        if self.uniform.is_some_and(|u| u != clamped) {
+            self.uniform = None;
+        }
     }
 
     pub fn is_all_zero(&self) -> bool {
-        self.data.iter().all(|&b| b == 0)
+        match self.uniform {
+            Some(level) => level == 0,
+            None => self.data.iter().all(|&b| b == 0),
+        }
+    }
+
+    /// Returns the light level when every nibble in this layer has the same value.
+    #[inline]
+    pub fn uniform_level(&self) -> Option<u8> {
+        self.uniform
     }
 
     pub fn as_bytes(&self) -> &[u8; DATA_LAYER_BYTES] {
@@ -126,7 +157,8 @@ impl DataLayer {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let data: [u8; DATA_LAYER_BYTES] = bytes.try_into().ok()?;
-        Some(Self { data })
+        let uniform = Self::compute_uniform(&data);
+        Some(Self { data, uniform })
     }
 
     pub fn to_i8_vec(&self) -> Vec<i8> {
@@ -141,272 +173,235 @@ impl DataLayer {
         for (dst, &src) in data.iter_mut().zip(bytes.iter()) {
             *dst = src as u8;
         }
-        Some(Self { data })
+        let uniform = Self::compute_uniform(&data);
+        Some(Self { data, uniform })
     }
 }
 
-/// Flat snapshot of block states (and propagated block light) covering a rectangular column
-/// region spanning one or more chunks. Cells of chunks that were never copied stay air.
-///
-/// Region-local indexing is `((y - min_y) * size_z + (z - min_z)) * size_x + (x - min_x)`.
-#[derive(Debug)]
-pub struct BlockRegion {
-    min_x: i32,
-    min_y: i32,
-    min_z: i32,
-    size_x: usize,
-    size_y: usize,
-    size_z: usize,
-    states: Vec<u16>,
-    light: Vec<u8>,
-    sky_light: Vec<u8>,
-    /// Chunks whose block states were actually copied in (the rest of the region is air
-    /// because the chunk is not loaded, not because it is empty).
-    loaded_chunks: HashSet<ChunkPos>,
+/// Read-only block lookup across one or more loaded chunks without copying block arrays.
+pub trait BlockAccess {
+    /// Returns the block state at world `(x, y, z)`, or `None` when the chunk is unloaded
+    /// or the position is outside the loaded vertical bounds.
+    fn block_state_if_loaded(&self, x: i32, y: i32, z: i32) -> Option<u32>;
 }
 
-impl BlockRegion {
-    /// Creates an all-air region.
-    pub fn new(
-        min_x: i32,
-        min_y: i32,
-        min_z: i32,
-        size_x: usize,
-        size_y: usize,
-        size_z: usize,
-    ) -> Self {
-        let len = size_x * size_y * size_z;
-        Self {
-            min_x,
-            min_y,
-            min_z,
-            size_x,
-            size_y,
-            size_z,
-            states: vec![0; len],
-            light: vec![0; len],
-            sky_light: vec![0; len],
-            loaded_chunks: HashSet::new(),
+impl BlockAccess for Chunk {
+    fn block_state_if_loaded(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        if x >> 4 != self.pos().x || z >> 4 != self.pos().z {
+            return None;
         }
+        if y < self.min_y() || y >= self.max_y() {
+            return None;
+        }
+        Some(self.get_block(x.rem_euclid(16) as usize, y, z.rem_euclid(16) as usize))
+    }
+}
+
+/// Borrowed view over loaded chunks implementing [`BlockAccess`] with no state copies.
+#[derive(Debug, Default)]
+pub struct ChunkBlockView<'a> {
+    chunks: HashMap<ChunkPos, &'a Chunk>,
+}
+
+impl<'a> ChunkBlockView<'a> {
+    pub fn new(chunks: impl IntoIterator<Item = &'a Chunk>) -> Self {
+        let mut map = HashMap::new();
+        for chunk in chunks {
+            map.insert(chunk.pos(), chunk);
+        }
+        Self { chunks: map }
+    }
+}
+
+impl BlockAccess for ChunkBlockView<'_> {
+    fn block_state_if_loaded(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        let chunk = self.chunks.get(&ChunkPos::new(x >> 4, z >> 4))?;
+        if y < chunk.min_y() || y >= chunk.max_y() {
+            return None;
+        }
+        Some(chunk.get_block(x.rem_euclid(16) as usize, y, z.rem_euclid(16) as usize))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LightChannel {
+    Block,
+    Sky,
+}
+
+/// Paired decrease/increase work lists for incremental max-plus light propagation.
+#[derive(Debug, Default)]
+struct LightQueues {
+    decrease: VecDeque<(i32, i32, i32, u8)>,
+    increase: VecDeque<(i32, i32, i32, u8)>,
+}
+
+/// In-place incremental lighting engine operating directly on chunk `DataLayer` storage.
+///
+/// Block changes only enqueue the touched cell and propagate within the 15-block light radius.
+/// A chunk's first light uses single-chunk initialization; [`Self::check_chunk_edges`] then
+/// reconciles light across borders with already-loaded neighbours.
+pub struct LightWorld<'a> {
+    chunks: Vec<&'a mut Chunk>,
+    index: HashMap<ChunkPos, usize>,
+    changed: HashSet<ChunkPos>,
+}
+
+const DIRECTIONS: [(i32, i32, i32); 6] = [
+    (-1, 0, 0),
+    (1, 0, 0),
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+];
+
+impl<'a> LightWorld<'a> {
+    pub fn new(chunks: impl IntoIterator<Item = &'a mut Chunk>) -> Self {
+        let mut list = Vec::new();
+        let mut index = HashMap::new();
+        for chunk in chunks {
+            let pos = chunk.pos();
+            index.insert(pos, list.len());
+            list.push(chunk);
+        }
+        Self {
+            chunks: list,
+            index,
+            changed: HashSet::new(),
+        }
+    }
+
+    /// Chunks whose light layers were modified by this world instance.
+    pub fn changed_chunks(&self) -> &HashSet<ChunkPos> {
+        &self.changed
     }
 
     #[inline]
-    fn index_of(&self, x: i32, y: i32, z: i32) -> Option<usize> {
-        let lx = x.checked_sub(self.min_x)? as usize;
-        let ly = y.checked_sub(self.min_y)? as usize;
-        let lz = z.checked_sub(self.min_z)? as usize;
-        if lx >= self.size_x || ly >= self.size_y || lz >= self.size_z {
+    fn chunk_index(&self, pos: ChunkPos) -> Option<usize> {
+        self.index.get(&pos).copied()
+    }
+
+    #[inline]
+    fn get_state(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        let chunk = self
+            .chunks
+            .get(*self.index.get(&ChunkPos::new(x >> 4, z >> 4))?)?;
+        if y < chunk.min_y() || y >= chunk.max_y() {
             return None;
         }
-        Some((ly * self.size_z + lz) * self.size_x + lx)
+        Some(chunk.get_block(x.rem_euclid(16) as usize, y, z.rem_euclid(16) as usize))
     }
 
-    /// Whether world position `(x, y, z)` lies inside this region.
-    pub fn contains(&self, x: i32, y: i32, z: i32) -> bool {
-        self.index_of(x, y, z).is_some()
-    }
-
-    /// Whether the chunk containing `(x, z)` was copied into this region.
-    pub fn chunk_loaded(&self, x: i32, z: i32) -> bool {
-        self.loaded_chunks.contains(&ChunkPos::new(x >> 4, z >> 4))
-    }
-
-    /// Block state at world position `(x, y, z)`; air (`0`) outside the region.
-    pub fn state(&self, x: i32, y: i32, z: i32) -> u32 {
-        self.index_of(x, y, z)
-            .map(|i| u32::from(self.states[i]))
-            .unwrap_or(0)
-    }
-
-    /// Block light level at world position `(x, y, z)`; `0` outside the region.
-    pub fn light(&self, x: i32, y: i32, z: i32) -> u8 {
-        self.index_of(x, y, z).map(|i| self.light[i]).unwrap_or(0)
-    }
-
-    /// Sky light level at world position `(x, y, z)`; `0` outside the region.
-    pub fn sky_light(&self, x: i32, y: i32, z: i32) -> u8 {
-        self.index_of(x, y, z)
-            .map(|i| self.sky_light[i])
-            .unwrap_or(0)
-    }
-
-    /// Builds a region covering `chunk` plus every chunk within `radius` chunks (Chebyshev)
-    /// returned by `lookup`; chunks that are not available stay air.
-    pub fn around<'a>(
-        chunk: &Chunk,
-        radius: i32,
-        lookup: impl Fn(ChunkPos) -> Option<&'a Chunk>,
-    ) -> Self {
-        let radius = radius.max(0);
-        let side = (radius * 2 + 1) as usize * 16;
-        let mut region = BlockRegion::new(
-            (chunk.pos().x - radius) * 16,
-            chunk.min_y(),
-            (chunk.pos().z - radius) * 16,
-            side,
-            chunk.sections().len() * 16,
-            side,
-        );
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let pos = ChunkPos::new(chunk.pos().x + dx, chunk.pos().z + dz);
-                if pos == chunk.pos() {
-                    region.copy_chunk(chunk);
-                } else if let Some(neighbour) = lookup(pos) {
-                    region.copy_chunk(neighbour);
-                }
-            }
+    #[inline]
+    fn get_light(&self, channel: LightChannel, x: i32, y: i32, z: i32) -> Option<u8> {
+        let chunk = self
+            .chunks
+            .get(*self.index.get(&ChunkPos::new(x >> 4, z >> 4))?)?;
+        if y < chunk.min_y() || y >= chunk.max_y() {
+            return None;
         }
-        region
+        let lx = x.rem_euclid(16) as usize;
+        let lz = z.rem_euclid(16) as usize;
+        Some(match channel {
+            LightChannel::Block => chunk.block_light_at(lx, y, lz),
+            LightChannel::Sky => chunk.sky_light_at(lx, y, lz),
+        })
     }
 
-    /// Copies every section of `chunk` into this region (parts outside the region are skipped).
-    pub fn copy_chunk(&mut self, chunk: &Chunk) {
-        self.loaded_chunks.insert(chunk.pos());
-        let base_x = chunk.pos().x * 16 - self.min_x;
-        let base_z = chunk.pos().z * 16 - self.min_z;
-        if base_x < 0 || base_z < 0 {
+    #[inline]
+    fn set_light(&mut self, channel: LightChannel, x: i32, y: i32, z: i32, level: u8) {
+        let Some(&idx) = self.index.get(&ChunkPos::new(x >> 4, z >> 4)) else {
             return;
+        };
+        let lx = x.rem_euclid(16) as usize;
+        let lz = z.rem_euclid(16) as usize;
+        let chunk_pos = ChunkPos::new(x >> 4, z >> 4);
+        match channel {
+            LightChannel::Block => self.chunks[idx].set_block_light_at(lx, y, lz, level),
+            LightChannel::Sky => self.chunks[idx].set_sky_light_at(lx, y, lz, level),
         }
-        let (base_x, base_z) = (base_x as usize, base_z as usize);
-        if base_x + 16 > self.size_x || base_z + 16 > self.size_z {
+        self.changed.insert(chunk_pos);
+    }
+
+    /// Allocates and runs single-chunk initial lighting for `pos` when it has no light layers yet.
+    /// Returns `true` when this call initialized the chunk.
+    pub fn ensure_chunk_initialized(&mut self, pos: ChunkPos) -> bool {
+        let Some(idx) = self.chunk_index(pos) else {
+            return false;
+        };
+        if self.chunks[idx].is_light_initialized() {
+            return false;
+        }
+        self.chunks[idx].reset_light_layers();
+        self.initialize_block_channel(pos);
+        if self.chunks[idx].has_skylight() {
+            self.initialize_sky_channel(pos);
+        }
+        self.changed.insert(pos);
+        true
+    }
+
+    fn initialize_block_channel(&mut self, pos: ChunkPos) {
+        let Some(idx) = self.chunk_index(pos) else {
             return;
-        }
-
-        for (sec_idx, section) in chunk.sections().iter().enumerate() {
-            let Some(base_y) = (chunk.min_y() + sec_idx as i32 * 16)
-                .checked_sub(self.min_y)
-                .and_then(|v| usize::try_from(v).ok())
-            else {
-                continue;
-            };
-            if base_y + 16 > self.size_y {
-                continue;
-            }
-            let single = section.blocks().single_value();
-            if section.is_empty() && single.is_none_or(|v| v == 0) {
-                continue; // already air
-            }
-
-            for ly in 0..16usize {
-                for lz in 0..16usize {
-                    let row = ((base_y + ly) * self.size_z + base_z + lz) * self.size_x + base_x;
-                    match single {
-                        Some(value) => {
-                            let packed = value.min(u32::from(u16::MAX)) as u16;
-                            self.states[row..row + 16].fill(packed);
-                        }
-                        None => {
-                            for lx in 0..16usize {
-                                let value = section.get_block(lx, ly, lz);
-                                self.states[row + lx] = value.min(u32::from(u16::MAX)) as u16;
-                            }
-                        }
+        };
+        let table = BlockLightTable::global();
+        let (chunk_pos, min_y, max_y) = {
+            let chunk = &self.chunks[idx];
+            (chunk.pos(), chunk.min_y(), chunk.max_y())
+        };
+        let mut queues = LightQueues::default();
+        for y in min_y..max_y {
+            for lz in 0..16usize {
+                for lx in 0..16usize {
+                    let state = self.chunks[idx].get_block(lx, y, lz);
+                    let emission = table.emission(state);
+                    if emission > 0 {
+                        let (x, z) = (chunk_pos.x * 16 + lx as i32, chunk_pos.z * 16 + lz as i32);
+                        self.chunks[idx].set_block_light_at(lx, y, lz, emission);
+                        queues.increase.push_back((x, y, z, emission));
                     }
                 }
             }
         }
+        self.process_increase(LightChannel::Block, &mut queues, Some(chunk_pos));
     }
 
-    /// Runs a breadth-first block-light propagation over the whole region, seeded by every
-    /// emitting block state. Light never leaves the region bounds.
-    pub fn propagate_block_light(&mut self) {
-        let table = BlockLightTable::global();
-        let layer = self.size_x * self.size_z;
-        let mut queue: VecDeque<usize> = VecDeque::new();
-
-        for (i, &state) in self.states.iter().enumerate() {
-            let emission = table.emission(u32::from(state));
-            if emission > 0 {
-                self.light[i] = emission;
-                queue.push_back(i);
-            }
-        }
-
-        while let Some(i) = queue.pop_front() {
-            let level = i32::from(self.light[i]);
-            if level <= 1 {
-                continue;
-            }
-            let x = i % self.size_x;
-            let z = (i / self.size_x) % self.size_z;
-            let y = i / layer;
-
-            let mut neighbours = [0usize; 6];
-            let mut count = 0;
-            if x > 0 {
-                neighbours[count] = i - 1;
-                count += 1;
-            }
-            if x + 1 < self.size_x {
-                neighbours[count] = i + 1;
-                count += 1;
-            }
-            if z > 0 {
-                neighbours[count] = i - self.size_x;
-                count += 1;
-            }
-            if z + 1 < self.size_z {
-                neighbours[count] = i + self.size_x;
-                count += 1;
-            }
-            if y > 0 {
-                neighbours[count] = i - layer;
-                count += 1;
-            }
-            if y + 1 < self.size_y {
-                neighbours[count] = i + layer;
-                count += 1;
-            }
-
-            for &n in &neighbours[..count] {
-                let opacity = i32::from(table.dampening(u32::from(self.states[n])).max(1));
-                let new_level = level - opacity;
-                if new_level > i32::from(self.light[n]) {
-                    self.light[n] = new_level as u8;
-                    if new_level > 1 {
-                        queue.push_back(n);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Starlight-style sky-light propagation over the whole region:
-    /// 1. Direct column scan from top down sets `sky_light = 15` through all zero-dampening
-    ///    blocks (air, glass, torches, fences, grass) and records each column's first occluding Y.
-    /// 2. Only boundary cells adjacent to a lower/occluded neighbour column or above a
-    ///    semi-transparent block (`dampening in 1..15`) are seeded into the BFS queue.
-    /// 3. 3D BFS attenuates by `max(1, neighbour_dampening)` into caves, overhangs, and water.
-    pub fn propagate_sky_light(&mut self) {
-        self.sky_light.fill(0);
-        if self.size_x == 0 || self.size_y == 0 || self.size_z == 0 {
+    fn initialize_sky_channel(&mut self, pos: ChunkPos) {
+        let Some(idx) = self.chunk_index(pos) else {
             return;
-        }
+        };
         let table = BlockLightTable::global();
-        let layer = self.size_x * self.size_z;
-        // First Y (from top) with dampening > 0 for each column, or -1 if open to void.
-        let mut first_occluding_y = vec![-1i32; layer];
-        let mut queue: VecDeque<usize> = VecDeque::new();
+        let (chunk_pos, min_y, max_y) = {
+            let chunk = &self.chunks[idx];
+            (chunk.pos(), chunk.min_y(), chunk.max_y())
+        };
+        let mut queues = LightQueues::default();
+        let mut first_occluding_y: Vec<Option<i32>> = vec![None; 256];
 
-        // Phase 1: direct column scan top -> bottom
-        for lz in 0..self.size_z {
-            for lx in 0..self.size_x {
-                let col_idx = lz * self.size_x + lx;
-                for ly in (0..self.size_y).rev() {
-                    let idx = ly * layer + col_idx;
-                    let damp = table.dampening(u32::from(self.states[idx]));
+        for lz in 0..16usize {
+            for lx in 0..16usize {
+                let col = lz * 16 + lx;
+                for y in (min_y..max_y).rev() {
+                    let state = self.chunks[idx].get_block(lx, y, lz);
+                    let damp = table.dampening(state);
                     if damp == 0 {
-                        self.sky_light[idx] = 15;
+                        self.chunks[idx].set_sky_light_at(lx, y, lz, 15);
                     } else {
-                        first_occluding_y[col_idx] = ly as i32;
-                        // If the very top cell of the region is semi-transparent (e.g. water/leaves),
-                        // skylight enters from above max_y with attenuation.
-                        if ly + 1 == self.size_y && damp < 15 {
-                            let level = 15 - damp;
-                            self.sky_light[idx] = level;
-                            if level > 1 {
-                                queue.push_back(idx);
+                        first_occluding_y[col] = Some(y);
+                        if y + 1 == max_y {
+                            let level = (15 - i32::from(damp.max(1))).max(0) as u8;
+                            if level > 0 {
+                                self.chunks[idx].set_sky_light_at(lx, y, lz, level);
+                                if level > 1 {
+                                    queues.increase.push_back((
+                                        chunk_pos.x * 16 + lx as i32,
+                                        y,
+                                        chunk_pos.z * 16 + lz as i32,
+                                        level,
+                                    ));
+                                }
                             }
                         }
                         break;
@@ -415,167 +410,462 @@ impl BlockRegion {
             }
         }
 
-        // Phase 2: enqueue boundary direct-sky cells
-        for lz in 0..self.size_z {
-            for lx in 0..self.size_x {
-                let col_idx = lz * self.size_x + lx;
-                let occ_y = first_occluding_y[col_idx];
-                let start_y = (occ_y + 1).max(0) as usize;
-                if start_y >= self.size_y {
+        for lz in 0..16usize {
+            for lx in 0..16usize {
+                let col = lz * 16 + lx;
+                let Some(first_occ) = first_occluding_y[col] else {
+                    continue; // whole column open to sky: all cells already 15
+                };
+                let start_y = first_occ + 1;
+                if start_y >= max_y {
                     continue;
                 }
-
-                // Highest occluding Y among the 4 horizontal neighbours
-                let mut max_neighbour_occ = -1i32;
-                if lx > 0 {
-                    max_neighbour_occ = max_neighbour_occ.max(first_occluding_y[col_idx - 1]);
-                }
-                if lx + 1 < self.size_x {
-                    max_neighbour_occ = max_neighbour_occ.max(first_occluding_y[col_idx + 1]);
-                }
-                if lz > 0 {
-                    max_neighbour_occ =
-                        max_neighbour_occ.max(first_occluding_y[col_idx - self.size_x]);
-                }
-                if lz + 1 < self.size_z {
-                    max_neighbour_occ =
-                        max_neighbour_occ.max(first_occluding_y[col_idx + self.size_x]);
-                }
-
-                // Enqueue cells at y <= max_neighbour_occ (adjacent to cliff/overhang shadow)
-                let upper_seed_y = if max_neighbour_occ >= start_y as i32 {
-                    (max_neighbour_occ as usize).min(self.size_y - 1)
-                } else {
-                    0
-                };
-                if max_neighbour_occ >= start_y as i32 {
-                    for ly in start_y..=upper_seed_y {
-                        queue.push_back(ly * layer + col_idx);
+                let mut max_neighbour_occ: Option<i32> = None;
+                let neighbours = [
+                    (lx > 0).then(|| col - 1),
+                    (lx + 1 < 16).then(|| col + 1),
+                    (lz > 0).then(|| col - 16),
+                    (lz + 1 < 16).then(|| col + 16),
+                ];
+                for neighbour in neighbours.into_iter().flatten() {
+                    if let Some(occ) = first_occluding_y[neighbour] {
+                        max_neighbour_occ = Some(max_neighbour_occ.map_or(occ, |v| v.max(occ)));
                     }
                 }
-
-                // Also enqueue the bottom-most direct-sky cell if it sits directly above a
-                // semi-transparent block (dampening in 1..15) and wasn't already enqueued above.
-                if start_y > 0 {
-                    let below_idx = (start_y - 1) * layer + col_idx;
-                    let below_damp = table.dampening(u32::from(self.states[below_idx]));
-                    if (1..15).contains(&below_damp) && max_neighbour_occ < start_y as i32 {
-                        queue.push_back(start_y * layer + col_idx);
+                if let Some(max_occ) = max_neighbour_occ
+                    && max_occ >= start_y
+                {
+                    let upper = max_occ.min(max_y - 1);
+                    for y in start_y..=upper {
+                        queues.increase.push_back((
+                            chunk_pos.x * 16 + lx as i32,
+                            y,
+                            chunk_pos.z * 16 + lz as i32,
+                            15,
+                        ));
+                    }
+                }
+                let below_idx = start_y - 1;
+                if below_idx >= min_y {
+                    let below_state = self.chunks[idx].get_block(lx, below_idx, lz);
+                    let below_damp = table.dampening(below_state);
+                    if (1..15).contains(&below_damp)
+                        && max_neighbour_occ.is_none_or(|v| v < start_y)
+                    {
+                        queues.increase.push_back((
+                            chunk_pos.x * 16 + lx as i32,
+                            start_y,
+                            chunk_pos.z * 16 + lz as i32,
+                            15,
+                        ));
                     }
                 }
             }
         }
+        self.process_increase(LightChannel::Sky, &mut queues, Some(chunk_pos));
+    }
 
-        // Phase 3: 3D BFS attenuation
-        while let Some(i) = queue.pop_front() {
-            let level = i32::from(self.sky_light[i]);
+    /// Reconciles this chunk's light seams with adjacent loaded neighbours using increase
+    /// propagation from both sides of each shared border.
+    pub fn check_chunk_edges(&mut self, pos: ChunkPos) {
+        let Some(center_idx) = self.chunk_index(pos) else {
+            return;
+        };
+        if !self.chunks[center_idx].is_light_initialized() {
+            return;
+        }
+        let (center_min_y, center_max_y, has_skylight) = {
+            let chunk = &self.chunks[center_idx];
+            (chunk.min_y(), chunk.max_y(), chunk.has_skylight())
+        };
+        let neighbors: Vec<(ChunkPos, usize, i32, i32, i32, i32)> =
+            [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .filter_map(|(dx, dz)| {
+                    let npos = ChunkPos::new(pos.x + dx, pos.z + dz);
+                    let nidx = self.chunk_index(npos)?;
+                    if !self.chunks[nidx].is_light_initialized() {
+                        return None;
+                    }
+                    let min_y = center_min_y.max(self.chunks[nidx].min_y());
+                    let max_y = center_max_y.min(self.chunks[nidx].max_y());
+                    (min_y < max_y).then_some((npos, nidx, dx, dz, min_y, max_y))
+                })
+                .collect();
+        if neighbors.is_empty() {
+            return;
+        }
+
+        let table = BlockLightTable::global();
+        for channel in [LightChannel::Block, LightChannel::Sky] {
+            if channel == LightChannel::Sky && !has_skylight {
+                continue;
+            }
+            let mut queues = LightQueues::default();
+            for &(npos, nidx, dx, dz, min_y, max_y) in &neighbors {
+                let center_chunk = &self.chunks[center_idx];
+                let neighbor_chunk = &self.chunks[nidx];
+                let (center_layers, neighbor_layers) = match channel {
+                    LightChannel::Block => {
+                        (center_chunk.block_light(), neighbor_chunk.block_light())
+                    }
+                    LightChannel::Sky => (center_chunk.sky_light(), neighbor_chunk.sky_light()),
+                };
+                let (Some(center_layers), Some(neighbor_layers)) = (center_layers, neighbor_layers)
+                else {
+                    continue;
+                };
+                let neighbor_min_y = neighbor_chunk.min_y();
+                let mut y = min_y;
+                while y < max_y {
+                    let c_rel = y - center_min_y;
+                    let n_rel = y - neighbor_min_y;
+                    let c_sec = (c_rel >> 4) as usize;
+                    let n_sec = (n_rel >> 4) as usize;
+                    let c_ly = (c_rel & 15) as usize;
+                    let n_ly = (n_rel & 15) as usize;
+                    let run = (16 - c_ly).min(16 - n_ly).min((max_y - y) as usize);
+                    let c_layer = &center_layers[c_sec];
+                    let n_layer = &neighbor_layers[n_sec];
+
+                    // Uniform layers with a level gap <= 1 can never lift the opposite border
+                    // cell by at least one level (attenuation is always >= 1).
+                    if let (Some(cl), Some(nl)) = (c_layer.uniform_level(), n_layer.uniform_level())
+                        && cl <= nl.saturating_add(1)
+                        && nl <= cl.saturating_add(1)
+                    {
+                        y += run as i32;
+                        continue;
+                    }
+
+                    for dy in 0..run {
+                        let wy = y + dy as i32;
+                        for t in 0..16usize {
+                            let (clx, clz, nlx, nlz) = match (dx, dz) {
+                                (1, 0) => (15, t, 0, t),
+                                (-1, 0) => (0, t, 15, t),
+                                (0, 1) => (t, 15, t, 0),
+                                _ => (t, 0, t, 15),
+                            };
+                            let center_level = c_layer.get(clx, c_ly + dy, clz);
+                            let neighbor_level = n_layer.get(nlx, n_ly + dy, nlz);
+                            if center_level > neighbor_level.saturating_add(1) {
+                                let neighbor_state = neighbor_chunk.get_block(nlx, wy, nlz);
+                                let atten = table.dampening(neighbor_state).max(1);
+                                if i32::from(center_level) - i32::from(atten)
+                                    > i32::from(neighbor_level)
+                                {
+                                    queues.increase.push_back((
+                                        pos.x * 16 + clx as i32,
+                                        wy,
+                                        pos.z * 16 + clz as i32,
+                                        center_level,
+                                    ));
+                                }
+                            } else if neighbor_level > center_level.saturating_add(1) {
+                                let center_state = center_chunk.get_block(clx, wy, clz);
+                                let atten = table.dampening(center_state).max(1);
+                                if i32::from(neighbor_level) - i32::from(atten)
+                                    > i32::from(center_level)
+                                {
+                                    queues.increase.push_back((
+                                        npos.x * 16 + nlx as i32,
+                                        wy,
+                                        npos.z * 16 + nlz as i32,
+                                        neighbor_level,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    y += run as i32;
+                }
+            }
+            self.process_increase(channel, &mut queues, None);
+        }
+    }
+
+    /// Drains pending block mutations for `pos`, coalescing repeated edits per cell, and
+    /// applies dual-queue incremental light updates for both channels.
+    pub fn apply_pending_changes(&mut self, pos: ChunkPos) -> usize {
+        let Some(&idx) = self.index.get(&pos) else {
+            return 0;
+        };
+        let pending = self.chunks[idx].take_pending_light_updates();
+        if pending.is_empty() {
+            return 0;
+        }
+        let changes: Vec<(BlockPos, u32, u32)> = pending
+            .into_iter()
+            .map(|(local, old_state, new_state)| {
+                (
+                    BlockPos::new(pos.x * 16 + local.x, local.y, pos.z * 16 + local.z),
+                    old_state,
+                    new_state,
+                )
+            })
+            .collect();
+        let count = changes.len();
+        self.apply_block_changes(&changes);
+        count
+    }
+
+    /// Applies a batch of block state transitions to block light and sky light. Repeated edits
+    /// at the same position are coalesced to their first old and last new state.
+    pub fn apply_block_changes(&mut self, changes: &[(BlockPos, u32, u32)]) {
+        let table = BlockLightTable::global();
+        let mut coalesced: HashMap<BlockPos, (u32, u32)> = HashMap::new();
+        for &(pos, old_state, new_state) in changes {
+            coalesced
+                .entry(pos)
+                .and_modify(|entry| entry.1 = new_state)
+                .or_insert((old_state, new_state));
+        }
+        let mut normalized: Vec<(BlockPos, u32, u32)> = coalesced
+            .into_iter()
+            .map(|(pos, (old_state, new_state))| (pos, old_state, new_state))
+            .collect();
+        normalized.sort_by_key(|(pos, _, _)| (pos.x, pos.y, pos.z));
+
+        let block_changes: Vec<BlockPos> = normalized
+            .iter()
+            .filter(|(_, old, new)| table.has_different_light_properties(*old, *new))
+            .map(|(pos, _, _)| *pos)
+            .collect();
+        if !block_changes.is_empty() {
+            self.apply_block_batch(&block_changes);
+        }
+        let sky_changes: Vec<(BlockPos, u32, u32)> = normalized
+            .iter()
+            .copied()
+            .filter(|(pos, old, new)| {
+                self.get_state(pos.x, pos.y, pos.z).is_some()
+                    && old != new
+                    && table.dampening(*old) != table.dampening(*new)
+            })
+            .collect();
+        if !sky_changes.is_empty() {
+            self.apply_sky_batch(&sky_changes);
+        }
+    }
+
+    fn apply_block_batch(&mut self, cells: &[BlockPos]) {
+        let mut queues = LightQueues::default();
+        for pos in cells {
+            if let Some(old) = self.get_light(LightChannel::Block, pos.x, pos.y, pos.z)
+                && old > 0
+            {
+                self.set_light(LightChannel::Block, pos.x, pos.y, pos.z, 0);
+                queues.decrease.push_back((pos.x, pos.y, pos.z, old));
+            }
+        }
+        self.process_decrease(LightChannel::Block, &mut queues);
+
+        let table = BlockLightTable::global();
+        for pos in cells {
+            let Some(state) = self.get_state(pos.x, pos.y, pos.z) else {
+                continue;
+            };
+            let source = table.emission(state);
+            if source > 0 {
+                queues.increase.push_back((pos.x, pos.y, pos.z, source));
+            }
+            let atten = i32::from(table.dampening(state).max(1));
+            for (dx, dy, dz) in DIRECTIONS {
+                if let Some(neighbour) =
+                    self.get_light(LightChannel::Block, pos.x + dx, pos.y + dy, pos.z + dz)
+                {
+                    let level = i32::from(neighbour) - atten;
+                    if level > 0 {
+                        queues
+                            .increase
+                            .push_back((pos.x, pos.y, pos.z, level as u8));
+                    }
+                }
+            }
+        }
+        self.process_increase(LightChannel::Block, &mut queues, None);
+    }
+
+    fn apply_sky_batch(&mut self, changes: &[(BlockPos, u32, u32)]) {
+        let table = BlockLightTable::global();
+        let by_pos: HashMap<(i32, i32, i32), (u32, u32)> = changes
+            .iter()
+            .map(|(pos, old, new)| ((pos.x, pos.y, pos.z), (*old, *new)))
+            .collect();
+        let mut columns: HashSet<(i32, i32)> =
+            changes.iter().map(|(pos, _, _)| (pos.x, pos.z)).collect();
+        let mut column_list: Vec<(i32, i32)> = columns.drain().collect();
+        column_list.sort_unstable();
+
+        // Recompute direct-sky sources for every changed column using the old state for
+        // changed cells above and the new state for clear-above propagation.
+        let mut affected: HashMap<(i32, i32, i32), u8> = HashMap::new();
+        for (x, z) in column_list {
+            let Some(&cpos) = self.index.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+                continue;
+            };
+            let min_y = self.chunks[cpos].min_y();
+            let max_y = self.chunks[cpos].max_y();
+            let mut old_clear_above = true;
+            let mut new_clear_above = true;
+            for y in (min_y..max_y).rev() {
+                let Some(current_state) = self.get_state(x, y, z) else {
+                    continue;
+                };
+                let (old_state, new_state) = by_pos
+                    .get(&(x, y, z))
+                    .copied()
+                    .unwrap_or((current_state, current_state));
+                let old_damp = table.dampening(old_state);
+                let new_damp = table.dampening(new_state);
+                let old_source = Self::sky_source(old_damp, old_clear_above, y, max_y);
+                let new_source = Self::sky_source(new_damp, new_clear_above, y, max_y);
+                if old_source != new_source || old_damp != new_damp {
+                    affected.insert((x, y, z), new_source);
+                }
+                old_clear_above &= old_damp == 0;
+                new_clear_above &= new_damp == 0;
+            }
+        }
+        if affected.is_empty() {
+            return;
+        }
+        let mut cells: Vec<((i32, i32, i32), u8)> = affected.into_iter().collect();
+        cells.sort_by_key(|(p, _)| *p);
+
+        let mut queues = LightQueues::default();
+        for &((x, y, z), _) in &cells {
+            if let Some(old) = self.get_light(LightChannel::Sky, x, y, z)
+                && old > 0
+            {
+                self.set_light(LightChannel::Sky, x, y, z, 0);
+                queues.decrease.push_back((x, y, z, old));
+            }
+        }
+        self.process_decrease(LightChannel::Sky, &mut queues);
+
+        for &((x, y, z), new_source) in &cells {
+            if new_source > 0 {
+                queues.increase.push_back((x, y, z, new_source));
+            }
+            let Some(state) = self.get_state(x, y, z) else {
+                continue;
+            };
+            let atten = i32::from(table.dampening(state).max(1));
+            for (dx, dy, dz) in DIRECTIONS {
+                if let Some(neighbour) = self.get_light(LightChannel::Sky, x + dx, y + dy, z + dz) {
+                    let level = i32::from(neighbour) - atten;
+                    if level > 0 {
+                        queues.increase.push_back((x, y, z, level as u8));
+                    }
+                }
+            }
+        }
+        self.process_increase(LightChannel::Sky, &mut queues, None);
+    }
+
+    fn sky_source(damp: u8, clear_above: bool, y: i32, max_y: i32) -> u8 {
+        if damp == 0 && clear_above {
+            15
+        } else if y + 1 == max_y && damp > 0 {
+            (15 - i32::from(damp.max(1))).max(0) as u8
+        } else {
+            0
+        }
+    }
+
+    fn intrinsic_source_for_cleared(&self, channel: LightChannel, x: i32, y: i32, z: i32) -> u8 {
+        let Some(state) = self.get_state(x, y, z) else {
+            return 0;
+        };
+        let table = BlockLightTable::global();
+        match channel {
+            LightChannel::Block => table.emission(state),
+            LightChannel::Sky => {
+                let Some(&idx) = self.index.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+                    return 0;
+                };
+                if y + 1 == self.chunks[idx].max_y() {
+                    let damp = table.dampening(state);
+                    if damp > 0 {
+                        return (15 - i32::from(damp.max(1))).max(0) as u8;
+                    }
+                }
+                0
+            }
+        }
+    }
+
+    fn process_decrease(&mut self, channel: LightChannel, queues: &mut LightQueues) {
+        while let Some((x, y, z, old_level)) = queues.decrease.pop_front() {
+            for (dx, dy, dz) in DIRECTIONS {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                let Some(neighbour_level) = self.get_light(channel, nx, ny, nz) else {
+                    continue;
+                };
+                if neighbour_level == 0 {
+                    continue;
+                }
+                if neighbour_level < old_level {
+                    self.set_light(channel, nx, ny, nz, 0);
+                    let source = self.intrinsic_source_for_cleared(channel, nx, ny, nz);
+                    if source > 0 {
+                        queues.increase.push_back((nx, ny, nz, source));
+                    }
+                    queues.decrease.push_back((nx, ny, nz, neighbour_level));
+                } else {
+                    queues.increase.push_back((nx, ny, nz, neighbour_level));
+                }
+            }
+        }
+    }
+
+    fn process_increase(
+        &mut self,
+        channel: LightChannel,
+        queues: &mut LightQueues,
+        limit_chunk: Option<ChunkPos>,
+    ) {
+        let table = BlockLightTable::global();
+        while let Some((x, y, z, queued_level)) = queues.increase.pop_front() {
+            let Some(current) = self.get_light(channel, x, y, z) else {
+                continue;
+            };
+            let level = queued_level.max(current);
+            if level > current {
+                self.set_light(channel, x, y, z, level);
+            }
             if level <= 1 {
                 continue;
             }
-            let x = i % self.size_x;
-            let z = (i / self.size_x) % self.size_z;
-            let y = i / layer;
-
-            let mut neighbours = [0usize; 6];
-            let mut count = 0;
-            if x > 0 {
-                neighbours[count] = i - 1;
-                count += 1;
-            }
-            if x + 1 < self.size_x {
-                neighbours[count] = i + 1;
-                count += 1;
-            }
-            if z > 0 {
-                neighbours[count] = i - self.size_x;
-                count += 1;
-            }
-            if z + 1 < self.size_z {
-                neighbours[count] = i + self.size_x;
-                count += 1;
-            }
-            if y > 0 {
-                neighbours[count] = i - layer;
-                count += 1;
-            }
-            if y + 1 < self.size_y {
-                neighbours[count] = i + layer;
-                count += 1;
-            }
-
-            for &n in &neighbours[..count] {
-                let opacity = i32::from(table.dampening(u32::from(self.states[n])).max(1));
-                let new_level = level - opacity;
-                if new_level > i32::from(self.sky_light[n]) {
-                    self.sky_light[n] = new_level as u8;
+            for (dx, dy, dz) in DIRECTIONS {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if let Some(limit) = limit_chunk
+                    && ChunkPos::new(nx >> 4, nz >> 4) != limit
+                {
+                    continue;
+                }
+                let Some(state) = self.get_state(nx, ny, nz) else {
+                    continue;
+                };
+                let atten = i32::from(table.dampening(state).max(1));
+                let new_level = i32::from(level) - atten;
+                if new_level <= 0 {
+                    continue;
+                }
+                let Some(neighbour_level) = self.get_light(channel, nx, ny, nz) else {
+                    continue;
+                };
+                if new_level > i32::from(neighbour_level) {
+                    let new_level = new_level as u8;
+                    self.set_light(channel, nx, ny, nz, new_level);
                     if new_level > 1 {
-                        queue.push_back(n);
+                        queues.increase.push_back((nx, ny, nz, new_level));
                     }
                 }
             }
         }
-    }
-
-    /// Copies the sky light of the chunk column at `pos` into one `DataLayer` per section.
-    /// Sections or cells outside the region stay dark.
-    pub fn extract_sky_light(
-        &self,
-        pos: ChunkPos,
-        min_y: i32,
-        section_count: usize,
-    ) -> Vec<DataLayer> {
-        let mut layers = Vec::with_capacity(section_count);
-        for sec_idx in 0..section_count {
-            let mut layer = DataLayer::new_filled(0);
-            let base_y = min_y + sec_idx as i32 * 16;
-            for ly in 0..16 {
-                for lz in 0..16 {
-                    for lx in 0..16 {
-                        let level = self.sky_light(
-                            pos.x * 16 + lx as i32,
-                            base_y + ly as i32,
-                            pos.z * 16 + lz as i32,
-                        );
-                        if level > 0 {
-                            layer.set(lx, ly, lz, level);
-                        }
-                    }
-                }
-            }
-            layers.push(layer);
-        }
-        layers
-    }
-
-    /// Copies the block light of the chunk column at `pos` into one `DataLayer` per section.
-    /// Sections or cells outside the region stay dark.
-    pub fn extract_block_light(
-        &self,
-        pos: ChunkPos,
-        min_y: i32,
-        section_count: usize,
-    ) -> Vec<DataLayer> {
-        let mut layers = Vec::with_capacity(section_count);
-        for sec_idx in 0..section_count {
-            let mut layer = DataLayer::new_filled(0);
-            let base_y = min_y + sec_idx as i32 * 16;
-            for ly in 0..16 {
-                for lz in 0..16 {
-                    for lx in 0..16 {
-                        let level = self.light(
-                            pos.x * 16 + lx as i32,
-                            base_y + ly as i32,
-                            pos.z * 16 + lz as i32,
-                        );
-                        if level > 0 {
-                            layer.set(lx, ly, lz, level);
-                        }
-                    }
-                }
-            }
-            layers.push(layer);
-        }
-        layers
     }
 }
 
@@ -617,9 +907,9 @@ impl ChunkLightData {
         let mut block_updates = Vec::new();
 
         let fallback_sky: Option<Vec<DataLayer>> = if chunk.has_skylight() && sky_light.is_none() {
-            let mut region = BlockRegion::around(chunk, 0, |_| None);
-            region.propagate_sky_light();
-            Some(region.extract_sky_light(chunk.pos(), chunk.min_y(), section_count))
+            let mut standalone = chunk.clone();
+            standalone.initialize_light();
+            Some(standalone.sky_light().unwrap_or(&[]).to_vec())
         } else {
             None
         };
@@ -725,30 +1015,43 @@ mod tests {
             .unwrap_or_else(|| panic!("missing block {name}"))
     }
 
-    /// Builds a single-chunk region from `chunk` (no neighbours).
-    fn region_of(chunk: &Chunk) -> BlockRegion {
-        BlockRegion::around(chunk, 0, |_| None)
-    }
-
     #[test]
     fn data_layer_nibble_get_set() {
         let mut layer = DataLayer::new_filled(0);
         assert!(layer.is_all_zero());
+        assert_eq!(layer.uniform_level(), Some(0));
 
         layer.set(0, 0, 0, 15);
         layer.set(1, 0, 0, 7);
         layer.set(15, 15, 15, 12);
         assert!(!layer.is_all_zero());
+        assert_eq!(layer.uniform_level(), None);
         assert_eq!(layer.get(0, 0, 0), 15);
         assert_eq!(layer.get(1, 0, 0), 7);
         assert_eq!(layer.get(2, 0, 0), 0);
         assert_eq!(layer.get(15, 15, 15), 12);
+
+        let filled = DataLayer::new_filled(15);
+        assert_eq!(filled.uniform_level(), Some(15));
+        assert_eq!(
+            DataLayer::from_bytes(filled.as_bytes())
+                .unwrap()
+                .uniform_level(),
+            Some(15)
+        );
+        assert_eq!(
+            DataLayer::from_bytes(layer.as_bytes())
+                .unwrap()
+                .uniform_level(),
+            None
+        );
     }
 
     #[test]
     fn superflat_skylight_illuminates_above_floor() {
-        let chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
-        let block_light = vec![DataLayer::default(); chunk.sections().len()];
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.initialize_light();
+        let block_light = chunk.block_light().unwrap().to_vec();
         let light = ChunkLightData::compute(&chunk, &block_light);
         // Bottom section (light_idx 1) is solid stone -> dark; sections 2..=25 (24 sections) are lit
         assert!(light.empty_sky_y_mask[0]);
@@ -780,15 +1083,13 @@ mod tests {
         let stone = state("minecraft:stone");
         // Floor top is y = -49; place a torch one above it in open air
         chunk.set_block(8, -48, 8, torch);
+        chunk.initialize_light();
 
-        let mut region = region_of(&chunk);
-        region.propagate_block_light();
-
-        assert_eq!(region.light(8, -48, 8), 14);
-        assert_eq!(region.light(9, -48, 8), 13);
-        assert_eq!(region.light(12, -48, 8), 10);
+        assert_eq!(chunk.block_light_at(8, -48, 8), 14);
+        assert_eq!(chunk.block_light_at(9, -48, 8), 13);
+        assert_eq!(chunk.block_light_at(12, -48, 8), 10);
         // Stone below the torch blocks light completely
-        assert_eq!(region.light(8, -49, 8), 0);
+        assert_eq!(chunk.block_light_at(8, -49, 8), 0);
 
         // A cell fully enclosed by stone receives no light
         let mut enclosed = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
@@ -802,43 +1103,37 @@ mod tests {
                 }
             }
         }
-        let mut region = region_of(&enclosed);
-        region.propagate_block_light();
-        assert_eq!(region.light(12, -48, 8), 0);
-        assert_eq!(region.light(11, -48, 8), 0);
+        enclosed.initialize_light();
+        assert_eq!(enclosed.block_light_at(12, -48, 8), 0);
+        assert_eq!(enclosed.block_light_at(11, -48, 8), 0);
     }
 
     #[test]
     fn block_light_propagates_across_chunk_borders() {
-        let center = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        let mut center = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
         let mut east = SuperflatGenerator::default().generate_chunk(ChunkPos::new(1, 0));
         // Torch in the east chunk, two blocks away from the centre chunk border
         east.set_block(1, -48, 8, state("minecraft:torch"));
 
-        let mut region =
-            BlockRegion::new(0, center.min_y(), 0, 32, center.sections().len() * 16, 16);
-        region.copy_chunk(&center);
-        region.copy_chunk(&east);
-        region.propagate_block_light();
+        center.initialize_light();
+        east.initialize_light();
+        {
+            let mut world = LightWorld::new([&mut center, &mut east]);
+            world.check_chunk_edges(ChunkPos::ZERO);
+        }
 
         // East chunk local x=1 -> world x=17; centre chunk x=15 is two blocks away
-        assert_eq!(region.light(17, -48, 8), 14);
-        assert_eq!(region.light(15, -48, 8), 12);
-
-        let layers =
-            region.extract_block_light(ChunkPos::ZERO, center.min_y(), center.sections().len());
-        // Section 1 covers y -48..-33; the torch light sits at local y = 0
-        assert_eq!(layers[1].get(15, 0, 8), 12);
-        assert_eq!(layers[1].get(0, 0, 8), 0);
+        assert_eq!(east.block_light_at(1, -48, 8), 14);
+        assert_eq!(center.block_light_at(15, -48, 8), 12);
+        assert_eq!(center.block_light_at(0, -48, 8), 0);
     }
 
     #[test]
     fn light_update_packet_encodes_chunk_pos_and_masks() {
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::new(3, -2));
         chunk.set_block(8, -48, 8, state("minecraft:torch"));
-        let mut region = region_of(&chunk);
-        region.propagate_block_light();
-        let layers = region.extract_block_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
+        chunk.initialize_light();
+        let layers = chunk.block_light().unwrap().to_vec();
         let light = ChunkLightData::compute(&chunk, &layers);
 
         let body = light.encode_light_update_packet(chunk.pos());
@@ -861,11 +1156,10 @@ mod tests {
                 chunk.set_block(x, -40, z, glass);
             }
         }
-        let mut region = region_of(&chunk);
-        region.propagate_sky_light();
+        chunk.initialize_light();
         // Air below glass ceiling (y = -48, just above the stone floor at y = -49) stays at 15
-        assert_eq!(region.sky_light(8, -48, 8), 15);
-        assert_eq!(region.sky_light(8, -40, 8), 15);
+        assert_eq!(chunk.sky_light_at(8, -48, 8), 15);
+        assert_eq!(chunk.sky_light_at(8, -40, 8), 15);
     }
 
     #[test]
@@ -878,17 +1172,16 @@ mod tests {
                 chunk.set_block(x, -45, z, stone);
             }
         }
-        let mut region = region_of(&chunk);
-        region.propagate_sky_light();
+        chunk.initialize_light();
 
         // Open sky outside overhang
-        assert_eq!(region.sky_light(2, -46, 8), 15);
+        assert_eq!(chunk.sky_light_at(2, -46, 8), 15);
         // Immediately under edge of overhang (1 block in from x=2)
-        assert_eq!(region.sky_light(3, -46, 8), 14);
+        assert_eq!(chunk.sky_light_at(3, -46, 8), 14);
         // Further under the overhang at x=7 (5 blocks in) -> 15 - 5 = 10
-        assert_eq!(region.sky_light(7, -46, 8), 10);
+        assert_eq!(chunk.sky_light_at(7, -46, 8), 10);
         // Directly inside the stone block itself is 0
-        assert_eq!(region.sky_light(7, -45, 8), 0);
+        assert_eq!(chunk.sky_light_at(7, -45, 8), 0);
     }
 
     #[test]
@@ -903,13 +1196,12 @@ mod tests {
                 }
             }
         }
-        let mut region = region_of(&chunk);
-        region.propagate_sky_light();
+        chunk.initialize_light();
 
-        assert_eq!(region.sky_light(8, -40, 8), 15);
-        assert_eq!(region.sky_light(8, -41, 8), 14);
-        assert_eq!(region.sky_light(8, -42, 8), 13);
-        assert_eq!(region.sky_light(8, -48, 8), 7);
+        assert_eq!(chunk.sky_light_at(8, -40, 8), 15);
+        assert_eq!(chunk.sky_light_at(8, -41, 8), 14);
+        assert_eq!(chunk.sky_light_at(8, -42, 8), 13);
+        assert_eq!(chunk.sky_light_at(8, -48, 8), 7);
     }
 
     #[test]
@@ -931,19 +1223,429 @@ mod tests {
         assert!(light.sky_y_mask.iter().all(|b| !*b));
     }
 
+    fn assert_same_light(chunk: &Chunk, label: &str) {
+        let mut reference = chunk.clone();
+        let _ = reference.sections_mut();
+        reference.initialize_light();
+        assert!(
+            chunk.block_light() == reference.block_light(),
+            "block light mismatch after {label}"
+        );
+        assert!(
+            chunk.sky_light() == reference.sky_light(),
+            "sky light mismatch after {label}"
+        );
+    }
+
+    #[test]
+    fn incremental_batches_match_fresh_initialization() {
+        let air = 0;
+        let stone = state("minecraft:stone");
+        let glass = state("minecraft:glass");
+        let water = state("minecraft:water");
+        let torch = state("minecraft:torch");
+        let choices = [air, stone, glass, water, torch];
+
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.initialize_light();
+        let mut seed = 0x4d59_5df4u32;
+        for step in 0..24 {
+            let batch = 1 + (next_seed(&mut seed) % 4) as usize;
+            for _ in 0..batch {
+                let x = 2 + (next_seed(&mut seed) % 12) as usize;
+                let z = 2 + (next_seed(&mut seed) % 12) as usize;
+                let y = -50 + (next_seed(&mut seed) % 14) as i32;
+                let state_id = choices[(next_seed(&mut seed) as usize) % choices.len()];
+                chunk.set_block(x, y, z, state_id);
+            }
+            {
+                let mut world = LightWorld::new([&mut chunk]);
+                world.apply_pending_changes(ChunkPos::ZERO);
+            }
+            assert_same_light(&chunk, &format!("step {step}"));
+        }
+    }
+
+    #[test]
+    fn local_block_change_only_touches_chunks_within_light_radius() {
+        let positions: Vec<ChunkPos> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(dx, dz)))
+            .collect();
+        let mut chunks: Vec<Chunk> = positions
+            .iter()
+            .map(|&p| SuperflatGenerator::default().generate_chunk(p))
+            .collect();
+        {
+            let mut world = LightWorld::new(chunks.iter_mut());
+            for &pos in &positions {
+                world.ensure_chunk_initialized(pos);
+            }
+            for &pos in &positions {
+                world.check_chunk_edges(pos);
+            }
+        }
+
+        let corner = positions
+            .iter()
+            .position(|p| *p == ChunkPos::new(1, 1))
+            .unwrap();
+        let corner_before = chunks[corner].block_light().unwrap().to_vec();
+        let center = positions.iter().position(|p| *p == ChunkPos::ZERO).unwrap();
+        // Torch in the middle of the centre chunk: 16 blocks (Manhattan) from chunk (1, 1).
+        chunks[center].set_block(8, -48, 8, state("minecraft:torch"));
+        {
+            let mut world = LightWorld::new(chunks.iter_mut());
+            let applied = world.apply_pending_changes(ChunkPos::ZERO);
+            assert_eq!(applied, 1);
+            assert!(world.changed_chunks().contains(&ChunkPos::ZERO));
+            for dx in [-1, 1] {
+                for dz in [-1, 1] {
+                    let diagonal = ChunkPos::new(dx, dz);
+                    assert!(
+                        !world.changed_chunks().contains(&diagonal),
+                        "diagonal chunk {diagonal:?} must stay untouched"
+                    );
+                }
+            }
+        }
+        assert_eq!(chunks[corner].block_light().unwrap(), corner_before);
+    }
+
+    #[test]
+    fn incremental_cross_chunk_matches_fresh_seam_reconciliation() {
+        let air = 0;
+        let stone = state("minecraft:stone");
+        let glass = state("minecraft:glass");
+        let water = state("minecraft:water");
+        let torch = state("minecraft:torch");
+        let choices = [air, stone, glass, water, torch];
+        let center_pos = ChunkPos::ZERO;
+        let east_pos = ChunkPos::new(1, 0);
+
+        let mut center = SuperflatGenerator::default().generate_chunk(center_pos);
+        let mut east = SuperflatGenerator::default().generate_chunk(east_pos);
+        {
+            let mut world = LightWorld::new([&mut center, &mut east]);
+            world.ensure_chunk_initialized(center_pos);
+            world.ensure_chunk_initialized(east_pos);
+            world.check_chunk_edges(center_pos);
+            world.check_chunk_edges(east_pos);
+        }
+
+        // Seed a torch on the shared border and make sure the neighbour was updated too.
+        center.set_block(15, -48, 8, torch);
+        {
+            let mut world = LightWorld::new([&mut center, &mut east]);
+            world.apply_pending_changes(center_pos);
+            assert!(world.changed_chunks().contains(&center_pos));
+            assert!(world.changed_chunks().contains(&east_pos));
+        }
+        assert!(east.block_light_at(0, -48, 8) > 0);
+
+        let mut seed = 0x91e1_0da7u32;
+        for step in 0..20 {
+            let batch = 1 + (next_seed(&mut seed) % 4) as usize;
+            for _ in 0..batch {
+                let (chunk, x) = if next_seed(&mut seed) % 2 == 0 {
+                    let x = if next_seed(&mut seed) % 2 == 0 {
+                        15
+                    } else {
+                        next_seed(&mut seed) % 16
+                    };
+                    (&mut center, x as usize)
+                } else {
+                    let x = if next_seed(&mut seed) % 2 == 0 {
+                        0
+                    } else {
+                        next_seed(&mut seed) % 16
+                    };
+                    (&mut east, x as usize)
+                };
+                let z = (next_seed(&mut seed) % 16) as usize;
+                let y = -50 + (next_seed(&mut seed) % 14) as i32;
+                let state_id = choices[(next_seed(&mut seed) as usize) % choices.len()];
+                chunk.set_block(x, y, z, state_id);
+            }
+            {
+                let mut world = LightWorld::new([&mut center, &mut east]);
+                world.apply_pending_changes(center_pos);
+                world.apply_pending_changes(east_pos);
+            }
+
+            let mut reference_center = center.clone();
+            let mut reference_east = east.clone();
+            reference_center.sections_mut();
+            reference_east.sections_mut();
+            {
+                let mut world = LightWorld::new([&mut reference_center, &mut reference_east]);
+                world.ensure_chunk_initialized(center_pos);
+                world.ensure_chunk_initialized(east_pos);
+                world.check_chunk_edges(center_pos);
+                world.check_chunk_edges(east_pos);
+            }
+            assert_eq!(
+                center.block_light(),
+                reference_center.block_light(),
+                "center block light mismatch at step {step}"
+            );
+            assert_eq!(
+                east.block_light(),
+                reference_east.block_light(),
+                "east block light mismatch at step {step}"
+            );
+            assert_eq!(
+                center.sky_light(),
+                reference_center.sky_light(),
+                "center sky light mismatch at step {step}"
+            );
+            assert_eq!(
+                east.sky_light(),
+                reference_east.sky_light(),
+                "east sky light mismatch at step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn pending_light_edits_are_not_persisted_as_stale_light() {
+        use crate::world::anvil::{RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
+
+        let torch = state("minecraft:torch");
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.initialize_light();
+        chunk.set_block(8, -48, 8, torch);
+        assert!(chunk.has_pending_light_updates());
+
+        let nbt = chunk_to_nbt(&chunk, &RegistryAnvilMapper);
+        let mut restored =
+            chunk_from_nbt(&nbt, &RegistryAnvilMapper, chunk.sections().len()).unwrap();
+        assert!(!restored.is_light_initialized());
+        restored.initialize_light();
+        assert_eq!(restored.block_light_at(8, -48, 8), 14);
+        assert_same_light(&restored, "reload after pending edit");
+    }
+
+    #[test]
+    fn removing_torch_and_opening_skylight_restore_light() {
+        let stone = state("minecraft:stone");
+        let torch = state("minecraft:torch");
+        let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
+        chunk.initialize_light();
+
+        // A roof over a 5x5 room with a torch inside, then remove torch and roof block.
+        for z in 5..=9 {
+            for x in 5..=9 {
+                chunk.set_block(x, -45, z, stone);
+            }
+        }
+        chunk.set_block(7, -48, 7, torch);
+        {
+            let mut world = LightWorld::new([&mut chunk]);
+            world.apply_pending_changes(ChunkPos::ZERO);
+        }
+        assert!(chunk.block_light_at(7, -48, 7) > 0);
+        assert_same_light(&chunk, "roof and torch placement");
+
+        chunk.set_block(7, -48, 7, 0);
+        chunk.set_block(7, -45, 7, 0);
+        {
+            let mut world = LightWorld::new([&mut chunk]);
+            world.apply_pending_changes(ChunkPos::ZERO);
+        }
+        assert_same_light(&chunk, "torch removal and roof opening");
+        assert_eq!(chunk.sky_light_at(7, -48, 7), 15);
+    }
+
+    #[test]
+    #[ignore = "stress test; run with cargo test --release --lib light_engine_stress -- --ignored --nocapture"]
+    fn light_engine_stress() {
+        use std::time::{Duration, Instant};
+
+        let air = 0;
+        let stone = state("minecraft:stone");
+        let glass = state("minecraft:glass");
+        let water = state("minecraft:water");
+        let torch = state("minecraft:torch");
+        let glowstone = state("minecraft:glowstone");
+        let choices = [air, stone, glass, water, torch, glowstone];
+
+        let positions: Vec<ChunkPos> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(dx, dz)))
+            .collect();
+        let mut chunks: Vec<Chunk> = positions
+            .iter()
+            .map(|&p| SuperflatGenerator::default().generate_chunk(p))
+            .collect();
+
+        let init_start = Instant::now();
+        {
+            let mut world = LightWorld::new(chunks.iter_mut());
+            for &pos in &positions {
+                assert!(world.ensure_chunk_initialized(pos));
+            }
+        }
+        let init_elapsed = init_start.elapsed();
+        let edge_start = Instant::now();
+        {
+            let mut world = LightWorld::new(chunks.iter_mut());
+            for &pos in &positions {
+                world.check_chunk_edges(pos);
+            }
+        }
+        let edge_elapsed = edge_start.elapsed();
+        let edge_repeat_start = Instant::now();
+        let edge_checks = 50u32;
+        for _ in 0..edge_checks {
+            let mut world = LightWorld::new(chunks.iter_mut());
+            for &pos in &positions {
+                world.check_chunk_edges(pos);
+            }
+        }
+        let edge_repeat_avg = edge_repeat_start.elapsed() / edge_checks;
+
+        let steps = 2000u32;
+        let verify_every = 200u32;
+        let mut seed = 0x51a7_c0deu32;
+        let mut durations: Vec<Duration> = Vec::with_capacity(steps as usize);
+        let mut edits = 0usize;
+        let mut applied = 0usize;
+        let mut changed_chunk_total = 0usize;
+        let mut verify_elapsed = Duration::ZERO;
+        let mut max_changed_per_batch = 0usize;
+
+        for step in 0..steps {
+            let batch = 1 + (next_seed(&mut seed) % 4) as usize;
+            let mut touched: Vec<ChunkPos> = Vec::new();
+            for _ in 0..batch {
+                let ci = (next_seed(&mut seed) as usize) % positions.len();
+                let x = (next_seed(&mut seed) % 16) as usize;
+                let z = (next_seed(&mut seed) % 16) as usize;
+                let y = -50 + (next_seed(&mut seed) % 14) as i32;
+                let state_id = choices[(next_seed(&mut seed) as usize) % choices.len()];
+                if chunks[ci].set_block(x, y, z, state_id).is_some() {
+                    edits += 1;
+                    let pos = positions[ci];
+                    if !touched.contains(&pos) {
+                        touched.push(pos);
+                    }
+                }
+            }
+            let batch_start = Instant::now();
+            {
+                let mut world = LightWorld::new(chunks.iter_mut());
+                for &pos in &touched {
+                    applied += world.apply_pending_changes(pos);
+                }
+                let changed = world.changed_chunks().len();
+                changed_chunk_total += changed;
+                max_changed_per_batch = max_changed_per_batch.max(changed);
+            }
+            durations.push(batch_start.elapsed());
+
+            if (step + 1) % verify_every == 0 {
+                let verify_start = Instant::now();
+                let mut references: Vec<Chunk> = chunks
+                    .iter()
+                    .map(|chunk| {
+                        let mut copy = chunk.clone();
+                        copy.sections_mut();
+                        copy
+                    })
+                    .collect();
+                {
+                    let mut world = LightWorld::new(references.iter_mut());
+                    for &pos in &positions {
+                        world.ensure_chunk_initialized(pos);
+                    }
+                    for &pos in &positions {
+                        world.check_chunk_edges(pos);
+                    }
+                }
+                for (i, pos) in positions.iter().enumerate() {
+                    assert_eq!(
+                        chunks[i].block_light(),
+                        references[i].block_light(),
+                        "block light mismatch at step {} chunk {:?}",
+                        step + 1,
+                        pos
+                    );
+                    assert_eq!(
+                        chunks[i].sky_light(),
+                        references[i].sky_light(),
+                        "sky light mismatch at step {} chunk {:?}",
+                        step + 1,
+                        pos
+                    );
+                }
+                verify_elapsed += verify_start.elapsed();
+            }
+        }
+
+        durations.sort_unstable();
+        let total: Duration = durations.iter().sum();
+        let n = durations.len();
+        let p50 = durations[n / 2];
+        let p95 = durations[n * 95 / 100];
+        let p99 = durations[n * 99 / 100];
+
+        let full_runs = 30u32;
+        let full_start = Instant::now();
+        for _ in 0..full_runs {
+            for chunk in &mut chunks {
+                let _ = chunk.sections_mut();
+            }
+            let mut world = LightWorld::new(chunks.iter_mut());
+            for &pos in &positions {
+                world.ensure_chunk_initialized(pos);
+            }
+            for &pos in &positions {
+                world.check_chunk_edges(pos);
+            }
+        }
+        let full_avg = full_start.elapsed() / full_runs;
+
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        println!(
+            "[stress] 3x3 init={:.3}ms edges={:.3}ms edges_repeat_avg={:.3}ms full_recompute_avg={:.3}ms",
+            ms(init_elapsed),
+            ms(edge_elapsed),
+            ms(edge_repeat_avg),
+            ms(full_avg)
+        );
+        println!(
+            "[stress] batches={} edits={} applied={} avg_batch={:.3}ms p50={:.3}ms p95={:.3}ms p99={:.3}ms total={:.3}ms edits/s={:.0}",
+            steps,
+            edits,
+            applied,
+            ms(total) / steps as f64,
+            ms(p50),
+            ms(p95),
+            ms(p99),
+            ms(total),
+            edits as f64 / total.as_secs_f64()
+        );
+        println!(
+            "[stress] changed_chunks avg={:.2} max={} verify_avg={:.3}ms",
+            changed_chunk_total as f64 / steps as f64,
+            max_changed_per_batch,
+            ms(verify_elapsed) / (steps / verify_every) as f64
+        );
+    }
+
+    fn next_seed(seed: &mut u32) -> u32 {
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *seed >> 8
+    }
+
     #[test]
     fn anvil_roundtrip_preserves_block_and_sky_light() {
         use crate::world::anvil::{RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
         chunk.set_block(8, -48, 8, state("minecraft:torch"));
-        let mut region = region_of(&chunk);
-        region.propagate_block_light();
-        region.propagate_sky_light();
-        let block_layers =
-            region.extract_block_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
-        let sky_layers =
-            region.extract_sky_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
+        chunk.initialize_light();
+        let block_layers = chunk.block_light().unwrap().to_vec();
+        let sky_layers = chunk.sky_light().unwrap().to_vec();
         chunk.set_block_light(block_layers.clone());
         chunk.set_sky_light(sky_layers.clone());
 

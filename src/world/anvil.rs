@@ -110,7 +110,8 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
     root.insert("LastUpdate", NbtTag::Long(0));
     root.insert("InhabitedTime", NbtTag::Long(0));
     root.insert("Status", NbtTag::String("minecraft:full".to_owned()));
-    if chunk.block_light().is_some() || chunk.sky_light().is_some() {
+    let save_light = !chunk.has_pending_light_updates();
+    if save_light && (chunk.block_light().is_some() || chunk.sky_light().is_some()) {
         root.insert("isLightOn", NbtTag::Byte(1));
     }
 
@@ -154,12 +155,14 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
         }
         sec_tag.insert("biomes", NbtTag::Compound(biomes));
 
-        if let Some(layer) = chunk.block_light().and_then(|layers| layers.get(idx))
+        if save_light
+            && let Some(layer) = chunk.block_light().and_then(|layers| layers.get(idx))
             && !layer.is_all_zero()
         {
             sec_tag.insert("BlockLight", NbtTag::ByteArray(layer.to_i8_vec()));
         }
-        if chunk.has_skylight()
+        if save_light
+            && chunk.has_skylight()
             && let Some(layer) = chunk.sky_light().and_then(|layers| layers.get(idx))
             && !layer.is_all_zero()
         {

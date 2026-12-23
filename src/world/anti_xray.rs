@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::{BlockPos, GameRegistries};
 
-use super::light::{BlockLightTable, BlockRegion};
+use super::light::{BlockAccess, BlockLightTable};
 use super::palette::PalettedContainer;
 
 /// Paper-style Anti-Xray engine mode.
@@ -257,22 +257,21 @@ impl AntiXrayEngine {
     /// Whether a block state counts as a solid neighbour. Positions outside the sampled region
     /// and cells of chunks that are not loaded count as solid, so hidden blocks on chunk
     /// borders stay hidden until their neighbour is actually known.
-    fn is_solid_at(&self, region: &BlockRegion, x: i32, y: i32, z: i32) -> bool {
-        if !region.contains(x, y, z) || !region.chunk_loaded(x, z) {
+    fn is_solid_at<V: BlockAccess>(&self, view: &V, x: i32, y: i32, z: i32) -> bool {
+        let Some(state) = view.block_state_if_loaded(x, y, z) else {
             return true;
-        }
-        let state = region.state(x, y, z);
+        };
         self.solid.get(state as usize).copied().unwrap_or(true)
     }
 
     /// Whether a hidden block at `(x, y, z)` touches a non-solid block and must stay visible.
-    fn is_exposed(&self, region: &BlockRegion, x: i32, y: i32, z: i32) -> bool {
-        !self.is_solid_at(region, x - 1, y, z)
-            || !self.is_solid_at(region, x + 1, y, z)
-            || !self.is_solid_at(region, x, y - 1, z)
-            || !self.is_solid_at(region, x, y + 1, z)
-            || !self.is_solid_at(region, x, y, z - 1)
-            || !self.is_solid_at(region, x, y, z + 1)
+    fn is_exposed<V: BlockAccess>(&self, view: &V, x: i32, y: i32, z: i32) -> bool {
+        !self.is_solid_at(view, x - 1, y, z)
+            || !self.is_solid_at(view, x + 1, y, z)
+            || !self.is_solid_at(view, x, y - 1, z)
+            || !self.is_solid_at(view, x, y + 1, z)
+            || !self.is_solid_at(view, x, y, z - 1)
+            || !self.is_solid_at(view, x, y, z + 1)
     }
 
     /// Replacement state for a hidden block in the section starting at `section_bottom_y`.
@@ -299,10 +298,10 @@ impl AntiXrayEngine {
     /// Returns an obfuscated copy of `blocks` for the section whose `(0, 0, 0)` corner is at
     /// world position `(origin_x, section_bottom_y, origin_z)`, or `None` when the engine is
     /// disabled, the section is above `max_y`, or nothing needs replacing.
-    pub fn obfuscate_section(
+    pub fn obfuscate_section<V: BlockAccess>(
         &self,
         blocks: &PalettedContainer,
-        region: &BlockRegion,
+        view: &V,
         origin_x: i32,
         section_bottom_y: i32,
         origin_z: i32,
@@ -331,7 +330,7 @@ impl AntiXrayEngine {
                         section_bottom_y + ly as i32,
                         origin_z + lz as i32,
                     );
-                    if self.is_exposed(region, x, y, z) {
+                    if self.is_exposed(view, x, y, z) {
                         continue;
                     }
                     out.set(index, self.replacement(section_bottom_y, x, y, z));
@@ -405,17 +404,8 @@ mod tests {
         chunk
     }
 
-    fn region_of(chunk: &Chunk) -> BlockRegion {
-        let mut region = BlockRegion::new(
-            chunk.pos().x * 16,
-            chunk.min_y(),
-            chunk.pos().z * 16,
-            16,
-            chunk.sections().len() * 16,
-            16,
-        );
-        region.copy_chunk(chunk);
-        region
+    fn view_of(chunk: &Chunk) -> super::super::light::ChunkBlockView<'_> {
+        super::super::light::ChunkBlockView::new([chunk])
     }
 
     #[test]
@@ -442,10 +432,10 @@ mod tests {
 
         let ore = state("minecraft:diamond_ore");
         let buried = chunk_with_buried(ore);
-        let region = region_of(&buried);
+        let view = view_of(&buried);
         let section = &buried.sections()[1]; // y -48..-33
         let out = eng
-            .obfuscate_section(section.blocks(), &region, 0, -48, 0)
+            .obfuscate_section(section.blocks(), &view, 0, -48, 0)
             .expect("buried ore must be obfuscated");
         // Section bottom Y (-48) < 0 -> Paper replaces hidden blocks with deepslate
         assert_eq!(out.get(BURIED_INDEX), state("minecraft:deepslate"));
@@ -453,10 +443,10 @@ mod tests {
         // Open the block above the ore -> it is exposed and must stay visible
         let mut exposed = buried.clone();
         exposed.set_block(8, -47, 8, 0);
-        let region = region_of(&exposed);
+        let view = view_of(&exposed);
         let section = &exposed.sections()[1];
         assert!(
-            eng.obfuscate_section(section.blocks(), &region, 0, -48, 0)
+            eng.obfuscate_section(section.blocks(), &view, 0, -48, 0)
                 .is_none()
         );
     }
@@ -471,10 +461,10 @@ mod tests {
         // Ore at local x = 0: its west neighbour lives in the unloaded chunk (-1, 0)
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
         chunk.set_block(0, -50, 0, ore);
-        let region = BlockRegion::around(&chunk, 1, |_| None);
+        let view = view_of(&chunk);
         let section = &chunk.sections()[0];
         let out = eng
-            .obfuscate_section(section.blocks(), &region, 0, -64, 0)
+            .obfuscate_section(section.blocks(), &view, 0, -64, 0)
             .expect("border ore must stay hidden");
         assert_eq!(out.get(14 << 8), state("minecraft:deepslate"));
     }
@@ -496,11 +486,11 @@ mod tests {
             }
         }
         chunk.set_block(8, 101, 8, state("minecraft:diamond_ore"));
-        let region = region_of(&chunk);
+        let view = view_of(&chunk);
         // Section bottom y = 96 >= max_block_height (64)
         let section = &chunk.sections()[10];
         assert!(
-            eng.obfuscate_section(section.blocks(), &region, 0, 96, 0)
+            eng.obfuscate_section(section.blocks(), &view, 0, 96, 0)
                 .is_none()
         );
     }
@@ -513,10 +503,10 @@ mod tests {
             ..Default::default()
         });
         let chunk = chunk_with_buried(state("minecraft:diamond_ore"));
-        let region = region_of(&chunk);
+        let view = view_of(&chunk);
         let section = &chunk.sections()[1];
         let out = eng
-            .obfuscate_section(section.blocks(), &region, 0, -48, 0)
+            .obfuscate_section(section.blocks(), &view, 0, -48, 0)
             .expect("buried ore must be obfuscated");
         let replaced = out.get(BURIED_INDEX);
         assert!(
@@ -558,10 +548,10 @@ mod tests {
         let eng = engine(AntiXrayConfig::default());
         assert!(!eng.is_enabled());
         let chunk = chunk_with_buried(state("minecraft:diamond_ore"));
-        let region = region_of(&chunk);
+        let view = view_of(&chunk);
         let section = &chunk.sections()[1];
         assert!(
-            eng.obfuscate_section(section.blocks(), &region, 0, -48, 0)
+            eng.obfuscate_section(section.blocks(), &view, 0, -48, 0)
                 .is_none()
         );
         assert!(!eng.should_reveal(state("minecraft:stone"), 0, BlockPos::new(0, 0, 0)));

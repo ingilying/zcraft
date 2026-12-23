@@ -58,8 +58,13 @@ pub use error::{Result, WorldError};
 pub use generator::{ChunkGenerator, SuperflatGenerator, VoidGenerator};
 pub use jigsaw::{BoundingBox, JigsawPack, PlacedPiece, StructureStart, assemble_jigsaw_structure};
 pub use level_data::LevelData;
-pub use light::{BlockLightTable, BlockRegion, ChunkLightData, DATA_LAYER_BYTES, DataLayer};
-pub use loot_table::{LootCondition, LootContext, LootEntry, LootPool, LootTable, LootTableRegistry};
+pub use light::{
+    BlockAccess, BlockLightTable, ChunkBlockView, ChunkLightData, DATA_LAYER_BYTES, DataLayer,
+    LightWorld,
+};
+pub use loot_table::{
+    LootCondition, LootContext, LootEntry, LootPool, LootTable, LootTableRegistry,
+};
 pub use manager::{ChunkHandle, ChunkManager, chunk_view_diff};
 pub use material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
 pub use nether_end_gen::{EndChunkGenerator, NetherChunkGenerator};

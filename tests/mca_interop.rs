@@ -429,15 +429,7 @@ fn vanilla_classes_read_zcraft_phase6_light_and_structures() {
             zcraft::world::BoundingBox::new(0, 60, 0, 15, 75, 15),
         );
         chunk.add_structure_reference("minecraft:village_plains", ChunkPos::new(0, 0));
-        let mut region = zcraft::world::BlockRegion::around(&chunk, 0, |_| None);
-        region.propagate_block_light();
-        region.propagate_sky_light();
-        let block_layers =
-            region.extract_block_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
-        let sky_layers =
-            region.extract_sky_light(chunk.pos(), chunk.min_y(), chunk.sections().len());
-        chunk.set_block_light(block_layers);
-        chunk.set_sky_light(sky_layers);
+        chunk.initialize_light();
         storage.save_chunk(&chunk).unwrap();
     }
 
