@@ -476,11 +476,13 @@ public final class VanillaHeadlessClient {
             throw new AssertionError("Expected OpenScreen for chest");
         }
         conn.send(new ServerboundContainerClosePacket(screenPkt.getContainerId()));
-        ClientboundContainerClosePacket closedPkt = containerCloses.poll(5, TimeUnit.SECONDS);
-        if (closedPkt == null || closedPkt.getContainerId() != screenPkt.getContainerId()) {
-            throw new AssertionError("Expected ContainerClose for chest containerId=" + screenPkt.getContainerId());
+        // Paper `doCloseContainer`: client-initiated close is not echoed back with
+        // ClientboundContainerClosePacket. Verify no stray close packet arrives.
+        ClientboundContainerClosePacket closedPkt = containerCloses.poll(200, TimeUnit.MILLISECONDS);
+        if (closedPkt != null) {
+            throw new AssertionError("Unexpected ContainerClose echo for client-initiated close: " + closedPkt.getContainerId());
         }
-        System.out.println("[Play/Phase5] OK: Chest OpenScreen -> ContainerClose");
+        System.out.println("[Play/Phase5] OK: Chest OpenScreen -> client close (no echo)");
 
         // 3. Teleport away and back so ZCraft streams chunk (0, 0) WITH Sign & Chest BlockEntityInfo!
         receivedChunks.clear();
@@ -801,7 +803,12 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundExplodePacket p) explodes.add(p);
                         else if (pkt instanceof ClientboundLevelParticlesPacket p) particles.add(p);
                         else if (pkt instanceof ClientboundLightUpdatePacket p) lightUpdates.add(p);
-                        else if (pkt instanceof ClientboundBundlePacket p) bundles.add(p);
+                        else if (pkt instanceof ClientboundBundlePacket p) {
+                            bundles.add(p);
+                            for (Packet<? super ClientGamePacketListener> sub : p.subPackets()) {
+                                ((Packet) sub).handle((ClientGamePacketListener) proxy);
+                            }
+                        }
                         else if (pkt instanceof ClientboundMoveEntityPacket p) moveEntities.add(p);
                         else if (pkt instanceof ClientboundEntityPositionSyncPacket p) posSyncs.add(p);
                         else if (pkt instanceof ClientboundRemoveEntitiesPacket p) removeEntities.add(p);
@@ -1244,18 +1251,18 @@ public final class VanillaHeadlessClient {
             conn.send(new ServerboundSetCreativeModeSlotPacket(
                 36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ANVIL)
             ));
-            BlockPos anvilPos = new BlockPos(2, -48, 2);
+            BlockPos anvilPos = new BlockPos(2, -48, 4);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(2.5, -48.0, 2.5), Direction.UP, new BlockPos(2, -49, 2), false),
+                    new net.minecraft.world.phys.Vec3(2.5, -48.0, 4.5), Direction.UP, new BlockPos(2, -49, 4), false),
                 101
             ));
             Thread.sleep(200);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(2.5, -47.5, 2.5), Direction.UP, anvilPos, false),
+                    new net.minecraft.world.phys.Vec3(2.5, -47.5, 4.5), Direction.UP, anvilPos, false),
                 102
             ));
             ClientboundOpenScreenPacket anvilScreen = openScreens.poll(5, TimeUnit.SECONDS);
@@ -1271,18 +1278,18 @@ public final class VanillaHeadlessClient {
             conn.send(new ServerboundSetCreativeModeSlotPacket(
                 36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BREWING_STAND)
             ));
-            BlockPos brewPos = new BlockPos(3, -48, 2);
+            BlockPos brewPos = new BlockPos(3, -48, 4);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(3.5, -48.0, 2.5), Direction.UP, new BlockPos(3, -49, 2), false),
+                    new net.minecraft.world.phys.Vec3(3.5, -48.0, 4.5), Direction.UP, new BlockPos(3, -49, 4), false),
                 103
             ));
             Thread.sleep(200);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(3.5, -47.5, 2.5), Direction.UP, brewPos, false),
+                    new net.minecraft.world.phys.Vec3(3.5, -47.5, 4.5), Direction.UP, brewPos, false),
                 104
             ));
             ClientboundOpenScreenPacket brewScreen = openScreens.poll(5, TimeUnit.SECONDS);
@@ -1296,18 +1303,18 @@ public final class VanillaHeadlessClient {
             conn.send(new ServerboundSetCreativeModeSlotPacket(
                 36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_CHEST)
             ));
-            BlockPos echestPos = new BlockPos(4, -48, 2);
+            BlockPos echestPos = new BlockPos(4, -48, 4);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(4.5, -48.0, 2.5), Direction.UP, new BlockPos(4, -49, 2), false),
+                    new net.minecraft.world.phys.Vec3(4.5, -48.0, 4.5), Direction.UP, new BlockPos(4, -49, 4), false),
                 105
             ));
             Thread.sleep(200);
             conn.send(new ServerboundUseItemOnPacket(
                 net.minecraft.world.InteractionHand.MAIN_HAND,
                 new net.minecraft.world.phys.BlockHitResult(
-                    new net.minecraft.world.phys.Vec3(4.5, -47.5, 2.5), Direction.UP, echestPos, false),
+                    new net.minecraft.world.phys.Vec3(4.5, -47.5, 4.5), Direction.UP, echestPos, false),
                 106
             ));
             ClientboundOpenScreenPacket echestScreen = openScreens.poll(5, TimeUnit.SECONDS);
