@@ -4,21 +4,28 @@
     clippy::needless_range_loop,
     clippy::type_complexity
 )]
-//! Container menu open/click/close/sync handling (chests, double chests, workbenches, furnaces, enchanting).
+//! Container menu open/click/close/sync handling (chests, double chests, dispensers,
+//! workbenches, furnaces, enchanting, and workstations).
 
 use std::collections::BTreeMap;
 
 use crate::api::{InventoryCloseEvent, InventoryOpenEvent};
-use crate::core::{BlockPos, GameRegistries, GameplayTables};
-use crate::entity::menu::{OpenMenu, OpenMenuKind, click_menu_slots, consume_crafting_grid};
-use crate::entity::{EntityId, ItemStack};
+use crate::core::{BlockPos, GameRegistries, GameplayTables, Vec3};
+use crate::entity::menu::{
+    ClickOutcome, OpenMenu, OpenMenuKind, click_menu_slots, consume_crafting_grid,
+    move_item_stack_to,
+};
+use crate::entity::{EntityId, GameMode, ItemStack};
 use crate::protocol::packets::{
     encode_container_close, encode_container_set_content, encode_container_set_slot,
-    encode_open_screen, ids,
+    encode_open_screen, encode_set_cursor_item, ids,
 };
 use crate::world::block_entity::BlockEntity;
 
 use super::super::{OutboundPacket, ServerLevel};
+
+/// Maximum squared distance from block center / villager for `stillValid` (vanilla 8.0 blocks).
+const MENU_STILL_VALID_DIST_SQ: f64 = 64.0;
 
 impl ServerLevel {
     pub(in crate::server::level) async fn open_block_menu(
@@ -41,12 +48,18 @@ impl ServerLevel {
                     double_partner: partner,
                 }
             }
-            "minecraft:barrel" | "minecraft:dispenser" | "minecraft:dropper" => {
-                OpenMenuKind::Chest {
-                    pos,
-                    double_partner: None,
-                }
-            }
+            "minecraft:barrel" => OpenMenuKind::Chest {
+                pos,
+                double_partner: None,
+            },
+            "minecraft:dispenser" => OpenMenuKind::Dispenser {
+                pos,
+                is_dropper: false,
+            },
+            "minecraft:dropper" => OpenMenuKind::Dispenser {
+                pos,
+                is_dropper: true,
+            },
             _ if block_name.ends_with("shulker_box") => OpenMenuKind::Chest {
                 pos,
                 double_partner: None,
@@ -132,10 +145,17 @@ impl ServerLevel {
         if open_ev.cancelled {
             return;
         }
-        let menu = OpenMenu {
-            container_id,
-            kind: menu_kind,
-        };
+        // Close any previously open menu cleanly before opening the new one (Paper openMenu).
+        let had_previous = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.open_menu.is_some());
+        if had_previous {
+            self.close_open_menu_inner(entity_id, false).await;
+        }
+
+        let menu = OpenMenu::new(container_id, menu_kind);
         let menu_type_id = menu.menu_type_id();
         let title = menu.title();
         let is_chest = matches!(menu.kind, OpenMenuKind::Chest { .. });
@@ -144,9 +164,7 @@ impl ServerLevel {
             .get_mut(&entity_id)
             .and_then(|e| e.player.as_mut())
         {
-            if let Some(previous) = player.open_menu.replace(menu) {
-                self.return_menu_items(entity_id, previous);
-            }
+            player.open_menu = Some(menu);
         }
         if let Ok(body) = encode_open_screen(container_id, menu_type_id, title) {
             self.send_to(
@@ -223,6 +241,19 @@ impl ServerLevel {
                 slots.extend(player_slots);
                 slots
             }
+            OpenMenuKind::Dispenser { pos, .. } => {
+                let mut slots = vec![ItemStack::empty(); 9];
+                if let Some(BlockEntity::Chest { items }) = self.read_block_entity(&dim, *pos).await
+                {
+                    for (slot, stack) in items {
+                        if (slot as usize) < 9 {
+                            slots[slot as usize] = stack;
+                        }
+                    }
+                }
+                slots.extend(player_slots);
+                slots
+            }
             OpenMenuKind::Furnace { pos, .. } => {
                 let mut slots = vec![ItemStack::empty(); 3];
                 if let Some(BlockEntity::Furnace { items, .. }) =
@@ -292,13 +323,117 @@ impl ServerLevel {
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.player.as_mut())
-            .map(|p| p.inventory.next_state_id())
+            .and_then(|p| p.open_menu.as_mut())
+            .map(|m| m.next_state_id())
             .unwrap_or(1);
         let pkt = OutboundPacket::new(
             ids::PLAY_CB_CONTAINER_SET_CONTENT,
             encode_container_set_content(container_id, state_id, &slots, &carried),
         );
         self.send_to(entity_id, pkt);
+    }
+
+    /// Checks whether the player's currently open menu is still valid (Paper `stillValid`).
+    pub(in crate::server::level) async fn is_menu_still_valid(&self, entity_id: EntityId) -> bool {
+        let Some(entity) = self.entities.get(&entity_id) else {
+            return false;
+        };
+        if entity
+            .living
+            .as_ref()
+            .is_some_and(|l| l.dead || l.health <= 0.0)
+        {
+            return false;
+        }
+        let Some(player) = entity.player.as_ref() else {
+            return false;
+        };
+        if player.game_mode == GameMode::Spectator {
+            return false;
+        }
+        let Some(menu) = player.open_menu.as_ref() else {
+            return false;
+        };
+        let ppos = entity.transform.position;
+        let dim = &entity.dimension;
+
+        if let OpenMenuKind::Merchant { villager_id, .. } = menu.kind {
+            let Some(villager) = self.entities.get(&villager_id) else {
+                return false;
+            };
+            if villager.dimension != *dim
+                || villager
+                    .living
+                    .as_ref()
+                    .is_some_and(|l| l.dead || l.health <= 0.0)
+            {
+                return false;
+            }
+            return ppos.distance_squared(villager.transform.position) <= MENU_STILL_VALID_DIST_SQ;
+        }
+
+        let Some(pos) = menu.block_pos() else {
+            return true;
+        };
+        let center = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        if ppos.distance_squared(center) > MENU_STILL_VALID_DIST_SQ {
+            return false;
+        }
+        let state = self.get_world_block_in(dim, pos).await;
+        let Some(block_name) = GameRegistries::global().block_name_from_state(state) else {
+            return false;
+        };
+        match &menu.kind {
+            OpenMenuKind::CraftingTable { .. } => block_name == "minecraft:crafting_table",
+            OpenMenuKind::Chest { .. } => {
+                matches!(
+                    block_name.as_str(),
+                    "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel"
+                ) || block_name.ends_with("shulker_box")
+            }
+            OpenMenuKind::Dispenser { is_dropper, .. } => {
+                if *is_dropper {
+                    block_name == "minecraft:dropper"
+                } else {
+                    block_name == "minecraft:dispenser"
+                }
+            }
+            OpenMenuKind::Furnace { .. } => matches!(
+                block_name.as_str(),
+                "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker"
+            ),
+            OpenMenuKind::Enchanting { .. } => block_name == "minecraft:enchanting_table",
+            OpenMenuKind::Anvil { .. } => matches!(
+                block_name.as_str(),
+                "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil"
+            ),
+            OpenMenuKind::BrewingStand { .. } => block_name == "minecraft:brewing_stand",
+            OpenMenuKind::Stonecutter { .. } => block_name == "minecraft:stonecutter",
+            OpenMenuKind::Smithing { .. } => block_name == "minecraft:smithing_table",
+            OpenMenuKind::Grindstone { .. } => block_name == "minecraft:grindstone",
+            OpenMenuKind::EnderChest { .. } => block_name == "minecraft:ender_chest",
+            OpenMenuKind::Beacon { .. } => block_name == "minecraft:beacon",
+            OpenMenuKind::Merchant { .. } => true,
+        }
+    }
+
+    /// Periodic per-tick `stillValid` check for all players with open menus (Paper `ServerPlayer.tick`).
+    pub(in crate::server::level) async fn tick_open_menus(&mut self) {
+        let open_players: Vec<EntityId> = self
+            .entities
+            .values()
+            .filter(|e| e.player.as_ref().is_some_and(|p| p.open_menu.is_some()))
+            .map(|e| e.id)
+            .collect();
+        for pid in open_players {
+            if !self.is_menu_still_valid(pid).await {
+                self.force_close_container(pid).await;
+            }
+        }
     }
 
     pub(in crate::server::level) async fn handle_menu_container_click(
@@ -308,12 +443,20 @@ impl ServerLevel {
         slot: i16,
         button: u8,
         mode: u8,
+        state_desynced: bool,
     ) -> bool {
-        let Some(menu_snapshot) = self
+        let Some((menu_snapshot, creative, mut offhand)) = self
             .entities
             .get(&entity_id)
             .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.clone())
+            .and_then(|p| {
+                let m = p.open_menu.clone()?;
+                Some((
+                    m,
+                    p.game_mode == GameMode::Creative,
+                    p.inventory.get(crate::entity::OFFHAND_SLOT).clone(),
+                ))
+            })
         else {
             return false;
         };
@@ -323,15 +466,29 @@ impl ServerLevel {
         let Some((_, mut slots, mut carried)) = self.menu_slots(entity_id).await else {
             return false;
         };
+        let mut drag = menu_snapshot.drag.clone();
+        let policies = menu_snapshot.slot_policies();
         let dim = self.player_dimension(entity_id);
+
         match &menu_snapshot.kind {
             OpenMenuKind::CraftingTable { .. } => {
                 let player_start = 10;
                 if slot == 0 {
-                    let result = slots[0].clone();
-                    if result.is_empty() {
+                    if drag.status != 0 {
+                        drag.reset();
+                        self.store_menu_drag(entity_id, drag);
+                        self.sync_menu_content(entity_id).await;
                         return true;
                     }
+                    let result = slots[0].clone();
+                    if result.is_empty() {
+                        if state_desynced {
+                            self.sync_menu_content(entity_id).await;
+                        }
+                        return true;
+                    }
+                    let mut dropped = ItemStack::empty();
+                    let mut offhand_changed = false;
                     if mode == crate::entity::click_type::QUICK_MOVE {
                         let mut crafted_any = false;
                         for _ in 0..256 {
@@ -339,47 +496,71 @@ impl ServerLevel {
                             if result.is_empty() || !self.craft_event_allowed(entity_id, &result) {
                                 break;
                             }
-                            // merge result into player section 10..
                             let mut remaining = result.clone();
-                            for dst in player_start..slots.len() {
-                                if slots[dst].can_stack_with(&remaining) {
-                                    let space = slots[dst]
-                                        .max_stack_size()
-                                        .saturating_sub(slots[dst].count);
-                                    let moved = space.min(remaining.count);
-                                    slots[dst].count += moved;
-                                    remaining.split(moved);
-                                    if remaining.is_empty() {
-                                        break;
-                                    }
-                                }
-                            }
-                            if !remaining.is_empty() {
-                                for dst in player_start..slots.len() {
-                                    if slots[dst].is_empty() {
-                                        slots[dst] = remaining;
-                                        remaining = ItemStack::empty();
-                                        break;
-                                    }
-                                }
-                            }
+                            let mut dummy_changed = Vec::new();
+                            let mut trial_slots = slots.clone();
+                            move_item_stack_to(
+                                &mut trial_slots,
+                                &policies,
+                                &mut remaining,
+                                player_start,
+                                slots.len(),
+                                true,
+                                &mut dummy_changed,
+                            );
                             if !remaining.is_empty() {
                                 break;
                             }
+                            slots = trial_slots;
                             consume_crafting_grid(&mut slots[1..10]);
                             let grid = slots[1..10].to_vec();
                             slots[0] = self.crafting_result(&grid, 3);
                             crafted_any = true;
                         }
                         if crafted_any {
-                            self.write_menu_back(entity_id, &menu_snapshot, &slots, carried, &dim)
-                                .await;
+                            self.write_menu_back(
+                                entity_id,
+                                &menu_snapshot,
+                                &slots,
+                                carried,
+                                offhand,
+                                drag,
+                                &dim,
+                            )
+                            .await;
                             self.sync_menu_content(entity_id).await;
                             self.broadcast_player_equipment(entity_id);
+                        } else if state_desynced {
+                            self.sync_menu_content(entity_id).await;
                         }
                         return true;
-                    }
-                    if self.craft_event_allowed(entity_id, &result) {
+                    } else if mode == crate::entity::click_type::SWAP
+                        && (button <= 8 || button == 40)
+                    {
+                        if self.craft_event_allowed(entity_id, &result) {
+                            if button == 40 {
+                                if offhand.is_empty() {
+                                    offhand = result;
+                                    offhand_changed = true;
+                                    consume_crafting_grid(&mut slots[1..10]);
+                                }
+                            } else {
+                                let hotbar_idx = player_start + 27 + usize::from(button);
+                                if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                                    slots[hotbar_idx] = result;
+                                    consume_crafting_grid(&mut slots[1..10]);
+                                }
+                            }
+                        }
+                    } else if mode == crate::entity::click_type::THROW {
+                        if carried.is_empty() && self.craft_event_allowed(entity_id, &result) {
+                            dropped = result;
+                            consume_crafting_grid(&mut slots[1..10]);
+                        }
+                    } else if mode == crate::entity::click_type::PICKUP
+                        && (button == 0 || button == 1)
+                        && self.craft_event_allowed(entity_id, &result)
+                    {
                         let can_take = carried.is_empty()
                             || (carried.can_stack_with(&result)
                                 && carried.count + result.count <= carried.max_stack_size());
@@ -391,74 +572,119 @@ impl ServerLevel {
                             }
                             consume_crafting_grid(&mut slots[1..10]);
                         }
-                        let grid = slots[1..10].to_vec();
-                        slots[0] = self.crafting_result(&grid, 3);
-                        self.write_menu_back(entity_id, &menu_snapshot, &slots, carried, &dim)
-                            .await;
-                        self.sync_menu_content(entity_id).await;
-                        self.broadcast_player_equipment(entity_id);
                     }
+                    let grid = slots[1..10].to_vec();
+                    slots[0] = self.crafting_result(&grid, 3);
+                    self.write_menu_back(
+                        entity_id,
+                        &menu_snapshot,
+                        &slots,
+                        carried,
+                        offhand,
+                        drag,
+                        &dim,
+                    )
+                    .await;
+                    if !dropped.is_empty() {
+                        let pos = self.player_pos(entity_id);
+                        self.spawn_item_entity_in(
+                            &dim,
+                            dropped,
+                            pos,
+                            super::super::PLAYER_DROP_PICKUP_DELAY,
+                        );
+                    }
+                    self.sync_menu_content(entity_id).await;
+                    if offhand_changed {
+                        self.send_offhand_slot(entity_id);
+                    }
+                    self.broadcast_player_equipment(entity_id);
                     return true;
                 }
-                let (mut changed, drop) = click_menu_slots(
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    creative,
                     1,
                     10,
                     player_start,
-                    &[0],
+                    &policies,
                 );
-                if changed.iter().any(|i| (1..10).contains(i)) {
+                if outcome.changed.iter().any(|i| (1..10).contains(i)) {
                     let grid = slots[1..10].to_vec();
                     slots[0] = self.crafting_result(&grid, 3);
-                    if !changed.contains(&0) {
-                        changed.push(0);
-                    }
                 }
-                let dropped = drop;
-                let _ = &changed;
-                self.write_menu_back(entity_id, &menu_snapshot, &slots, carried, &dim)
-                    .await;
-                if !dropped.is_empty() {
+                self.write_menu_back(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    carried,
+                    offhand,
+                    drag,
+                    &dim,
+                )
+                .await;
+                if !outcome.dropped.is_empty() {
                     let pos = self.player_pos(entity_id);
                     self.spawn_item_entity_in(
                         &dim,
-                        dropped,
+                        outcome.dropped,
                         pos,
                         super::super::PLAYER_DROP_PICKUP_DELAY,
                     );
                 }
                 self.sync_menu_content(entity_id).await;
+                if outcome.offhand_changed {
+                    self.send_offhand_slot(entity_id);
+                }
                 self.broadcast_player_equipment(entity_id);
                 return true;
             }
-            OpenMenuKind::Chest { .. } => {
-                let chest_size = menu_snapshot.chest_slots();
-                let (changed, drop) = click_menu_slots(
+            OpenMenuKind::Chest { .. } | OpenMenuKind::Dispenser { .. } => {
+                let container_size = menu_snapshot.container_slot_count();
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    creative,
                     0,
-                    chest_size,
-                    chest_size,
-                    &[],
+                    container_size,
+                    container_size,
+                    &policies,
                 );
-                let dropped = drop;
-                self.write_menu_back(entity_id, &menu_snapshot, &slots, carried.clone(), &dim)
-                    .await;
-                // Broadcast changed slots to every viewer of this chest.
-                self.send_menu_slot_updates(&menu_snapshot, &slots, &changed)
-                    .await;
-                if !dropped.is_empty() {
+                self.write_menu_back(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    carried.clone(),
+                    offhand,
+                    drag,
+                    &dim,
+                )
+                .await;
+                self.sync_block_menu_after_click(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    &carried,
+                    &outcome,
+                    state_desynced,
+                )
+                .await;
+                if !outcome.dropped.is_empty() {
                     let pos = self.player_pos(entity_id);
                     self.spawn_item_entity_in(
                         &dim,
-                        dropped,
+                        outcome.dropped,
                         pos,
                         super::super::PLAYER_DROP_PICKUP_DELAY,
                     );
@@ -467,22 +693,32 @@ impl ServerLevel {
             }
             OpenMenuKind::Furnace { .. } => {
                 let output_before = slots.get(2).map(|s| s.count).unwrap_or(0);
-                let (changed, drop) = click_menu_slots(
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    creative,
                     0,
                     2,
                     3,
-                    &[],
+                    &policies,
                 );
                 let output_after = slots.get(2).map(|s| s.count).unwrap_or(0);
                 let taken_output = output_before.saturating_sub(output_after);
-                let dropped = drop;
-                self.write_menu_back(entity_id, &menu_snapshot, &slots, carried.clone(), &dim)
-                    .await;
+                self.write_menu_back(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    carried.clone(),
+                    offhand,
+                    drag,
+                    &dim,
+                )
+                .await;
                 if let OpenMenuKind::Furnace { pos, .. } = menu_snapshot.kind {
                     self.mark_furnace_active(&dim, pos);
                 }
@@ -490,35 +726,105 @@ impl ServerLevel {
                     let ppos = self.player_pos(entity_id);
                     self.spawn_experience_orbs(&dim, ppos, i32::from(taken_output));
                 }
-                self.send_menu_slot_updates(&menu_snapshot, &slots, &changed)
-                    .await;
-                if !dropped.is_empty() {
+                self.sync_block_menu_after_click(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    &carried,
+                    &outcome,
+                    state_desynced,
+                )
+                .await;
+                if !outcome.dropped.is_empty() {
                     let pos = self.player_pos(entity_id);
                     self.spawn_item_entity_in(
                         &dim,
-                        dropped,
+                        outcome.dropped,
                         pos,
                         super::super::PLAYER_DROP_PICKUP_DELAY,
                     );
                 }
                 return true;
             }
-            OpenMenuKind::Enchanting { .. } => {
-                let (changed, drop) = click_menu_slots(
+            OpenMenuKind::Enchanting { pos, seed, .. } => {
+                let pos = *pos;
+                let seed = *seed;
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    creative,
                     0,
                     2,
                     2,
-                    &[],
+                    &policies,
                 );
-                let dropped = drop;
-                self.write_menu_back(entity_id, &menu_snapshot, &slots, carried, &dim)
+                self.write_menu_back(
+                    entity_id,
+                    &menu_snapshot,
+                    &slots,
+                    carried,
+                    offhand,
+                    drag,
+                    &dim,
+                )
+                .await;
+                if outcome.changed.iter().any(|&i| i == 0 || i == 1) {
+                    let costs = if slots[0].is_empty() {
+                        [0; 3]
+                    } else {
+                        self.enchanting_costs(&dim, pos, seed).await
+                    };
+                    if let Some(OpenMenuKind::Enchanting { costs: c, .. }) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                        .and_then(|p| p.open_menu.as_mut())
+                        .map(|m| &mut m.kind)
+                    {
+                        *c = costs;
+                    }
+                    self.send_enchanting_data(entity_id, container_id, costs, seed);
+                }
+                self.sync_menu_content(entity_id).await;
+                if outcome.offhand_changed {
+                    self.send_offhand_slot(entity_id);
+                }
+                if !outcome.dropped.is_empty() {
+                    let pos = self.player_pos(entity_id);
+                    self.spawn_item_entity_in(
+                        &dim,
+                        outcome.dropped,
+                        pos,
+                        super::super::PLAYER_DROP_PICKUP_DELAY,
+                    );
+                }
+                return true;
+            }
+            _ => {
+                let (dropped, offhand_changed) = self
+                    .handle_workstation_menu_click(
+                        entity_id,
+                        &menu_snapshot,
+                        slots,
+                        carried,
+                        offhand,
+                        drag,
+                        &policies,
+                        slot,
+                        button,
+                        mode,
+                        creative,
+                    )
                     .await;
                 self.sync_menu_content(entity_id).await;
+                if offhand_changed {
+                    self.send_offhand_slot(entity_id);
+                }
                 if !dropped.is_empty() {
                     let pos = self.player_pos(entity_id);
                     self.spawn_item_entity_in(
@@ -528,34 +834,42 @@ impl ServerLevel {
                         super::super::PLAYER_DROP_PICKUP_DELAY,
                     );
                 }
-                let _ = changed;
-                return true;
-            }
-            _ => {
-                self.handle_workstation_menu_click(
-                    entity_id,
-                    &menu_snapshot,
-                    slots,
-                    carried,
-                    slot,
-                    button,
-                    mode,
-                )
-                .await;
-                self.sync_menu_content(entity_id).await;
                 return true;
             }
         }
     }
 
+    fn store_menu_drag(&mut self, entity_id: EntityId, drag: crate::entity::menu::DragState) {
+        if let Some(menu) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+            .and_then(|p| p.open_menu.as_mut())
+        {
+            menu.drag = drag;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn write_menu_back(
         &mut self,
         entity_id: EntityId,
         menu: &OpenMenu,
         slots: &[ItemStack],
         carried: ItemStack,
+        offhand: ItemStack,
+        drag: crate::entity::menu::DragState,
         dim: &str,
     ) {
+        self.store_menu_drag(entity_id, drag);
+        if let Some(p) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
+        }
+
         match &menu.kind {
             OpenMenuKind::CraftingTable { .. } => {
                 let mut grid: [ItemStack; 9] = std::array::from_fn(|_| ItemStack::empty());
@@ -604,6 +918,17 @@ impl ServerLevel {
                 }
                 self.write_player_slots(entity_id, &slots[chest_size..chest_size + 36], carried);
             }
+            OpenMenuKind::Dispenser { pos, .. } => {
+                let mut items = BTreeMap::new();
+                for i in 0..9 {
+                    if !slots[i].is_empty() {
+                        items.insert(i as u8, slots[i].clone());
+                    }
+                }
+                self.write_block_entity(dim, *pos, BlockEntity::Chest { items })
+                    .await;
+                self.write_player_slots(entity_id, &slots[9..45], carried);
+            }
             OpenMenuKind::Furnace { pos, .. } => {
                 let mut items = [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()];
                 for (i, item) in items.iter_mut().enumerate() {
@@ -648,38 +973,76 @@ impl ServerLevel {
         }
     }
 
-    async fn send_menu_slot_updates(
-        &self,
+    /// Synchronizes block-backed menus (`Chest`, `Dispenser`, `Furnace`) after a click:
+    /// - Clicking player receives either full `ContainerSetContent` (if `state_desynced`) or
+    ///   incremented `ContainerSetSlot` for all changed slots + `SetCursorItem` for `carried`.
+    /// - Other viewers of the same block ONLY receive `ContainerSetSlot` for container-owned
+    ///   slots (`idx < container_slot_count`), each using their own menu's incremented `state_id`.
+    async fn sync_block_menu_after_click(
+        &mut self,
+        actor_id: EntityId,
         menu: &OpenMenu,
         slots: &[ItemStack],
-        changed: &[usize],
+        carried: &ItemStack,
+        outcome: &ClickOutcome,
+        state_desynced: bool,
     ) {
-        let pos = match &menu.kind {
-            OpenMenuKind::Chest { pos, .. } | OpenMenuKind::Furnace { pos, .. } => *pos,
-            _ => return,
-        };
-        let dim = self
-            .entities
-            .values()
-            .find(|e| {
-                e.player
-                    .as_ref()
-                    .and_then(|p| p.open_menu.as_ref())
-                    .is_some_and(|m| m.container_id == menu.container_id)
-            })
-            .map(|e| e.dimension.clone())
-            .unwrap_or_else(|| "minecraft:overworld".to_owned());
-        let viewers = self.viewer_container_ids(&dim, pos).await;
-        // state id is shared per player; use each viewer's current state id.
-        for (viewer_id, container_id) in viewers {
-            let state_id = self
-                .entities
-                .get(&viewer_id)
-                .and_then(|e| e.player.as_ref())
-                .map(|p| p.inventory.state_id_value())
-                .unwrap_or(1);
-            for &idx in changed {
+        let container_slots = menu.container_slot_count();
+
+        // 1. Sync clicking player
+        if state_desynced {
+            self.sync_menu_content(actor_id).await;
+        } else {
+            for &idx in &outcome.changed {
                 if let Some(stack) = slots.get(idx) {
+                    let state_id = self
+                        .entities
+                        .get_mut(&actor_id)
+                        .and_then(|e| e.player.as_mut())
+                        .and_then(|p| p.open_menu.as_mut())
+                        .map(|m| m.next_state_id())
+                        .unwrap_or(1);
+                    let pkt = OutboundPacket::new(
+                        ids::PLAY_CB_CONTAINER_SET_SLOT,
+                        encode_container_set_slot(menu.container_id, state_id, idx as i16, stack),
+                    );
+                    self.send_to(actor_id, pkt);
+                }
+            }
+            self.send_to(
+                actor_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_CURSOR_ITEM,
+                    encode_set_cursor_item(carried),
+                ),
+            );
+        }
+        if outcome.offhand_changed {
+            self.send_offhand_slot(actor_id);
+        }
+
+        // 2. Sync OTHER viewers ONLY for container-owned slots (never leak actor's inventory!)
+        let Some(pos) = menu.block_pos() else {
+            return;
+        };
+        let dim = self.player_dimension(actor_id);
+        let viewers = self.viewer_container_ids(&dim, pos).await;
+        for (viewer_id, container_id) in viewers {
+            if viewer_id == actor_id {
+                continue;
+            }
+            for &idx in &outcome.changed {
+                if idx >= container_slots {
+                    continue;
+                }
+                if let Some(stack) = slots.get(idx) {
+                    let state_id = self
+                        .entities
+                        .get_mut(&viewer_id)
+                        .and_then(|e| e.player.as_mut())
+                        .and_then(|p| p.open_menu.as_mut())
+                        .map(|m| m.next_state_id())
+                        .unwrap_or(1);
                     let pkt = OutboundPacket::new(
                         ids::PLAY_CB_CONTAINER_SET_SLOT,
                         encode_container_set_slot(container_id, state_id, idx as i16, stack),
@@ -690,31 +1053,97 @@ impl ServerLevel {
         }
     }
 
+    /// Handles client-initiated `ServerboundContainerClosePacket`.
+    /// Does NOT echo `ClientboundContainerClosePacket` back (matches Paper `doCloseContainer`).
     pub(in crate::server::level) async fn handle_container_close(
         &mut self,
         entity_id: EntityId,
         container_id: i32,
     ) {
+        if container_id == 0 {
+            self.close_player_inventory(entity_id);
+            return;
+        }
+        let matches = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .and_then(|p| p.open_menu.as_ref())
+            .is_some_and(|m| m.container_id == container_id);
+        if matches {
+            self.close_open_menu_inner(entity_id, false).await;
+        }
+    }
+
+    /// Server-initiated forced close (`ClientboundContainerClosePacket` + item return).
+    /// Matches Paper `ServerPlayer.closeContainer()`.
+    pub(in crate::server::level) async fn force_close_container(&mut self, entity_id: EntityId) {
+        let has_open_menu = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.open_menu.is_some());
+        if has_open_menu {
+            self.close_open_menu_inner(entity_id, true).await;
+        } else {
+            self.close_player_inventory(entity_id);
+        }
+    }
+
+    fn close_player_inventory(&mut self, entity_id: EntityId) {
+        let mut leftovers = Vec::new();
+        if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            player.inventory.drag.reset();
+            let carried = std::mem::take(&mut player.inventory.carried);
+            if !carried.is_empty() {
+                let rem = player.inventory.add_item(carried);
+                if !rem.is_empty() {
+                    leftovers.push(rem);
+                }
+            }
+            // Clear 2x2 crafting output (slot 0) and return crafting grid (slots 1..=4).
+            player.inventory.set(0, ItemStack::empty());
+            for cell in 1..=4 {
+                let stack = player.inventory.get(cell).clone();
+                if !stack.is_empty() {
+                    player.inventory.set(cell, ItemStack::empty());
+                    let rem = player.inventory.add_item(stack);
+                    if !rem.is_empty() {
+                        leftovers.push(rem);
+                    }
+                }
+            }
+        }
+        let drop_pos = self.player_pos(entity_id);
+        let dim = self.player_dimension(entity_id);
+        for stack in leftovers {
+            self.spawn_item_entity_in(
+                &dim,
+                stack,
+                drop_pos,
+                super::super::PLAYER_DROP_PICKUP_DELAY,
+            );
+        }
+        self.sync_inventory(entity_id);
+    }
+
+    async fn close_open_menu_inner(&mut self, entity_id: EntityId, send_close_packet: bool) {
         let Some(menu) = self
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.player.as_mut())
-            .and_then(|p| {
-                if p.open_menu
-                    .as_ref()
-                    .is_some_and(|m| m.container_id == container_id)
-                {
-                    p.open_menu.take()
-                } else {
-                    None
-                }
-            })
+            .and_then(|p| p.open_menu.take())
         else {
             return;
         };
+        let container_id = menu.container_id;
         let dim = self.player_dimension(entity_id);
         let close_pos = match &menu.kind {
-            OpenMenuKind::Chest { pos, .. } | OpenMenuKind::Furnace { pos, .. } => Some(*pos),
+            OpenMenuKind::Chest { pos, .. } => Some(*pos),
             _ => None,
         };
         self.return_menu_items(entity_id, menu);
@@ -724,13 +1153,15 @@ impl ServerLevel {
             container_id,
         };
         self.events.dispatch(&mut ev);
-        self.send_to(
-            entity_id,
-            OutboundPacket::new(
-                ids::PLAY_CB_CONTAINER_CLOSE,
-                encode_container_close(container_id),
-            ),
-        );
+        if send_close_packet {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_CONTAINER_CLOSE,
+                    encode_container_close(container_id),
+                ),
+            );
+        }
         if let Some(pos) = close_pos {
             let count = self.chest_viewer_count(&dim, pos).await;
             let state = self.get_world_block_in(&dim, pos).await;
@@ -749,39 +1180,85 @@ impl ServerLevel {
         entity_id: EntityId,
         menu: OpenMenu,
     ) {
-        let Some(player) = self
+        let mut to_return = Vec::new();
+        if let Some(player) = self
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.player.as_mut())
-        else {
+        {
+            player.inventory.drag.reset();
+            // Always return carried cursor item first (Paper AbstractContainerMenu.removed / SPIGOT-4556).
+            let carried = std::mem::take(&mut player.inventory.carried);
+            if !carried.is_empty() {
+                to_return.push(carried);
+            }
+        } else {
             return;
-        };
-        let mut leftovers = Vec::new();
+        }
+
         match menu.kind {
             OpenMenuKind::CraftingTable { grid, .. } => {
-                for stack in grid {
-                    if stack.is_empty() {
-                        continue;
-                    }
-                    let rem = player.inventory.add_item(stack);
-                    if !rem.is_empty() {
-                        leftovers.push(rem);
-                    }
-                }
+                to_return.extend(grid.into_iter().filter(|s| !s.is_empty()));
             }
             OpenMenuKind::Enchanting { lapis_and_item, .. } => {
-                for stack in lapis_and_item {
-                    if stack.is_empty() {
-                        continue;
-                    }
-                    let rem = player.inventory.add_item(stack);
-                    if !rem.is_empty() {
-                        leftovers.push(rem);
+                to_return.extend(lapis_and_item.into_iter().filter(|s| !s.is_empty()));
+            }
+            OpenMenuKind::Anvil { slots, .. }
+            | OpenMenuKind::Grindstone { slots, .. }
+            | OpenMenuKind::Merchant { slots, .. } => {
+                // Input slots 0..2 only (slot 2 is virtual output).
+                for stack in slots.into_iter().take(2) {
+                    if !stack.is_empty() {
+                        to_return.push(stack);
                     }
                 }
             }
-            _ => {}
+            OpenMenuKind::Stonecutter { slots, .. } => {
+                if !slots[0].is_empty() {
+                    to_return.push(slots[0].clone());
+                }
+            }
+            OpenMenuKind::Smithing { slots, .. } => {
+                for stack in slots.into_iter().take(3) {
+                    if !stack.is_empty() {
+                        to_return.push(stack);
+                    }
+                }
+            }
+            OpenMenuKind::Beacon { payment, .. } => {
+                if !payment.is_empty() {
+                    to_return.push(payment);
+                }
+            }
+            OpenMenuKind::Chest { .. }
+            | OpenMenuKind::Dispenser { .. }
+            | OpenMenuKind::Furnace { .. }
+            | OpenMenuKind::BrewingStand { .. }
+            | OpenMenuKind::EnderChest { .. } => {}
         }
+
+        let mut leftovers = Vec::new();
+        let is_dead = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.living.as_ref())
+            .is_some_and(|l| l.dead || l.health <= 0.0);
+
+        if is_dead {
+            leftovers = to_return;
+        } else if let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        {
+            for stack in to_return {
+                let rem = player.inventory.add_item(stack);
+                if !rem.is_empty() {
+                    leftovers.push(rem);
+                }
+            }
+        }
+
         let drop_pos = self.player_pos(entity_id);
         let dim = self.player_dimension(entity_id);
         for stack in leftovers {
@@ -796,8 +1273,8 @@ impl ServerLevel {
 
     pub(in crate::server::level) async fn close_block_viewers(&mut self, dim: &str, pos: BlockPos) {
         let viewers = self.viewer_container_ids(dim, pos).await;
-        for (viewer_id, container_id) in viewers {
-            self.handle_container_close(viewer_id, container_id).await;
+        for (viewer_id, _container_id) in viewers {
+            self.force_close_container(viewer_id).await;
         }
     }
 }

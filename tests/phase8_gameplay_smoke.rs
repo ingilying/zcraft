@@ -532,10 +532,12 @@ fn step8_inventory_drag_pickup_all_and_crafting_remainder() {
     assert_eq!(inv.get(11).count, 3);
     assert_eq!(inv.carried.count, 1);
 
-    // Double-click PICKUP_ALL gathers them back into cursor
-    inv.click_slot(9, 0, click_type::PICKUP_ALL);
+    // Double-click PICKUP_ALL on an empty slot gathers matching stacks back into cursor (Paper parity)
+    inv.click_slot(12, 0, click_type::PICKUP_ALL);
     assert_eq!(inv.carried.count, 10);
     assert!(inv.get(9).is_empty());
+    assert!(inv.get(10).is_empty());
+    assert!(inv.get(11).is_empty());
 
     assert_eq!(
         zcraft::entity::inventory::crafting_remainder("minecraft:milk_bucket"),
@@ -968,4 +970,179 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
             "new mob kind {kind:?} must spawn"
         );
     }
+}
+
+#[tokio::test]
+async fn container_state_machine_paper_parity() {
+    let (mut level, tx, mut rx1) = create_test_level();
+    let (p2_tx, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(LevelAction::PlayerJoin {
+        entity_id: 2,
+        uuid: Uuid::from_u128(0x2222),
+        name: "Bob".to_owned(),
+        properties: Vec::new(),
+        view_distance: 4,
+        tx: p2_tx,
+    });
+    level.tick().await;
+    drain(&mut rx1);
+    drain(&mut rx2);
+
+    // 1. Closing player inventory (container_id == 0) returns carried + 2x2 grid & does NOT echo Close
+    {
+        let p = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
+        p.inventory = Inventory::new();
+        p.inventory.carried = ItemStack::from_name("minecraft:diamond", 3).unwrap();
+        p.inventory
+            .set(1, ItemStack::from_name("minecraft:oak_planks", 4).unwrap());
+    }
+    tx.send(LevelAction::PlayerContainerClose {
+        entity_id: 1,
+        container_id: 0,
+    });
+    level.tick().await;
+    let pkts = drain(&mut rx1);
+    assert!(
+        !pkts.iter().any(|p| p.id == ids::PLAY_CB_CONTAINER_CLOSE),
+        "client-initiated close must not echo ClientboundContainerClose"
+    );
+    let p = level.entities[&1].player.as_ref().unwrap();
+    assert!(p.inventory.carried.is_empty());
+    assert!(p.inventory.get(1).is_empty());
+    let total_diamonds: u32 = p
+        .inventory
+        .slots()
+        .iter()
+        .filter(|s| {
+            !s.is_empty()
+                && GameRegistries::global()
+                    .items
+                    .get_key_by_id(s.item_id)
+                    .is_some_and(|k| k.to_string() == "minecraft:diamond")
+        })
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert_eq!(total_diamonds, 3);
+
+    // 2. Dispenser opens 9-slot generic_3x3 menu
+    let disp_pos = BlockPos::new(2, -48, 0);
+    level
+        .set_world_block(
+            disp_pos,
+            GameRegistries::global()
+                .block_state_id("minecraft:dispenser")
+                .unwrap(),
+        )
+        .await;
+    tx.send(LevelAction::PlayerPlaceBlock {
+        entity_id: 1,
+        hand: 0,
+        pos: disp_pos,
+        direction: Direction::Up,
+        click_x: 0.5,
+        click_y: 1.0,
+        click_z: 0.5,
+        inside: false,
+        sequence: 1,
+    });
+    level.tick().await;
+    let menu = level.entities[&1]
+        .player
+        .as_ref()
+        .unwrap()
+        .open_menu
+        .as_ref()
+        .expect("dispenser menu should open");
+    assert_eq!(menu.container_slot_count(), 9);
+    assert_eq!(menu.slot_count(), 45);
+    let disp_cid = menu.container_id;
+    tx.send(LevelAction::PlayerContainerClose {
+        entity_id: 1,
+        container_id: disp_cid,
+    });
+    level.tick().await;
+
+    // 3. Multi-viewer chest: player 1 clicking own inventory slot must NOT leak slot update to player 2
+    let chest_pos = BlockPos::new(1, -48, 1);
+    level
+        .set_world_block(
+            chest_pos,
+            GameRegistries::global()
+                .block_state_id("minecraft:chest")
+                .unwrap(),
+        )
+        .await;
+    for eid in [1, 2] {
+        tx.send(LevelAction::PlayerPlaceBlock {
+            entity_id: eid,
+            hand: 0,
+            pos: chest_pos,
+            direction: Direction::Up,
+            click_x: 0.5,
+            click_y: 1.0,
+            click_z: 0.5,
+            inside: false,
+            sequence: 2,
+        });
+    }
+    level.tick().await;
+    drain(&mut rx1);
+    drain(&mut rx2);
+    let cid1 = level.entities[&1]
+        .player
+        .as_ref()
+        .unwrap()
+        .open_menu
+        .as_ref()
+        .unwrap()
+        .container_id;
+    let sid1 = level.entities[&1]
+        .player
+        .as_ref()
+        .unwrap()
+        .open_menu
+        .as_ref()
+        .unwrap()
+        .state_id_value();
+    // Player 1 clicks own hotbar slot (index 27 + 27 = 54)
+    tx.send(LevelAction::PlayerContainerClick {
+        entity_id: 1,
+        container_id: cid1,
+        state_id: sid1,
+        slot: 54,
+        button: 0,
+        mode: click_type::PICKUP,
+    });
+    level.tick().await;
+    let p1_pkts = drain(&mut rx1);
+    let p2_pkts = drain(&mut rx2);
+    assert!(
+        p1_pkts.iter().any(|p| p.id == ids::PLAY_CB_SET_CURSOR_ITEM),
+        "clicking player should receive SetCursorItem"
+    );
+    assert!(
+        !p2_pkts
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_CONTAINER_SET_SLOT),
+        "player 1 clicking own inventory slot must NOT send slot updates to player 2"
+    );
+
+    // 4. Moving > 8 blocks away triggers `stillValid` auto-close with ClientboundContainerClose
+    level.handle_player_move(2, Vec3::new(30.0, -48.0, 30.0), None, None, true);
+    level.tick().await;
+    let p2_close = drain(&mut rx2);
+    assert!(
+        p2_close
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_CONTAINER_CLOSE),
+        "server forced close on stillValid failure must send ClientboundContainerClose"
+    );
+    assert!(
+        level.entities[&2]
+            .player
+            .as_ref()
+            .unwrap()
+            .open_menu
+            .is_none()
+    );
 }

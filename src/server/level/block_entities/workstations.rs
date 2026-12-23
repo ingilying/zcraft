@@ -10,7 +10,9 @@
 //! - Composter (filling levels 0..=8 -> bone meal)
 
 use crate::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
-use crate::entity::menu::{OpenMenuKind, click_menu_slots};
+use crate::entity::menu::{
+    DragState, OpenMenuKind, SlotPolicy, click_menu_slots, move_item_stack_to,
+};
 use crate::entity::{EntityId, GameMode, ItemStack};
 use crate::protocol::packets::{encode_container_set_data, ids};
 use crate::world::block_entity::BlockEntity;
@@ -107,23 +109,25 @@ impl ServerLevel {
 
     /// Handles clicks inside the Phase 8 workstation menus (`Anvil`, `BrewingStand`,
     /// `Stonecutter`, `Smithing`, `Grindstone`, `EnderChest`, `Beacon`, `Merchant`).
+    /// Returns `(dropped_stack, offhand_changed)`.
     pub(super) async fn handle_workstation_menu_click(
         &mut self,
         entity_id: EntityId,
         menu_snapshot: &crate::entity::menu::OpenMenu,
         mut slots: Vec<ItemStack>,
         mut carried: ItemStack,
+        mut offhand: ItemStack,
+        mut drag: DragState,
+        policies: &[SlotPolicy],
         slot: i16,
         button: u8,
         mode: u8,
-    ) {
+        is_creative: bool,
+    ) -> (ItemStack, bool) {
         let dim = self.player_dimension(entity_id);
         let container_id = menu_snapshot.container_id;
-        let is_creative = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.game_mode == GameMode::Creative);
+        let mut dropped = ItemStack::empty();
+        let mut offhand_changed = false;
 
         match &menu_snapshot.kind {
             OpenMenuKind::Anvil {
@@ -136,79 +140,154 @@ impl ServerLevel {
                 let rename = rename_text.clone();
                 let cost = *repair_cost;
                 if slot == 2 && !slots[2].is_empty() {
-                    let xp_level = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| p.xp_level)
-                        .unwrap_or(0);
-                    let can_afford = is_creative || (cost <= 39 && xp_level >= i32::from(cost));
-                    if can_afford && carried.is_empty() {
-                        carried = std::mem::take(&mut slots[2]);
-                        slots[0] = ItemStack::empty();
-                        if !slots[1].is_empty() {
-                            slots[1].split(1);
-                        }
-                        if !is_creative && cost > 0 {
-                            let xp_pkt = if let Some(p) = self
-                                .entities
-                                .get_mut(&entity_id)
-                                .and_then(|e| e.player.as_mut())
-                            {
-                                p.xp_level = (p.xp_level - i32::from(cost)).max(0);
-                                Some(crate::protocol::packets::encode_set_experience(
-                                    p.xp_progress,
-                                    p.xp_level,
-                                    p.total_xp,
-                                ))
-                            } else {
-                                None
-                            };
-                            if let Some(body) = xp_pkt {
-                                self.send_to(
-                                    entity_id,
-                                    OutboundPacket::new(ids::PLAY_CB_SET_EXPERIENCE, body),
+                    if drag.status != 0 {
+                        drag.reset();
+                    } else {
+                        let xp_level = self
+                            .entities
+                            .get(&entity_id)
+                            .and_then(|e| e.player.as_ref())
+                            .map(|p| p.xp_level)
+                            .unwrap_or(0);
+                        let can_afford = is_creative || (cost <= 39 && xp_level >= i32::from(cost));
+                        if can_afford {
+                            let mut taken = false;
+                            let result = slots[2].clone();
+                            if mode == crate::entity::click_type::QUICK_MOVE {
+                                let mut rem = result;
+                                let mut dummy = Vec::new();
+                                let mut trial = slots.clone();
+                                move_item_stack_to(
+                                    &mut trial,
+                                    policies,
+                                    &mut rem,
+                                    3,
+                                    slots.len(),
+                                    true,
+                                    &mut dummy,
                                 );
+                                if rem.is_empty() {
+                                    slots = trial;
+                                    slots[2] = ItemStack::empty();
+                                    taken = true;
+                                }
+                            } else if mode == crate::entity::click_type::SWAP
+                                && (button <= 8 || button == 40)
+                            {
+                                if button == 40 {
+                                    if offhand.is_empty() {
+                                        offhand = std::mem::take(&mut slots[2]);
+                                        offhand_changed = true;
+                                        taken = true;
+                                    }
+                                } else {
+                                    let hotbar_idx = 3 + 27 + usize::from(button);
+                                    if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                                        slots[hotbar_idx] = std::mem::take(&mut slots[2]);
+                                        taken = true;
+                                    }
+                                }
+                            } else if mode == crate::entity::click_type::THROW {
+                                if carried.is_empty() {
+                                    dropped = std::mem::take(&mut slots[2]);
+                                    taken = true;
+                                }
+                            } else if mode == crate::entity::click_type::PICKUP
+                                && (button == 0 || button == 1)
+                            {
+                                if carried.is_empty() {
+                                    carried = std::mem::take(&mut slots[2]);
+                                    taken = true;
+                                } else if carried.can_stack_with(&result)
+                                    && carried.count + result.count <= carried.max_stack_size()
+                                {
+                                    carried.count += result.count;
+                                    slots[2] = ItemStack::empty();
+                                    taken = true;
+                                }
                             }
-                        }
-                        // 12% chance to damage anvil on use
-                        if !is_creative
-                            && coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
-                                .is_multiple_of(8)
-                        {
-                            self.damage_anvil_block(&dim, pos).await;
+                            if taken {
+                                slots[0] = ItemStack::empty();
+                                if !slots[1].is_empty() {
+                                    slots[1].split(1);
+                                }
+                                if !is_creative && cost > 0 {
+                                    let xp_pkt = if let Some(p) = self
+                                        .entities
+                                        .get_mut(&entity_id)
+                                        .and_then(|e| e.player.as_mut())
+                                    {
+                                        p.xp_level = (p.xp_level - i32::from(cost)).max(0);
+                                        Some(crate::protocol::packets::encode_set_experience(
+                                            p.xp_progress,
+                                            p.xp_level,
+                                            p.total_xp,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(body) = xp_pkt {
+                                        self.send_to(
+                                            entity_id,
+                                            OutboundPacket::new(ids::PLAY_CB_SET_EXPERIENCE, body),
+                                        );
+                                    }
+                                }
+                                // 12% chance to damage anvil on use
+                                if !is_creative
+                                    && coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
+                                        .is_multiple_of(8)
+                                {
+                                    self.damage_anvil_block(&dim, pos).await;
+                                }
+                            }
                         }
                     }
                 } else {
-                    let _ = click_menu_slots(
+                    let outcome = click_menu_slots(
                         &mut slots,
+                        Some(&mut offhand),
                         &mut carried,
+                        &mut drag,
                         i32::from(slot),
                         button,
                         mode,
+                        is_creative,
                         0,
                         2,
                         3,
-                        &[2],
+                        policies,
                     );
+                    dropped = outcome.dropped;
+                    offhand_changed = outcome.offhand_changed;
                 }
                 let (out, new_cost) = compute_anvil_result(&slots[0], &slots[1], &rename);
                 slots[2] = out;
-                if let Some(OpenMenuKind::Anvil {
-                    slots: ms,
-                    repair_cost: rc,
-                    ..
-                }) = self
+                if let Some(m) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
                     .and_then(|p| p.open_menu.as_mut())
-                    .map(|m| &mut m.kind)
                 {
-                    ms[0] = slots[0].clone();
-                    ms[1] = slots[1].clone();
-                    ms[2] = slots[2].clone();
-                    *rc = new_cost;
+                    m.drag = drag;
+                    if let OpenMenuKind::Anvil {
+                        slots: ms,
+                        repair_cost: rc,
+                        ..
+                    } = &mut m.kind
+                    {
+                        ms[0] = slots[0].clone();
+                        ms[1] = slots[1].clone();
+                        ms[2] = slots[2].clone();
+                        *rc = new_cost;
+                    }
+                }
+                if let Some(p) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                {
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[3..39], carried);
                 self.send_to(
@@ -221,17 +300,22 @@ impl ServerLevel {
             }
             OpenMenuKind::BrewingStand { pos } => {
                 let pos = *pos;
-                let _ = click_menu_slots(
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    is_creative,
                     0,
                     5,
                     5,
-                    &[],
+                    policies,
                 );
+                dropped = outcome.dropped;
+                offhand_changed = outcome.offhand_changed;
                 let (mut brew_time, mut fuel) =
                     if let Some(BlockEntity::BrewingStand {
                         brew_time, fuel, ..
@@ -262,6 +346,16 @@ impl ServerLevel {
                     },
                 )
                 .await;
+                if let Some(p) = self
+                    .entities
+                    .get_mut(&entity_id)
+                    .and_then(|e| e.player.as_mut())
+                {
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                    }
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
+                }
                 self.write_player_slots(entity_id, &slots[5..41], carried);
                 self.send_to(
                     entity_id,
@@ -280,97 +374,316 @@ impl ServerLevel {
             }
             OpenMenuKind::Stonecutter { selected, .. } => {
                 let selected = *selected;
-                if slot == 1 && !slots[1].is_empty() && carried.is_empty() {
-                    carried = std::mem::take(&mut slots[1]);
-                    slots[0].split(1);
+                if slot == 1 && !slots[1].is_empty() {
+                    if drag.status != 0 {
+                        drag.reset();
+                    } else if mode == crate::entity::click_type::QUICK_MOVE {
+                        for _ in 0..64 {
+                            let result = slots[1].clone();
+                            if result.is_empty() || slots[0].is_empty() {
+                                break;
+                            }
+                            let mut rem = result;
+                            let mut dummy = Vec::new();
+                            let mut trial = slots.clone();
+                            move_item_stack_to(
+                                &mut trial,
+                                policies,
+                                &mut rem,
+                                2,
+                                slots.len(),
+                                true,
+                                &mut dummy,
+                            );
+                            if !rem.is_empty() {
+                                break;
+                            }
+                            slots = trial;
+                            slots[0].split(1);
+                            slots[1] = compute_stonecutter_result(&slots[0], selected);
+                        }
+                    } else if mode == crate::entity::click_type::SWAP
+                        && (button <= 8 || button == 40)
+                    {
+                        if button == 40 {
+                            if offhand.is_empty() {
+                                offhand = std::mem::take(&mut slots[1]);
+                                offhand_changed = true;
+                                slots[0].split(1);
+                            }
+                        } else {
+                            let hotbar_idx = 2 + 27 + usize::from(button);
+                            if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                                slots[hotbar_idx] = std::mem::take(&mut slots[1]);
+                                slots[0].split(1);
+                            }
+                        }
+                    } else if mode == crate::entity::click_type::THROW {
+                        if carried.is_empty() {
+                            dropped = std::mem::take(&mut slots[1]);
+                            slots[0].split(1);
+                        }
+                    } else if mode == crate::entity::click_type::PICKUP
+                        && (button == 0 || button == 1)
+                    {
+                        let result = slots[1].clone();
+                        if carried.is_empty() {
+                            carried = std::mem::take(&mut slots[1]);
+                            slots[0].split(1);
+                        } else if carried.can_stack_with(&result)
+                            && carried.count + result.count <= carried.max_stack_size()
+                        {
+                            carried.count += result.count;
+                            slots[1] = ItemStack::empty();
+                            slots[0].split(1);
+                        }
+                    }
                 } else {
-                    let _ = click_menu_slots(
+                    let outcome = click_menu_slots(
                         &mut slots,
+                        Some(&mut offhand),
                         &mut carried,
+                        &mut drag,
                         i32::from(slot),
                         button,
                         mode,
+                        is_creative,
                         0,
                         1,
                         2,
-                        &[1],
+                        policies,
                     );
+                    dropped = outcome.dropped;
+                    offhand_changed = outcome.offhand_changed;
                 }
                 slots[1] = compute_stonecutter_result(&slots[0], selected);
-                if let Some(OpenMenuKind::Stonecutter { slots: ms, .. }) = self
+                if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
-                    .and_then(|p| p.open_menu.as_mut())
-                    .map(|m| &mut m.kind)
                 {
-                    ms[0] = slots[0].clone();
-                    ms[1] = slots[1].clone();
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                        if let OpenMenuKind::Stonecutter { slots: ms, .. } = &mut m.kind {
+                            ms[0] = slots[0].clone();
+                            ms[1] = slots[1].clone();
+                        }
+                    }
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[2..38], carried);
             }
             OpenMenuKind::Smithing { .. } => {
-                if slot == 3 && !slots[3].is_empty() && carried.is_empty() {
-                    carried = std::mem::take(&mut slots[3]);
-                    slots[0].split(1);
-                    slots[1].split(1);
-                    slots[2].split(1);
+                if slot == 3 && !slots[3].is_empty() {
+                    if drag.status != 0 {
+                        drag.reset();
+                    } else if mode == crate::entity::click_type::QUICK_MOVE {
+                        for _ in 0..64 {
+                            let result = slots[3].clone();
+                            if result.is_empty() {
+                                break;
+                            }
+                            let mut rem = result;
+                            let mut dummy = Vec::new();
+                            let mut trial = slots.clone();
+                            move_item_stack_to(
+                                &mut trial,
+                                policies,
+                                &mut rem,
+                                4,
+                                slots.len(),
+                                true,
+                                &mut dummy,
+                            );
+                            if !rem.is_empty() {
+                                break;
+                            }
+                            slots = trial;
+                            slots[0].split(1);
+                            slots[1].split(1);
+                            slots[2].split(1);
+                            slots[3] = compute_smithing_result(&slots[0], &slots[1], &slots[2]);
+                        }
+                    } else if mode == crate::entity::click_type::SWAP
+                        && (button <= 8 || button == 40)
+                    {
+                        if button == 40 {
+                            if offhand.is_empty() {
+                                offhand = std::mem::take(&mut slots[3]);
+                                offhand_changed = true;
+                                slots[0].split(1);
+                                slots[1].split(1);
+                                slots[2].split(1);
+                            }
+                        } else {
+                            let hotbar_idx = 4 + 27 + usize::from(button);
+                            if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                                slots[hotbar_idx] = std::mem::take(&mut slots[3]);
+                                slots[0].split(1);
+                                slots[1].split(1);
+                                slots[2].split(1);
+                            }
+                        }
+                    } else if mode == crate::entity::click_type::THROW {
+                        if carried.is_empty() {
+                            dropped = std::mem::take(&mut slots[3]);
+                            slots[0].split(1);
+                            slots[1].split(1);
+                            slots[2].split(1);
+                        }
+                    } else if mode == crate::entity::click_type::PICKUP
+                        && (button == 0 || button == 1)
+                    {
+                        let result = slots[3].clone();
+                        if carried.is_empty() {
+                            carried = std::mem::take(&mut slots[3]);
+                            slots[0].split(1);
+                            slots[1].split(1);
+                            slots[2].split(1);
+                        } else if carried.can_stack_with(&result)
+                            && carried.count + result.count <= carried.max_stack_size()
+                        {
+                            carried.count += result.count;
+                            slots[3] = ItemStack::empty();
+                            slots[0].split(1);
+                            slots[1].split(1);
+                            slots[2].split(1);
+                        }
+                    }
                 } else {
-                    let _ = click_menu_slots(
+                    let outcome = click_menu_slots(
                         &mut slots,
+                        Some(&mut offhand),
                         &mut carried,
+                        &mut drag,
                         i32::from(slot),
                         button,
                         mode,
+                        is_creative,
                         0,
                         3,
                         4,
-                        &[3],
+                        policies,
                     );
+                    dropped = outcome.dropped;
+                    offhand_changed = outcome.offhand_changed;
                 }
                 slots[3] = compute_smithing_result(&slots[0], &slots[1], &slots[2]);
-                if let Some(OpenMenuKind::Smithing { slots: ms, .. }) = self
+                if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
-                    .and_then(|p| p.open_menu.as_mut())
-                    .map(|m| &mut m.kind)
                 {
-                    ms.clone_from_slice(&slots[..4]);
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                        if let OpenMenuKind::Smithing { slots: ms, .. } = &mut m.kind {
+                            ms.clone_from_slice(&slots[..4]);
+                        }
+                    }
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[4..40], carried);
             }
             OpenMenuKind::Grindstone { .. } => {
                 let mut xp_reward = 0i32;
-                if slot == 2 && !slots[2].is_empty() && carried.is_empty() {
-                    xp_reward = grindstone_xp(&slots[0]) + grindstone_xp(&slots[1]);
-                    carried = std::mem::take(&mut slots[2]);
-                    slots[0] = ItemStack::empty();
-                    slots[1] = ItemStack::empty();
+                if slot == 2 && !slots[2].is_empty() {
+                    if drag.status != 0 {
+                        drag.reset();
+                    } else {
+                        let mut taken = false;
+                        let result = slots[2].clone();
+                        if mode == crate::entity::click_type::QUICK_MOVE {
+                            let mut rem = result;
+                            let mut dummy = Vec::new();
+                            let mut trial = slots.clone();
+                            move_item_stack_to(
+                                &mut trial,
+                                policies,
+                                &mut rem,
+                                3,
+                                slots.len(),
+                                true,
+                                &mut dummy,
+                            );
+                            if rem.is_empty() {
+                                slots = trial;
+                                slots[2] = ItemStack::empty();
+                                taken = true;
+                            }
+                        } else if mode == crate::entity::click_type::SWAP
+                            && (button <= 8 || button == 40)
+                        {
+                            if button == 40 {
+                                if offhand.is_empty() {
+                                    offhand = std::mem::take(&mut slots[2]);
+                                    offhand_changed = true;
+                                    taken = true;
+                                }
+                            } else {
+                                let hotbar_idx = 3 + 27 + usize::from(button);
+                                if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                                    slots[hotbar_idx] = std::mem::take(&mut slots[2]);
+                                    taken = true;
+                                }
+                            }
+                        } else if mode == crate::entity::click_type::THROW {
+                            if carried.is_empty() {
+                                dropped = std::mem::take(&mut slots[2]);
+                                taken = true;
+                            }
+                        } else if mode == crate::entity::click_type::PICKUP
+                            && (button == 0 || button == 1)
+                        {
+                            if carried.is_empty() {
+                                carried = std::mem::take(&mut slots[2]);
+                                taken = true;
+                            } else if carried.can_stack_with(&result)
+                                && carried.count + result.count <= carried.max_stack_size()
+                            {
+                                carried.count += result.count;
+                                slots[2] = ItemStack::empty();
+                                taken = true;
+                            }
+                        }
+                        if taken {
+                            xp_reward = grindstone_xp(&slots[0]) + grindstone_xp(&slots[1]);
+                            slots[0] = ItemStack::empty();
+                            slots[1] = ItemStack::empty();
+                        }
+                    }
                 } else {
-                    let _ = click_menu_slots(
+                    let outcome = click_menu_slots(
                         &mut slots,
+                        Some(&mut offhand),
                         &mut carried,
+                        &mut drag,
                         i32::from(slot),
                         button,
                         mode,
+                        is_creative,
                         0,
                         2,
                         3,
-                        &[2],
+                        policies,
                     );
+                    dropped = outcome.dropped;
+                    offhand_changed = outcome.offhand_changed;
                 }
                 slots[2] = compute_grindstone_result(&slots[0], &slots[1]);
-                if let Some(OpenMenuKind::Grindstone { slots: ms, .. }) = self
+                if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
-                    .and_then(|p| p.open_menu.as_mut())
-                    .map(|m| &mut m.kind)
                 {
-                    ms[0] = slots[0].clone();
-                    ms[1] = slots[1].clone();
-                    ms[2] = slots[2].clone();
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                        if let OpenMenuKind::Grindstone { slots: ms, .. } = &mut m.kind {
+                            ms[0] = slots[0].clone();
+                            ms[1] = slots[1].clone();
+                            ms[2] = slots[2].clone();
+                        }
+                    }
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[3..39], carried);
                 if xp_reward > 0 {
@@ -379,46 +692,64 @@ impl ServerLevel {
                 }
             }
             OpenMenuKind::EnderChest { .. } => {
-                let _ = click_menu_slots(
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    is_creative,
                     0,
                     27,
                     27,
-                    &[],
+                    policies,
                 );
+                dropped = outcome.dropped;
+                offhand_changed = outcome.offhand_changed;
                 if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
                 {
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                    }
                     p.ender_items.clone_from_slice(&slots[..27]);
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[27..63], carried);
             }
             OpenMenuKind::Beacon { .. } => {
-                let _ = click_menu_slots(
+                let outcome = click_menu_slots(
                     &mut slots,
+                    Some(&mut offhand),
                     &mut carried,
+                    &mut drag,
                     i32::from(slot),
                     button,
                     mode,
+                    is_creative,
                     0,
                     1,
                     1,
-                    &[],
+                    policies,
                 );
-                if let Some(OpenMenuKind::Beacon { payment, .. }) = self
+                dropped = outcome.dropped;
+                offhand_changed = outcome.offhand_changed;
+                if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
                     .and_then(|e| e.player.as_mut())
-                    .and_then(|p| p.open_menu.as_mut())
-                    .map(|m| &mut m.kind)
                 {
-                    *payment = slots[0].clone();
+                    if let Some(m) = p.open_menu.as_mut() {
+                        m.drag = drag;
+                        if let OpenMenuKind::Beacon { payment, .. } = &mut m.kind {
+                            *payment = slots[0].clone();
+                        }
+                    }
+                    p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[1..37], carried);
             }
@@ -429,19 +760,27 @@ impl ServerLevel {
             } => {
                 let vid = *villager_id;
                 let trade_idx = *selected_trade;
-                self.handle_merchant_click(
+                let (d, oh) = self.handle_merchant_click(
                     entity_id,
                     vid,
                     trade_idx,
                     &mut slots,
                     &mut carried,
+                    &mut offhand,
+                    &mut drag,
+                    policies,
                     slot,
                     button,
                     mode,
+                    is_creative,
                 );
+                dropped = d;
+                offhand_changed = oh;
             }
             _ => {}
         }
+
+        (dropped, offhand_changed)
     }
 
     /// Ticks active brewing stands across loaded chunks (every tick) and beacons (every 80 ticks).

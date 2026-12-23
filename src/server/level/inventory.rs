@@ -105,24 +105,56 @@ impl ServerLevel {
         button: u8,
         mode: u8,
     ) {
-        let server_state_id = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| p.inventory.state_id_value())
-            .unwrap_or(0);
-        let state_desynced = client_state_id != server_state_id;
+        let (is_spectator_or_dead, inv_state_id, menu_state_id) = {
+            let Some(entity) = self.entities.get(&entity_id) else {
+                return;
+            };
+            let dead = entity
+                .living
+                .as_ref()
+                .is_some_and(|l| l.dead || l.health <= 0.0);
+            let Some(player) = entity.player.as_ref() else {
+                return;
+            };
+            (
+                dead || player.game_mode == GameMode::Spectator,
+                player.inventory.state_id_value(),
+                player.open_menu.as_ref().map(|m| m.state_id_value()),
+            )
+        };
 
-        if container_id != 0 {
-            let _ = self
-                .handle_menu_container_click(entity_id, container_id, slot, button, mode)
-                .await;
-            if state_desynced {
+        if is_spectator_or_dead {
+            if container_id == 0 {
+                self.sync_inventory(entity_id);
+            } else {
                 self.sync_menu_content(entity_id).await;
             }
             return;
         }
 
+        if container_id != 0 {
+            if !self.is_menu_still_valid(entity_id).await {
+                self.force_close_container(entity_id).await;
+                return;
+            }
+            let state_desynced = menu_state_id.is_some_and(|sid| sid != client_state_id);
+            let handled = self
+                .handle_menu_container_click(
+                    entity_id,
+                    container_id,
+                    slot,
+                    button,
+                    mode,
+                    state_desynced,
+                )
+                .await;
+            if !handled && state_desynced {
+                self.sync_menu_content(entity_id).await;
+            }
+            return;
+        }
+
+        let _state_desynced = client_state_id != inv_state_id;
         self.recompute_player_crafting(entity_id);
         let pos = self
             .entities
@@ -131,111 +163,135 @@ impl ServerLevel {
             .unwrap_or(crate::core::Vec3::ZERO);
 
         if slot == 0 {
-            if mode == crate::entity::click_type::QUICK_MOVE {
-                for _ in 0..64 {
+            // Reset any active drag before handling result slot (Paper L498-499).
+            let had_drag = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.player.as_mut())
+                .map(|p| {
+                    let active = p.inventory.drag.status != 0;
+                    if active {
+                        p.inventory.drag.reset();
+                    }
+                    active
+                })
+                .unwrap_or(false);
+            if !had_drag {
+                if mode == crate::entity::click_type::QUICK_MOVE {
+                    for _ in 0..64 {
+                        let result = self
+                            .entities
+                            .get(&entity_id)
+                            .and_then(|e| e.player.as_ref())
+                            .map(|p| p.inventory.get(0).clone())
+                            .unwrap_or_default();
+                        if result.is_empty() || !self.craft_event_allowed(entity_id, &result) {
+                            break;
+                        }
+                        let added = if let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            let mut trial = player.inventory.clone();
+                            let rem = trial.add_item(result);
+                            if rem.is_empty() {
+                                player.inventory = trial;
+                                consume_player_2x2_grid(&mut player.inventory);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !added {
+                            break;
+                        }
+                        self.recompute_player_crafting(entity_id);
+                    }
+                } else if mode == crate::entity::click_type::PICKUP && (button == 0 || button == 1)
+                {
                     let result = self
                         .entities
                         .get(&entity_id)
                         .and_then(|e| e.player.as_ref())
                         .map(|p| p.inventory.get(0).clone())
                         .unwrap_or_default();
-                    if result.is_empty() || !self.craft_event_allowed(entity_id, &result) {
-                        break;
-                    }
-                    let added = if let Some(player) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
-                    {
-                        let mut trial = player.inventory.clone();
-                        let rem = trial.add_item(result);
-                        if rem.is_empty() {
-                            player.inventory = trial;
-                            // consume one from 2x2 grid
-                            for cell in 1..=4 {
-                                let mut stack = player.inventory.get(cell).clone();
-                                let rem_item = (!stack.is_empty())
-                                    .then(|| {
-                                        crate::core::GameRegistries::global()
-                                            .items
-                                            .get_key_by_id(stack.item_id)
-                                            .map(ToString::to_string)
-                                    })
-                                    .flatten()
-                                    .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
-                                stack.split(1);
-                                if let Some(rem_name) = rem_item
-                                    && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
-                                {
-                                    if stack.is_empty() {
-                                        stack = rem_stack;
-                                    } else {
-                                        let _ = player.inventory.add_item(rem_stack);
-                                    }
+                    if !result.is_empty() && self.craft_event_allowed(entity_id, &result) {
+                        if let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            let can_take = player.inventory.carried.is_empty()
+                                || (player.inventory.carried.can_stack_with(&result)
+                                    && player.inventory.carried.count + result.count
+                                        <= player.inventory.carried.max_stack_size());
+                            if can_take {
+                                if player.inventory.carried.is_empty() {
+                                    player.inventory.carried = result;
+                                } else {
+                                    player.inventory.carried.count += result.count;
                                 }
-                                player.inventory.set(cell, stack);
+                                consume_player_2x2_grid(&mut player.inventory);
                             }
-                            true
-                        } else {
-                            false
                         }
+                        self.recompute_player_crafting(entity_id);
+                    }
+                } else if mode == crate::entity::click_type::SWAP && (button <= 8 || button == 40) {
+                    let result = self
+                        .entities
+                        .get(&entity_id)
+                        .and_then(|e| e.player.as_ref())
+                        .map(|p| p.inventory.get(0).clone())
+                        .unwrap_or_default();
+                    let target_idx = if button == 40 {
+                        crate::entity::OFFHAND_SLOT
                     } else {
-                        false
+                        crate::entity::HOTBAR_START + usize::from(button)
                     };
-                    if !added {
-                        break;
-                    }
-                    self.recompute_player_crafting(entity_id);
-                }
-            } else if mode == crate::entity::click_type::PICKUP {
-                let result = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .map(|p| p.inventory.get(0).clone())
-                    .unwrap_or_default();
-                if !result.is_empty() && self.craft_event_allowed(entity_id, &result) {
-                    if let Some(player) = self
+                    let target_empty = self
                         .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
+                        .get(&entity_id)
+                        .and_then(|e| e.player.as_ref())
+                        .is_some_and(|p| p.inventory.get(target_idx).is_empty());
+                    if !result.is_empty()
+                        && target_empty
+                        && self.craft_event_allowed(entity_id, &result)
                     {
-                        let can_take = player.inventory.carried.is_empty()
-                            || (player.inventory.carried.can_stack_with(&result)
-                                && player.inventory.carried.count + result.count
-                                    <= player.inventory.carried.max_stack_size());
-                        if can_take {
-                            if player.inventory.carried.is_empty() {
-                                player.inventory.carried = result;
-                            } else {
-                                player.inventory.carried.count += result.count;
-                            }
-                            for cell in 1..=4 {
-                                let mut stack = player.inventory.get(cell).clone();
-                                let rem_item = (!stack.is_empty())
-                                    .then(|| {
-                                        crate::core::GameRegistries::global()
-                                            .items
-                                            .get_key_by_id(stack.item_id)
-                                            .map(ToString::to_string)
-                                    })
-                                    .flatten()
-                                    .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
-                                stack.split(1);
-                                if let Some(rem_name) = rem_item
-                                    && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
-                                {
-                                    if stack.is_empty() {
-                                        stack = rem_stack;
-                                    } else {
-                                        let _ = player.inventory.add_item(rem_stack);
-                                    }
-                                }
-                                player.inventory.set(cell, stack);
-                            }
+                        if let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            player.inventory.set(target_idx, result);
+                            consume_player_2x2_grid(&mut player.inventory);
                         }
+                        self.recompute_player_crafting(entity_id);
                     }
-                    self.recompute_player_crafting(entity_id);
+                } else if mode == crate::entity::click_type::THROW {
+                    let (result, carried_empty) = self
+                        .entities
+                        .get(&entity_id)
+                        .and_then(|e| e.player.as_ref())
+                        .map(|p| (p.inventory.get(0).clone(), p.inventory.carried.is_empty()))
+                        .unwrap_or_default();
+                    if carried_empty
+                        && !result.is_empty()
+                        && self.craft_event_allowed(entity_id, &result)
+                    {
+                        if let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|e| e.player.as_mut())
+                        {
+                            consume_player_2x2_grid(&mut player.inventory);
+                        }
+                        self.recompute_player_crafting(entity_id);
+                        let dim = self.entity_dimension(entity_id).to_owned();
+                        self.spawn_item_entity_in(&dim, result, pos, PLAYER_DROP_PICKUP_DELAY);
+                    }
                 }
             }
         } else {
@@ -546,5 +602,51 @@ impl ServerLevel {
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
             );
         }
+    }
+
+    /// Sends a single slot update for the player's offhand slot (`container_id = 0, slot = 45`)
+    /// when swapped from inside an external menu (Paper `sendOffHandSlotChange`).
+    pub(super) fn send_offhand_slot(&mut self, entity_id: EntityId) {
+        let Some(player) = self
+            .entities
+            .get_mut(&entity_id)
+            .and_then(|e| e.player.as_mut())
+        else {
+            return;
+        };
+        let state_id = player.inventory.next_state_id();
+        let offhand = player.inventory.get(crate::entity::OFFHAND_SLOT).clone();
+        let pkt = OutboundPacket::new(
+            ids::PLAY_CB_CONTAINER_SET_SLOT,
+            encode_container_set_slot(0, state_id, crate::entity::OFFHAND_SLOT as i16, &offhand),
+        );
+        self.send_to(entity_id, pkt);
+        self.broadcast_player_equipment(entity_id);
+    }
+}
+
+fn consume_player_2x2_grid(inv: &mut crate::entity::Inventory) {
+    for cell in 1..=4 {
+        let mut stack = inv.get(cell).clone();
+        let rem_item = (!stack.is_empty())
+            .then(|| {
+                crate::core::GameRegistries::global()
+                    .items
+                    .get_key_by_id(stack.item_id)
+                    .map(ToString::to_string)
+            })
+            .flatten()
+            .and_then(|n| crate::entity::inventory::crafting_remainder(&n));
+        stack.split(1);
+        if let Some(rem_name) = rem_item
+            && let Some(rem_stack) = ItemStack::from_name(rem_name, 1)
+        {
+            if stack.is_empty() {
+                stack = rem_stack;
+            } else {
+                let _ = inv.add_item(rem_stack);
+            }
+        }
+        inv.set(cell, stack);
     }
 }

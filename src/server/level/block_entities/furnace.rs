@@ -211,13 +211,14 @@ impl ServerLevel {
                     );
                 }
                 if smelted {
-                    let state_id = self
-                        .entities
-                        .get(&viewer_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| p.inventory.state_id_value())
-                        .unwrap_or(1);
                     for (slot, stack) in [(0i16, &items[0]), (1, &items[1]), (2, &items[2])] {
+                        let state_id = self
+                            .entities
+                            .get_mut(&viewer_id)
+                            .and_then(|e| e.player.as_mut())
+                            .and_then(|p| p.open_menu.as_mut())
+                            .map(|m| m.next_state_id())
+                            .unwrap_or(1);
                         self.send_to(
                             viewer_id,
                             OutboundPacket::new(

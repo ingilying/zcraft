@@ -116,16 +116,23 @@ impl ServerLevel {
         else {
             return;
         };
-        if player.xp_level < i32::from(cost) {
+        let is_creative = player.game_mode == crate::entity::GameMode::Creative;
+        if !is_creative && player.xp_level < i32::from(cost) {
             return;
         }
-        player.xp_level -= i32::from(cost);
+        // Vanilla / Paper EnchantmentMenu: `cost` is the level requirement; actual level
+        // deducted is `button_id + 1` (1, 2, or 3 levels), and creative mode deducts 0.
+        if !is_creative {
+            player.xp_level = (player.xp_level - (button_id + 1)).max(0);
+        }
         let enchants = crate::entity::enchant::enchant_item(&item_stack, cost, seed, button_id);
         let mut enchanted = item_stack;
         enchanted.components.enchantments = enchants;
         let mut lapis_after = lapis_stack;
-        for _ in 0..lapis_needed {
-            lapis_after.split(1);
+        if !is_creative {
+            for _ in 0..lapis_needed {
+                lapis_after.split(1);
+            }
         }
         let new_seed = seed
             .wrapping_mul(31)

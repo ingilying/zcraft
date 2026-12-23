@@ -181,14 +181,7 @@ impl ServerLevel {
                 if matches {
                     out.push((id, menu.container_id));
                 }
-            } else if let OpenMenuKind::Furnace { pos: fp, .. } = &menu.kind
-                && *fp == pos
-            {
-                out.push((id, menu.container_id));
-            } else if let OpenMenuKind::CraftingTable { pos: cp, .. }
-            | OpenMenuKind::Enchanting { pos: cp, .. } = &menu.kind
-                && *cp == pos
-            {
+            } else if menu.block_pos() == Some(pos) {
                 out.push((id, menu.container_id));
             }
         }

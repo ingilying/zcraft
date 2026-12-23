@@ -501,6 +501,7 @@ async fn enchanting_and_arrow_projectile() {
     let (pick, lapis) = {
         let entity = level.entities.get_mut(&1).unwrap();
         let player = entity.player.as_mut().unwrap();
+        player.game_mode = zcraft::entity::GameMode::Survival;
         player.xp_level = 30;
         (
             ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
@@ -561,7 +562,7 @@ async fn enchanting_and_arrow_projectile() {
     });
     tick(&mut level).await;
     let player = level.entities[&1].player.as_ref().unwrap();
-    assert_eq!(player.xp_level, 0);
+    assert_eq!(player.xp_level, 27);
     match &player.open_menu.as_ref().unwrap().kind {
         zcraft::entity::OpenMenuKind::Enchanting { lapis_and_item, .. } => {
             assert!(!lapis_and_item[0].components.enchantments.is_empty());
@@ -579,6 +580,7 @@ async fn enchanting_and_arrow_projectile() {
     let zombie = level.spawn_mob(MobKind::Zombie, Vec3::new(0.5, -48.0, 4.0));
     {
         let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
+        player.game_mode = zcraft::entity::GameMode::Creative;
         player
             .inventory
             .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap());
@@ -982,6 +984,9 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
         .unwrap();
     level.set_world_block(right_pos, right_state).await;
     level.set_world_block(left_pos, left_state).await;
+    // Move Alice and Bob within vanilla 8-block `stillValid` interaction range of the double chest.
+    level.handle_player_move(1, Vec3::new(9.5, -48.0, 12.0), None, None, true);
+    level.handle_player_move(2, Vec3::new(10.5, -48.0, 12.0), None, None, true);
     handle.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,

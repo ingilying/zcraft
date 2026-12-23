@@ -9,6 +9,10 @@
 //! - `45`:     Offhand
 
 use super::item::ItemStack;
+use super::menu::{
+    ArmorSlotKind, DragState, SlotPolicy, apply_container_click, armor_slot_for_item,
+    move_item_stack_to,
+};
 
 pub const PLAYER_INVENTORY_SLOTS: usize = 46;
 pub const MAIN_INVENTORY_START: usize = 9;
@@ -44,6 +48,17 @@ pub fn crafting_remainder(item_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Per-slot policy table for the 46-slot `InventoryMenu`.
+pub fn player_inventory_policies() -> [SlotPolicy; PLAYER_INVENTORY_SLOTS] {
+    let mut policies = [SlotPolicy::Any; PLAYER_INVENTORY_SLOTS];
+    policies[0] = SlotPolicy::OutputOnly;
+    policies[5] = SlotPolicy::Armor(ArmorSlotKind::Helmet);
+    policies[6] = SlotPolicy::Armor(ArmorSlotKind::Chestplate);
+    policies[7] = SlotPolicy::Armor(ArmorSlotKind::Leggings);
+    policies[8] = SlotPolicy::Armor(ArmorSlotKind::Boots);
+    policies
+}
+
 /// 46-slot player inventory with carried cursor stack, drag session state, and `state_id` counter.
 #[derive(Debug, Clone)]
 pub struct Inventory {
@@ -51,8 +66,7 @@ pub struct Inventory {
     pub carried: ItemStack,
     pub selected_hotbar: u8,
     state_id: i32,
-    drag_mode: Option<u8>,
-    drag_slots: Vec<usize>,
+    pub drag: DragState,
 }
 
 impl Default for Inventory {
@@ -67,9 +81,8 @@ impl Inventory {
             slots: std::array::from_fn(|_| ItemStack::empty()),
             carried: ItemStack::empty(),
             selected_hotbar: 0,
-            state_id: 1,
-            drag_mode: None,
-            drag_slots: Vec::new(),
+            state_id: 0,
+            drag: DragState::default(),
         }
     }
 
@@ -101,6 +114,10 @@ impl Inventory {
         &self.slots[slot]
     }
 
+    pub fn get_mut(&mut self, slot: usize) -> Option<&mut ItemStack> {
+        self.slots.get_mut(slot)
+    }
+
     pub fn set(&mut self, slot: usize, stack: ItemStack) -> bool {
         if slot >= PLAYER_INVENTORY_SLOTS {
             return false;
@@ -121,8 +138,9 @@ impl Inventory {
         self.held_item().as_block_state_id()
     }
 
+    /// Increments and returns `state_id` (`(state_id + 1) & 32767`, matching Paper).
     pub fn next_state_id(&mut self) -> i32 {
-        self.state_id = self.state_id.wrapping_add(1).max(1);
+        self.state_id = (self.state_id + 1) & 32767;
         self.state_id
     }
 
@@ -192,221 +210,118 @@ impl Inventory {
         mode: u8,
         creative: bool,
     ) -> ItemStack {
-        if mode == click_type::QUICK_CRAFT {
-            let phase = button % 4;
-            let drag_type = button / 4; // 0 = Equal (left), 1 = Single (right), 2 = Clone (middle)
-            match phase {
-                0 => {
-                    self.drag_mode = Some(drag_type);
-                    self.drag_slots.clear();
+        let policies = player_inventory_policies();
+        let outcome = apply_container_click(
+            &mut self.slots,
+            None,
+            &mut self.carried,
+            &mut self.drag,
+            i32::from(slot_num),
+            button,
+            mode,
+            creative,
+            HOTBAR_START,
+            Some(OFFHAND_SLOT),
+            &policies,
+            |slots, policies, idx, changed| {
+                // Exact Paper InventoryMenu.quickMoveStack routing:
+                let mut rem = std::mem::take(&mut slots[idx]);
+                if rem.is_empty() {
+                    return;
                 }
-                1 => {
-                    if self.drag_mode.is_some()
-                        && slot_num >= 0
-                        && (slot_num as usize) < PLAYER_INVENTORY_SLOTS
-                    {
-                        let idx = slot_num as usize;
-                        if !self.drag_slots.contains(&idx)
-                            && (self.slots[idx].is_empty()
-                                || self.slots[idx].can_stack_with(&self.carried))
-                        {
-                            self.drag_slots.push(idx);
-                        }
-                    }
-                }
-                2 => {
-                    if let Some(dtype) = self.drag_mode.take()
-                        && !self.carried.is_empty()
-                        && !self.drag_slots.is_empty()
-                    {
-                        let slots = std::mem::take(&mut self.drag_slots);
-                        match dtype {
-                            0 => {
-                                // Left drag: split evenly across slots
-                                let per_slot = (self.carried.count as usize / slots.len()) as u8;
-                                if per_slot > 0 {
-                                    for idx in slots {
-                                        if self.carried.is_empty() {
-                                            break;
-                                        }
-                                        let target = &mut self.slots[idx];
-                                        if target.is_empty() {
-                                            let take = per_slot
-                                                .min(self.carried.count)
-                                                .min(self.carried.max_stack_size());
-                                            *target = self.carried.split(take);
-                                        } else if target.can_stack_with(&self.carried) {
-                                            let space = target
-                                                .max_stack_size()
-                                                .saturating_sub(target.count);
-                                            let take = per_slot.min(space).min(self.carried.count);
-                                            target.count += take;
-                                            self.carried.split(take);
-                                        }
-                                    }
-                                }
-                            }
-                            1 => {
-                                // Right drag: place 1 in each slot
-                                for idx in slots {
-                                    if self.carried.is_empty() {
-                                        break;
-                                    }
-                                    let target = &mut self.slots[idx];
-                                    if target.is_empty() {
-                                        *target = self.carried.split(1);
-                                    } else if target.can_stack_with(&self.carried)
-                                        && target.count < target.max_stack_size()
-                                    {
-                                        target.count += 1;
-                                        self.carried.split(1);
-                                    }
-                                }
-                            }
-                            2 if creative => {
-                                // Middle drag (Creative): full stack copy into each slot
-                                let max_stack = self.carried.max_stack_size();
-                                for idx in slots {
-                                    if self.slots[idx].is_empty() {
-                                        let mut copy = self.carried.clone();
-                                        copy.count = max_stack;
-                                        self.slots[idx] = copy;
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        self.drag_slots.clear();
-                    }
-                }
-                _ => {
-                    self.drag_mode = None;
-                    self.drag_slots.clear();
-                }
-            }
-            return ItemStack::empty();
-        }
+                let is_shield = crate::core::GameRegistries::global()
+                    .items
+                    .get_key_by_id(rem.item_id)
+                    .is_some_and(|k| k.to_string() == "minecraft:shield");
+                let armor_target = armor_slot_for_item(&rem).map(|kind| match kind {
+                    ArmorSlotKind::Helmet => 5,
+                    ArmorSlotKind::Chestplate => 6,
+                    ArmorSlotKind::Leggings => 7,
+                    ArmorSlotKind::Boots => 8,
+                });
 
-        if slot_num < 0 || (slot_num as usize) >= PLAYER_INVENTORY_SLOTS {
-            // Clicking outside window (-999) drops carried cursor stack
-            if slot_num == -999 && mode == click_type::PICKUP && !self.carried.is_empty() {
-                return if button == 0 {
-                    std::mem::take(&mut self.carried)
+                let moved = if idx == 0 {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        MAIN_INVENTORY_START,
+                        HOTBAR_END,
+                        true,
+                        changed,
+                    )
+                } else if (1..9).contains(&idx) {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        MAIN_INVENTORY_START,
+                        HOTBAR_END,
+                        false,
+                        changed,
+                    )
+                } else if let Some(armor_idx) = armor_target
+                    && slots[armor_idx].is_empty()
+                {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        armor_idx,
+                        armor_idx + 1,
+                        false,
+                        changed,
+                    )
+                } else if is_shield && slots[OFFHAND_SLOT].is_empty() {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        OFFHAND_SLOT,
+                        OFFHAND_SLOT + 1,
+                        false,
+                        changed,
+                    )
+                } else if (MAIN_INVENTORY_START..MAIN_INVENTORY_END).contains(&idx) {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        HOTBAR_START,
+                        HOTBAR_END,
+                        false,
+                        changed,
+                    )
+                } else if (HOTBAR_START..HOTBAR_END).contains(&idx) {
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        MAIN_INVENTORY_START,
+                        MAIN_INVENTORY_END,
+                        false,
+                        changed,
+                    )
                 } else {
-                    self.carried.split(1)
+                    // Offhand (45) -> 9..45
+                    move_item_stack_to(
+                        slots,
+                        policies,
+                        &mut rem,
+                        MAIN_INVENTORY_START,
+                        HOTBAR_END,
+                        false,
+                        changed,
+                    )
                 };
-            }
-            return ItemStack::empty();
-        }
 
-        let idx = slot_num as usize;
-        match mode {
-            click_type::CLONE => {
-                if creative && self.carried.is_empty() && !self.slots[idx].is_empty() {
-                    let mut copy = self.slots[idx].clone();
-                    copy.count = copy.max_stack_size();
-                    self.carried = copy;
+                if moved && !changed.contains(&idx) {
+                    changed.push(idx);
                 }
-                ItemStack::empty()
-            }
-            click_type::PICKUP_ALL => {
-                if !self.carried.is_empty() && self.carried.count < self.carried.max_stack_size() {
-                    let max_stack = self.carried.max_stack_size();
-                    for scan in MAIN_INVENTORY_START..HOTBAR_END {
-                        if self.carried.count >= max_stack {
-                            break;
-                        }
-                        if self.slots[scan].can_stack_with(&self.carried) {
-                            let need = max_stack - self.carried.count;
-                            let take = need.min(self.slots[scan].count);
-                            self.slots[scan].split(take);
-                            self.carried.count += take;
-                        }
-                    }
-                }
-                ItemStack::empty()
-            }
-            click_type::PICKUP => {
-                if button == 0 {
-                    // Left click: stack or swap with cursor
-                    if self.slots[idx].can_stack_with(&self.carried) {
-                        let space = self.slots[idx]
-                            .max_stack_size()
-                            .saturating_sub(self.slots[idx].count);
-                        let moved = space.min(self.carried.count);
-                        self.slots[idx].count += moved;
-                        self.carried.split(moved);
-                    } else {
-                        std::mem::swap(&mut self.slots[idx], &mut self.carried);
-                    }
-                } else if button == 1 {
-                    // Right click: place 1 if carrying, or pick up half
-                    if self.carried.is_empty() {
-                        let half = self.slots[idx].count.div_ceil(2);
-                        self.carried = self.slots[idx].split(half);
-                    } else if self.slots[idx].is_empty() {
-                        self.slots[idx] = self.carried.split(1);
-                    } else if self.slots[idx].can_stack_with(&self.carried)
-                        && self.slots[idx].count < self.slots[idx].max_stack_size()
-                    {
-                        self.slots[idx].count += 1;
-                        self.carried.split(1);
-                    }
-                }
-                ItemStack::empty()
-            }
-            click_type::SWAP => {
-                if button <= 8 {
-                    let hotbar_idx = HOTBAR_START + usize::from(button);
-                    self.slots.swap(idx, hotbar_idx);
-                } else if button == 40 {
-                    self.slots.swap(idx, OFFHAND_SLOT);
-                }
-                ItemStack::empty()
-            }
-            click_type::QUICK_MOVE => {
-                let stack = std::mem::take(&mut self.slots[idx]);
-                if stack.is_empty() {
-                    return ItemStack::empty();
-                }
-                let target_range = if (HOTBAR_START..HOTBAR_END).contains(&idx) {
-                    MAIN_INVENTORY_START..MAIN_INVENTORY_END
-                } else {
-                    HOTBAR_START..HOTBAR_END
-                };
-                let mut rem = stack;
-                for dst in target_range.clone() {
-                    if self.slots[dst].can_stack_with(&rem) {
-                        let moved = self.slots[dst]
-                            .max_stack_size()
-                            .saturating_sub(self.slots[dst].count)
-                            .min(rem.count);
-                        self.slots[dst].count += moved;
-                        rem.split(moved);
-                        if rem.is_empty() {
-                            return ItemStack::empty();
-                        }
-                    }
-                }
-                for dst in target_range {
-                    if self.slots[dst].is_empty() {
-                        self.slots[dst] = rem;
-                        return ItemStack::empty();
-                    }
-                }
-                self.slots[idx] = rem;
-                ItemStack::empty()
-            }
-            click_type::THROW => {
-                if button == 0 {
-                    self.slots[idx].split(1)
-                } else {
-                    std::mem::take(&mut self.slots[idx])
-                }
-            }
-            _ => ItemStack::empty(),
-        }
+                slots[idx] = rem;
+            },
+        );
+        outcome.dropped
     }
 }
 

@@ -1,7 +1,9 @@
 //! Villager trading (`MerchantMenu` + `ClientboundMerchantOffersPacket (53)`) (Phase 8 Step 11).
 
 use crate::core::GameRegistries;
-use crate::entity::menu::{OpenMenu, OpenMenuKind, click_menu_slots};
+use crate::entity::menu::{
+    DragState, OpenMenu, OpenMenuKind, SlotPolicy, click_menu_slots, move_item_stack_to,
+};
 use crate::entity::{EntityId, ItemStack};
 use crate::protocol::packets::{MerchantOffer, encode_merchant_offers, encode_open_screen, ids};
 
@@ -153,14 +155,23 @@ impl ServerLevel {
             id
         };
 
-        let menu = OpenMenu {
+        let had_previous = self
+            .entities
+            .get(&entity_id)
+            .and_then(|e| e.player.as_ref())
+            .is_some_and(|p| p.open_menu.is_some());
+        if had_previous {
+            self.force_close_container(entity_id).await;
+        }
+
+        let menu = OpenMenu::new(
             container_id,
-            kind: OpenMenuKind::Merchant {
+            OpenMenuKind::Merchant {
                 villager_id,
                 slots: [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()],
                 selected_trade: 0,
             },
-        };
+        );
         let menu_type_id = menu.menu_type_id();
         let title = menu.title();
         if let Some(player) = self
@@ -229,6 +240,7 @@ impl ServerLevel {
     }
 
     /// Handles container slot clicks inside an open `MerchantMenu`.
+    /// Returns `(dropped_stack, offhand_changed)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_merchant_click(
         &mut self,
@@ -237,10 +249,14 @@ impl ServerLevel {
         selected_trade: usize,
         slots: &mut [ItemStack],
         carried: &mut ItemStack,
+        offhand: &mut ItemStack,
+        drag: &mut DragState,
+        policies: &[SlotPolicy],
         slot: i16,
         button: u8,
         mode: u8,
-    ) {
+        creative: bool,
+    ) -> (ItemStack, bool) {
         let (vlevel, vuses) = self
             .entities
             .get(&villager_id)
@@ -249,24 +265,117 @@ impl ServerLevel {
             .unwrap_or((1, Vec::new()));
         let offers = villager_offers_for(vlevel, &vuses);
         let offer = offers.get(selected_trade);
-        let mut traded_xp: Option<i32> = None;
+        let mut traded_count: u32 = 0;
+        let mut traded_xp_total: i32 = 0;
+        let mut dropped = ItemStack::empty();
+        let mut offhand_changed = false;
 
-        if slot == 2 && !slots[2].is_empty() && carried.is_empty() {
-            if let Some(offer) = offer
+        if slot == 2 && !slots[2].is_empty() {
+            if drag.status != 0 {
+                drag.reset();
+            } else if let Some(offer) = offer
                 && !offer.out_of_stock
-                && !slots[0].is_empty()
-                && slots[0].item_id == offer.cost_a_item_id
-                && slots[0].count >= offer.cost_a_count
             {
-                slots[0].split(offer.cost_a_count);
-                *carried = std::mem::take(&mut slots[2]);
-                traded_xp = Some(offer.xp.max(1));
+                let can_pay = |in_a: &ItemStack| {
+                    !in_a.is_empty()
+                        && in_a.item_id == offer.cost_a_item_id
+                        && in_a.count >= offer.cost_a_count
+                };
+                if mode == crate::entity::click_type::QUICK_MOVE {
+                    for _ in 0..64 {
+                        if !can_pay(&slots[0]) {
+                            break;
+                        }
+                        let mut rem = offer.result.clone();
+                        let mut dummy = Vec::new();
+                        let mut trial = slots.to_vec();
+                        move_item_stack_to(
+                            &mut trial,
+                            policies,
+                            &mut rem,
+                            3,
+                            slots.len(),
+                            true,
+                            &mut dummy,
+                        );
+                        if !rem.is_empty() {
+                            break;
+                        }
+                        slots.clone_from_slice(&trial);
+                        slots[0].split(offer.cost_a_count);
+                        traded_count += 1;
+                        traded_xp_total += offer.xp.max(1);
+                    }
+                } else if mode == crate::entity::click_type::SWAP
+                    && (button <= 8 || button == 40)
+                    && can_pay(&slots[0])
+                {
+                    if button == 40 {
+                        if offhand.is_empty() {
+                            *offhand = std::mem::take(&mut slots[2]);
+                            offhand_changed = true;
+                            slots[0].split(offer.cost_a_count);
+                            traded_count = 1;
+                            traded_xp_total = offer.xp.max(1);
+                        }
+                    } else {
+                        let hotbar_idx = 3 + 27 + usize::from(button);
+                        if hotbar_idx < slots.len() && slots[hotbar_idx].is_empty() {
+                            slots[hotbar_idx] = std::mem::take(&mut slots[2]);
+                            slots[0].split(offer.cost_a_count);
+                            traded_count = 1;
+                            traded_xp_total = offer.xp.max(1);
+                        }
+                    }
+                } else if mode == crate::entity::click_type::THROW
+                    && carried.is_empty()
+                    && can_pay(&slots[0])
+                {
+                    dropped = std::mem::take(&mut slots[2]);
+                    slots[0].split(offer.cost_a_count);
+                    traded_count = 1;
+                    traded_xp_total = offer.xp.max(1);
+                } else if mode == crate::entity::click_type::PICKUP
+                    && (button == 0 || button == 1)
+                    && can_pay(&slots[0])
+                {
+                    let res = slots[2].clone();
+                    if carried.is_empty() {
+                        *carried = std::mem::take(&mut slots[2]);
+                        slots[0].split(offer.cost_a_count);
+                        traded_count = 1;
+                        traded_xp_total = offer.xp.max(1);
+                    } else if carried.can_stack_with(&res)
+                        && carried.count + res.count <= carried.max_stack_size()
+                    {
+                        carried.count += res.count;
+                        slots[2] = ItemStack::empty();
+                        slots[0].split(offer.cost_a_count);
+                        traded_count = 1;
+                        traded_xp_total = offer.xp.max(1);
+                    }
+                }
             }
         } else {
-            let _ = click_menu_slots(slots, carried, i32::from(slot), button, mode, 0, 2, 3, &[2]);
+            let outcome = click_menu_slots(
+                slots,
+                Some(offhand),
+                carried,
+                drag,
+                i32::from(slot),
+                button,
+                mode,
+                creative,
+                0,
+                2,
+                3,
+                policies,
+            );
+            dropped = outcome.dropped;
+            offhand_changed = outcome.offhand_changed;
         }
 
-        if let Some(gain_xp) = traded_xp {
+        if traded_count > 0 {
             if let Some(mob) = self
                 .entities
                 .get_mut(&villager_id)
@@ -275,8 +384,8 @@ impl ServerLevel {
                 if mob.trade_uses.len() <= selected_trade {
                     mob.trade_uses.resize(selected_trade + 1, 0);
                 }
-                mob.trade_uses[selected_trade] += 1;
-                mob.villager_xp += gain_xp;
+                mob.trade_uses[selected_trade] += traded_count as i32;
+                mob.villager_xp += traded_xp_total;
                 if mob.villager_xp >= 70 && mob.villager_level < 3 {
                     mob.villager_level = 3;
                 } else if mob.villager_xp >= 10 && mob.villager_level < 2 {
@@ -285,7 +394,7 @@ impl ServerLevel {
             }
             let dim = self.entity_dimension(entity_id).to_owned();
             let pos = self.player_pos(entity_id);
-            self.spawn_experience_orbs(&dim, pos, 3);
+            self.spawn_experience_orbs(&dim, pos, 3 * traded_count as i32);
 
             // Push refreshed offers (updated uses / level / unlocked trades) to client.
             if let Some(cid) = self
@@ -315,27 +424,28 @@ impl ServerLevel {
             slots[2] = compute_merchant_output(&slots[0], offer);
         }
 
-        if let Some(OpenMenuKind::Merchant { slots: ms, .. }) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-            .and_then(|p| p.open_menu.as_mut())
-            .map(|m| &mut m.kind)
-        {
-            ms[0] = slots[0].clone();
-            ms[1] = slots[1].clone();
-            ms[2] = slots[2].clone();
-        }
         if let Some(player) = self
             .entities
             .get_mut(&entity_id)
             .and_then(|e| e.player.as_mut())
         {
+            if let Some(m) = player.open_menu.as_mut() {
+                m.drag = drag.clone();
+                if let OpenMenuKind::Merchant { slots: ms, .. } = &mut m.kind {
+                    ms[0] = slots[0].clone();
+                    ms[1] = slots[1].clone();
+                    ms[2] = slots[2].clone();
+                }
+            }
             for (i, st) in slots[3..39].iter().enumerate() {
                 player.inventory.set(9 + i, st.clone());
             }
+            player
+                .inventory
+                .set(crate::entity::OFFHAND_SLOT, offhand.clone());
             player.inventory.carried = carried.clone();
         }
+        (dropped, offhand_changed)
     }
 }
 

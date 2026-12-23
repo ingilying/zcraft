@@ -974,7 +974,8 @@ impl ServerLevel {
             self.tick_falling_blocks().await;
             self.tick_primed_tnt().await;
 
-            // 7. Block entities
+            // 7. Block entities & open container validity
+            self.tick_open_menus().await;
             self.tick_active_furnaces().await;
             self.tick_workstations().await;
             self.tick_hoppers().await;

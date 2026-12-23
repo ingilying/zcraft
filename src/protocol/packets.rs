@@ -132,6 +132,7 @@ pub mod ids {
     pub const PLAY_CB_ROTATE_HEAD: i32 = 85;
     pub const PLAY_CB_SECTION_BLOCKS_UPDATE: i32 = 86;
     pub const PLAY_CB_SET_CHUNK_CACHE_CENTER: i32 = 96;
+    pub const PLAY_CB_SET_CURSOR_ITEM: i32 = 98;
     pub const PLAY_CB_SET_DEFAULT_SPAWN_POSITION: i32 = 99;
     pub const PLAY_CB_SET_ENTITY_MOTION: i32 = 103;
     pub const PLAY_CB_SET_ENTITY_DATA: i32 = 101;
@@ -1248,6 +1249,13 @@ pub fn encode_container_set_slot(
     w.write_varint(container_id);
     w.write_varint(state_id);
     w.write_i16(slot);
+    stack.encode_network(&mut w);
+    w.into_bytes().to_vec()
+}
+
+/// `ClientboundSetCursorItemPacket` (`id = 98`).
+pub fn encode_set_cursor_item(stack: &ItemStack) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(20);
     stack.encode_network(&mut w);
     w.into_bytes().to_vec()
 }
@@ -3351,6 +3359,12 @@ mod move_entity_tests {
                 "clientbound",
                 "minecraft:set_chunk_cache_center",
                 ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_cursor_item",
+                ids::PLAY_CB_SET_CURSOR_ITEM,
             ),
             (
                 "play",
