@@ -407,18 +407,45 @@ impl VanillaRandom {
 #[derive(Debug, Clone)]
 pub struct WorldgenRandom {
     inner: VanillaRandom,
+    /// `MarsagliaPolarGaussian` cache (mirrors `WorldgenRandom extends LegacyRandomSource`):
+    /// not reset by `setSeed` in vanilla, only at construction of the inner legacy source.
+    next_next_gaussian: f64,
+    have_next_gaussian: bool,
 }
 
 impl WorldgenRandom {
     pub fn new_legacy(seed: i64) -> Self {
         Self {
             inner: VanillaRandom::Legacy(LegacyRandomSource::new(seed)),
+            next_next_gaussian: 0.0,
+            have_next_gaussian: false,
         }
     }
 
     pub fn new_xoroshiro(seed: i64) -> Self {
         Self {
             inner: VanillaRandom::Xoroshiro(Xoroshiro128PlusPlus::from_seed(seed)),
+            next_next_gaussian: 0.0,
+            have_next_gaussian: false,
+        }
+    }
+
+    /// Exact `MarsagliaPolarGaussian.nextGaussian()` as inherited by `WorldgenRandom`.
+    pub fn next_gaussian(&mut self) -> f64 {
+        if self.have_next_gaussian {
+            self.have_next_gaussian = false;
+            return self.next_next_gaussian;
+        }
+        loop {
+            let x = 2.0 * self.next_f64() - 1.0;
+            let y = 2.0 * self.next_f64() - 1.0;
+            let radius_sq = x * x + y * y;
+            if radius_sq < 1.0 && radius_sq != 0.0 {
+                let multiplier = (-2.0 * radius_sq.ln() / radius_sq).sqrt();
+                self.next_next_gaussian = y * multiplier;
+                self.have_next_gaussian = true;
+                return x * multiplier;
+            }
         }
     }
 

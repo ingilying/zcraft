@@ -25,6 +25,7 @@ pub mod nether_fortress;
 pub mod nether_vegetation;
 pub mod noise;
 pub mod ore_feature;
+pub mod overworld_decor;
 pub mod overworld_features;
 pub mod overworld_gen;
 pub mod palette;

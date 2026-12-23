@@ -21,6 +21,7 @@ use super::noise::{
     obfuscate_seed_sha256,
 };
 use super::ore_feature::OreFeaturePack;
+use super::overworld_decor::OverworldDecorPack;
 use super::structure::{StructureRegistry, StructureRotation};
 use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
 
@@ -42,6 +43,7 @@ pub struct VanillaOverworldPipeline {
     material_rules: CompiledMaterialRules,
     jigsaw_pack: Arc<JigsawPack>,
     ore_features: Arc<OreFeaturePack>,
+    decor_features: Arc<OverworldDecorPack>,
     spawn_targets: Vec<SpawnTargetPoint>,
 }
 
@@ -120,6 +122,7 @@ impl VanillaOverworldPipeline {
         )?;
         let jigsaw_pack = Arc::new(JigsawPack::load_from_datapack(data_dir));
         let ore_features = Arc::new(OreFeaturePack::load_from_datapack(data_dir));
+        let decor_features = Arc::new(OverworldDecorPack::load_from_datapack(data_dir));
         let spawn_targets = compile_spawn_targets(&arena, &settings_json);
 
         Ok(Self {
@@ -138,6 +141,7 @@ impl VanillaOverworldPipeline {
             material_rules,
             jigsaw_pack,
             ore_features,
+            decor_features,
             spawn_targets,
         })
     }
@@ -841,6 +845,26 @@ impl NoiseChunkGenerator {
                     cx,
                     cz,
                 );
+                pipe.decor_features.apply_step_chunk(
+                    1,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                pipe.decor_features.apply_step_chunk(
+                    2,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
                 super::overworld_features::apply_overworld_step3_monster_rooms_chunk(
                     self.seed,
                     pos,
@@ -850,7 +874,60 @@ impl NoiseChunkGenerator {
                     cx,
                     cz,
                 );
-                pipe.ore_features.apply_overworld_ores_chunk(
+                pipe.decor_features.apply_step_chunk(
+                    3,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                pipe.decor_features.apply_step_chunk(
+                    4,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                pipe.ore_features.apply_overworld_step_chunk(
+                    6,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    &ocean_floor_wg,
+                    cx,
+                    cz,
+                );
+                pipe.decor_features.apply_step_chunk(
+                    7,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    cx,
+                    cz,
+                );
+                pipe.ore_features.apply_overworld_step_chunk(
+                    7,
+                    self.seed,
+                    pos,
+                    self.min_y,
+                    height,
+                    &mut ore_grid,
+                    &ocean_floor_wg,
+                    cx,
+                    cz,
+                );
+                pipe.ore_features.apply_overworld_step_chunk(
+                    8,
                     self.seed,
                     pos,
                     self.min_y,
@@ -861,6 +938,7 @@ impl NoiseChunkGenerator {
                     cz,
                 );
                 super::overworld_features::apply_overworld_step9_chunk(
+                    &pipe.decor_features,
                     self.seed,
                     pos,
                     self.min_y,

@@ -11,6 +11,7 @@ use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier, TagRegi
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
+use super::overworld_decor::{DecoGrid, OverworldDecorPack};
 
 fn st(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
@@ -213,6 +214,33 @@ pub fn snapshot_world_surface_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec
 }
 
 impl<'a> OwGrid<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn run_generic_range(
+        &mut self,
+        pack: &OverworldDecorPack,
+        lo: i32,
+        hi: i32,
+        seed: i64,
+        cx: i32,
+        cz: i32,
+        min_y: i32,
+        height: i32,
+    ) {
+        if lo >= hi {
+            return;
+        }
+        let mut dg = DecoGrid {
+            dim: self.dim,
+            min_cx: self.min_cx,
+            min_cz: self.min_cz,
+            min_y: self.min_y,
+            max_y: self.max_y,
+            zoom_seed: self.zoom_seed,
+            grid: self.grid,
+        };
+        pack.apply_step9_range(&mut dg, seed, min_y, height, cx, cz, lo, hi);
+    }
+
     fn from_snapshots(
         seed: i64,
         center: ChunkPos,
@@ -920,6 +948,7 @@ fn place_vegetation_patch(
 /// Applies Overworld step 9 features for a single chunk `(cx, cz)` using pre-decoration heightmap snapshots.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_overworld_step9_chunk(
+    pack: &OverworldDecorPack,
     seed: i64,
     center_pos: ChunkPos,
     min_y: i32,
@@ -975,8 +1004,10 @@ pub fn apply_overworld_step9_chunk(
     );
     apply_step9_for_chunk(
         &mut world,
+        pack,
         seed,
         min_y,
+        height,
         cx,
         cz,
         &b,
@@ -994,6 +1025,7 @@ pub fn apply_overworld_step9_chunk(
 /// Applies Overworld step 9 Lush Caves + Dark Forest / Forest trees & ground patches
 /// over a 3x3 chunk grid.
 pub fn apply_overworld_step9_features(
+    pack: &OverworldDecorPack,
     seed: i64,
     center_pos: ChunkPos,
     min_y: i32,
@@ -1041,8 +1073,10 @@ pub fn apply_overworld_step9_features(
         for dx in 0..3 {
             apply_step9_for_chunk(
                 &mut world,
+                pack,
                 seed,
                 min_y,
+                height,
                 min_cx + dx,
                 min_cz + dz,
                 &b,
@@ -1062,8 +1096,10 @@ pub fn apply_overworld_step9_features(
 #[allow(clippy::too_many_arguments)]
 fn apply_step9_for_chunk(
     world: &mut OwGrid<'_>,
+    pack: &OverworldDecorPack,
     seed: i64,
     min_y: i32,
+    height: i32,
     cx: i32,
     cz: i32,
     b: &LushBlocks,
@@ -1095,6 +1131,7 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 1, 20, seed, cx, cz, min_y, height);
     // Step 9, index 20: minecraft:dark_forest_vegetation
     if has_dark_forest {
         rng.set_feature_seed(dec_seed, 20, 9);
@@ -1113,6 +1150,7 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 21, 24, seed, cx, cz, min_y, height);
     // Step 9, index 24: minecraft:forest_flowers
     if has_dark_forest || has_forest || has_birch_forest {
         rng.set_feature_seed(dec_seed, 24, 9);
@@ -1219,7 +1257,8 @@ fn apply_step9_for_chunk(
 
     // Step 9, indices 30..=35: Lush Caves
     if has_lush {
-        // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
+        world.run_generic_range(pack, 29, 30, seed, cx, cz, min_y, height);
+    // Step 9, index 30: minecraft:lush_caves_ceiling_vegetation
         rng.set_feature_seed(dec_seed, 30, 9);
         for _ in 0..125 {
             let x = origin_x + rng.next_u32_bounded(16) as i32;
@@ -1362,6 +1401,7 @@ fn apply_step9_for_chunk(
             }
         }
 
+    world.run_generic_range(pack, 34, 35, seed, cx, cz, min_y, height);
         // Step 9, index 35: minecraft:spore_blossom
         rng.set_feature_seed(dec_seed, 35, 9);
         for _ in 0..25 {
@@ -1409,6 +1449,7 @@ fn apply_step9_for_chunk(
         }
     } // end if has_lush
 
+    world.run_generic_range(pack, 37, 54, seed, cx, cz, min_y, height);
     // Step 9, index 54: minecraft:patch_bush
     if has_bush_biome {
         rng.set_feature_seed(dec_seed, 54, 9);
@@ -1463,6 +1504,8 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 55, 60, seed, cx, cz, min_y, height);
+    world.run_generic_range(pack, 61, 62, seed, cx, cz, min_y, height);
     // Step 9, index 62: minecraft:patch_grass_forest
     if has_forest || has_dark_forest || has_birch_forest {
         rng.set_feature_seed(dec_seed, 62, 9);
@@ -1488,6 +1531,7 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 63, 76, seed, cx, cz, min_y, height);
     // Step 9, index 76: minecraft:brown_mushroom_normal (rarity 256)
     // Step 9, index 77: minecraft:red_mushroom_normal (rarity 512)
     if has_forest || has_dark_forest || has_birch_forest {
@@ -1524,6 +1568,7 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 78, 80, seed, cx, cz, min_y, height);
     // Step 9, index 80: minecraft:patch_leaf_litter (dark_forest only)
     if has_dark_forest {
         rng.set_feature_seed(dec_seed, 80, 9);
@@ -1549,6 +1594,7 @@ fn apply_step9_for_chunk(
         }
     }
 
+    world.run_generic_range(pack, 81, 93, seed, cx, cz, min_y, height);
     // Step 9, index 93: minecraft:seagrass_river
     if has_river {
         rng.set_feature_seed(dec_seed, 93, 9);
@@ -1578,6 +1624,8 @@ fn apply_step9_for_chunk(
             }
         }
     }
+
+    world.run_generic_range(pack, 94, 109, seed, cx, cz, min_y, height);
 }
 
 struct TreeBlocks {

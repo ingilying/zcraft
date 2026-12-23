@@ -52,9 +52,16 @@ const OVERWORLD_STEP6_ORES: &[(i32, &str)] = &[
     (33, "minecraft:ore_emerald"),
 ];
 
+/// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Overworld step 7
+/// (`UNDERGROUND_DECORATION`) ore features handled by `OreFeature`.
+const OVERWORLD_STEP7_ORES: &[(i32, &str)] = &[(6, "minecraft:ore_infested")];
+
 /// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Overworld step 8 springs.
-const OVERWORLD_STEP8_SPRINGS: &[(i32, &str)] =
-    &[(0, "minecraft:spring_water"), (1, "minecraft:spring_lava")];
+const OVERWORLD_STEP8_SPRINGS: &[(i32, &str)] = &[
+    (0, "minecraft:spring_water"),
+    (1, "minecraft:spring_lava"),
+    (2, "minecraft:spring_lava_frozen"),
+];
 
 /// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Nether step 7 ores & springs.
 const NETHER_STEP7_ORES: &[(i32, &str)] = &[
@@ -352,6 +359,13 @@ impl OreFeaturePack {
         let mut overworld = compile_list(&mc, 6, OVERWORLD_STEP6_ORES, &tags, &biome_features);
         overworld.extend(compile_list(
             &mc,
+            7,
+            OVERWORLD_STEP7_ORES,
+            &tags,
+            &biome_features,
+        ));
+        overworld.extend(compile_list(
+            &mc,
             8,
             OVERWORLD_STEP8_SPRINGS,
             &tags,
@@ -380,10 +394,11 @@ impl OreFeaturePack {
         apply_ore_list(&self.overworld, seed, center_pos, min_y, height, grid);
     }
 
-    /// Runs Overworld step 6 & 8 ores/disks/springs for a single chunk `(cx, cz)` using a pre-decoration `OCEAN_FLOOR_WG` snapshot.
+    /// Runs Overworld ores/disks/springs of a single generation `step` (6, 7 or 8) for chunk `(cx, cz)`.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_overworld_ores_chunk(
+    pub fn apply_overworld_step_chunk(
         &self,
+        step: i32,
         seed: i64,
         center_pos: ChunkPos,
         min_y: i32,
@@ -393,8 +408,14 @@ impl OreFeaturePack {
         cx: i32,
         cz: i32,
     ) {
+        let list: Vec<CompiledOreFeature> = self
+            .overworld
+            .iter()
+            .filter(|f| f.step == step)
+            .cloned()
+            .collect();
         apply_ore_list_single_chunk(
-            &self.overworld,
+            &list,
             seed,
             center_pos,
             min_y,
