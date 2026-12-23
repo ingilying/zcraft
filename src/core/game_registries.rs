@@ -564,28 +564,41 @@ fn build_static_registry_tags(
     }
 
     // MC 26.3 BuiltInRegistries.FLUID order: 0=empty, 1=flowing_water, 2=water, 3=flowing_lava, 4=lava
-    let fluid_defs: &[(&str, &[i32])] = &[
-        ("minecraft:axolotl_tries_to_find", &[2]),
-        ("minecraft:bubble_column_can_occupy", &[2]),
-        ("minecraft:dolphin_tries_to_find", &[2]),
-        ("minecraft:entity_floatable", &[1, 2]),
-        ("minecraft:frog_tries_to_find_land_near", &[2]),
-        ("minecraft:lava", &[3, 4]),
-        ("minecraft:supports_frogspawn", &[2]),
-        ("minecraft:supports_lily_pad", &[2]),
-        ("minecraft:supports_sugar_cane_adjacently", &[1, 2]),
-        ("minecraft:water", &[1, 2]),
-    ];
-    out.push(SynchronizedRegistryTags {
-        registry: Identifier::parse("minecraft:fluid").expect("valid fluid registry"),
-        tags: fluid_defs
-            .iter()
-            .map(|&(name, ids)| RegistryTagEntry {
-                id: Identifier::parse(name).expect("valid fluid tag"),
-                entries: ids.to_vec(),
+    let fluid_id = |name: &str| -> Option<i32> {
+        match name {
+            "minecraft:empty" => Some(0),
+            "minecraft:flowing_water" => Some(1),
+            "minecraft:water" => Some(2),
+            "minecraft:flowing_lava" => Some(3),
+            "minecraft:lava" => Some(4),
+            _ => None,
+        }
+    };
+    if let Some(fluid_map) = tag_reg.category_tags_map("fluid") {
+        let mut names: Vec<&String> = fluid_map.keys().collect();
+        names.sort();
+        let entries: Vec<RegistryTagEntry> = names
+            .into_iter()
+            .filter_map(|tag_name| {
+                let mut ids: Vec<i32> = fluid_map[tag_name]
+                    .iter()
+                    .filter_map(|member| fluid_id(member))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                Some(RegistryTagEntry {
+                    id: Identifier::parse(tag_name).ok()?,
+                    entries: ids,
+                })
             })
-            .collect(),
-    });
+            .collect();
+        if !entries.is_empty() {
+            out.push(SynchronizedRegistryTags {
+                registry: Identifier::parse("minecraft:fluid").expect("valid fluid registry"),
+                tags: entries,
+            });
+        }
+    }
 
     out
 }

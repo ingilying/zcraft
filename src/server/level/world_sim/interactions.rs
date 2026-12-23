@@ -11,6 +11,7 @@
 use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, GameplayTables, Vec3};
 use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
 use crate::protocol::packets::{encode_level_event, encode_sound, ids};
+use crate::world::block_transformer::{TransformContext, apply_transformer};
 use crate::world::noise::coord_hash;
 use crate::world::{TickKind, TickPriority};
 
@@ -264,68 +265,56 @@ impl ServerLevel {
             return false;
         }
 
-        // 3. Hoe tilling grass/dirt/dirt_path -> farmland.
-        if held_name.ends_with("_hoe")
-            && direction != Direction::Down
-            && matches!(
-                clicked_name,
-                "minecraft:grass_block" | "minecraft:dirt" | "minecraft:dirt_path"
-            )
-            && self.get_world_block_in(dim, pos.offset(0, 1, 0)).await == 0
+        // 3. Data-driven axe/hoe/shovel transformations
+        // (`data/minecraft/block_transformer/{axe,hoe,shovel}.json`): stripping/scraping/
+        // wax-off, tilling, and path flattening.
+        if held_name.ends_with("_axe")
+            || held_name.ends_with("_hoe")
+            || held_name.ends_with("_shovel")
         {
-            if let Some(farmland) = regs.block_state_id("minecraft:farmland") {
-                self.set_world_block_in(dim, pos, farmland).await;
-                if is_survival {
-                    self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
-                }
-                return true;
-            }
-        }
-
-        // 4. Axe stripping logs/wood/stems/hyphae -> stripped_*.
-        if held_name.ends_with("_axe") {
-            let short = clicked_name
-                .strip_prefix("minecraft:")
-                .unwrap_or(clicked_name);
-            if !short.starts_with("stripped_")
-                && (short.ends_with("_log")
-                    || short.ends_with("_wood")
-                    || short.ends_with("_stem")
-                    || short.ends_with("_hyphae"))
-            {
-                let stripped_name = format!("minecraft:stripped_{short}");
-                let props = table.properties(clicked_state);
-                let stripped_state = table
-                    .state_id(&stripped_name, &props)
-                    .or_else(|| regs.block_state_id(&stripped_name));
-                if let Some(st) = stripped_state {
-                    self.set_world_block_in(dim, pos, st).await;
-                    if is_survival {
+            let above_state = self.get_world_block_in(dim, pos.offset(0, 1, 0)).await;
+            let above_name = regs
+                .block_name_from_state(above_state)
+                .unwrap_or_default();
+            let face = match direction {
+                Direction::Down => "down",
+                Direction::Up => "up",
+                Direction::North => "north",
+                Direction::South => "south",
+                Direction::West => "west",
+                Direction::East => "east",
+            };
+            let current_props = table.properties(clicked_state);
+            let transformed = {
+                let data = self.gameplay_data.clone();
+                let pack = if data.block_transformers.is_empty() {
+                    crate::world::BlockTransformerPack::global()
+                } else {
+                    &data.block_transformers
+                };
+                let tags = if data.tags.is_empty() {
+                    crate::world::TagRegistry::global()
+                } else {
+                    &data.tags
+                };
+                pack.for_tool(&held_name).and_then(|datas| {
+                    let ctx = TransformContext {
+                        current_state: clicked_state,
+                        current_name: clicked_name,
+                        current_props: &current_props,
+                        above_state,
+                        above_name: &above_name,
+                        clicked_face: face,
+                    };
+                    apply_transformer(datas, &ctx, tags)
+                })
+            };
+            if let Some((new_state, damage)) = transformed {
+                self.set_world_block_in(dim, pos, new_state).await;
+                if is_survival && damage > 0 {
+                    for _ in 0..damage {
                         self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
                     }
-                    return true;
-                }
-            }
-        }
-
-        // 5. Shovel pathing grass/dirt -> dirt_path.
-        if held_name.ends_with("_shovel")
-            && direction != Direction::Down
-            && matches!(
-                clicked_name,
-                "minecraft:grass_block"
-                    | "minecraft:dirt"
-                    | "minecraft:coarse_dirt"
-                    | "minecraft:rooted_dirt"
-                    | "minecraft:podzol"
-                    | "minecraft:mycelium"
-            )
-            && self.get_world_block_in(dim, pos.offset(0, 1, 0)).await == 0
-        {
-            if let Some(path_state) = regs.block_state_id("minecraft:dirt_path") {
-                self.set_world_block_in(dim, pos, path_state).await;
-                if is_survival {
-                    self.damage_inventory_slot(entity_id, Some(slot_idx), 1);
                 }
                 return true;
             }

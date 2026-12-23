@@ -278,8 +278,14 @@ const EMBEDDED_WORLDGEN_ZLIB: &[u8] =
 pub fn ensure_embedded_worldgen_dir() -> io::Result<PathBuf> {
     use flate2::read::ZlibDecoder;
 
+    // Include a content fingerprint so updated binaries never reuse a stale extraction cache.
+    let mut fingerprint = 0xcbf29ce484222325u64;
+    for &b in EMBEDDED_WORLDGEN_ZLIB {
+        fingerprint ^= u64::from(b);
+        fingerprint = fingerprint.wrapping_mul(0x100000001b3);
+    }
     let base_dir = std::env::temp_dir().join(format!(
-        "zcraft-worldgen-{}-{}",
+        "zcraft-worldgen-{}-{}-{fingerprint:016x}",
         crate::core::MC_VERSION,
         crate::core::WORLD_VERSION
     ));
@@ -346,6 +352,21 @@ mod tests {
     use super::*;
     use crate::core::MC_VERSION;
     use uuid::Uuid;
+
+    #[test]
+    fn embedded_worldgen_pack_includes_features_and_structure_sets() {
+        let out_dir = ensure_embedded_worldgen_dir().expect("extract embedded worldgen pack");
+        for rel in [
+            "minecraft/worldgen/feature/oak.json",
+            "minecraft/worldgen/placed_feature/ore_iron_middle.json",
+            "minecraft/worldgen/block_state_provider/flower_plain.json",
+            "minecraft/worldgen/structure_set/villages.json",
+            "minecraft/worldgen/structure/bastion_remnant.json",
+            "minecraft/worldgen/biome/plains.json",
+        ] {
+            assert!(out_dir.join(rel).is_file(), "missing embedded {rel}");
+        }
+    }
 
     #[test]
     fn extracts_official_data_from_bundler_server_jar_if_present() {

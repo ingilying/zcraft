@@ -5,6 +5,7 @@ pub mod anti_xray;
 pub mod anvil;
 pub mod aquifer;
 pub mod block_entity;
+pub mod block_transformer;
 pub mod carver;
 pub mod chunk;
 pub mod climate;
@@ -39,6 +40,7 @@ pub mod structure;
 pub mod tick_cache;
 pub mod ticket;
 pub mod ticks;
+pub mod vanilla_registries;
 pub mod worldgen_data;
 
 pub use crate::core::tags;
@@ -48,6 +50,7 @@ pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};
 pub use anvil::{AnvilIdMapper, RegionStorage, RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
 pub use aquifer::AquiferConfig;
 pub use block_entity::BlockEntity;
+pub use block_transformer::BlockTransformerPack;
 pub use chunk::{Chunk, ChunkSection, HeightmapType, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 pub use climate::{ClimatePoint, ClimateRTree};
 pub use damage_type::{DamageTypeDef, DamageTypeRegistry};
@@ -73,7 +76,15 @@ pub use nether_end_gen::{EndChunkGenerator, NetherChunkGenerator};
 pub use noise::{ImprovedNoise, OctaveNoise, Xoroshiro128PlusPlus};
 pub use overworld_gen::{NoiseChunkGenerator, OVERWORLD_SEA_LEVEL};
 pub use palette::{PackedLongArray, PaletteConfig, PalettedContainer};
-pub use recipe::{Ingredient, RecipeRegistry, ShapedRecipe, ShapelessRecipe, SmeltingRecipe};
+pub use recipe::{
+    BannerDuplicateRecipe, BrewingRecipe, DecoratedPotRecipe, DyeRecipe, ImbueRecipe, Ingredient,
+    RecipeRegistry, ShapedRecipe, ShapelessRecipe, SmeltingRecipe, SmithingTransformRecipe,
+    SmithingTrimRecipe, SpecialRecipe, SpecialRecipeKind, StonecuttingRecipe, TransmuteRecipe,
+};
+pub use vanilla_registries::{
+    BannerPattern, DecoratedPotPattern, EnchantmentDef, Instrument, JukeboxSong, PaintingVariant,
+    TrimMaterial, TrimPattern, VanillaRegistries,
+};
 pub use redstone::{
     LAVA_TICK_DELAY, MAX_REDSTONE_POWER, SimulationBlocks, WATER_TICK_DELAY, compute_fluid_spread,
     evaluate_redstone_power,
@@ -102,6 +113,8 @@ pub struct GameplayDataPack {
     pub recipes: RecipeRegistry,
     pub loot_tables: LootTableRegistry,
     pub damage_types: DamageTypeRegistry,
+    pub block_transformers: BlockTransformerPack,
+    pub vanilla_registries: VanillaRegistries,
 }
 
 impl GameplayDataPack {
@@ -116,6 +129,8 @@ impl GameplayDataPack {
             recipes: RecipeRegistry::embedded(),
             loot_tables: LootTableRegistry::embedded(),
             damage_types: DamageTypeRegistry::embedded(),
+            block_transformers: BlockTransformerPack::embedded(),
+            vanilla_registries: VanillaRegistries::embedded(),
             tags,
         }
     }
@@ -126,11 +141,15 @@ impl GameplayDataPack {
         let recipes = RecipeRegistry::load_from_datapack(data_dir);
         let loot_tables = LootTableRegistry::load_all_from_datapack(data_dir);
         let damage_types = DamageTypeRegistry::load_from_datapack(data_dir, &tags);
+        let block_transformers = BlockTransformerPack::load_from_datapack(data_dir);
+        let vanilla_registries = VanillaRegistries::load_from_datapack(data_dir);
         Self {
             tags,
             recipes,
             loot_tables,
             damage_types,
+            block_transformers,
+            vanilla_registries,
         }
     }
 }

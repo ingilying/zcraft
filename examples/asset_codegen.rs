@@ -11,12 +11,14 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use zcraft::world::block_transformer::BlockTransformerPack;
 use zcraft::world::damage_type::DamageTypeRegistry;
 use zcraft::world::dimension::DimensionNoiseSettings;
 use zcraft::world::loot_table::{LootCondition, LootEntry, LootTableRegistry};
 use zcraft::world::recipe::{Ingredient, RecipeRegistry};
 use zcraft::world::structure::StructureRegistry;
 use zcraft::world::tags::TagRegistry;
+use zcraft::world::vanilla_registries::VanillaRegistries;
 use zcraft::world::worldgen_data::OverworldDataPack;
 
 const DATA_DIR: &str = "assets/vanilla/26.3/data";
@@ -35,6 +37,8 @@ fn main() {
     let structures = StructureRegistry::load_from_vanilla_datapack(data);
     let dimension_types = zcraft::world::dimension::DimensionTypeRegistry::load_from_datapack(data);
     let worldgen = OverworldDataPack::load_from_datapack(data);
+    let vanilla = VanillaRegistries::load_from_datapack(data);
+    let block_transformers = BlockTransformerPack::load_from_datapack(data);
 
     write_file(out, "tags.rs", &gen_tags(&tags));
     write_file(out, "damage_types.rs", &gen_damage_types(&damage));
@@ -43,6 +47,16 @@ fn main() {
     write_file(out, "structures.rs", &gen_structures(&structures));
     write_file(out, "dimension.rs", &gen_dimension(&dimension_types, data));
     write_file(out, "worldgen.rs", &gen_worldgen(&worldgen));
+    write_file(
+        out,
+        "vanilla_registries.rs",
+        &gen_vanilla_registries(&vanilla),
+    );
+    write_file(
+        out,
+        "block_transformers.rs",
+        &gen_block_transformers(&block_transformers),
+    );
 
     println!(
         "generated: {} tags, {} damage types, {} recipes, {} loot tables, {} structure rules / {} templates, {} dimension types, {} ores / {} trees / {} biomes",
@@ -81,14 +95,7 @@ fn quote(s: &str) -> String {
 }
 
 fn gen_tags(tags: &TagRegistry) -> String {
-    let mut out = header("tags");
-    let categories = [
-        ("BLOCK_TAGS", tags.block_tags()),
-        ("ITEM_TAGS", tags.item_tags()),
-        ("ENTITY_TAGS", tags.entity_tags()),
-        ("DAMAGE_TAGS", tags.damage_tags()),
-    ];
-    for (static_name, map) in categories {
+    fn emit_table(out: &mut String, static_name: &str, map: &std::collections::HashMap<String, std::collections::HashSet<String>>) {
         let mut names: Vec<&String> = map.keys().collect();
         names.sort();
         let _ = writeln!(out, "pub static {static_name}: &[TagTableStatic] = &[");
@@ -108,6 +115,30 @@ fn gen_tags(tags: &TagRegistry) -> String {
         }
         out.push_str("];\n\n");
     }
+
+    let mut out = header("tags");
+    emit_table(&mut out, "BLOCK_TAGS", tags.block_tags());
+    emit_table(&mut out, "ITEM_TAGS", tags.item_tags());
+    emit_table(&mut out, "ENTITY_TAGS", tags.entity_tags());
+    emit_table(&mut out, "DAMAGE_TAGS", tags.damage_tags());
+
+    let mut extra: Vec<(&String, &std::collections::HashMap<String, std::collections::HashSet<String>>)> =
+        tags.extra_categories().iter().collect();
+    extra.sort_by(|a, b| a.0.cmp(b.0));
+    let mut refs = Vec::new();
+    for (category, map) in &extra {
+        let static_name = format!(
+            "{}_TAGS",
+            category.to_ascii_uppercase().replace(['/', '-'], "_")
+        );
+        emit_table(&mut out, &static_name, map);
+        refs.push((category.as_str(), static_name));
+    }
+    out.push_str("pub static EXTRA_TAG_CATEGORIES: &[(&str, &[TagTableStatic])] = &[\n");
+    for (category, static_name) in refs {
+        let _ = writeln!(out, "    ({}, {}),", quote(category), static_name);
+    }
+    out.push_str("];\n");
     out
 }
 
@@ -207,6 +238,459 @@ fn gen_recipes(recipes: &RecipeRegistry) -> String {
             r.result_count,
             r.cooking_time,
             r.experience,
+        );
+    }
+    out.push_str("];\n\n");
+
+    let opt_str = |v: &Option<String>| match v {
+        Some(s) => format!("Some({})", quote(s)),
+        None => "None".to_owned(),
+    };
+
+    out.push_str("pub static STONECUTTING_RECIPES: &[StonecuttingRecipeStatic] = &[\n");
+    for r in recipes.stonecutting_recipes() {
+        let _ = writeln!(
+            out,
+            "    StonecuttingRecipeStatic {{ id: {}, ingredient: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.ingredient),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static BREWING_RECIPES: &[BrewingRecipeStatic] = &[\n");
+    for r in recipes.brewing_recipes() {
+        let _ = writeln!(
+            out,
+            "    BrewingRecipeStatic {{ id: {}, input_item: {}, input_potion: {}, reagent: {}, output_item: {}, output_count: {}, output_potion: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.input_item),
+            opt_str(&r.input_potion),
+            ingredient_literal(&r.reagent),
+            quote(&r.output_item),
+            r.output_count,
+            opt_str(&r.output_potion),
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static SMITHING_TRANSFORM_RECIPES: &[SmithingTransformRecipeStatic] = &[\n");
+    for r in recipes.smithing_transform_recipes() {
+        let _ = writeln!(
+            out,
+            "    SmithingTransformRecipeStatic {{ id: {}, template: {}, base: {}, addition: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.template),
+            ingredient_literal(&r.base),
+            ingredient_literal(&r.addition),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static SMITHING_TRIM_RECIPES: &[SmithingTrimRecipeStatic] = &[\n");
+    for r in recipes.smithing_trim_recipes() {
+        let _ = writeln!(
+            out,
+            "    SmithingTrimRecipeStatic {{ id: {}, template: {}, base: {}, addition: {}, pattern: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.template),
+            ingredient_literal(&r.base),
+            ingredient_literal(&r.addition),
+            quote(&r.pattern),
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static TRANSMUTE_RECIPES: &[TransmuteRecipeStatic] = &[\n");
+    for r in recipes.transmute_recipes() {
+        let _ = writeln!(
+            out,
+            "    TransmuteRecipeStatic {{ id: {}, input: {}, material: {}, result_item: {}, result_count: {}, material_count_min: {}, material_count_max: {}, add_material_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.input),
+            ingredient_literal(&r.material),
+            opt_str(&r.result_item),
+            r.result_count,
+            r.material_count_min,
+            r.material_count_max,
+            r.add_material_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static DYE_RECIPES: &[DyeRecipeStatic] = &[\n");
+    for r in recipes.dye_recipes() {
+        let _ = writeln!(
+            out,
+            "    DyeRecipeStatic {{ id: {}, target: {}, dye: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.target),
+            ingredient_literal(&r.dye),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static IMBUE_RECIPES: &[ImbueRecipeStatic] = &[\n");
+    for r in recipes.imbue_recipes() {
+        let _ = writeln!(
+            out,
+            "    ImbueRecipeStatic {{ id: {}, source: {}, material: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.source),
+            ingredient_literal(&r.material),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static DECORATED_POT_RECIPES: &[DecoratedPotRecipeStatic] = &[\n");
+    for r in recipes.decorated_pot_recipes() {
+        let _ = writeln!(
+            out,
+            "    DecoratedPotRecipeStatic {{ id: {}, back: {}, front: {}, left: {}, right: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.back),
+            ingredient_literal(&r.front),
+            ingredient_literal(&r.left),
+            ingredient_literal(&r.right),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static BANNER_DUPLICATE_RECIPES: &[BannerDuplicateRecipeStatic] = &[\n");
+    for r in recipes.banner_duplicate_recipes() {
+        let _ = writeln!(
+            out,
+            "    BannerDuplicateRecipeStatic {{ id: {}, banner: {}, result_item: {}, result_count: {} }},",
+            quote(&r.id),
+            ingredient_literal(&r.banner),
+            quote(&r.result_item),
+            r.result_count,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static SPECIAL_RECIPES: &[SpecialRecipeStatic] = &[\n");
+    for r in recipes.special_recipes() {
+        use zcraft::world::recipe::SpecialRecipeKind;
+        let kind = match &r.kind {
+            SpecialRecipeKind::RepairItem => "SpecialRecipeKindStatic::RepairItem".to_owned(),
+            SpecialRecipeKind::FireworkRocket {
+                shell,
+                fuel,
+                star,
+                result_item,
+                result_count,
+            } => format!(
+                "SpecialRecipeKindStatic::FireworkRocket {{ shell: {}, fuel: {}, star: {}, result_item: {}, result_count: {} }}",
+                ingredient_literal(shell),
+                ingredient_literal(fuel),
+                ingredient_literal(star),
+                quote(result_item),
+                result_count
+            ),
+            SpecialRecipeKind::FireworkStar {
+                dye,
+                fuel,
+                shapes,
+                trail,
+                twinkle,
+                result_item,
+            } => format!(
+                "SpecialRecipeKindStatic::FireworkStar {{ dye: {}, fuel: {}, shapes: &[{}], trail: {}, twinkle: {}, result_item: {} }}",
+                ingredient_literal(dye),
+                ingredient_literal(fuel),
+                shapes
+                    .iter()
+                    .map(|s| ingredient_literal(s))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ingredient_literal(trail),
+                ingredient_literal(twinkle),
+                quote(result_item)
+            ),
+            SpecialRecipeKind::FireworkStarFade {
+                target,
+                dye,
+                result_item,
+            } => format!(
+                "SpecialRecipeKindStatic::FireworkStarFade {{ target: {}, dye: {}, result_item: {} }}",
+                ingredient_literal(target),
+                ingredient_literal(dye),
+                quote(result_item)
+            ),
+            SpecialRecipeKind::BookCloning {
+                source,
+                material,
+                result_item,
+            } => format!(
+                "SpecialRecipeKindStatic::BookCloning {{ source: {}, material: {}, result_item: {} }}",
+                ingredient_literal(source),
+                ingredient_literal(material),
+                quote(result_item)
+            ),
+            SpecialRecipeKind::MapExtending {
+                map,
+                material,
+                result_item,
+            } => format!(
+                "SpecialRecipeKindStatic::MapExtending {{ map: {}, material: {}, result_item: {} }}",
+                ingredient_literal(map),
+                ingredient_literal(material),
+                opt_str(result_item)
+            ),
+            SpecialRecipeKind::ShieldDecoration {
+                target,
+                banner,
+                result_item,
+            } => format!(
+                "SpecialRecipeKindStatic::ShieldDecoration {{ target: {}, banner: {}, result_item: {} }}",
+                ingredient_literal(target),
+                ingredient_literal(banner),
+                quote(result_item)
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "    SpecialRecipeStatic {{ id: {}, kind: {} }},",
+            quote(&r.id),
+            kind
+        );
+    }
+    out.push_str("];\n");
+    out
+}
+
+fn gen_block_predicate(p: &zcraft::world::block_transformer::BlockPredicate) -> String {
+    use zcraft::world::block_transformer::BlockPredicate;
+    match p {
+        BlockPredicate::MatchingBlocks { blocks, offset } => format!(
+            "BlockPredicateStatic::MatchingBlocks {{ blocks: &[{}], offset: [{}, {}, {}] }}",
+            blocks
+                .iter()
+                .map(|b| quote(b))
+                .collect::<Vec<_>>()
+                .join(", "),
+            offset[0],
+            offset[1],
+            offset[2]
+        ),
+        BlockPredicate::MatchingBlockTag { tag, offset } => format!(
+            "BlockPredicateStatic::MatchingBlockTag {{ tag: {}, offset: [{}, {}, {}] }}",
+            quote(tag),
+            offset[0],
+            offset[1],
+            offset[2]
+        ),
+        BlockPredicate::AllOf(list) => format!(
+            "BlockPredicateStatic::AllOf(&[{}])",
+            list.iter()
+                .map(gen_block_predicate)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn gen_state_provider(p: &zcraft::world::block_transformer::StateProvider) -> String {
+    use zcraft::world::block_transformer::StateProvider;
+    let props = |props: &[(String, String)]| {
+        props
+            .iter()
+            .map(|(k, v)| format!("({}, {})", quote(k), quote(v)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match p {
+        StateProvider::Simple { id, properties } => format!(
+            "StateProviderStatic::Simple {{ id: {}, properties: &[{}] }}",
+            quote(id),
+            props(properties)
+        ),
+        StateProvider::CopyProperties { id, properties } => format!(
+            "StateProviderStatic::CopyProperties {{ id: {}, properties: &[{}] }}",
+            quote(id),
+            props(properties)
+        ),
+    }
+}
+
+fn gen_block_transformers(pack: &BlockTransformerPack) -> String {
+    let mut out = header("block transformers");
+    out.push_str("pub static BLOCK_TRANSFORMERS: &[BlockTransformerStatic] = &[\n");
+    for t in pack.iter_sorted() {
+        let _ = writeln!(out, "    BlockTransformerStatic {{ id: {}, data: &[", quote(&t.id));
+        for d in &t.data {
+            let _ = writeln!(out, "        BlockTransformDataStatic {{");
+            let _ = writeln!(out, "            rules: &[");
+            for r in &d.rules {
+                let _ = writeln!(
+                    out,
+                    "                BlockRuleStatic {{ if_true: {}, then: {} }},",
+                    gen_block_predicate(&r.if_true),
+                    gen_state_provider(&r.then),
+                );
+            }
+            let _ = writeln!(out, "            ],");
+            let fallback = match &d.fallback {
+                Some(f) => format!("Some({})", gen_state_provider(f)),
+                None => "None".to_owned(),
+            };
+            let faces = d
+                .disallowed_faces
+                .iter()
+                .map(|f| quote(f))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sound = match &d.sound {
+                Some(s) => format!("Some({})", quote(s)),
+                None => "None".to_owned(),
+            };
+            let loot = match &d.loot {
+                Some(l) => format!("Some({})", quote(l)),
+                None => "None".to_owned(),
+            };
+            let _ = writeln!(
+                out,
+                "            fallback: {fallback},\n            disallowed_faces: &[{faces}],\n            item_damage_per_use: {},\n            update_from_neighbors: {},\n            sound: {sound},\n            loot: {loot},\n        }},",
+                d.item_damage_per_use, d.update_from_neighbors
+            );
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\n");
+    out
+}
+
+fn gen_vanilla_registries(reg: &VanillaRegistries) -> String {
+    let mut out = header("vanilla synchronized registries");
+
+    out.push_str("pub static ENCHANTMENTS: &[EnchantmentDefStatic] = &[\n");
+    for e in &reg.enchantments {
+        let primary = match &e.primary_items {
+            Some(i) => format!("Some({})", ingredient_literal(i)),
+            None => "None".to_owned(),
+        };
+        let excl = match &e.exclusive_set {
+            Some(s) => format!("Some({})", quote(s)),
+            None => "None".to_owned(),
+        };
+        let slots = e
+            .slots
+            .iter()
+            .map(|s| quote(s))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "    EnchantmentDefStatic {{ id: {}, max_level: {}, weight: {}, anvil_cost: {}, min_cost_base: {:?}, min_cost_per_level: {:?}, max_cost_base: {:?}, max_cost_per_level: {:?}, supported_items: {}, primary_items: {}, exclusive_set: {}, slots: &[{}] }},",
+            quote(&e.id),
+            e.max_level,
+            e.weight,
+            e.anvil_cost,
+            e.min_cost.base,
+            e.min_cost.per_level_above_first,
+            e.max_cost.base,
+            e.max_cost.per_level_above_first,
+            ingredient_literal(&e.supported_items),
+            primary,
+            excl,
+            slots,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static TRIM_PATTERNS: &[TrimPatternStatic] = &[\n");
+    for p in &reg.trim_patterns {
+        let _ = writeln!(
+            out,
+            "    TrimPatternStatic {{ id: {}, asset_id: {}, decal: {} }},",
+            quote(&p.id),
+            quote(&p.asset_id),
+            p.decal
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static TRIM_MATERIALS: &[TrimMaterialStatic] = &[\n");
+    for m in &reg.trim_materials {
+        let _ = writeln!(
+            out,
+            "    TrimMaterialStatic {{ id: {}, asset_id: {}, color: {} }},",
+            quote(&m.id),
+            quote(&m.asset_id),
+            m.color
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static JUKEBOX_SONGS: &[JukeboxSongStatic] = &[\n");
+    for s in &reg.jukebox_songs {
+        let _ = writeln!(
+            out,
+            "    JukeboxSongStatic {{ id: {}, comparator_output: {}, length_seconds: {:?}, sound_event: {} }},",
+            quote(&s.id),
+            s.comparator_output,
+            s.length_seconds,
+            quote(&s.sound_event)
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static INSTRUMENTS: &[InstrumentStatic] = &[\n");
+    for i in &reg.instruments {
+        let _ = writeln!(
+            out,
+            "    InstrumentStatic {{ id: {}, range: {:?}, use_duration: {:?}, sound_event: {} }},",
+            quote(&i.id),
+            i.range,
+            i.use_duration,
+            quote(&i.sound_event)
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static PAINTING_VARIANTS: &[PaintingVariantStatic] = &[\n");
+    for p in &reg.painting_variants {
+        let _ = writeln!(
+            out,
+            "    PaintingVariantStatic {{ id: {}, asset_id: {}, width: {}, height: {} }},",
+            quote(&p.id),
+            quote(&p.asset_id),
+            p.width,
+            p.height
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static BANNER_PATTERNS: &[BannerPatternStatic] = &[\n");
+    for b in &reg.banner_patterns {
+        let _ = writeln!(
+            out,
+            "    BannerPatternStatic {{ id: {}, asset_id: {}, translation_key: {} }},",
+            quote(&b.id),
+            quote(&b.asset_id),
+            quote(&b.translation_key)
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("pub static DECORATED_POT_PATTERNS: &[DecoratedPotPatternStatic] = &[\n");
+    for p in &reg.decorated_pot_patterns {
+        let _ = writeln!(
+            out,
+            "    DecoratedPotPatternStatic {{ id: {}, asset_id: {} }},",
+            quote(&p.id),
+            quote(&p.asset_id)
         );
     }
     out.push_str("];\n");

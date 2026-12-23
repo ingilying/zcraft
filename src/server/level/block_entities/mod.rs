@@ -103,24 +103,14 @@ impl ServerLevel {
     }
 
     fn crafting_result(&self, grid: &[ItemStack], size: usize) -> ItemStack {
-        let names: Vec<Option<String>> = grid
-            .iter()
-            .take(size * size)
-            .map(|stack| {
-                if stack.is_empty() {
-                    None
-                } else {
-                    GameRegistries::global()
-                        .items
-                        .get_key_by_id(stack.item_id)
-                        .map(ToString::to_string)
-                }
-            })
-            .collect();
-        let refs: Vec<Option<&str>> = names.iter().map(|n| n.as_deref()).collect();
+        if self.gameplay_data.recipes.total_count() == 0 {
+            return crate::world::RecipeRegistry::global()
+                .match_crafting_stacks(size, size, grid, crate::world::TagRegistry::global())
+                .unwrap_or_default();
+        }
         self.gameplay_data
             .recipes
-            .match_crafting(size, size, &refs, &self.gameplay_data.tags)
+            .match_crafting_stacks(size, size, grid, &self.gameplay_data.tags)
             .unwrap_or_default()
     }
 

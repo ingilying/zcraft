@@ -570,14 +570,22 @@ fn gen_embedded_worldgen_pack(data_dir: &Path, out_path: &str) {
 
     const SUBDIRS: &[&str] = &[
         "minecraft/worldgen/biome",
+        "minecraft/worldgen/block_state_provider",
+        "minecraft/worldgen/carver",
         "minecraft/worldgen/density_function",
+        "minecraft/worldgen/feature",
+        "minecraft/worldgen/flat_level_generator_preset",
         "minecraft/worldgen/material_condition",
         "minecraft/worldgen/material_rule",
+        "minecraft/worldgen/multi_noise_biome_source_parameter_list",
         "minecraft/worldgen/noise",
         "minecraft/worldgen/noise_settings",
+        "minecraft/worldgen/placed_feature",
         "minecraft/worldgen/processor_list",
         "minecraft/worldgen/structure",
+        "minecraft/worldgen/structure_set",
         "minecraft/worldgen/template_pool",
+        "minecraft/worldgen/world_preset",
     ];
 
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();

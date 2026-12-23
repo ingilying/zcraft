@@ -81,7 +81,36 @@ impl ServerLevel {
         else {
             return;
         };
-        if menu.container_id != container_id || !(0..3).contains(&button_id) {
+        if menu.container_id != container_id {
+            return;
+        }
+        if matches!(menu.kind, OpenMenuKind::Stonecutter { .. }) {
+            let data = self.gameplay_data.clone();
+            if let Some(p) = self
+                .entities
+                .get_mut(&entity_id)
+                .and_then(|e| e.player.as_mut())
+                && let Some(OpenMenu {
+                    kind: OpenMenuKind::Stonecutter { slots, selected, .. },
+                    ..
+                }) = p.open_menu.as_mut()
+            {
+                *selected = button_id.max(0);
+                slots[1] = if data.recipes.total_count() == 0 {
+                    super::workstations::compute_stonecutter_result(&slots[0], *selected)
+                } else {
+                    super::workstations::compute_stonecutter_result_with(
+                        &slots[0],
+                        *selected,
+                        &data.recipes,
+                        &data.tags,
+                    )
+                };
+            }
+            self.sync_menu_content(entity_id).await;
+            return;
+        }
+        if !(0..3).contains(&button_id) {
             return;
         }
         let OpenMenuKind::Enchanting {
@@ -109,6 +138,25 @@ impl ServerLevel {
         if lapis_name != "minecraft:lapis_lazuli" || lapis_stack.count < lapis_needed {
             return;
         }
+        let data = self.gameplay_data.clone();
+        let tags = if data.tags.is_empty() {
+            crate::world::TagRegistry::global()
+        } else {
+            &data.tags
+        };
+        let enchanted = crate::entity::enchant::enchant_item_stack_with(
+            &item_stack,
+            cost,
+            seed,
+            button_id,
+            crate::world::VanillaRegistries::global(),
+            tags,
+        );
+        if enchanted.components.enchantments.is_empty()
+            && enchanted.components.stored_enchantments.is_empty()
+        {
+            return;
+        }
         let Some(player) = self
             .entities
             .get_mut(&entity_id)
@@ -125,9 +173,6 @@ impl ServerLevel {
         if !is_creative {
             player.xp_level = (player.xp_level - (button_id + 1)).max(0);
         }
-        let enchants = crate::entity::enchant::enchant_item(&item_stack, cost, seed, button_id);
-        let mut enchanted = item_stack;
-        enchanted.components.enchantments = enchants;
         let mut lapis_after = lapis_stack;
         if !is_creative {
             for _ in 0..lapis_needed {

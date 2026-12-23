@@ -300,6 +300,7 @@ impl ServerLevel {
             }
             OpenMenuKind::BrewingStand { pos } => {
                 let pos = *pos;
+                let gameplay_data = self.gameplay_data.clone();
                 let outcome = click_menu_slots(
                     &mut slots,
                     Some(&mut offhand),
@@ -332,7 +333,10 @@ impl ServerLevel {
                     fuel = 20;
                     slots[4] = items[4].clone();
                 }
-                if brew_time == 0 && fuel > 0 && can_brew(&items) {
+                if brew_time == 0
+                    && fuel > 0
+                    && can_brew_data(&items, &gameplay_data)
+                {
                     brew_time = 400;
                     fuel = fuel.saturating_sub(1);
                 }
@@ -374,6 +378,7 @@ impl ServerLevel {
             }
             OpenMenuKind::Stonecutter { selected, .. } => {
                 let selected = *selected;
+                let gameplay_data = self.gameplay_data.clone();
                 if slot == 1 && !slots[1].is_empty() {
                     if drag.status != 0 {
                         drag.reset();
@@ -400,7 +405,7 @@ impl ServerLevel {
                             }
                             slots = trial;
                             slots[0].split(1);
-                            slots[1] = compute_stonecutter_result(&slots[0], selected);
+                            slots[1] = compute_stonecutter_data(&slots[0], selected, &gameplay_data);
                         }
                     } else if mode == crate::entity::click_type::SWAP
                         && (button <= 8 || button == 40)
@@ -456,7 +461,7 @@ impl ServerLevel {
                     dropped = outcome.dropped;
                     offhand_changed = outcome.offhand_changed;
                 }
-                slots[1] = compute_stonecutter_result(&slots[0], selected);
+                slots[1] = compute_stonecutter_data(&slots[0], selected, &gameplay_data);
                 if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
@@ -474,6 +479,7 @@ impl ServerLevel {
                 self.write_player_slots(entity_id, &slots[2..38], carried);
             }
             OpenMenuKind::Smithing { .. } => {
+                let gameplay_data = self.gameplay_data.clone();
                 if slot == 3 && !slots[3].is_empty() {
                     if drag.status != 0 {
                         drag.reset();
@@ -502,7 +508,12 @@ impl ServerLevel {
                             slots[0].split(1);
                             slots[1].split(1);
                             slots[2].split(1);
-                            slots[3] = compute_smithing_result(&slots[0], &slots[1], &slots[2]);
+                            slots[3] = compute_smithing_data(
+                                &slots[0],
+                                &slots[1],
+                                &slots[2],
+                                &gameplay_data,
+                            );
                         }
                     } else if mode == crate::entity::click_type::SWAP
                         && (button <= 8 || button == 40)
@@ -568,7 +579,12 @@ impl ServerLevel {
                     dropped = outcome.dropped;
                     offhand_changed = outcome.offhand_changed;
                 }
-                slots[3] = compute_smithing_result(&slots[0], &slots[1], &slots[2]);
+                slots[3] = compute_smithing_data(
+                    &slots[0],
+                    &slots[1],
+                    &slots[2],
+                    &gameplay_data,
+                );
                 if let Some(p) = self
                     .entities
                     .get_mut(&entity_id)
@@ -807,9 +823,11 @@ impl ServerLevel {
                             let mut next_time = *brew_time - 1;
                             let mut next_items = items.clone();
                             let next_fuel = *fuel;
-                            if next_time == 0 && can_brew(&next_items) {
-                                apply_brew(&mut next_items);
-                            } else if !can_brew(&next_items) {
+                            if next_time == 0
+                                && can_brew_data(&next_items, &self.gameplay_data)
+                            {
+                                apply_brew_data(&mut next_items, &self.gameplay_data);
+                            } else if !can_brew_data(&next_items, &self.gameplay_data) {
                                 next_time = 0;
                             }
                             completed_brews.push((
@@ -1071,7 +1089,17 @@ pub fn compute_anvil_result(
             } else {
                 &right.components.enchantments
             };
+            let tables = crate::core::GameplayTables::global();
+            let vanilla = crate::world::VanillaRegistries::global();
+            let enchant_info = |eid: u16| -> (u8, i32) {
+                tables
+                    .enchantment_name(u32::from(eid))
+                    .and_then(|name| vanilla.enchantment(name))
+                    .map(|def| (def.max_level, def.anvil_cost as i32))
+                    .unwrap_or((5, 1))
+            };
             for &(eid, rlvl) in incoming {
+                let (max_level, anvil_cost) = enchant_info(eid);
                 if let Some(existing) = out
                     .components
                     .enchantments
@@ -1079,15 +1107,15 @@ pub fn compute_anvil_result(
                     .find(|(id, _)| *id == eid)
                 {
                     if existing.1 == rlvl {
-                        existing.1 = (existing.1 + 1).min(5);
+                        existing.1 = (existing.1 + 1).min(max_level);
                     } else {
                         existing.1 = existing.1.max(rlvl);
                     }
-                    cost += i32::from(existing.1);
+                    cost += anvil_cost.max(1) * i32::from(existing.1);
                     changed = true;
                 } else {
                     out.components.enchantments.push((eid, rlvl));
-                    cost += i32::from(rlvl);
+                    cost += anvil_cost.max(1) * i32::from(rlvl);
                     changed = true;
                 }
             }
@@ -1131,178 +1159,185 @@ fn is_item_named(stack: &ItemStack, target: &str) -> bool {
             .is_some_and(|k| k.to_string() == target)
 }
 
+fn can_brew_data(items: &[ItemStack; 5], data: &crate::world::GameplayDataPack) -> bool {
+    if data.recipes.total_count() == 0 {
+        can_brew(items)
+    } else {
+        can_brew_with(items, &data.recipes, &data.tags)
+    }
+}
+
+fn apply_brew_data(items: &mut [ItemStack; 5], data: &crate::world::GameplayDataPack) {
+    if data.recipes.total_count() == 0 {
+        apply_brew(items);
+    } else {
+        apply_brew_with(items, &data.recipes, &data.tags);
+    }
+}
+
+fn compute_stonecutter_data(
+    input: &ItemStack,
+    selected: i32,
+    data: &crate::world::GameplayDataPack,
+) -> ItemStack {
+    if data.recipes.total_count() == 0 {
+        compute_stonecutter_result(input, selected)
+    } else {
+        compute_stonecutter_result_with(input, selected, &data.recipes, &data.tags)
+    }
+}
+
+fn compute_smithing_data(
+    template: &ItemStack,
+    base: &ItemStack,
+    addition: &ItemStack,
+    data: &crate::world::GameplayDataPack,
+) -> ItemStack {
+    if data.recipes.total_count() == 0 {
+        compute_smithing_result(template, base, addition)
+    } else {
+        compute_smithing_result_with(template, base, addition, &data.recipes, &data.tags)
+    }
+}
+
 /// Checks if a brewing stand's ingredient + 3 bottle slots have at least one valid recipe.
+#[allow(dead_code)]
 pub fn can_brew(items: &[ItemStack; 5]) -> bool {
+    can_brew_with(items, crate::world::RecipeRegistry::global(), crate::world::TagRegistry::global())
+}
+
+/// Recipe-registry-aware brewing readiness check.
+pub fn can_brew_with(
+    items: &[ItemStack; 5],
+    recipes: &crate::world::RecipeRegistry,
+    tags: &crate::world::TagRegistry,
+) -> bool {
     if items[3].is_empty() {
         return false;
     }
-    let Some(ing_name) = GameRegistries::global()
-        .items
-        .get_key_by_id(items[3].item_id)
-        .map(ToString::to_string)
-    else {
-        return false;
-    };
-    (0..3).any(|i| brew_bottle_result(&items[i], &ing_name).is_some())
+    (0..3).any(|i| recipes.match_brewing(&items[i], &items[3], tags).is_some())
 }
 
 /// Applies brewing ingredient to all matching bottles and consumes 1 ingredient.
+#[allow(dead_code)]
 pub fn apply_brew(items: &mut [ItemStack; 5]) {
-    let Some(ing_name) = GameRegistries::global()
-        .items
-        .get_key_by_id(items[3].item_id)
-        .map(ToString::to_string)
-    else {
+    apply_brew_with(
+        items,
+        crate::world::RecipeRegistry::global(),
+        crate::world::TagRegistry::global(),
+    );
+}
+
+/// Recipe-registry-aware brewing application.
+pub fn apply_brew_with(
+    items: &mut [ItemStack; 5],
+    recipes: &crate::world::RecipeRegistry,
+    tags: &crate::world::TagRegistry,
+) {
+    if items[3].is_empty() {
         return;
-    };
+    }
+    let mut changed = false;
     for i in 0..3 {
-        if let Some(result) = brew_bottle_result(&items[i], &ing_name) {
+        if let Some(result) = recipes.match_brewing(&items[i], &items[3], tags) {
             items[i] = result;
+            changed = true;
         }
     }
-    items[3].split(1);
+    if changed {
+        items[3].split(1);
+    }
 }
 
-fn brew_bottle_result(bottle: &ItemStack, ingredient: &str) -> Option<ItemStack> {
-    if bottle.is_empty() {
-        return None;
-    }
-    let bname = GameRegistries::global()
-        .items
-        .get_key_by_id(bottle.item_id)?
-        .to_string();
-    if !matches!(
-        bname.as_str(),
-        "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"
-    ) {
-        return None;
-    }
-    let cur_potion = bottle
-        .components
-        .potion_id
-        .as_deref()
-        .unwrap_or("minecraft:water");
-
-    // Gunpowder -> splash_potion, dragon_breath -> lingering_potion
-    if ingredient == "minecraft:gunpowder" && bname == "minecraft:potion" {
-        let mut out = ItemStack::from_name("minecraft:splash_potion", 1)?;
-        out.components.potion_id = bottle.components.potion_id.clone();
-        return Some(out);
-    }
-    if ingredient == "minecraft:dragon_breath" && bname == "minecraft:splash_potion" {
-        let mut out = ItemStack::from_name("minecraft:lingering_potion", 1)?;
-        out.components.potion_id = bottle.components.potion_id.clone();
-        return Some(out);
-    }
-
-    let next_potion = match (cur_potion, ingredient) {
-        ("minecraft:water", "minecraft:nether_wart") => "minecraft:awkward",
-        ("minecraft:awkward", "minecraft:sugar") => "minecraft:swiftness",
-        ("minecraft:awkward", "minecraft:blaze_powder") => "minecraft:strength",
-        ("minecraft:awkward", "minecraft:glistering_melon_slice") => "minecraft:healing",
-        ("minecraft:awkward", "minecraft:magma_cream") => "minecraft:fire_resistance",
-        ("minecraft:awkward", "minecraft:pufferfish") => "minecraft:water_breathing",
-        ("minecraft:awkward", "minecraft:golden_carrot") => "minecraft:night_vision",
-        ("minecraft:awkward", "minecraft:ghast_tear") => "minecraft:regeneration",
-        ("minecraft:awkward", "minecraft:spider_eye") => "minecraft:poison",
-        ("minecraft:swiftness", "minecraft:redstone") => "minecraft:long_swiftness",
-        ("minecraft:swiftness", "minecraft:glowstone_dust") => "minecraft:strong_swiftness",
-        ("minecraft:strength", "minecraft:redstone") => "minecraft:long_strength",
-        ("minecraft:strength", "minecraft:glowstone_dust") => "minecraft:strong_strength",
-        ("minecraft:healing", "minecraft:glowstone_dust") => "minecraft:strong_healing",
-        ("minecraft:fire_resistance", "minecraft:redstone") => "minecraft:long_fire_resistance",
-        ("minecraft:water_breathing", "minecraft:redstone") => "minecraft:long_water_breathing",
-        ("minecraft:night_vision", "minecraft:redstone") => "minecraft:long_night_vision",
-        ("minecraft:regeneration", "minecraft:redstone") => "minecraft:long_regeneration",
-        ("minecraft:regeneration", "minecraft:glowstone_dust") => "minecraft:strong_regeneration",
-        _ => return None,
-    };
-    let mut out = bottle.clone();
-    out.components.potion_id = Some(next_potion.to_owned());
-    Some(out)
-}
-
-/// Computes stonecutter output for `input` and selected recipe index (`0 = slab x2`, `1 = stairs`, `2 = wall`).
+/// Computes stonecutter output for `input` and selected recipe index from the vanilla
+/// `data/minecraft/recipe/**/stonecutting` table.
+#[allow(dead_code)]
 pub fn compute_stonecutter_result(input: &ItemStack, selected: i32) -> ItemStack {
+    compute_stonecutter_result_with(
+        input,
+        selected,
+        crate::world::RecipeRegistry::global(),
+        crate::world::TagRegistry::global(),
+    )
+}
+
+pub fn compute_stonecutter_result_with(
+    input: &ItemStack,
+    selected: i32,
+    recipes: &crate::world::RecipeRegistry,
+    tags: &crate::world::TagRegistry,
+) -> ItemStack {
     if input.is_empty() {
         return ItemStack::empty();
     }
-    let Some(name) = GameRegistries::global()
-        .items
-        .get_key_by_id(input.item_id)
-        .map(ToString::to_string)
-    else {
-        return ItemStack::empty();
-    };
-    let base = name.strip_prefix("minecraft:").unwrap_or(&name);
-    let candidates = [
-        (format!("minecraft:{base}_slab"), 2u8),
-        (format!("minecraft:{base}_stairs"), 1u8),
-        (format!("minecraft:{base}_wall"), 1u8),
-    ];
-    let idx = (selected.max(0) as usize) % candidates.len();
-    let (out_name, count) = &candidates[idx];
-    ItemStack::from_name(out_name, *count).unwrap_or_default()
+    recipes
+        .match_stonecutter(input, selected.max(0) as usize, tags)
+        .unwrap_or_default()
 }
 
-/// Computes Smithing Table output (Netherite upgrade or Armor Trim preserving components).
+/// Computes Smithing Table output (netherite upgrade / any `smithing_transform` or armor trim
+/// from `smithing_trim`, preserving components).
+#[allow(dead_code)]
 pub fn compute_smithing_result(
     template: &ItemStack,
     base: &ItemStack,
     addition: &ItemStack,
 ) -> ItemStack {
+    compute_smithing_result_with(
+        template,
+        base,
+        addition,
+        crate::world::RecipeRegistry::global(),
+        crate::world::TagRegistry::global(),
+    )
+}
+
+pub fn compute_smithing_result_with(
+    template: &ItemStack,
+    base: &ItemStack,
+    addition: &ItemStack,
+    recipes: &crate::world::RecipeRegistry,
+    tags: &crate::world::TagRegistry,
+) -> ItemStack {
     if template.is_empty() || base.is_empty() || addition.is_empty() {
         return ItemStack::empty();
     }
-    let regs = GameRegistries::global();
-    let Some(template_name) = regs
-        .items
-        .get_key_by_id(template.item_id)
-        .map(ToString::to_string)
-    else {
-        return ItemStack::empty();
-    };
-    let Some(base_name) = regs
-        .items
-        .get_key_by_id(base.item_id)
-        .map(ToString::to_string)
-    else {
-        return ItemStack::empty();
-    };
-    let Some(add_name) = regs
-        .items
-        .get_key_by_id(addition.item_id)
-        .map(ToString::to_string)
-    else {
-        return ItemStack::empty();
-    };
-
-    // 1. Netherite upgrade (`smithing_transform`)
-    if template_name == "minecraft:netherite_upgrade_smithing_template"
-        && add_name == "minecraft:netherite_ingot"
-        && let Some(suffix) = base_name.strip_prefix("minecraft:diamond_")
-    {
-        let upgraded_name = format!("minecraft:netherite_{suffix}");
-        if let Some(mut out) = ItemStack::from_name(&upgraded_name, 1) {
-            out.components = base.components.clone();
-            return out;
-        }
+    if let Some(out) = recipes.match_smithing_transform(template, base, addition, tags) {
+        return out;
     }
-
-    // 2. Armor trim (`smithing_trim`)
-    let is_armor = base_name.ends_with("_helmet")
-        || base_name.ends_with("_chestplate")
-        || base_name.ends_with("_leggings")
-        || base_name.ends_with("_boots");
-    if template_name.ends_with("_armor_trim_smithing_template") && is_armor {
+    if let Some(recipe) = recipes.match_smithing_trim(template, base, addition, tags) {
+        let Some(add_name) = GameRegistries::global()
+            .items
+            .get_key_by_id(addition.item_id)
+            .map(ToString::to_string)
+        else {
+            return ItemStack::empty();
+        };
+        let vanilla = crate::world::VanillaRegistries::global();
+        let Some(pattern) = vanilla.trim_pattern(&recipe.pattern) else {
+            return ItemStack::empty();
+        };
+        let Some(material_key) =
+            crate::world::vanilla_registries::trim_material_key_for_item(&add_name)
+        else {
+            return ItemStack::empty();
+        };
+        let Some(material) = vanilla.trim_material(material_key) else {
+            return ItemStack::empty();
+        };
         let mut out = base.clone();
         let mut custom = out.components.custom_data.clone().unwrap_or_default();
-        custom.insert("trim_pattern", crate::nbt::NbtTag::String(template_name));
-        custom.insert("trim_material", crate::nbt::NbtTag::String(add_name));
+        custom.insert(
+            "trim_pattern",
+            crate::nbt::NbtTag::String(pattern.id.clone()),
+        );
+        custom.insert(
+            "trim_material",
+            crate::nbt::NbtTag::String(material.id.clone()),
+        );
         out.components.custom_data = Some(custom);
         return out;
     }
-
     ItemStack::empty()
 }
 

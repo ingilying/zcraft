@@ -1,4 +1,5 @@
-//! Data-driven Minecraft tag registry (`data/minecraft/tags/{block,item,entity_type,damage_type}/`).
+//! Data-driven Minecraft tag registry for every `data/minecraft/tags/<registry>/` category
+//! (blocks, items, entity types, damage types, fluids, enchantments, worldgen, etc.).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,13 +14,14 @@ pub struct TagTableStatic {
 
 include!("../generated/tags.rs");
 
-/// Recursive resolved tag lookup tables for blocks, items, entity types, and damage types.
+/// Recursive resolved tag lookup tables for every vanilla tag registry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagRegistry {
     block_tags: HashMap<String, HashSet<String>>,
     item_tags: HashMap<String, HashSet<String>>,
     entity_tags: HashMap<String, HashSet<String>>,
     damage_tags: HashMap<String, HashSet<String>>,
+    other_tags: HashMap<String, HashMap<String, HashSet<String>>>,
 }
 
 impl TagRegistry {
@@ -47,26 +49,68 @@ impl TagRegistry {
                 })
                 .collect()
         }
+        let other_tags = EXTRA_TAG_CATEGORIES
+            .iter()
+            .map(|(name, tables)| ((*name).to_owned(), category(tables)))
+            .collect();
         Self {
             block_tags: category(BLOCK_TAGS),
             item_tags: category(ITEM_TAGS),
             entity_tags: category(ENTITY_TAGS),
             damage_tags: category(DAMAGE_TAGS),
+            other_tags,
         }
     }
 
-    /// Loads and recursively resolves all `block`, `item`, `entity_type`, and `damage_type` tags
-    /// from an extracted vanilla `data/` directory.
+    /// Loads and recursively resolves every tag directory from an extracted vanilla `data/`
+    /// directory.
     pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
         let tags_root = data_dir.as_ref().join("minecraft/tags");
         if !tags_root.is_dir() {
             return Self::empty();
+        }
+        let mut other_tags = HashMap::new();
+        if let Ok(entries) = fs::read_dir(&tags_root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(name.as_str(), "block" | "item" | "entity_type" | "damage_type") {
+                    continue;
+                }
+                if name == "worldgen" {
+                    if let Ok(sub_entries) = fs::read_dir(&path) {
+                        for sub in sub_entries.flatten() {
+                            let sub_path = sub.path();
+                            if !sub_path.is_dir() {
+                                continue;
+                            }
+                            let sub_name = format!(
+                                "worldgen/{}",
+                                sub.file_name().to_string_lossy()
+                            );
+                            let map = load_category(&sub_path);
+                            if !map.is_empty() {
+                                other_tags.insert(sub_name, map);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let map = load_category(&path);
+                if !map.is_empty() {
+                    other_tags.insert(name, map);
+                }
+            }
         }
         Self {
             block_tags: load_category(&tags_root.join("block")),
             item_tags: load_category(&tags_root.join("item")),
             entity_tags: load_category(&tags_root.join("entity_type")),
             damage_tags: load_category(&tags_root.join("damage_type")),
+            other_tags,
         }
     }
 
@@ -92,6 +136,50 @@ impl TagRegistry {
         self.damage_tags
             .get(strip_hash(tag))
             .is_some_and(|set| set.contains(damage_id))
+    }
+
+    /// Looks up a member in any tag registry category (`block`, `item`, `entity_type`,
+    /// `damage_type`, `fluid`, `enchantment`, `worldgen/biome`, `villager_trade`, ...).
+    pub fn has_tag(&self, category: &str, tag: &str, member: &str) -> bool {
+        let tag = strip_hash(tag);
+        match category {
+            "block" => self.has_block_tag(tag, member),
+            "item" => self.has_item_tag(tag, member),
+            "entity_type" => self.has_entity_tag(tag, member),
+            "damage_type" => self.has_damage_tag(tag, member),
+            other => self
+                .other_tags
+                .get(other)
+                .and_then(|map| map.get(tag))
+                .is_some_and(|set| set.contains(member)),
+        }
+    }
+
+    /// Resolved members of a tag from any category.
+    pub fn tag_members(&self, category: &str, tag: &str) -> Option<&HashSet<String>> {
+        let tag = strip_hash(tag);
+        match category {
+            "block" => self.block_tags.get(tag),
+            "item" => self.item_tags.get(tag),
+            "entity_type" => self.entity_tags.get(tag),
+            "damage_type" => self.damage_tags.get(tag),
+            other => self.other_tags.get(other).and_then(|map| map.get(tag)),
+        }
+    }
+
+    /// All resolved tags for a registry category, e.g. `enchantment` or `worldgen/biome`.
+    pub fn category_tags_map(&self, category: &str) -> Option<&HashMap<String, HashSet<String>>> {
+        match category {
+            "block" => Some(&self.block_tags),
+            "item" => Some(&self.item_tags),
+            "entity_type" => Some(&self.entity_tags),
+            "damage_type" => Some(&self.damage_tags),
+            other => self.other_tags.get(other),
+        }
+    }
+
+    pub fn extra_categories(&self) -> &HashMap<String, HashMap<String, HashSet<String>>> {
+        &self.other_tags
     }
 
     pub fn item_tag_members(&self, tag: &str) -> Option<&HashSet<String>> {
@@ -148,6 +236,7 @@ impl TagRegistry {
             && self.item_tags.is_empty()
             && self.entity_tags.is_empty()
             && self.damage_tags.is_empty()
+            && self.other_tags.is_empty()
     }
 }
 
