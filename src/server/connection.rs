@@ -782,6 +782,11 @@ async fn run_play_loop(
             tokio::select! {
                 maybe_pkt = out_rx.recv() => {
                     let Some(first) = maybe_pkt else {
+                        // Dimension shutdown can close this channel while the shutdown
+                        // watch is also ready. Let the loop send the disconnect first.
+                        if *writer_shutdown.borrow() {
+                            continue;
+                        }
                         return Ok(());
                     };
                     pkt_writer.encode_into_wire(first.id, &first.body)?;
@@ -1164,4 +1169,70 @@ fn dispatch_play_packet(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{ServerLevel, TickMetrics};
+    use crate::world::SuperflatGenerator;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn shutdown_sends_disconnect_when_outbound_channel_closes() {
+        // Exercise both select orderings when shutdown and channel closure are ready.
+        for _ in 0..32 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (stream, peer) = listener.accept().await.unwrap();
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let (_level, level_handle) = ServerLevel::new(
+                Arc::new(ChunkManager::in_memory(Arc::new(
+                    SuperflatGenerator::default(),
+                ))),
+                Arc::new(TickMetrics::default()),
+                Arc::new(AtomicI32::new(1)),
+                shutdown_tx.clone(),
+            );
+            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(async move {
+                run_play_loop(
+                    stream,
+                    PacketFramer::new(),
+                    peer,
+                    &level_handle,
+                    1,
+                    0,
+                    out_rx,
+                    shutdown_rx,
+                )
+                .await
+            });
+            let mut framer = PacketFramer::new();
+            // Wait until the writer has started and is receiving outbound packets.
+            out_tx
+                .send(OutboundPacket::new(
+                    ids::PLAY_CB_KEEP_ALIVE,
+                    encode_keep_alive(1),
+                ))
+                .unwrap();
+            let (id, _) = framer.read_packet(&mut client).await.unwrap();
+            assert_eq!(id, ids::PLAY_CB_KEEP_ALIVE);
+            shutdown_tx.send(true).unwrap();
+            drop(out_tx);
+            let (id, body) =
+                tokio::time::timeout(Duration::from_secs(3), framer.read_packet(&mut client))
+                    .await
+                    .unwrap()
+                    .expect("shutdown must send a disconnect before closing TCP");
+            assert_eq!(id, ids::PLAY_CB_DISCONNECT);
+            assert_eq!(
+                crate::protocol::packets::decode_disconnect(&body).unwrap(),
+                "Server closed"
+            );
+            task.await.unwrap().unwrap();
+        }
+    }
 }

@@ -1769,8 +1769,9 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
 
     let player = level.entities.get(&1).unwrap();
     assert_eq!(player.dimension, DIM_THE_NETHER);
-    assert!((player.transform.position.x - 10.0625).abs() < 1e-4);
-    assert!((player.transform.position.z - 10.0625).abs() < 1e-4);
+    // The scaled target (10.0625, 33, 10.0625) gets a destination portal;
+    // arrival is centered in its bottom portal block.
+    assert_eq!(player.transform.position, Vec3::new(10.5, 33.0, 10.5));
     assert!(player.player.as_ref().unwrap().portal_cooldown > 0);
 
     // Return to Overworld and step into an end_portal block
@@ -1805,7 +1806,8 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
 
     let player = level.entities.get(&1).unwrap();
     assert_eq!(player.dimension, DIM_THE_END);
-    assert_eq!(player.transform.position, END_SPAWN_POS);
+    // End portal entry uses the obsidian platform, not the dimension's default spawn.
+    assert_eq!(player.transform.position, Vec3::new(100.5, 49.0, 0.5));
 }
 
 #[tokio::test]
