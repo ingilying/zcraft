@@ -24,6 +24,8 @@ A high-performance, pure safe Rust (`#![forbid(unsafe_code)]`) Minecraft: Java E
 
 ### Common `zcraft.toml` Settings
 
+Full reference: [`docs/CONFIG.md`](docs/CONFIG.md).
+
 ```toml
 [server]
 bind_addr = "0.0.0.0:25565"
@@ -39,7 +41,7 @@ ops = ["YourName"]
 view_distance = 6
 simulation_distance = 6
 generator = "noise"         # "noise" | "superflat" | "void"
-seed = 0
+seed = 0                    # omit to auto-generate a random seed
 ```
 
 > **Note**: Terminal console currently supports `help`, `tps`, and `stop`. In-game commands (`/tp`, `/gamemode`, `/dimension`, `/time`, `/summon`, `/setblock`, `/save-all`, `/stop`) can be run by players with OP permission.

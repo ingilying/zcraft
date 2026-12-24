@@ -34,7 +34,8 @@ pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
 pub use command::{CommandTree, execute_command, permission};
 pub use config::{
     AntiXrayConfig, AntiXrayMode, ConfigError, EntityActivationConfig, GeneratorKind,
-    GlobalServerConfig, ServerConfig, WorldDefaultsConfig, WorldOverrideConfig, ZCraftConfig,
+    GlobalServerConfig, MINIMAL_DEFAULT_TOML, ServerConfig, WorldDefaultsConfig,
+    WorldOverrideConfig, ZCraftConfig,
 };
 pub use connection::SharedServerState;
 pub use eula::{EULA_FILE_NAME, EULA_URL, EulaError, check_eula};

@@ -185,6 +185,23 @@ pub struct ZCraftConfig {
     pub worlds: BTreeMap<String, WorldOverrideConfig>,
 }
 
+/// Minimal default `zcraft.toml` written on first launch; omitted keys use built-in defaults.
+pub const MINIMAL_DEFAULT_TOML: &str = r#"# ZCraft minimal configuration. Omitted keys use built-in defaults.
+
+[server]
+bind_addr = "0.0.0.0:25565"
+motd = "ZCraft Rust Server (MC 26.3)"
+max_players = 100
+online_mode = true
+world_dir = "world"
+auto_download_vanilla_data = true
+
+[world_defaults]
+view_distance = 6
+simulation_distance = 6
+generator = "noise"
+"#;
+
 impl ZCraftConfig {
     pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
         Ok(toml::from_str(input)?)
@@ -194,7 +211,7 @@ impl ZCraftConfig {
         Ok(toml::to_string_pretty(self)?)
     }
 
-    /// Loads `zcraft.toml` from `path`, or writes a default config file if it does not exist.
+    /// Loads `zcraft.toml` from `path`, or writes a minimal default config file if it does not exist.
     pub fn load_or_create(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
         if path.exists() {
@@ -207,7 +224,7 @@ impl ZCraftConfig {
             {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(path, cfg.to_toml_string()?)?;
+            fs::write(path, MINIMAL_DEFAULT_TOML)?;
             Ok(cfg)
         }
     }
@@ -404,8 +421,14 @@ max_y = 32
         let created = ZCraftConfig::load_or_create(&path).unwrap();
         assert!(path.exists());
         assert_eq!(created.world_defaults.seed, None);
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(written, MINIMAL_DEFAULT_TOML);
+        assert!(!written.contains("compression_threshold"));
+        assert!(!written.contains("anti_xray"));
+        assert!(!written.contains("[worlds"));
         let reloaded = ZCraftConfig::load_or_create(&path).unwrap();
         assert_eq!(created, reloaded);
+        assert_eq!(reloaded, ZCraftConfig::default());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
