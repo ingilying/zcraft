@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::api::DamageKind;
-use crate::core::{BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
-use crate::entity::ai::find_path_with_cost;
+use crate::core::{Aabb, BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
+use crate::entity::ai::find_path_with_neighbors;
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
@@ -18,7 +18,7 @@ use crate::protocol::packets::{
     encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
     encode_section_blocks_update, ids,
 };
-use crate::world::{DIM_OVERWORLD, effective_sky_light};
+use crate::world::{BlockCollisionTable, DIM_OVERWORLD, effective_sky_light};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -65,12 +65,13 @@ fn is_burning_block(state_id: u32) -> bool {
         })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavigationKind {
     Ground,
     Water,
     Air,
     Amphibious,
+    Climber,
 }
 
 fn navigation_kind(kind: MobKind) -> NavigationKind {
@@ -78,12 +79,194 @@ fn navigation_kind(kind: MobKind) -> NavigationKind {
         MobKind::GlowSquid | MobKind::Guardian => NavigationKind::Water,
         MobKind::Bat | MobKind::Blaze | MobKind::Ghast | MobKind::Phantom => NavigationKind::Air,
         MobKind::Drowned => NavigationKind::Amphibious,
+        MobKind::Spider => NavigationKind::Climber,
         _ => NavigationKind::Ground,
     }
 }
 
+impl NavigationKind {
+    fn neighbors(self, current: BlockPos, out: &mut Vec<BlockPos>) {
+        match self {
+            Self::Ground | Self::Climber => {
+                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                    for dy in [0, 1, -1] {
+                        out.push(current.offset(dx, dy, dz));
+                    }
+                }
+                if self == Self::Climber {
+                    out.push(current.offset(0, -1, 0));
+                    out.push(current.offset(0, 1, 0));
+                }
+            }
+            Self::Water => {
+                // SwimNodeEvaluator permits swimming in all three axes.
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if dx != 0 || dy != 0 || dz != 0 {
+                                out.push(current.offset(dx, dy, dz));
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Air => {
+                // FlyNodeEvaluator explores diagonals as well as axis-aligned cells.
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if dx != 0 || dy != 0 || dz != 0 {
+                                out.push(current.offset(dx, dy, dz));
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Amphibious => {
+                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                    for dy in [0, 1, -1] {
+                        out.push(current.offset(dx, dy, dz));
+                    }
+                }
+                out.push(current.offset(0, -1, 0));
+                out.push(current.offset(0, 1, 0));
+            }
+        }
+    }
+}
+
 impl ServerLevel {
-    /// Checks the whole mob footprint, not just the block at its center.
+    fn mob_node_center(&self, dim: &str, kind: MobKind, pos: BlockPos) -> Vec3 {
+        let mut x = f64::from(pos.x) + 0.5;
+        let mut z = f64::from(pos.z) + 0.5;
+        if navigation_kind(kind) == NavigationKind::Climber {
+            let (radius, _) = kind.dimensions();
+            let inset = (radius - 0.5 + 0.001).max(0.0);
+            let solid = |dx, dz| {
+                crate::world::BlockLightTable::global()
+                    .has_collision(self.get_world_block_sync(dim, pos.offset(dx, 0, dz)))
+            };
+            if solid(1, 0) {
+                x -= inset;
+            }
+            if solid(-1, 0) {
+                x += inset;
+            }
+            if solid(0, 1) {
+                z -= inset;
+            }
+            if solid(0, -1) {
+                z += inset;
+            }
+        }
+        Vec3::new(x, f64::from(pos.y), z)
+    }
+
+    fn mob_body_clear_at(&self, dim: &str, kind: MobKind, center: Vec3) -> bool {
+        let (radius, height) = kind.dimensions();
+        let body = Aabb::new(
+            center.x - radius,
+            center.y,
+            center.z - radius,
+            center.x + radius,
+            center.y + height,
+            center.z + radius,
+        );
+        for x in body.min_x.floor() as i32..=(body.max_x - 0.001).floor() as i32 {
+            for z in body.min_z.floor() as i32..=(body.max_z - 0.001).floor() as i32 {
+                if self
+                    .chunks_for_dimension(dim)
+                    .get_loaded_sync(BlockPos::new(x, center.y.floor() as i32, z).chunk_pos())
+                    .is_none()
+                {
+                    return false;
+                }
+                for y in body.min_y.floor() as i32..=(body.max_y - 0.001).floor() as i32 {
+                    let block = BlockPos::new(x, y, z);
+                    let state = self.get_world_block_sync(dim, block);
+                    if BlockCollisionTable::global().intersects(state, block, &body)
+                        || is_hazard_block(state)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn mob_transition_clear(&self, dim: &str, kind: MobKind, from: BlockPos, to: BlockPos) -> bool {
+        let Some(from_y) = self.mob_node_y(dim, kind, from) else {
+            return false;
+        };
+        let Some(to_y) = self.mob_node_y(dim, kind, to) else {
+            return false;
+        };
+        for fraction in [0.25, 0.5, 0.75] {
+            let center = Vec3::new(
+                f64::from(from.x) + 0.5 + f64::from(to.x - from.x) * fraction,
+                from_y + (to_y - from_y) * fraction,
+                f64::from(from.z) + 0.5 + f64::from(to.z - from.z) * fraction,
+            );
+            if !self.mob_body_clear_at(dim, kind, center) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Height of the highest supporting surface directly below this ground node.
+    fn mob_node_y(&self, dim: &str, kind: MobKind, pos: BlockPos) -> Option<f64> {
+        if navigation_kind(kind) == NavigationKind::Climber
+            && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .any(|(dx, dz)| {
+                    crate::world::BlockLightTable::global()
+                        .has_collision(self.get_world_block_sync(dim, pos.offset(dx, 0, dz)))
+                })
+        {
+            return Some(f64::from(pos.y));
+        }
+        if navigation_kind(kind) != NavigationKind::Ground
+            && navigation_kind(kind) != NavigationKind::Climber
+            && !(navigation_kind(kind) == NavigationKind::Amphibious
+                && GameRegistries::global()
+                    .block_name_from_state(self.get_world_block_sync(dim, pos))
+                    .as_deref()
+                    != Some("minecraft:water"))
+        {
+            return Some(f64::from(pos.y));
+        }
+        let (half_width, _) = kind.dimensions();
+        let x = f64::from(pos.x) + 0.5;
+        let z = f64::from(pos.z) + 0.5;
+        let mut support: Option<f64> = None;
+        let blocks = BlockCollisionTable::global();
+        for bx in (x - half_width).floor() as i32..=(x + half_width).floor() as i32 {
+            for bz in (z - half_width).floor() as i32..=(z + half_width).floor() as i32 {
+                let below = BlockPos::new(bx, pos.y - 1, bz);
+                let state = self.get_world_block_sync(dim, below);
+                if is_hazard_block(state) {
+                    continue;
+                }
+                for shape in blocks.boxes(state) {
+                    let top = f64::from(below.y) + shape[4];
+                    if top > f64::from(pos.y) + 0.001
+                        || f64::from(bx) + shape[3] <= x - half_width
+                        || f64::from(bx) + shape[0] >= x + half_width
+                        || f64::from(bz) + shape[5] <= z - half_width
+                        || f64::from(bz) + shape[2] >= z + half_width
+                    {
+                        continue;
+                    }
+                    support = Some(support.map_or(top, |old| old.max(top)));
+                }
+            }
+        }
+        support
+    }
+
+    /// Checks the mob's actual bounding box against every intersecting Paper collision shape.
     fn mob_can_occupy(&self, dim: &str, kind: MobKind, pos: BlockPos) -> bool {
         let (half_width, height) = kind.dimensions();
         let nav = match navigation_kind(kind) {
@@ -98,13 +281,28 @@ impl ServerLevel {
             NavigationKind::Amphibious => NavigationKind::Ground,
             other => other,
         };
-        let solids = crate::world::BlockLightTable::global();
+        let Some(feet_y) = self.mob_node_y(dim, kind, pos) else {
+            return false;
+        };
+        let center = self.mob_node_center(dim, kind, pos);
+        let cx = center.x;
+        let cz = center.z;
+        let body = Aabb::new(
+            cx - half_width,
+            feet_y,
+            cz - half_width,
+            cx + half_width,
+            feet_y + height,
+            cz + half_width,
+        );
+        let shapes = BlockCollisionTable::global();
         let regs = GameRegistries::global();
-        let min_x = (f64::from(pos.x) + 0.5 - half_width).floor() as i32;
-        let max_x = (f64::from(pos.x) + 0.5 + half_width).floor() as i32;
-        let min_z = (f64::from(pos.z) + 0.5 - half_width).floor() as i32;
-        let max_z = (f64::from(pos.z) + 0.5 + half_width).floor() as i32;
-        let max_y = (f64::from(pos.y) + height - 0.001).floor() as i32;
+        let min_x = body.min_x.floor() as i32;
+        let max_x = (body.max_x - 0.001).floor() as i32;
+        let min_z = body.min_z.floor() as i32;
+        let max_z = (body.max_z - 0.001).floor() as i32;
+        let min_y = body.min_y.floor() as i32;
+        let max_y = (body.max_y - 0.001).floor() as i32;
         for x in min_x..=max_x {
             for z in min_z..=max_z {
                 if self
@@ -114,24 +312,16 @@ impl ServerLevel {
                 {
                     return false;
                 }
-                for y in pos.y..=max_y {
-                    let state = self.get_world_block_sync(dim, BlockPos::new(x, y, z));
-                    if (nav == NavigationKind::Ground && !solids.is_pathfindable_land(state))
-                        || (nav != NavigationKind::Ground && solids.has_collision(state))
-                        || is_hazard_block(state)
-                    {
+                for y in min_y..=max_y {
+                    let block = BlockPos::new(x, y, z);
+                    let state = self.get_world_block_sync(dim, block);
+                    if shapes.intersects(state, block, &body) || is_hazard_block(state) {
                         return false;
                     }
                     if nav == NavigationKind::Water
                         && y == pos.y
                         && regs.block_name_from_state(state).as_deref() != Some("minecraft:water")
                     {
-                        return false;
-                    }
-                }
-                if nav == NavigationKind::Ground {
-                    let ground = self.get_world_block_sync(dim, BlockPos::new(x, pos.y - 1, z));
-                    if !solids.has_collision(ground) || is_hazard_block(ground) {
                         return false;
                     }
                 }
@@ -185,6 +375,7 @@ impl ServerLevel {
     fn mob_has_line_of_sight(&self, dim: &str, from: Vec3, to: Vec3) -> bool {
         let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
         let steps = (delta.x.hypot(delta.z).hypot(delta.y) * 4.0).ceil() as u32;
+        let mut checked = HashSet::new();
         for step in 1..steps {
             let t = f64::from(step) / f64::from(steps);
             let p = Vec3::new(
@@ -192,8 +383,14 @@ impl ServerLevel {
                 from.y + delta.y * t,
                 from.z + delta.z * t,
             );
-            if crate::world::BlockLightTable::global()
-                .has_collision(self.get_world_block_sync(dim, p.block_pos()))
+            let block = p.block_pos();
+            if checked.insert(block)
+                && BlockCollisionTable::global().ray_intersects(
+                    self.get_world_block_sync(dim, block),
+                    block,
+                    from,
+                    to,
+                )
             {
                 return false;
             }
@@ -1123,14 +1320,36 @@ impl ServerLevel {
 
             // 5. Bounded A* through the full target acquisition range. Cache nodes lazily.
             if needs_repath {
-                let start_block = mob_pos.block_pos();
-                let goal_block = target_pos.block_pos();
+                let nav = navigation_kind(mob_kind);
+                let start_block = if matches!(
+                    nav,
+                    NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
+                ) {
+                    BlockPos::new(
+                        mob_pos.x.floor() as i32,
+                        mob_pos.y.ceil() as i32,
+                        mob_pos.z.floor() as i32,
+                    )
+                } else {
+                    mob_pos.block_pos()
+                };
+                let goal_block = if matches!(
+                    nav,
+                    NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
+                ) {
+                    BlockPos::new(
+                        target_pos.x.floor() as i32,
+                        target_pos.y.ceil() as i32,
+                        target_pos.z.floor() as i32,
+                    )
+                } else {
+                    target_pos.block_pos()
+                };
                 let mut cost_cache = HashMap::new();
-                let path = find_path_with_cost(
+                let path = find_path_with_neighbors(
                     start_block,
                     goal_block,
                     512,
-                    navigation_kind(mob_kind) != NavigationKind::Ground,
                     |p| {
                         if (p.x - start_block.x).abs() > 18
                             || (p.z - start_block.z).abs() > 18
@@ -1142,10 +1361,21 @@ impl ServerLevel {
                             .entry(p)
                             .or_insert_with(|| self.mob_path_cost(&dim_id, mob_kind, p))
                     },
+                    |current, out| {
+                        nav.neighbors(current, out);
+                        if matches!(nav, NavigationKind::Air | NavigationKind::Water) {
+                            out.retain(|&next| {
+                                self.mob_transition_clear(&dim_id, mob_kind, current, next)
+                            });
+                        }
+                    },
                 );
                 if let Some(path) = path
                     && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                 {
+                    if mob.target_entity != Some(target_id) {
+                        mob.reset_navigation_progress();
+                    }
                     mob.target_entity = Some(target_id);
                     mob.path = path;
                     mob.path_index = 0;
@@ -1156,6 +1386,7 @@ impl ServerLevel {
                     mob.path.clear();
                     mob.path_index = 0;
                     mob.repath_cooldown = 10;
+                    mob.reset_navigation_progress();
                 }
             }
 
@@ -1171,19 +1402,30 @@ impl ServerLevel {
                         mob.path.clear();
                         mob.path_index = 0;
                         mob.repath_cooldown = 0;
+                        mob.reset_navigation_progress();
                     }
                     continue;
                 }
+            } else if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                mob.reset_navigation_progress();
+            }
+            let waypoint_pos = next_waypoint.and_then(|wp| {
+                self.mob_node_y(&dim_id, mob_kind, wp).map(|y| {
+                    let mut center = self.mob_node_center(&dim_id, mob_kind, wp);
+                    center.y = y;
+                    center
+                })
+            });
+            if let Some(wp) = next_waypoint
+                && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                && mob.navigation_stuck(mob_pos, mob_kind.move_speed(), wp)
+            {
+                continue;
             }
             if let Some(entity) = self.entities.get_mut(&mob_id)
                 && let Some(mob) = entity.mob.as_mut()
-                && let Some(wp) = next_waypoint
+                && let Some(wp_pos) = waypoint_pos
             {
-                let wp_pos = Vec3::new(
-                    f64::from(wp.x) + 0.5,
-                    f64::from(wp.y),
-                    f64::from(wp.z) + 0.5,
-                );
                 let dx = wp_pos.x - mob_pos.x;
                 let dy = wp_pos.y - mob_pos.y;
                 let dz = wp_pos.z - mob_pos.z;
@@ -1383,5 +1625,44 @@ impl ServerLevel {
             );
         }
         Some(id)
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn species_use_distinct_navigation_neighbors() {
+        let center = BlockPos::new(0, 64, 0);
+        let mut nodes = Vec::new();
+        assert_eq!(navigation_kind(MobKind::Zombie), NavigationKind::Ground);
+        NavigationKind::Ground.neighbors(center, &mut nodes);
+        assert!(!nodes.contains(&center.offset(0, 1, 0)));
+
+        nodes.clear();
+        assert_eq!(navigation_kind(MobKind::Guardian), NavigationKind::Water);
+        NavigationKind::Water.neighbors(center, &mut nodes);
+        assert!(nodes.contains(&center.offset(0, 1, 0)));
+        assert!(nodes.contains(&center.offset(1, 1, 1)));
+
+        nodes.clear();
+        assert_eq!(navigation_kind(MobKind::Phantom), NavigationKind::Air);
+        NavigationKind::Air.neighbors(center, &mut nodes);
+        assert!(nodes.contains(&center.offset(1, 1, 1)));
+
+        nodes.clear();
+        assert_eq!(
+            navigation_kind(MobKind::Drowned),
+            NavigationKind::Amphibious
+        );
+        NavigationKind::Amphibious.neighbors(center, &mut nodes);
+        assert!(nodes.contains(&center.offset(0, 1, 0)));
+        assert!(!nodes.contains(&center.offset(1, 1, 1)));
+
+        nodes.clear();
+        assert_eq!(navigation_kind(MobKind::Spider), NavigationKind::Climber);
+        NavigationKind::Climber.neighbors(center, &mut nodes);
+        assert!(nodes.contains(&center.offset(0, 1, 0)));
     }
 }

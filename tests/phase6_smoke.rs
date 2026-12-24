@@ -185,6 +185,89 @@ async fn zombie_routes_around_glass_collision() {
 }
 
 #[tokio::test]
+async fn zombie_uses_slab_top_as_a_walkable_surface() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(5.5, -47.5, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let slab = GameRegistries::global()
+        .block_state_id("minecraft:stone_slab")
+        .unwrap();
+    for x in 3..=5 {
+        level.set_world_block(BlockPos::new(x, -48, 8), slab).await;
+    }
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    assert!(
+        path.contains(&BlockPos::new(5, -47, 8)),
+        "slab-top target was unreachable: {path:?}"
+    );
+}
+
+#[tokio::test]
+async fn spider_can_path_up_a_wall() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(3.5, -45.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(3, y, 8), stone).await;
+    }
+    let spider = level
+        .spawn_mob(MobKind::Spider, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let path = &level.entities[&spider].mob.as_ref().unwrap().path;
+    assert!(
+        path.iter().any(|p| p.y > -48),
+        "spider did not find a climb: {path:?}"
+    );
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert!(level.entities[&spider].transform.position.y > -47.5);
+}
+
+#[tokio::test]
 async fn zombie_prefers_detour_over_magma_floor() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;

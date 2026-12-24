@@ -4,6 +4,7 @@
 pub mod anti_xray;
 pub mod anvil;
 pub mod aquifer;
+pub mod block_collision;
 pub mod block_entity;
 pub mod block_transformer;
 pub mod carver;
@@ -46,6 +47,7 @@ pub mod vanilla_registries;
 pub mod worldgen_data;
 
 pub use crate::core::tags;
+pub use block_collision::BlockCollisionTable;
 
 pub use crate::core::TagRegistry;
 pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};

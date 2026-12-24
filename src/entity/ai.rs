@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::core::{BlockPos, Direction, MobCategory};
+use crate::core::{BlockPos, Direction, MobCategory, Vec3};
 
 use super::EntityId;
 
@@ -437,6 +437,11 @@ pub struct MobData {
     pub path: Vec<BlockPos>,
     pub path_index: usize,
     pub repath_cooldown: u16,
+    /// Runtime progress check for Paper's 100-tick stuck detection.
+    pub stuck_check_pos: Option<Vec3>,
+    pub stuck_check_ticks: u16,
+    pub timeout_node: Option<BlockPos>,
+    pub timeout_ticks: u16,
     pub attack_cooldown: u16,
     /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
     pub no_action_ticks: u32,
@@ -488,6 +493,10 @@ impl MobData {
             path: Vec::new(),
             path_index: 0,
             repath_cooldown: 0,
+            stuck_check_pos: None,
+            stuck_check_ticks: 0,
+            timeout_node: None,
+            timeout_ticks: 0,
             attack_cooldown: 0,
             no_action_ticks: 0,
             persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
@@ -510,6 +519,50 @@ impl MobData {
             leashed_to: None,
             stroll_cooldown: 40,
         }
+    }
+
+    pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
+        let anchor = *self.stuck_check_pos.get_or_insert(pos);
+        self.stuck_check_ticks = self.stuck_check_ticks.saturating_add(1);
+        if self.timeout_node == Some(waypoint) {
+            self.timeout_ticks = self.timeout_ticks.saturating_add(1);
+        } else {
+            self.timeout_node = Some(waypoint);
+            self.timeout_ticks = 0;
+        }
+        let distance = pos.distance_squared(Vec3::new(
+            f64::from(waypoint.x) + 0.5,
+            f64::from(waypoint.y),
+            f64::from(waypoint.z) + 0.5,
+        ));
+        let timeout_limit = if speed > 0.0 {
+            distance.sqrt() / speed * 20.0 * 3.0
+        } else {
+            f64::INFINITY
+        };
+        let timed_out = f64::from(self.timeout_ticks) > timeout_limit;
+        let stalled = self.stuck_check_ticks > 100
+            && pos.distance_squared(anchor) < (speed.min(1.0).powi(2) * 25.0).powi(2);
+        if self.stuck_check_ticks > 100 {
+            self.stuck_check_ticks = 0;
+            self.stuck_check_pos = Some(pos);
+        }
+        if stalled || timed_out {
+            self.path.clear();
+            self.path_index = 0;
+            self.repath_cooldown = 0;
+            self.timeout_node = None;
+            self.timeout_ticks = 0;
+            return true;
+        }
+        false
+    }
+
+    pub fn reset_navigation_progress(&mut self) {
+        self.stuck_check_pos = None;
+        self.stuck_check_ticks = 0;
+        self.timeout_node = None;
+        self.timeout_ticks = 0;
     }
 }
 
@@ -577,10 +630,41 @@ pub fn find_path_with_cost<F>(
     goal: BlockPos,
     max_expanded: usize,
     allow_vertical: bool,
-    mut node_cost: F,
+    node_cost: F,
 ) -> Option<Vec<BlockPos>>
 where
     F: FnMut(BlockPos) -> Option<i32>,
+{
+    find_path_with_neighbors(start, goal, max_expanded, node_cost, |current, out| {
+        for dir in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let base = current.relative(dir);
+            for dy in [0, 1, -1] {
+                out.push(base.offset(0, dy, 0));
+            }
+        }
+        if allow_vertical {
+            out.push(current.offset(0, -1, 0));
+            out.push(current.offset(0, 1, 0));
+        }
+    })
+}
+
+/// A* with a navigator-supplied neighbor set (ground, swimming, and flying differ).
+pub fn find_path_with_neighbors<F, N>(
+    start: BlockPos,
+    goal: BlockPos,
+    max_expanded: usize,
+    mut node_cost: F,
+    mut neighbors: N,
+) -> Option<Vec<BlockPos>>
+where
+    F: FnMut(BlockPos) -> Option<i32>,
+    N: FnMut(BlockPos, &mut Vec<BlockPos>),
 {
     if start == goal {
         return Some(Vec::new());
@@ -619,46 +703,22 @@ where
             continue;
         }
 
-        for dir in [
-            Direction::North,
-            Direction::South,
-            Direction::West,
-            Direction::East,
-        ] {
-            let base = current.pos.relative(dir);
-            for dy in [0, 1, -1] {
-                let next = base.offset(0, dy, 0);
-                let Some(cost) = node_cost(next) else {
-                    continue;
-                };
-                let tentative_g = current.g_cost + cost.max(1) + dy.abs();
-                if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
-                    came_from.insert(next, current.pos);
-                    g_score.insert(next, tentative_g);
-                    open.push(Node {
-                        pos: next,
-                        g_cost: tentative_g,
-                        f_cost: tentative_g + manhattan(next, goal),
-                    });
-                }
-            }
-        }
-        if allow_vertical {
-            for dy in [-1, 1] {
-                let next = current.pos.offset(0, dy, 0);
-                let Some(cost) = node_cost(next) else {
-                    continue;
-                };
-                let tentative_g = current.g_cost + cost.max(1);
-                if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
-                    came_from.insert(next, current.pos);
-                    g_score.insert(next, tentative_g);
-                    open.push(Node {
-                        pos: next,
-                        g_cost: tentative_g,
-                        f_cost: tentative_g + manhattan(next, goal),
-                    });
-                }
+        let mut adjacent = Vec::with_capacity(26);
+        neighbors(current.pos, &mut adjacent);
+        for next in adjacent {
+            let Some(cost) = node_cost(next) else {
+                continue;
+            };
+            let vertical_cost = (next.y - current.pos.y).abs();
+            let tentative_g = current.g_cost + cost.max(1) + vertical_cost;
+            if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
+                came_from.insert(next, current.pos);
+                g_score.insert(next, tentative_g);
+                open.push(Node {
+                    pos: next,
+                    g_cost: tentative_g,
+                    f_cost: tentative_g + manhattan(next, goal),
+                });
             }
         }
     }
@@ -669,6 +729,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_stuck_clears_a_stalled_path() {
+        let mut mob = MobData::new(MobKind::Zombie);
+        let waypoint = BlockPos::new(4, 64, 0);
+        mob.path = vec![waypoint];
+        let pos = Vec3::new(0.5, 64.0, 0.5);
+        for _ in 0..100 {
+            assert!(!mob.navigation_stuck(pos, 0.23, waypoint));
+        }
+        assert!(mob.navigation_stuck(pos, 0.23, waypoint));
+        assert!(mob.path.is_empty());
+        assert_eq!(mob.repath_cooldown, 0);
+    }
+
+    #[test]
+    fn navigation_progress_prevents_false_stuck_detection() {
+        let mut mob = MobData::new(MobKind::Zombie);
+        let waypoint = BlockPos::new(30, 64, 0);
+        mob.path = vec![waypoint];
+        for tick in 0..=100 {
+            let pos = Vec3::new(0.5 + f64::from(tick) * 0.03, 64.0, 0.5);
+            assert!(!mob.navigation_stuck(pos, 0.23, waypoint));
+        }
+        assert_eq!(mob.path, vec![waypoint]);
+    }
 
     #[test]
     fn astar_navigates_around_wall() {
