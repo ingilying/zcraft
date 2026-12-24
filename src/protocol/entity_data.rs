@@ -27,6 +27,7 @@ pub const DATA_CREEPER_IS_POWERED: u8 = 17;
 pub const DATA_CREEPER_IS_IGNITED: u8 = 18;
 pub const DATA_SPIDER_FLAGS: u8 = 16;
 pub const DATA_BLAZE_FLAGS: u8 = 16;
+pub const DATA_GUARDIAN_ATTACK_TARGET: u8 = 17;
 pub const DATA_ENDERMAN_CARRY_STATE: u8 = 16;
 pub const DATA_ENDERMAN_CREEPY: u8 = 17;
 pub const DATA_ENDERMAN_STARED_AT: u8 = 18;

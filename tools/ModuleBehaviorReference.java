@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.Collection;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -48,6 +50,9 @@ import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
@@ -99,7 +104,64 @@ class ModuleBehaviorReference {
                           List<double[]> eyeVelocities) {}
 
     record Reference(List<TransformResult> transforms, List<HopperResult> hopper_pushes,
-                     List<PlacementResult> placements, List<MiningResult> mining, EndProgression endProgression) {}
+                     List<PlacementResult> placements, List<MiningResult> mining,
+                     EndProgression endProgression, List<List<String>> goalTrace) {}
+
+    private static final class ProbeGoal extends Goal {
+        final String name;
+        boolean enabled;
+
+        ProbeGoal(String name, EnumSet<Goal.Flag> flags) {
+            this.name = name;
+            setFlags(flags);
+        }
+
+        @Override public boolean canUse() { return enabled; }
+        @Override public boolean canContinueToUse() { return enabled; }
+    }
+
+    private static List<List<String>> goalTrace() {
+        var selector = new GoalSelector();
+        var stroll = new ProbeGoal("stroll", EnumSet.of(Goal.Flag.MOVE));
+        var tempt = new ProbeGoal("tempt", EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
+        var panic = new ProbeGoal("panic", EnumSet.of(Goal.Flag.MOVE));
+        var look = new ProbeGoal("look", EnumSet.of(Goal.Flag.LOOK));
+        selector.addGoal(8, stroll);
+        selector.addGoal(2, tempt);
+        selector.addGoal(1, panic);
+        selector.addGoal(3, look);
+        var trace = new ArrayList<List<String>>();
+        for (boolean[] step : new boolean[][] {
+            {true, false, false, false},
+            {true, true, false, false},
+            {true, true, true, false},
+            {true, true, true, true},
+            {true, false, false, true}
+        }) {
+            stroll.enabled = step[0];
+            tempt.enabled = step[1];
+            panic.enabled = step[2];
+            look.enabled = step[3];
+            selector.tick();
+            trace.add(selector.getAvailableGoals().stream()
+                .filter(WrappedGoal::isRunning)
+                .map(wrapped -> ((ProbeGoal)wrapped.getGoal()).name)
+                .sorted().toList());
+        }
+        selector.disableControlFlag(Goal.Flag.MOVE);
+        selector.tick();
+        trace.add(selector.getAvailableGoals().stream()
+            .filter(WrappedGoal::isRunning)
+            .map(wrapped -> ((ProbeGoal)wrapped.getGoal()).name)
+            .sorted().toList());
+        selector.enableControlFlag(Goal.Flag.MOVE);
+        selector.tick();
+        trace.add(selector.getAvailableGoals().stream()
+            .filter(WrappedGoal::isRunning)
+            .map(wrapped -> ((ProbeGoal)wrapped.getGoal()).name)
+            .sorted().toList());
+        return trace;
+    }
 
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
@@ -131,7 +193,7 @@ class ModuleBehaviorReference {
         var level = new FixtureLevel(access);
         var placements = scenarios.placements().stream().map(scenario -> place(level, scenario)).toList();
         var mining = scenarios.mining().stream().map(scenario -> mine(level, scenario)).toList();
-        System.out.println("ZCRAFT_REFERENCE " + GSON.toJson(new Reference(transforms, pushes, placements, mining, endProgression(level, access))));
+        System.out.println("ZCRAFT_REFERENCE " + GSON.toJson(new Reference(transforms, pushes, placements, mining, endProgression(level, access), goalTrace())));
     }
 
     private static EndProgression endProgression(FixtureLevel level, RegistryAccess access)

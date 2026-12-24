@@ -9,6 +9,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use zcraft::core::{BlockPos, BlockStateTable, Direction, GameRegistries, TagRegistry};
 use zcraft::entity::ItemStack;
+use zcraft::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, GoalSelector, MobGoal};
 use zcraft::entity::mining::calc_destroy_progress;
 use zcraft::server::level::ServerLevel;
 use zcraft::server::tick::TickMetrics;
@@ -112,6 +113,88 @@ struct Reference {
     mining: Vec<MiningResult>,
     #[serde(rename = "endProgression")]
     end_progression: EndProgression,
+    #[serde(rename = "goalTrace")]
+    goal_trace: Vec<Vec<String>>,
+}
+
+#[test]
+fn goal_selector_matches_paper_reference() {
+    let Some(reference) = reference() else {
+        return;
+    };
+    let definitions = [
+        GoalDefinition {
+            goal: MobGoal::RandomStroll,
+            priority: 8,
+            flags: GOAL_MOVE,
+            interruptible: true,
+        },
+        GoalDefinition {
+            goal: MobGoal::TemptAndBreed,
+            priority: 2,
+            flags: GOAL_MOVE | GOAL_LOOK,
+            interruptible: true,
+        },
+        GoalDefinition {
+            goal: MobGoal::Panic,
+            priority: 1,
+            flags: GOAL_MOVE,
+            interruptible: true,
+        },
+        GoalDefinition {
+            goal: MobGoal::EndermanAnger,
+            priority: 3,
+            flags: GOAL_LOOK,
+            interruptible: true,
+        },
+    ];
+    let steps = [
+        [true, false, false, false],
+        [true, true, false, false],
+        [true, true, true, false],
+        [true, true, true, true],
+        [true, false, false, true],
+    ];
+    let mut selector = GoalSelector::default();
+    assert_eq!(reference.goal_trace.len(), steps.len() + 2);
+    for (step, expected) in steps.into_iter().zip(&reference.goal_trace) {
+        let enabled = |goal| match goal {
+            MobGoal::RandomStroll => step[0],
+            MobGoal::TemptAndBreed => step[1],
+            MobGoal::Panic => step[2],
+            MobGoal::EndermanAnger => step[3],
+            _ => false,
+        };
+        selector.update(&definitions, enabled, enabled);
+        let mut actual: Vec<_> = [
+            (MobGoal::RandomStroll, "stroll"),
+            (MobGoal::TemptAndBreed, "tempt"),
+            (MobGoal::Panic, "panic"),
+            (MobGoal::EndermanAnger, "look"),
+        ]
+        .into_iter()
+        .filter_map(|(goal, name)| selector.is_running(goal).then_some(name.to_owned()))
+        .collect();
+        actual.sort();
+        assert_eq!(&actual, expected);
+    }
+    let last_enabled = |goal| matches!(goal, MobGoal::RandomStroll | MobGoal::EndermanAnger);
+    for (enabled, expected) in [false, true]
+        .into_iter()
+        .zip(&reference.goal_trace[steps.len()..])
+    {
+        selector.set_control_enabled(GOAL_MOVE, enabled);
+        selector.update(&definitions, last_enabled, last_enabled);
+        let mut actual: Vec<_> = [
+            (MobGoal::RandomStroll, "stroll"),
+            (MobGoal::EndermanAnger, "look"),
+        ]
+        .into_iter()
+        .filter_map(|(goal, name)| selector.is_running(goal).then_some(name.to_owned()))
+        .collect();
+        actual.sort();
+        assert_eq!(&actual, expected);
+    }
 }
 
 fn collect_jars(dir: &Path, entries: &mut Vec<PathBuf>) {

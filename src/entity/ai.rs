@@ -278,11 +278,110 @@ pub enum MobGoal {
     RandomStroll,
     Panic,
     TemptAndBreed,
+    FollowOwner,
     MeleeChase,
     RangedBow,
     CreeperSwell,
     EndermanAnger,
     NetherMob,
+}
+
+/// One registered goal. Flags describe controls reserved while it runs.
+#[derive(Debug, Clone, Copy)]
+pub struct GoalDefinition {
+    pub goal: MobGoal,
+    pub priority: u8,
+    pub flags: u8,
+    pub interruptible: bool,
+}
+
+pub const GOAL_MOVE: u8 = 1;
+pub const GOAL_LOOK: u8 = 2;
+pub const GOAL_JUMP: u8 = 4;
+pub const GOAL_TARGET: u8 = 8;
+
+/// Paper-style priority arbitration for registered goals. A running goal keeps its controls
+/// until it fails `can_continue` or a strictly higher-priority goal replaces it.
+#[derive(Debug, Clone, Default)]
+pub struct GoalSelector {
+    running: Vec<MobGoal>,
+    disabled_flags: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoalChanges {
+    pub started: Vec<MobGoal>,
+    pub stopped: Vec<MobGoal>,
+}
+
+impl GoalSelector {
+    pub fn set_control_enabled(&mut self, flags: u8, enabled: bool) {
+        if enabled {
+            self.disabled_flags &= !flags;
+        } else {
+            self.disabled_flags |= flags;
+        }
+    }
+
+    pub fn is_running(&self, goal: MobGoal) -> bool {
+        self.running.contains(&goal)
+    }
+
+    pub fn stop_all(&mut self) -> GoalChanges {
+        GoalChanges {
+            started: Vec::new(),
+            stopped: std::mem::take(&mut self.running),
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        definitions: &[GoalDefinition],
+        mut can_use: impl FnMut(MobGoal) -> bool,
+        mut can_continue: impl FnMut(MobGoal) -> bool,
+    ) -> GoalChanges {
+        let mut changes = GoalChanges::default();
+        let disabled_flags = self.disabled_flags;
+        self.running.retain(|goal| {
+            let keep = definitions
+                .iter()
+                .any(|entry| entry.goal == *goal && entry.flags & disabled_flags == 0)
+                && can_continue(*goal);
+            if !keep {
+                changes.stopped.push(*goal);
+            }
+            keep
+        });
+
+        let mut ordered = definitions.to_vec();
+        ordered.sort_by_key(|entry| entry.priority);
+        for candidate in ordered {
+            if self.is_running(candidate.goal)
+                || candidate.flags & self.disabled_flags != 0
+                || !can_use(candidate.goal)
+            {
+                continue;
+            }
+            let conflicts: Vec<GoalDefinition> = definitions
+                .iter()
+                .copied()
+                .filter(|entry| self.is_running(entry.goal) && (entry.flags & candidate.flags) != 0)
+                .collect();
+            if conflicts
+                .iter()
+                .any(|entry| !entry.interruptible || candidate.priority >= entry.priority)
+            {
+                continue;
+            }
+            for conflict in conflicts {
+                self.running.retain(|goal| *goal != conflict.goal);
+                changes.stopped.push(conflict.goal);
+            }
+            self.running.push(candidate.goal);
+            changes.started.push(candidate.goal);
+        }
+        changes
+    }
 }
 
 /// Returns the ordered list of modular goals for a given `MobKind`.
@@ -293,10 +392,14 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::TemptAndBreed,
             MobGoal::RandomStroll,
         ],
-        MobKind::Bat | MobKind::GlowSquid | MobKind::Villager | MobKind::Cat => {
-            &[MobGoal::RandomStroll]
-        }
-        MobKind::Wolf | MobKind::IronGolem => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
+        MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
+        MobKind::Cat => &[MobGoal::FollowOwner, MobGoal::RandomStroll],
+        MobKind::Wolf => &[
+            MobGoal::MeleeChase,
+            MobGoal::FollowOwner,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::IronGolem => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
         MobKind::Zombie
         | MobKind::Spider
         | MobKind::Endermite
@@ -326,6 +429,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
 #[derive(Debug, Clone)]
 pub struct MobData {
     pub mob_kind: MobKind,
+    /// Runtime goal ownership; rebuilt from current conditions after loading.
+    pub goal_selector: GoalSelector,
     pub target_entity: Option<EntityId>,
     /// UUID of the persisted target, resolved to a live `target_entity` after loading.
     pub target_uuid: Option<uuid::Uuid>,
@@ -353,6 +458,8 @@ pub struct MobData {
     pub panic_ticks: u16,
     /// Bow/fireball charge ticks for Skeleton / Blaze.
     pub ranged_cooldown: u16,
+    /// Guardian beam charge; resets when the target is lost or leaves sight.
+    pub guardian_beam_ticks: u16,
     /// Remaining ticks of burning (e.g. undead in daylight).
     pub fire_ticks: u16,
     /// Villager profession ID (`0` = none, `1` = armorer, ..., `5` = farmer, etc.).
@@ -375,6 +482,7 @@ impl MobData {
     pub fn new(mob_kind: MobKind) -> Self {
         Self {
             mob_kind,
+            goal_selector: GoalSelector::default(),
             target_entity: None,
             target_uuid: None,
             path: Vec::new(),
@@ -391,6 +499,7 @@ impl MobData {
             love_ticks: 0,
             panic_ticks: 0,
             ranged_cooldown: 0,
+            guardian_beam_ticks: 0,
             fire_ticks: 0,
             villager_profession: 0,
             villager_level: 1,
@@ -442,6 +551,20 @@ pub fn find_path<F>(
 where
     F: FnMut(BlockPos) -> bool,
 {
+    find_path_with_vertical(start, goal, max_expanded, false, &mut is_walkable)
+}
+
+/// A* variant for swimming and flying mobs that can change height in place.
+pub fn find_path_with_vertical<F>(
+    start: BlockPos,
+    goal: BlockPos,
+    max_expanded: usize,
+    allow_vertical: bool,
+    mut is_walkable: F,
+) -> Option<Vec<BlockPos>>
+where
+    F: FnMut(BlockPos) -> bool,
+{
     if start == goal {
         return Some(Vec::new());
     }
@@ -488,10 +611,28 @@ where
             let base = current.pos.relative(dir);
             for dy in [0, 1, -1] {
                 let next = base.offset(0, dy, 0);
-                if next != goal && !is_walkable(next) {
+                if !is_walkable(next) {
                     continue;
                 }
                 let tentative_g = current.g_cost + 1 + dy.abs();
+                if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
+                    came_from.insert(next, current.pos);
+                    g_score.insert(next, tentative_g);
+                    open.push(Node {
+                        pos: next,
+                        g_cost: tentative_g,
+                        f_cost: tentative_g + manhattan(next, goal),
+                    });
+                }
+            }
+        }
+        if allow_vertical {
+            for dy in [-1, 1] {
+                let next = current.pos.offset(0, dy, 0);
+                if !is_walkable(next) {
+                    continue;
+                }
+                let tentative_g = current.g_cost + 1;
                 if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
                     came_from.insert(next, current.pos);
                     g_score.insert(next, tentative_g);
@@ -524,5 +665,90 @@ mod tests {
         assert!(path.iter().all(|p| !(p.x == 2 && (0..=2).contains(&p.z))));
         // Shortest detour goes around z=-1 or z=3 (8 steps total)
         assert_eq!(path.len(), 8);
+    }
+
+    #[test]
+    fn astar_rejects_blocked_goal() {
+        let start = BlockPos::new(0, 0, 0);
+        let blocked = BlockPos::new(3, 0, 0);
+        assert!(find_path(start, blocked, 128, |p| p.y == 0 && p != blocked).is_none());
+    }
+
+    #[test]
+    fn flying_path_can_ascend_in_place() {
+        let start = BlockPos::new(0, 0, 0);
+        let above = BlockPos::new(0, 3, 0);
+        let path = find_path_with_vertical(start, above, 16, true, |p| p.x == 0 && p.z == 0)
+            .expect("vertical air path");
+        assert_eq!(
+            path,
+            vec![BlockPos::new(0, 1, 0), BlockPos::new(0, 2, 0), above]
+        );
+    }
+
+    #[test]
+    fn goal_selector_preempts_only_with_higher_priority() {
+        let definitions = [
+            GoalDefinition {
+                goal: MobGoal::RandomStroll,
+                priority: 8,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: MobGoal::TemptAndBreed,
+                priority: 2,
+                flags: GOAL_MOVE | GOAL_LOOK,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: MobGoal::Panic,
+                priority: 1,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+        ];
+        let mut selector = GoalSelector::default();
+        let change = selector.update(&definitions, |g| g == MobGoal::RandomStroll, |_| true);
+        assert_eq!(change.started, vec![MobGoal::RandomStroll]);
+        let change = selector.update(&definitions, |g| g != MobGoal::Panic, |_| true);
+        assert_eq!(change.stopped, vec![MobGoal::RandomStroll]);
+        assert_eq!(change.started, vec![MobGoal::TemptAndBreed]);
+        let change = selector.update(&definitions, |_| true, |_| true);
+        assert_eq!(change.stopped, vec![MobGoal::TemptAndBreed]);
+        assert_eq!(change.started, vec![MobGoal::Panic]);
+        let change = selector.update(&definitions, |_| true, |_| true);
+        assert_eq!(change, GoalChanges::default());
+    }
+
+    #[test]
+    fn goal_selector_keeps_equal_priority_and_allows_independent_controls() {
+        let definitions = [
+            GoalDefinition {
+                goal: MobGoal::RandomStroll,
+                priority: 2,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: MobGoal::FollowOwner,
+                priority: 2,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: MobGoal::EndermanAnger,
+                priority: 3,
+                flags: GOAL_TARGET,
+                interruptible: true,
+            },
+        ];
+        let mut selector = GoalSelector::default();
+        let change = selector.update(&definitions, |_| true, |_| true);
+        assert_eq!(
+            change.started,
+            vec![MobGoal::RandomStroll, MobGoal::EndermanAnger]
+        );
+        assert!(!selector.is_running(MobGoal::FollowOwner));
     }
 }

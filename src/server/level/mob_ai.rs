@@ -7,11 +7,12 @@ use std::sync::atomic::Ordering;
 
 use crate::api::DamageKind;
 use crate::core::{BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
-use crate::entity::ai::{MobGoal, goals_for_mob};
-use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind, find_path};
+use crate::entity::ai::find_path_with_vertical;
+use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
+use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
-    DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_SHARED_FLAGS,
-    DATA_VILLAGER_DATA, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
+    DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
+    DATA_SHARED_FLAGS, DATA_VILLAGER_DATA, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
 };
 use crate::protocol::packets::{
     encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
@@ -57,7 +58,96 @@ fn is_hazard_block(state_id: u32) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavigationKind {
+    Ground,
+    Water,
+    Air,
+    Amphibious,
+}
+
+fn navigation_kind(kind: MobKind) -> NavigationKind {
+    match kind {
+        MobKind::GlowSquid | MobKind::Guardian => NavigationKind::Water,
+        MobKind::Bat | MobKind::Blaze | MobKind::Ghast | MobKind::Phantom => NavigationKind::Air,
+        MobKind::Drowned => NavigationKind::Amphibious,
+        _ => NavigationKind::Ground,
+    }
+}
+
 impl ServerLevel {
+    /// Checks the whole mob footprint, not just the block at its center.
+    fn mob_can_occupy(&self, dim: &str, kind: MobKind, pos: BlockPos) -> bool {
+        let (half_width, height) = kind.dimensions();
+        let nav = match navigation_kind(kind) {
+            NavigationKind::Amphibious
+                if GameRegistries::global()
+                    .block_name_from_state(self.get_world_block_sync(dim, pos))
+                    .as_deref()
+                    == Some("minecraft:water") =>
+            {
+                NavigationKind::Water
+            }
+            NavigationKind::Amphibious => NavigationKind::Ground,
+            other => other,
+        };
+        let solids = crate::world::BlockLightTable::global();
+        let regs = GameRegistries::global();
+        let min_x = (f64::from(pos.x) + 0.5 - half_width).floor() as i32;
+        let max_x = (f64::from(pos.x) + 0.5 + half_width).floor() as i32;
+        let min_z = (f64::from(pos.z) + 0.5 - half_width).floor() as i32;
+        let max_z = (f64::from(pos.z) + 0.5 + half_width).floor() as i32;
+        let max_y = (f64::from(pos.y) + height - 0.001).floor() as i32;
+        for x in min_x..=max_x {
+            for z in min_z..=max_z {
+                if self
+                    .chunks_for_dimension(dim)
+                    .get_loaded_sync(BlockPos::new(x, pos.y, z).chunk_pos())
+                    .is_none()
+                {
+                    return false;
+                }
+                for y in pos.y..=max_y {
+                    let state = self.get_world_block_sync(dim, BlockPos::new(x, y, z));
+                    if solids.is_solid(state) || is_hazard_block(state) {
+                        return false;
+                    }
+                    if nav == NavigationKind::Water
+                        && y == pos.y
+                        && regs.block_name_from_state(state).as_deref() != Some("minecraft:water")
+                    {
+                        return false;
+                    }
+                }
+                if nav == NavigationKind::Ground {
+                    let ground = self.get_world_block_sync(dim, BlockPos::new(x, pos.y - 1, z));
+                    if !solids.is_solid(ground) || is_hazard_block(ground) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn mob_has_line_of_sight(&self, dim: &str, from: Vec3, to: Vec3) -> bool {
+        let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+        let steps = (delta.x.hypot(delta.z).hypot(delta.y) * 4.0).ceil() as u32;
+        for step in 1..steps {
+            let t = f64::from(step) / f64::from(steps);
+            let p = Vec3::new(
+                from.x + delta.x * t,
+                from.y + delta.y * t,
+                from.z + delta.z * t,
+            );
+            if crate::world::BlockLightTable::global()
+                .is_solid(self.get_world_block_sync(dim, p.block_pos()))
+            {
+                return false;
+            }
+        }
+        true
+    }
     /// Spawns a mob in `DIM_OVERWORLD` and broadcasts `AddEntity` to players in that dimension.
     pub fn spawn_mob(&mut self, mob_kind: MobKind, position: Vec3) -> Option<EntityId> {
         self.spawn_mob_in(DIM_OVERWORLD, mob_kind, position)
@@ -321,6 +411,7 @@ impl ServerLevel {
             .collect();
 
         let mut melee_attacks = Vec::new();
+        let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
         let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
         let mut fire_damage: Vec<EntityId> = Vec::new();
@@ -398,7 +489,15 @@ impl ServerLevel {
             }
 
             // Gravity for non-flying mobs
-            if !matches!(mob_kind, MobKind::Bat | MobKind::Blaze | MobKind::GlowSquid) {
+            if navigation_kind(mob_kind) == NavigationKind::Ground
+                || (mob_kind == MobKind::Drowned
+                    && GameRegistries::global()
+                        .block_name_from_state(
+                            self.get_world_block_sync(&dim_id, mob_pos.block_pos()),
+                        )
+                        .as_deref()
+                        != Some("minecraft:water"))
+            {
                 let below_bp = BlockPos::new(
                     mob_pos.x.floor() as i32,
                     (mob_pos.y - 0.1).floor() as i32,
@@ -414,7 +513,7 @@ impl ServerLevel {
             }
 
             // Nearest survival/adventure player in the SAME dimension within 16 blocks
-            let nearest = survival_players
+            let mut nearest = survival_players
                 .iter()
                 .filter(|(_, pdim, ppos, _)| {
                     *pdim == dim_id && ppos.distance_squared(mob_pos) <= 256.0
@@ -424,6 +523,96 @@ impl ServerLevel {
                         .total_cmp(&b.distance_squared(mob_pos))
                 })
                 .map(|(pid, _, ppos, gold)| (*pid, *ppos, *gold));
+
+            // Iron golems defend against nearby monsters, excluding creepers.
+            if mob_kind == MobKind::IronGolem {
+                nearest = self
+                    .entities
+                    .values()
+                    .filter(|e| {
+                        e.id != mob_id
+                            && e.dimension == dim_id
+                            && e.living.is_some_and(|l| !l.dead)
+                            && e.mob.as_ref().is_some_and(|m| {
+                                m.mob_kind.is_hostile()
+                                    && !matches!(m.mob_kind, MobKind::Creeper | MobKind::Ghast)
+                            })
+                            && e.transform.position.distance_squared(mob_pos) <= 256.0
+                    })
+                    .min_by(|a, b| {
+                        a.transform
+                            .position
+                            .distance_squared(mob_pos)
+                            .total_cmp(&b.transform.position.distance_squared(mob_pos))
+                    })
+                    .map(|e| (e.id, e.transform.position, false));
+            }
+
+            // Target rules are evaluated before the goal selector chooses a control owner.
+            let should_aggro = match mob_kind {
+                MobKind::Pig
+                | MobKind::Cow
+                | MobKind::Sheep
+                | MobKind::Chicken
+                | MobKind::Bat
+                | MobKind::GlowSquid
+                | MobKind::Villager
+                | MobKind::Cat => false,
+                MobKind::IronGolem => nearest.is_some(),
+                MobKind::Wolf => self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .is_some_and(|m| m.owner_uuid.is_none() && m.angry_ticks > 0),
+                MobKind::Piglin => nearest.is_some_and(|(_, _, gold)| !gold),
+                MobKind::ZombifiedPiglin | MobKind::Enderman => self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .is_some_and(|m| m.angry_ticks > 0),
+                MobKind::Spider => {
+                    let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
+                    let eff = effective_sky_light(sky, self.day_time);
+                    eff < 12
+                        || self
+                            .entities
+                            .get(&mob_id)
+                            .and_then(|e| e.mob.as_ref())
+                            .is_some_and(|m| m.angry_ticks > 0)
+                }
+                _ => mob_kind.is_hostile(),
+            };
+
+            let combat_goal = if should_aggro && nearest.is_some() {
+                Some(match mob_kind {
+                    MobKind::Creeper => MobGoal::CreeperSwell,
+                    MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch => {
+                        MobGoal::RangedBow
+                    }
+                    _ => MobGoal::MeleeChase,
+                })
+            } else {
+                None
+            };
+            if let Some(goal) = combat_goal
+                && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+            {
+                let definitions = [GoalDefinition {
+                    goal,
+                    priority: 2,
+                    flags: GOAL_MOVE | GOAL_LOOK,
+                    interruptible: true,
+                }];
+                let changes = mob.goal_selector.update(
+                    &definitions,
+                    |candidate| candidate == goal,
+                    |candidate| candidate == goal,
+                );
+                if !changes.stopped.is_empty() {
+                    mob.path.clear();
+                    mob.path_index = 0;
+                }
+            }
 
             // 2. CreeperSwellGoal: stop moving < 3 blocks, swell fuse 0..=30, detonate at 30
             if mob_kind == MobKind::Creeper {
@@ -519,6 +708,64 @@ impl ServerLevel {
                 }
             }
 
+            if mob_kind == MobKind::Guardian {
+                let beam_target = nearest.filter(|(_, pos, _)| {
+                    mob_pos.distance_squared(*pos) > 9.0
+                        && self.mob_has_line_of_sight(
+                            &dim_id,
+                            Vec3::new(mob_pos.x, mob_pos.y + 0.5, mob_pos.z),
+                            Vec3::new(pos.x, pos.y + 1.0, pos.z),
+                        )
+                });
+                let previous = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .and_then(|m| m.target_entity);
+                if let Some((target, _, _)) = beam_target {
+                    let mut fired = false;
+                    if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        if previous != Some(target) {
+                            m.guardian_beam_ticks = 0;
+                            m.target_entity = Some(target);
+                        }
+                        m.guardian_beam_ticks += 1;
+                        fired = m.guardian_beam_ticks >= 80;
+                        if fired {
+                            m.guardian_beam_ticks = 0;
+                            m.target_entity = None;
+                        }
+                    }
+                    if previous != Some(target) {
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(DATA_GUARDIAN_ATTACK_TARGET, EntityDataValue::VarInt(target))],
+                        ));
+                    }
+                    if fired {
+                        beam_attacks.push((mob_id, target));
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(DATA_GUARDIAN_ATTACK_TARGET, EntityDataValue::VarInt(0))],
+                        ));
+                    }
+                    continue;
+                }
+                if previous.is_some() {
+                    if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        m.guardian_beam_ticks = 0;
+                        m.target_entity = None;
+                    }
+                    metadata_broadcasts.push((
+                        dim_id.clone(),
+                        mob_id,
+                        vec![(DATA_GUARDIAN_ATTACK_TARGET, EntityDataValue::VarInt(0))],
+                    ));
+                }
+            }
+
             // 3. RangedBowGoal (Skeleton, Blaze, Ghast, Witch)
             if matches!(
                 mob_kind,
@@ -526,7 +773,13 @@ impl ServerLevel {
             ) {
                 if let Some((_, target_pos, _)) = nearest {
                     let dist_sq = mob_pos.distance_squared(target_pos);
-                    if (25.0..=225.0).contains(&dist_sq) {
+                    if (25.0..=225.0).contains(&dist_sq)
+                        && self.mob_has_line_of_sight(
+                            &dim_id,
+                            Vec3::new(mob_pos.x, mob_pos.y + 1.5, mob_pos.z),
+                            Vec3::new(target_pos.x, target_pos.y + 1.1, target_pos.z),
+                        )
+                    {
                         let ready = self
                             .entities
                             .get_mut(&mob_id)
@@ -558,6 +811,7 @@ impl ServerLevel {
                             let proj_kind = match mob_kind {
                                 MobKind::Blaze => ProjectileKind::SmallFireball,
                                 MobKind::Ghast => ProjectileKind::LargeFireball,
+                                MobKind::Witch => ProjectileKind::SplashPotion,
                                 _ => ProjectileKind::Arrow,
                             };
                             ranged_shots.push((dim_id.clone(), mob_id, origin, vel, proj_kind));
@@ -569,44 +823,19 @@ impl ServerLevel {
                 }
             }
 
-            // 4. Neutrality checks: Spider in bright light (>= 12), Piglin vs gold armor,
-            //    Enderman & ZombifiedPiglin unless angered
-            let should_aggro = match mob_kind {
-                MobKind::Pig
-                | MobKind::Cow
-                | MobKind::Sheep
-                | MobKind::Chicken
-                | MobKind::Bat
-                | MobKind::GlowSquid
-                | MobKind::Villager
-                | MobKind::Cat
-                | MobKind::IronGolem => false,
-                MobKind::Wolf => self
-                    .entities
-                    .get(&mob_id)
-                    .and_then(|e| e.mob.as_ref())
-                    .is_some_and(|m| m.owner_uuid.is_none() && m.angry_ticks > 0),
-                MobKind::Piglin => nearest.is_some_and(|(_, _, gold)| !gold),
-                MobKind::ZombifiedPiglin | MobKind::Enderman => self
-                    .entities
-                    .get(&mob_id)
-                    .and_then(|e| e.mob.as_ref())
-                    .is_some_and(|m| m.angry_ticks > 0),
-                MobKind::Spider => {
-                    let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
-                    let eff = effective_sky_light(sky, self.day_time);
-                    eff < 12
-                        || self
-                            .entities
-                            .get(&mob_id)
-                            .and_then(|e| e.mob.as_ref())
-                            .is_some_and(|m| m.angry_ticks > 0)
-                }
-                _ => mob_kind.is_hostile(),
-            };
-
             if !should_aggro || nearest.is_none() {
                 // Drive idle/passive/neutral goals: Panic > Tempt > RandomStroll
+                let owner_pos = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .and_then(|m| m.owner_uuid)
+                    .and_then(|owner| {
+                        self.entities.values().find(|e| {
+                            e.uuid == owner && e.dimension == dim_id && e.player.is_some()
+                        })
+                    })
+                    .map(|e| e.transform.position);
                 let nearest_visible = visible_players
                     .iter()
                     .filter(|(_, pdim, ppos)| {
@@ -627,10 +856,89 @@ impl ServerLevel {
                         (m.panic_ticks, m.stroll_cooldown == 0, wp)
                     })
                     .unwrap_or((0, false, None));
+                let owner_distance_sq = owner_pos.map(|pos| mob_pos.distance_squared(pos));
+                let tempt_available = nearest_visible.is_some_and(|(id, pos)| {
+                    mob_pos.distance_squared(pos) <= 100.0
+                        && mob_pos.distance_squared(pos) > 4.0
+                        && self.player_holds_tempt_item(id, mob_kind)
+                });
+                let panic_available = panic_ticks > 0 && nearest_visible.is_some();
+                let idle_definitions = [
+                    GoalDefinition {
+                        goal: MobGoal::Panic,
+                        priority: 1,
+                        flags: GOAL_MOVE,
+                        interruptible: true,
+                    },
+                    GoalDefinition {
+                        goal: MobGoal::TemptAndBreed,
+                        priority: 2,
+                        flags: GOAL_MOVE | GOAL_LOOK,
+                        interruptible: true,
+                    },
+                    GoalDefinition {
+                        goal: MobGoal::FollowOwner,
+                        priority: 6,
+                        flags: GOAL_MOVE | GOAL_LOOK,
+                        interruptible: true,
+                    },
+                    GoalDefinition {
+                        goal: MobGoal::RandomStroll,
+                        priority: 8,
+                        flags: GOAL_MOVE,
+                        interruptible: true,
+                    },
+                ];
+                let mut active_goal = None;
+                if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                    let changes = mob.goal_selector.update(
+                        &idle_definitions,
+                        |goal| match goal {
+                            MobGoal::Panic => goals.contains(&goal) && panic_available,
+                            MobGoal::TemptAndBreed => goals.contains(&goal) && tempt_available,
+                            MobGoal::FollowOwner => {
+                                goals.contains(&goal)
+                                    && owner_distance_sq.is_some_and(|d| d > 100.0)
+                            }
+                            MobGoal::RandomStroll => goals.contains(&goal),
+                            _ => false,
+                        },
+                        |goal| match goal {
+                            MobGoal::FollowOwner => owner_distance_sq.is_some_and(|d| d > 4.0),
+                            MobGoal::Panic => panic_available,
+                            MobGoal::TemptAndBreed => tempt_available,
+                            MobGoal::RandomStroll => true,
+                            _ => false,
+                        },
+                    );
+                    if !changes.stopped.is_empty() {
+                        mob.path.clear();
+                        mob.path_index = 0;
+                    }
+                    active_goal = [
+                        MobGoal::Panic,
+                        MobGoal::TemptAndBreed,
+                        MobGoal::FollowOwner,
+                        MobGoal::RandomStroll,
+                    ]
+                    .into_iter()
+                    .find(|goal| mob.goal_selector.is_running(*goal));
+                }
                 let mut desired_step: Option<Vec3> = None;
 
-                if goals.contains(&MobGoal::Panic)
-                    && panic_ticks > 0
+                if active_goal == Some(MobGoal::FollowOwner)
+                    && let Some(owner) = owner_pos
+                {
+                    let dx = owner.x - mob_pos.x;
+                    let dz = owner.z - mob_pos.z;
+                    let len = dx.hypot(dz).max(1e-4);
+                    let speed = mob_kind.move_speed() * 1.25;
+                    desired_step = Some(Vec3::new(
+                        mob_pos.x + dx / len * speed,
+                        mob_pos.y,
+                        mob_pos.z + dz / len * speed,
+                    ));
+                } else if active_goal == Some(MobGoal::Panic)
                     && let Some((_, ppos)) = nearest_visible
                 {
                     let dx = mob_pos.x - ppos.x;
@@ -642,11 +950,8 @@ impl ServerLevel {
                         mob_pos.y,
                         mob_pos.z + dz / len * speed,
                     ));
-                } else if goals.contains(&MobGoal::TemptAndBreed)
-                    && let Some((pid, ppos)) = nearest_visible
-                    && mob_pos.distance_squared(ppos) <= 100.0
-                    && mob_pos.distance_squared(ppos) > 4.0
-                    && self.player_holds_tempt_item(pid, mob_kind)
+                } else if active_goal == Some(MobGoal::TemptAndBreed)
+                    && let Some((_, ppos)) = nearest_visible
                 {
                     let dx = ppos.x - mob_pos.x;
                     let dz = ppos.z - mob_pos.z;
@@ -657,7 +962,7 @@ impl ServerLevel {
                         mob_pos.y,
                         mob_pos.z + dz / len * speed,
                     ));
-                } else if goals.contains(&MobGoal::RandomStroll) {
+                } else if active_goal == Some(MobGoal::RandomStroll) {
                     let target_wp = if let Some(wp) = active_waypoint {
                         Some(wp)
                     } else if stroll_ready {
@@ -671,7 +976,12 @@ impl ServerLevel {
                         let dist = 3.0 + (((h >> 8) & 0xFF) as f64 / 256.0) * 5.0;
                         let wp = BlockPos::new(
                             (mob_pos.x + angle.cos() * dist).floor() as i32,
-                            mob_pos.y.floor() as i32,
+                            mob_pos.y.floor() as i32
+                                + if navigation_kind(mob_kind) == NavigationKind::Ground {
+                                    0
+                                } else {
+                                    ((h >> 24) & 3) as i32 - 1
+                                },
                             (mob_pos.z + angle.sin() * dist).floor() as i32,
                         );
                         if let Some(m) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
@@ -690,7 +1000,12 @@ impl ServerLevel {
                         let tz = f64::from(wp.z) + 0.5;
                         let dx = tx - mob_pos.x;
                         let dz = tz - mob_pos.z;
-                        let dist = dx.hypot(dz);
+                        let dy = if navigation_kind(mob_kind) == NavigationKind::Ground {
+                            0.0
+                        } else {
+                            f64::from(wp.y) - mob_pos.y
+                        };
+                        let dist = dx.hypot(dz).hypot(dy);
                         if dist <= 0.4 {
                             if let Some(m) =
                                 self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
@@ -702,7 +1017,7 @@ impl ServerLevel {
                             let speed = (mob_kind.move_speed() * 0.75).min(dist);
                             desired_step = Some(Vec3::new(
                                 mob_pos.x + dx / dist * speed,
-                                mob_pos.y,
+                                mob_pos.y + dy / dist * speed,
                                 mob_pos.z + dz / dist * speed,
                             ));
                         }
@@ -711,12 +1026,7 @@ impl ServerLevel {
 
                 if let Some(next_pos) = desired_step {
                     let next_bp = next_pos.block_pos();
-                    let feet = self.get_world_block_in(&dim_id, next_bp).await;
-                    let ground = self
-                        .get_world_block_in(&dim_id, next_bp.offset(0, -1, 0))
-                        .await;
-                    let light_table = crate::world::BlockLightTable::global();
-                    if !light_table.is_solid(feet) && light_table.is_solid(ground) {
+                    if self.mob_can_occupy(&dim_id, mob_kind, next_bp) {
                         let yaw = (next_pos.z - mob_pos.z)
                             .atan2(next_pos.x - mob_pos.x)
                             .to_degrees() as f32
@@ -759,41 +1069,63 @@ impl ServerLevel {
                 continue;
             }
 
-            // 5. 3D terrain A* pathfinding (dy in -3..=3, hazard avoidance, bound to entity.dimension)
+            // 5. Bounded A* through the full target acquisition range. Cache nodes lazily.
             if needs_repath {
                 let start_block = mob_pos.block_pos();
                 let goal_block = target_pos.block_pos();
                 let mut walkable_cache = HashMap::new();
-                for dx in -8..=8 {
-                    for dz in -8..=8 {
-                        for dy in -3..=3 {
-                            let p = start_block.offset(dx, dy, dz);
-                            let feet = self.get_world_block_in(&dim_id, p).await;
-                            let head = self.get_world_block_in(&dim_id, p.offset(0, 1, 0)).await;
-                            let ground = self.get_world_block_in(&dim_id, p.offset(0, -1, 0)).await;
-                            let safe = feet == 0
-                                && head == 0
-                                && ground != 0
-                                && !is_hazard_block(ground)
-                                && !is_hazard_block(feet);
-                            walkable_cache.insert(p, safe);
+                let path = find_path_with_vertical(
+                    start_block,
+                    goal_block,
+                    512,
+                    navigation_kind(mob_kind) != NavigationKind::Ground,
+                    |p| {
+                        if (p.x - start_block.x).abs() > 18
+                            || (p.z - start_block.z).abs() > 18
+                            || (p.y - start_block.y).abs() > 5
+                        {
+                            return false;
                         }
-                    }
-                }
-                if let Some(path) = find_path(start_block, goal_block, 192, |p| {
-                    walkable_cache.get(&p).copied().unwrap_or(false)
-                }) && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                        *walkable_cache
+                            .entry(p)
+                            .or_insert_with(|| self.mob_can_occupy(&dim_id, mob_kind, p))
+                    },
+                );
+                if let Some(path) = path
+                    && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                 {
                     mob.target_entity = Some(target_id);
                     mob.path = path;
                     mob.path_index = 0;
                     mob.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
+                } else if let Some(mob) =
+                    self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                {
+                    mob.path.clear();
+                    mob.path_index = 0;
+                    mob.repath_cooldown = 10;
                 }
             }
 
+            let next_waypoint = self
+                .entities
+                .get(&mob_id)
+                .and_then(|e| e.mob.as_ref())
+                .and_then(|m| m.path.get(m.path_index))
+                .copied();
+            if let Some(wp) = next_waypoint {
+                if !self.mob_can_occupy(&dim_id, mob_kind, wp) {
+                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        mob.path.clear();
+                        mob.path_index = 0;
+                        mob.repath_cooldown = 0;
+                    }
+                    continue;
+                }
+            }
             if let Some(entity) = self.entities.get_mut(&mob_id)
                 && let Some(mob) = entity.mob.as_mut()
-                && let Some(&wp) = mob.path.get(mob.path_index)
+                && let Some(wp) = next_waypoint
             {
                 let wp_pos = Vec3::new(
                     f64::from(wp.x) + 0.5,
@@ -801,8 +1133,13 @@ impl ServerLevel {
                     f64::from(wp.z) + 0.5,
                 );
                 let dx = wp_pos.x - mob_pos.x;
+                let dy = wp_pos.y - mob_pos.y;
                 let dz = wp_pos.z - mob_pos.z;
-                let dist = (dx * dx + dz * dz).sqrt();
+                let dist = if navigation_kind(mob_kind) == NavigationKind::Ground {
+                    dx.hypot(dz)
+                } else {
+                    dx.hypot(dz).hypot(dy)
+                };
                 let speed = mob_kind.move_speed();
                 let (next_pos, yaw) = if dist <= speed {
                     mob.path_index += 1;
@@ -810,12 +1147,21 @@ impl ServerLevel {
                 } else {
                     let next = Vec3::new(
                         mob_pos.x + dx / dist * speed,
-                        wp_pos.y,
+                        if navigation_kind(mob_kind) == NavigationKind::Ground {
+                            wp_pos.y
+                        } else {
+                            mob_pos.y + dy / dist * speed
+                        },
                         mob_pos.z + dz / dist * speed,
                     );
                     (next, (-dx).atan2(dz).to_degrees() as f32)
                 };
-                entity.set_transform(next_pos, Some(yaw), Some(0.0), true);
+                entity.set_transform(
+                    next_pos,
+                    Some(yaw),
+                    Some(0.0),
+                    navigation_kind(mob_kind) == NavigationKind::Ground,
+                );
             }
         }
 
@@ -856,11 +1202,22 @@ impl ServerLevel {
                 self.apply_effect(target_id, "minecraft:wither", 0, 200);
             }
         }
+        for (guardian_id, target_id) in beam_attacks {
+            self.hurt(target_id, Some(guardian_id), DamageKind::Generic, 7.0);
+        }
         for eid in fire_damage {
             self.hurt(eid, None, DamageKind::Generic, 1.0);
         }
         for (dim, shooter_id, origin, vel, kind) in ranged_shots {
-            self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel);
+            if let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
+                && kind == ProjectileKind::SplashPotion
+                && let Some(projectile) = self
+                    .entities
+                    .get_mut(&id)
+                    .and_then(|e| e.projectile.as_mut())
+            {
+                projectile.potion_name = Some("minecraft:poison".to_owned());
+            }
         }
         for (dim, creeper_id, pos, radius) in explosions {
             self.entities.remove(&creeper_id);

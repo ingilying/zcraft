@@ -12,7 +12,8 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
-use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind};
+use zcraft::entity::ai::MobGoal;
+use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind, ProjectileKind};
 use zcraft::protocol::packets::ids;
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
@@ -65,6 +66,270 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket
         out.push(pkt);
     }
     out
+}
+
+#[tokio::test]
+async fn zombie_chases_player_beyond_eight_blocks() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    let player_pos = Vec3::new(12.5, -48.0, 8.5);
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(player_pos, None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let start = Vec3::new(1.5, -48.0, 8.5);
+    let zombie = level.spawn_mob(MobKind::Zombie, start).unwrap();
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    let end = level.entities[&zombie].transform.position;
+    assert!(
+        end.distance_squared(player_pos) < start.distance_squared(player_pos),
+        "zombie did not chase across the old eight-block boundary: {end:?}"
+    );
+}
+
+#[tokio::test]
+async fn mob_repaths_when_waypoint_becomes_blocked() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level.entities.get_mut(&1).unwrap().set_transform(
+        Vec3::new(12.5, -48.0, 8.5),
+        None,
+        None,
+        true,
+    );
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let waypoint = level.entities[&zombie].mob.as_ref().unwrap().path[0];
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    level.set_world_block(waypoint, stone).await;
+    level.tick().await;
+    let mob = level.entities[&zombie].mob.as_ref().unwrap();
+    assert!(
+        mob.path.is_empty(),
+        "blocked waypoint must invalidate the path"
+    );
+    assert_eq!(mob.repath_cooldown, 0);
+}
+
+#[tokio::test]
+async fn panic_preempts_temptation_and_stroll() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Farmer").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    assert!(
+        level.entities[&cow]
+            .mob
+            .as_ref()
+            .unwrap()
+            .goal_selector
+            .is_running(MobGoal::RandomStroll)
+    );
+
+    let wheat = ItemStack::from_name("minecraft:wheat", 1).unwrap();
+    let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
+    let slot = player.inventory.selected_slot_index();
+    player.inventory.set(slot, wheat);
+    level.tick().await;
+    assert!(
+        level.entities[&cow]
+            .mob
+            .as_ref()
+            .unwrap()
+            .goal_selector
+            .is_running(MobGoal::TemptAndBreed)
+    );
+
+    level
+        .entities
+        .get_mut(&cow)
+        .unwrap()
+        .mob
+        .as_mut()
+        .unwrap()
+        .panic_ticks = 80;
+    level.tick().await;
+    let selector = &level.entities[&cow].mob.as_ref().unwrap().goal_selector;
+    assert!(selector.is_running(MobGoal::Panic));
+    assert!(!selector.is_running(MobGoal::TemptAndBreed));
+}
+
+#[tokio::test]
+async fn iron_golem_attacks_nearby_zombie() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Builder").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let _golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(9.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    assert!(level.entities[&zombie].living.unwrap().health < 20.0);
+}
+
+#[tokio::test]
+async fn witch_throws_potion_instead_of_arrow() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 0.5))
+        .unwrap();
+    level.tick().await;
+    assert!(level.entities.values().any(|e| {
+        e.projectile.as_ref().is_some_and(|p| {
+            p.kind == ProjectileKind::SplashPotion
+                && p.potion_name.as_deref() == Some("minecraft:poison")
+        })
+    }));
+}
+
+#[tokio::test]
+async fn tamed_wolf_follows_owner() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Owner").await;
+    let owner_uuid = level.entities[&1].uuid;
+    let owner_pos = Vec3::new(14.5, -48.0, 8.5);
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(owner_pos, None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let start = Vec3::new(2.5, -48.0, 8.5);
+    let wolf = level.spawn_mob(MobKind::Wolf, start).unwrap();
+    level
+        .entities
+        .get_mut(&wolf)
+        .unwrap()
+        .mob
+        .as_mut()
+        .unwrap()
+        .owner_uuid = Some(owner_uuid);
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert!(
+        level.entities[&wolf]
+            .transform
+            .position
+            .distance_squared(owner_pos)
+            < start.distance_squared(owner_pos)
+    );
+}
+
+#[tokio::test]
+async fn guardian_beam_charges_then_damages_player() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let guardian = level
+        .spawn_mob(MobKind::Guardian, Vec3::new(8.5, -48.0, 0.5))
+        .unwrap();
+    for _ in 0..79 {
+        level.tick().await;
+    }
+    assert_eq!(level.entities[&1].living.unwrap().health, 20.0);
+    assert_eq!(
+        level.entities[&guardian]
+            .mob
+            .as_ref()
+            .unwrap()
+            .guardian_beam_ticks,
+        79
+    );
+    level.tick().await;
+    assert!(level.entities[&1].living.unwrap().health < 20.0);
 }
 
 #[tokio::test]
