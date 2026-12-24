@@ -1,0 +1,64 @@
+name: Paper parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  paper-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out Paper 26.3
+        uses: actions/checkout@v4
+        with:
+          repository: PaperMC/Paper
+          ref: 98df9e02510dc9384f38fdefcb847838bda6b31b
+          path: Paper
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Prepare Paper reference classes
+        working-directory: Paper
+        # Gradle's task cache does not restore the temporary unsigned-server.jar.
+        run: ./gradlew --no-build-cache :paper-server:macheRemapJar :paper-server:extractMacheResources
+
+      - name: Check reference artifacts
+        shell: bash
+        run: |
+          paper_server=Paper/paper-server
+          paperweight="$paper_server/.gradle/caches/paperweight"
+          for jar in "$paper_server/build/tmp/macheRemapJar/unsigned-server.jar" \
+                     "$paperweight/taskCache/codebook-minecraft.jar"; do
+            if [[ ! -s "$jar" ]]; then
+              echo "::error::Missing or empty Paper reference jar: $jar"
+              exit 1
+            fi
+          done
+          for directory in "$paperweight/jars/minecraft" \
+                           "$paperweight/mache/base/resources" \
+                           "$HOME/.gradle/caches/modules-2"; do
+            if [[ ! -d "$directory" ]]; then
+              echo "::error::Missing Paper reference directory: $directory"
+              exit 1
+            fi
+          done
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run world generation and storage comparisons
+        run: >-
+          cargo test --locked
+          --test paper_worldgen_parity
+          --test paper_full_worldgen_parity
+          --test mca_interop
