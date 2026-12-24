@@ -145,6 +145,84 @@ async fn mob_repaths_when_waypoint_becomes_blocked() {
 }
 
 #[tokio::test]
+async fn zombie_routes_around_glass_collision() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    let obstacle = BlockPos::new(3, -48, 8);
+    level.set_world_block(obstacle, glass).await;
+    level.set_world_block(obstacle.offset(0, 1, 0), glass).await;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    assert!(!path.is_empty());
+    assert!(
+        !path.contains(&obstacle),
+        "glass collision must block the route"
+    );
+}
+
+#[tokio::test]
+async fn zombie_prefers_detour_over_magma_floor() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let magma = GameRegistries::global()
+        .block_state_id("minecraft:magma_block")
+        .unwrap();
+    level.set_world_block(BlockPos::new(3, -49, 8), magma).await;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    assert!(!path.is_empty());
+    assert!(
+        !path.contains(&BlockPos::new(3, -48, 8)),
+        "magma cost should favor a dry detour"
+    );
+}
+
+#[tokio::test]
 async fn panic_preempts_temptation_and_stroll() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Farmer").await;

@@ -565,6 +565,23 @@ pub fn find_path_with_vertical<F>(
 where
     F: FnMut(BlockPos) -> bool,
 {
+    find_path_with_cost(start, goal, max_expanded, allow_vertical, |p| {
+        is_walkable(p).then_some(1)
+    })
+}
+
+/// A* over passable nodes with an integer traversal cost of at least one per node.
+/// `None` blocks a node. Extra costs model Paper's nonnegative `PathType` malus.
+pub fn find_path_with_cost<F>(
+    start: BlockPos,
+    goal: BlockPos,
+    max_expanded: usize,
+    allow_vertical: bool,
+    mut node_cost: F,
+) -> Option<Vec<BlockPos>>
+where
+    F: FnMut(BlockPos) -> Option<i32>,
+{
     if start == goal {
         return Some(Vec::new());
     }
@@ -611,10 +628,10 @@ where
             let base = current.pos.relative(dir);
             for dy in [0, 1, -1] {
                 let next = base.offset(0, dy, 0);
-                if !is_walkable(next) {
+                let Some(cost) = node_cost(next) else {
                     continue;
-                }
-                let tentative_g = current.g_cost + 1 + dy.abs();
+                };
+                let tentative_g = current.g_cost + cost.max(1) + dy.abs();
                 if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
                     came_from.insert(next, current.pos);
                     g_score.insert(next, tentative_g);
@@ -629,10 +646,10 @@ where
         if allow_vertical {
             for dy in [-1, 1] {
                 let next = current.pos.offset(0, dy, 0);
-                if !is_walkable(next) {
+                let Some(cost) = node_cost(next) else {
                     continue;
-                }
-                let tentative_g = current.g_cost + 1;
+                };
+                let tentative_g = current.g_cost + cost.max(1);
                 if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
                     came_from.insert(next, current.pos);
                     g_score.insert(next, tentative_g);
@@ -684,6 +701,19 @@ mod tests {
             path,
             vec![BlockPos::new(0, 1, 0), BlockPos::new(0, 2, 0), above]
         );
+    }
+
+    #[test]
+    fn weighted_path_avoids_expensive_water() {
+        let start = BlockPos::new(0, 0, 0);
+        let goal = BlockPos::new(4, 0, 0);
+        let path = find_path_with_cost(start, goal, 128, false, |p| {
+            (p.y == 0 && (-2..=2).contains(&p.z) && (0..=4).contains(&p.x))
+                .then_some(if p.x == 2 && p.z == 0 { 9 } else { 1 })
+        })
+        .expect("dry detour");
+        assert!(!path.contains(&BlockPos::new(2, 0, 0)));
+        assert_eq!(*path.last().unwrap(), goal);
     }
 
     #[test]

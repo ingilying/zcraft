@@ -25,6 +25,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.pathfinder.PathComputationType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -42,6 +43,8 @@ public class BlockLightDump {
         int[] solidRender = new int[total];
         int[] replaceable = new int[total];
         int[] faceSturdyUp = new int[total];
+        int[] pathfindableLand = new int[total];
+        int[] collisionNonempty = new int[total];
 
         int maxId = -1;
         for (Block block : BuiltInRegistries.BLOCK) {
@@ -52,6 +55,8 @@ public class BlockLightDump {
                 dampening[id] = state.getLightDampening();
                 solid[id] = (state.canOcclude() && !state.useShapeForLightOcclusion()) ? 1 : 0;
                 VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+                pathfindableLand[id] = state.isPathfindable(PathComputationType.LAND) ? 1 : 0;
+                collisionNonempty[id] = shape.isEmpty() ? 0 : 1;
                 topFull[id] = Block.isFaceFull(shape, Direction.UP) ? 1 : 0;
                 solidRender[id] = state.isSolidRender() ? 1 : 0;
                 replaceable[id] = state.canBeReplaced() ? 1 : 0;
@@ -68,6 +73,8 @@ public class BlockLightDump {
         appendArray(sb, "solid_render", solidRender);
         appendArray(sb, "replaceable", replaceable);
         appendArray(sb, "face_sturdy_up", faceSturdyUp);
+        appendArray(sb, "pathfindable_land", pathfindableLand);
+        appendArray(sb, "collision_nonempty", collisionNonempty);
         sb.setLength(sb.length() - 2); // drop the trailing ",\n"
         sb.append("\n}\n");
 

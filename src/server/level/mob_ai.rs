@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use crate::api::DamageKind;
 use crate::core::{BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
-use crate::entity::ai::find_path_with_vertical;
+use crate::entity::ai::find_path_with_cost;
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
@@ -40,7 +40,7 @@ fn is_blast_resistant(state_id: u32) -> bool {
     )
 }
 
-/// Whether `block_state` is hazardous to walk on/into (lava, fire, cactus, magma).
+/// Blocks whose default Paper path cost is negative.
 fn is_hazard_block(state_id: u32) -> bool {
     if state_id == 0 {
         return false;
@@ -50,12 +50,19 @@ fn is_hazard_block(state_id: u32) -> bool {
     };
     matches!(
         name.as_str(),
-        "minecraft:lava"
-            | "minecraft:fire"
-            | "minecraft:soul_fire"
-            | "minecraft:cactus"
-            | "minecraft:magma_block"
+        "minecraft:lava" | "minecraft:cactus" | "minecraft:sweet_berry_bush"
     )
+}
+
+fn is_burning_block(state_id: u32) -> bool {
+    GameRegistries::global()
+        .block_name_from_state(state_id)
+        .is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "minecraft:fire" | "minecraft:soul_fire" | "minecraft:magma_block"
+            )
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,7 +116,10 @@ impl ServerLevel {
                 }
                 for y in pos.y..=max_y {
                     let state = self.get_world_block_sync(dim, BlockPos::new(x, y, z));
-                    if solids.is_solid(state) || is_hazard_block(state) {
+                    if (nav == NavigationKind::Ground && !solids.is_pathfindable_land(state))
+                        || (nav != NavigationKind::Ground && solids.has_collision(state))
+                        || is_hazard_block(state)
+                    {
                         return false;
                     }
                     if nav == NavigationKind::Water
@@ -121,13 +131,55 @@ impl ServerLevel {
                 }
                 if nav == NavigationKind::Ground {
                     let ground = self.get_world_block_sync(dim, BlockPos::new(x, pos.y - 1, z));
-                    if !solids.is_solid(ground) || is_hazard_block(ground) {
+                    if !solids.has_collision(ground) || is_hazard_block(ground) {
                         return false;
                     }
                 }
             }
         }
         true
+    }
+
+    /// Integer form of the relevant Paper `PathType` malus values.
+    fn mob_path_cost(&self, dim: &str, kind: MobKind, pos: BlockPos) -> Option<i32> {
+        if !self.mob_can_occupy(dim, kind, pos) {
+            return None;
+        }
+        if navigation_kind(kind) == NavigationKind::Air {
+            return Some(1);
+        }
+        let regs = GameRegistries::global();
+        let feet = self.get_world_block_sync(dim, pos);
+        let in_water = regs.block_name_from_state(feet).as_deref() == Some("minecraft:water");
+        let swims = matches!(
+            navigation_kind(kind),
+            NavigationKind::Water | NavigationKind::Amphibious
+        );
+        let mut malus = if in_water && !swims { 8 } else { 0 };
+        let ground = self.get_world_block_sync(dim, pos.offset(0, -1, 0));
+        if is_burning_block(feet) || is_burning_block(ground) {
+            malus = malus.max(16);
+        }
+        if regs.block_name_from_state(ground).as_deref() == Some("minecraft:honey_block") {
+            malus = malus.max(8);
+        }
+        if !swims {
+            for neighbor in [
+                pos.offset(1, 0, 0),
+                pos.offset(-1, 0, 0),
+                pos.offset(0, 0, 1),
+                pos.offset(0, 0, -1),
+            ] {
+                let state = self.get_world_block_sync(dim, neighbor);
+                if is_hazard_block(state)
+                    || is_burning_block(state)
+                    || regs.block_name_from_state(state).as_deref() == Some("minecraft:water")
+                {
+                    malus = malus.max(8);
+                }
+            }
+        }
+        Some(1 + malus)
     }
 
     fn mob_has_line_of_sight(&self, dim: &str, from: Vec3, to: Vec3) -> bool {
@@ -141,7 +193,7 @@ impl ServerLevel {
                 from.z + delta.z * t,
             );
             if crate::world::BlockLightTable::global()
-                .is_solid(self.get_world_block_sync(dim, p.block_pos()))
+                .has_collision(self.get_world_block_sync(dim, p.block_pos()))
             {
                 return false;
             }
@@ -504,7 +556,7 @@ impl ServerLevel {
                     mob_pos.z.floor() as i32,
                 );
                 let below_state = self.get_world_block_sync(&dim_id, below_bp);
-                if !crate::world::BlockLightTable::global().is_solid(below_state) {
+                if !crate::world::BlockLightTable::global().has_collision(below_state) {
                     let fallen = Vec3::new(mob_pos.x, mob_pos.y - 0.4, mob_pos.z);
                     if let Some(e) = self.entities.get_mut(&mob_id) {
                         e.set_transform(fallen, None, None, false);
@@ -1073,8 +1125,8 @@ impl ServerLevel {
             if needs_repath {
                 let start_block = mob_pos.block_pos();
                 let goal_block = target_pos.block_pos();
-                let mut walkable_cache = HashMap::new();
-                let path = find_path_with_vertical(
+                let mut cost_cache = HashMap::new();
+                let path = find_path_with_cost(
                     start_block,
                     goal_block,
                     512,
@@ -1084,11 +1136,11 @@ impl ServerLevel {
                             || (p.z - start_block.z).abs() > 18
                             || (p.y - start_block.y).abs() > 5
                         {
-                            return false;
+                            return None;
                         }
-                        *walkable_cache
+                        *cost_cache
                             .entry(p)
-                            .or_insert_with(|| self.mob_can_occupy(&dim_id, mob_kind, p))
+                            .or_insert_with(|| self.mob_path_cost(&dim_id, mob_kind, p))
                     },
                 );
                 if let Some(path) = path

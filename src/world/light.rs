@@ -59,6 +59,26 @@ impl BlockLightTable {
             != 0
     }
 
+    /// `BlockState.isPathfindable(LAND)` from the pinned Paper registry.
+    #[inline]
+    pub fn is_pathfindable_land(&self, state_id: u32) -> bool {
+        generated::PATHFINDABLE_LAND
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
+    /// Whether the state's empty-context collision shape occupies any space.
+    #[inline]
+    pub fn has_collision(&self, state_id: u32) -> bool {
+        generated::COLLISION_NONEMPTY
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(1)
+            != 0
+    }
+
     /// `BlockStateBase.isSolidRender()` (vanilla `PlaceOnGroundDecorator` floor test).
     #[inline]
     pub fn is_solid_render(&self, state_id: u32) -> bool {
@@ -1113,6 +1133,10 @@ mod tests {
         assert_eq!(table.dampening(state("minecraft:air")), 0);
         assert!(table.is_solid(state("minecraft:stone")));
         assert!(!table.is_solid(state("minecraft:glass")));
+        assert!(table.has_collision(state("minecraft:glass")));
+        assert!(!table.is_pathfindable_land(state("minecraft:glass")));
+        assert!(!table.is_pathfindable_land(state("minecraft:stone")));
+        assert!(table.is_pathfindable_land(state("minecraft:air")));
         // Unknown / out-of-range IDs fall back to dark + opaque
         assert_eq!(table.emission(u32::MAX), 0);
         assert_eq!(table.dampening(u32::MAX), 15);
