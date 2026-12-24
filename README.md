@@ -19,7 +19,7 @@ A high-performance, pure safe Rust (`#![forbid(unsafe_code)]`) Minecraft: Java E
    # Print version & target protocol:
    ./zcraft --version
    ```
-3. On first launch, ZCraft generates a default `zcraft.toml`, automatically downloads and verifies Mojang's official MC `26.3` `server.jar` data into `.zcraft/vanilla` (`auto_download_vanilla_data = true`), and seamlessly falls back to compile-time embedded vanilla tables if offline.
+3. On first launch ZCraft creates `eula.txt` with `eula=false` and exits; review the [Minecraft EULA](https://aka.ms/MinecraftEULA), set `eula=true`, and start again. It then generates a default `zcraft.toml`, automatically downloads and verifies Mojang's official MC `26.3` `server.jar` data into `.zcraft/vanilla` (`auto_download_vanilla_data = true`), and seamlessly falls back to compile-time embedded vanilla tables if offline.
 4. Stop the server gracefully with `stop` in the terminal or `Ctrl+C` so dirty chunks, `level.dat`, and player data are flushed to disk.
 
 ### Common `zcraft.toml` Settings

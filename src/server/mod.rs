@@ -4,6 +4,7 @@ pub mod auth;
 pub mod command;
 pub mod config;
 pub mod connection;
+pub mod eula;
 pub mod level;
 pub mod tick;
 pub mod vanilla_assets;
@@ -36,6 +37,7 @@ pub use config::{
     GlobalServerConfig, ServerConfig, WorldDefaultsConfig, WorldOverrideConfig, ZCraftConfig,
 };
 pub use connection::SharedServerState;
+pub use eula::{EULA_FILE_NAME, EULA_URL, EulaError, check_eula};
 pub use level::{
     CoordinatorEvent, CrossDimensionTransfer, DEFAULT_REGION_MERGE_DISTANCE, DimensionActor,
     DimensionHandle, DimensionMessage, DimensionRuntime, DimensionSummary, DimensionWorld,

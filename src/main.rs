@@ -26,6 +26,12 @@ async fn main() -> std::io::Result<()> {
         )
         .init();
 
+    let eula_path = PathBuf::from(zcraft::server::EULA_FILE_NAME);
+    if let Err(e) = zcraft::server::check_eula(&eula_path) {
+        tracing::error!("{e}");
+        std::process::exit(1);
+    }
+
     let config_path = parse_config_path();
     let layered = ZCraftConfig::load_or_create(&config_path).map_err(|e| {
         std::io::Error::other(format!("failed to load {}: {e}", config_path.display()))
