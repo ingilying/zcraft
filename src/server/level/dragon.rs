@@ -35,7 +35,7 @@ impl ServerLevel {
             .and_then(|id| regs.entity_types.id_of(&id))
             .unwrap_or(0) as i32;
 
-        let dragon_id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let dragon_id = self.next_entity_id.fetch_add(9, Ordering::Relaxed);
         self.dragon_fight.dragon_entity_id = Some(dragon_id);
         self.dragon_fight.active = true;
         self.dragon_fight.health = crate::entity::ENDER_DRAGON_MAX_HEALTH;
@@ -324,6 +324,7 @@ impl ServerLevel {
 
         // Dragon defeated!
         self.level_data.dragon_killed = true;
+        self.dragon_killed.store(true, Ordering::Release);
         self.dragon_fight.active = false;
         self.dragon_fight.phase = DragonPhase::Dying;
         if let Some(dragon_id) = self.dragon_fight.dragon_entity_id.take() {
@@ -353,6 +354,10 @@ impl ServerLevel {
                 for dz in -2..=2 {
                     let d2 = dx * dx + dz * dz;
                     if (1..=4).contains(&d2) {
+                        for y in 64..=65 {
+                            self.set_world_block_in(DIM_THE_END, BlockPos::new(dx, y, dz), 0)
+                                .await;
+                        }
                         self.set_world_block_in(DIM_THE_END, BlockPos::new(dx, 63, dz), end_portal)
                             .await;
                     }

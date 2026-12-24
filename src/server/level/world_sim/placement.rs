@@ -432,6 +432,21 @@ impl ServerLevel {
         let clicked_for_tool_name = GameRegistries::global()
             .block_name_from_state(clicked_for_tool)
             .unwrap_or_else(|| "minecraft:air".to_owned());
+        if held_name == "minecraft:ender_eye"
+            && clicked_for_tool_name == crate::world::end_portal::FRAME
+            && self
+                .try_fill_end_portal_frame(entity_id, hand, &dim, pos)
+                .await
+        {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         if !held_name.is_empty()
             && self
                 .try_tool_or_item_block_action(

@@ -173,10 +173,15 @@ pub fn minecraft_server_hash(
 
 /// Generates a deterministic offline-mode UUID v3 for a player name.
 pub fn offline_player_uuid(name: &str) -> Uuid {
-    Uuid::new_v3(
-        &Uuid::NAMESPACE_DNS,
-        format!("OfflinePlayer:{name}").as_bytes(),
-    )
+    // Vanilla uses `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`: a plain MD5 of the UTF-8 bytes
+    // (no namespace prefix) with RFC 4122 version-3/variant bits. It must match Java's implementation
+    // so playerdata/advancements saved by Paper/vanilla are found for offline-mode players.
+    let digest = md5::Md5::digest(format!("OfflinePlayer:{name}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest);
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
 }
 
 #[cfg(test)]
@@ -184,6 +189,15 @@ mod tests {
     use rsa::pkcs8::DecodePublicKey;
 
     use super::*;
+
+    #[test]
+    fn offline_player_uuid_matches_java_name_uuid_from_bytes() {
+        // Java: UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(UTF_8)).
+        assert_eq!(
+            offline_player_uuid("VanillaBot").to_string(),
+            "8c51424b-86c5-3346-96a2-9762ccc19832"
+        );
+    }
 
     #[test]
     fn rsa_keypair_encrypt_decrypt_roundtrip() {

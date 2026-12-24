@@ -58,18 +58,31 @@ fn find_java_bin(tool: &str) -> PathBuf {
 }
 
 const PAPER_JAR: &str = "Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar";
+const PAPER_LIBRARIES: &str = "Paper/paper-server/.gradle/caches/paperweight/jars/minecraft";
 
 /// The Paper reference server is a local, gitignored build artifact (not available in CI).
-/// Returns `false` (and logs) when it or its Gradle runtime deps are missing so tests skip.
+/// Returns `false` (and logs) when it or its resolved runtime dependencies are missing so tests skip.
 fn paper_available() -> bool {
-    let gradle_ok = std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(".gradle/caches/modules-2").exists())
-        .unwrap_or(false);
-    let ok = Path::new(PAPER_JAR).exists() && gradle_ok;
+    let ok = Path::new(PAPER_JAR).exists() && Path::new(PAPER_LIBRARIES).is_dir();
     if !ok {
-        eprintln!("skipping: {PAPER_JAR} or ~/.gradle/caches/modules-2 not found");
+        eprintln!("skipping: {PAPER_JAR} or {PAPER_LIBRARIES} not found");
     }
     ok
+}
+
+/// Collects Paper's resolved Minecraft runtime dependency jars from its paperweight cache.
+fn collect_jars(dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jars(&path, out);
+        } else if path.extension().is_some_and(|e| e == "jar") {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
 }
 
 fn build_paper_classpath() -> &'static str {
@@ -80,27 +93,14 @@ fn build_paper_classpath() -> &'static str {
             jar.exists(),
             "Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar must exist"
         );
-        let home = std::env::var("HOME").expect("HOME env var");
-        let gradle_cache = PathBuf::from(home).join(".gradle/caches/modules-2");
+        let libraries = Path::new(PAPER_LIBRARIES);
         assert!(
-            gradle_cache.exists(),
-            "~/.gradle/caches/modules-2 must exist for Paper runtime dependencies"
+            libraries.is_dir(),
+            "{PAPER_LIBRARIES} must exist for Paper runtime dependencies"
         );
 
         let mut jars = vec![jar.to_string_lossy().into_owned()];
-        fn collect_jars(dir: &Path, out: &mut Vec<String>) {
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        collect_jars(&p, out);
-                    } else if p.extension().and_then(|e| e.to_str()) == Some("jar") {
-                        out.push(p.to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
-        collect_jars(&gradle_cache, &mut jars);
+        collect_jars(libraries, &mut jars);
         jars.join(":")
     })
 }

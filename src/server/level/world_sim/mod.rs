@@ -2,6 +2,7 @@
 //! World block access, neighbor tick scheduling, block entity sync, mining, placement,
 //! and fluid/redstone simulation for `ServerLevel`.
 
+mod end_portal;
 mod falling;
 mod fluid_redstone;
 mod interactions;
@@ -149,11 +150,17 @@ impl ServerLevel {
             }
         }
 
-        self.schedule_neighbor_updates(dim_id, pos, block_state_id)
+        self.schedule_neighbor_updates(dim_id, pos, previous_block, block_state_id)
             .await;
     }
 
-    async fn schedule_neighbor_updates(&mut self, dim: &str, pos: BlockPos, block_state_id: u32) {
+    async fn schedule_neighbor_updates(
+        &mut self,
+        dim: &str,
+        pos: BlockPos,
+        previous_block: u32,
+        block_state_id: u32,
+    ) {
         let delay = self.fluid_delay_in(dim, block_state_id);
         if let Some(delay) = delay {
             self.schedule_dim_tick(dim, pos, TickKind::Fluid, delay, TickPriority::Normal);
@@ -171,7 +178,10 @@ impl ServerLevel {
             .block_name_from_state(block_state_id)
             .as_deref()
             == Some("minecraft:observer");
-        if self.sim_blocks.is_redstone_component(block_state_id) || block_state_id == 0 {
+        if self.sim_blocks.is_redstone_component(block_state_id)
+            || self.sim_blocks.is_redstone_component(previous_block)
+            || block_state_id == 0
+        {
             if !is_observer {
                 self.schedule_dim_tick(dim, pos, TickKind::Redstone, 1, TickPriority::High);
             }

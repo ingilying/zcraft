@@ -22,6 +22,7 @@ use super::noise::{
 };
 use super::ore_feature::OreFeaturePack;
 use super::overworld_decor::OverworldDecorPack;
+use super::stronghold::{self, StrongholdPlacement};
 use super::structure::{StructureRegistry, StructureRotation};
 use super::worldgen_data::{BiomeRule, OreRule, OverworldDataPack, TreeRule};
 
@@ -325,6 +326,8 @@ pub struct NoiseChunkGenerator {
     structures: Arc<StructureRegistry>,
     vanilla_pipeline: Option<Arc<VanillaOverworldPipeline>>,
     spawn_origin_chunk: OnceLock<ChunkPos>,
+    stronghold_placement: Option<StrongholdPlacement>,
+    stronghold_positions: OnceLock<Vec<ChunkPos>>,
 }
 
 impl NoiseChunkGenerator {
@@ -386,12 +389,16 @@ impl NoiseChunkGenerator {
             structures,
             vanilla_pipeline: None,
             spawn_origin_chunk: OnceLock::new(),
+            stronghold_placement: None,
+            stronghold_positions: OnceLock::new(),
         }
     }
 
     /// Attaches the full MC 26.3 vanilla `DensityFunction` + `ClimateRTree` + `Aquifer` +
     /// `MaterialRule` 3D pipeline loaded from `data_dir` (e.g. `assets/vanilla/26.3/data`).
     pub fn with_vanilla_density_pipeline(mut self, data_dir: &Path) -> Self {
+        self.stronghold_placement = StrongholdPlacement::load(data_dir);
+        self.stronghold_positions = OnceLock::new();
         match VanillaOverworldPipeline::load(self.seed, data_dir) {
             Ok(pipeline) => self.vanilla_pipeline = Some(Arc::new(pipeline)),
             Err(err) => tracing::warn!(
@@ -401,6 +408,55 @@ impl NoiseChunkGenerator {
             ),
         }
         self
+    }
+
+    pub fn stronghold_positions(&self) -> &[ChunkPos] {
+        self.stronghold_positions.get_or_init(|| {
+            let Some(placement) = &self.stronghold_placement else {
+                return Vec::new();
+            };
+            let Some(pipe) = &self.vanilla_pipeline else {
+                return placement.positions(self.seed, |chunk, _| chunk);
+            };
+            let height = (self.section_count * 16) as i32;
+            placement.positions(self.seed, |chunk, random| {
+                let mut ctx = ChunkDensityContext::new(
+                    &pipe.arena,
+                    chunk.x * 16,
+                    self.min_y,
+                    height,
+                    chunk.z * 16,
+                );
+                let mut selected = chunk;
+                let mut found = 0;
+                let mut leaf = None;
+                for dz in -28..=28 {
+                    for dx in -28..=28 {
+                        let x = chunk.x * 16 + 8 + 4 * dx;
+                        let z = chunk.z * 16 + 8 + 4 * dz;
+                        ctx.rebase(x & !15, z & !15);
+                        let biome = ClimateRTree::overworld().sample_cached(
+                            ClimatePoint::from_floats(
+                                ctx.eval(pipe.temperature, x, 0, z) as f32,
+                                ctx.eval(pipe.vegetation, x, 0, z) as f32,
+                                ctx.eval(pipe.continents, x, 0, z) as f32,
+                                ctx.eval(pipe.erosion, x, 0, z) as f32,
+                                ctx.eval(pipe.depth, x, 0, z) as f32,
+                                ctx.eval(pipe.ridges, x, 0, z) as f32,
+                            ),
+                            &mut leaf,
+                        );
+                        if placement.preferred_biomes.contains(&biome) {
+                            found += 1;
+                            if found == 1 || random.next_u32_bounded(found) == 0 {
+                                selected = BlockPos::new(x, 0, z).chunk_pos();
+                            }
+                        }
+                    }
+                }
+                selected
+            })
+        })
     }
 
     /// Samples the 3D vanilla terrain surface Y at `(wx, wz)` using `preliminary_surface`
@@ -1267,6 +1323,7 @@ impl NoiseChunkGenerator {
     }
 
     fn place_structures_filtered(&self, chunk: &mut Chunk, skip_jigsaw: Option<&JigsawPack>) {
+        stronghold::stamp(chunk, self.stronghold_positions(), self.seed);
         if self.structures.is_empty() {
             return;
         }
@@ -1358,6 +1415,10 @@ impl NoiseChunkGenerator {
 }
 
 impl ChunkGenerator for NoiseChunkGenerator {
+    fn nearest_stronghold(&self, origin: BlockPos) -> Option<BlockPos> {
+        stronghold::nearest(self.stronghold_positions(), origin)
+    }
+
     fn terrain_radius(&self) -> i32 {
         if self.vanilla_pipeline.is_some() {
             2

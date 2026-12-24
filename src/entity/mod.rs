@@ -37,7 +37,8 @@ pub use projectile::{ProjectileData, ProjectileKind, launch_velocity, segment_aa
 pub type EntityId = i32;
 
 /// Player game mode (`net.minecraft.world.level.GameType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum GameMode {
     Survival = 0,
@@ -457,6 +458,7 @@ impl Entity {
                 damage,
                 age: 0,
                 potion_name,
+                ender_eye: None,
             }),
             falling_block: None,
             primed_tnt: None,

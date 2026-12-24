@@ -9,6 +9,7 @@ pub enum ProjectileKind {
     Snowball,
     Egg,
     EnderPearl,
+    EnderEye,
     SplashPotion,
     SmallFireball,
     LargeFireball,
@@ -23,6 +24,7 @@ impl ProjectileKind {
             Self::Snowball => "minecraft:snowball",
             Self::Egg => "minecraft:egg",
             Self::EnderPearl => "minecraft:ender_pearl",
+            Self::EnderEye => "minecraft:eye_of_ender",
             Self::SplashPotion => "minecraft:splash_potion",
             Self::SmallFireball => "minecraft:small_fireball",
             Self::LargeFireball => "minecraft:fireball",
@@ -36,7 +38,7 @@ impl ProjectileKind {
             Self::Arrow | Self::Trident => 0.05,
             Self::Snowball | Self::Egg | Self::EnderPearl | Self::FishingBobber => 0.03,
             Self::SplashPotion => 0.05,
-            Self::SmallFireball | Self::LargeFireball => 0.0,
+            Self::SmallFireball | Self::LargeFireball | Self::EnderEye => 0.0,
         }
     }
 }
@@ -49,6 +51,7 @@ pub struct ProjectileData {
     pub damage: f32,
     pub age: u32,
     pub potion_name: Option<String>,
+    pub ender_eye: Option<EnderEyeFlight>,
 }
 
 /// Computes the launch velocity from MC yaw/pitch and charge fraction `0.0..=1.0`.
@@ -98,4 +101,58 @@ pub fn segment_aabb_intersect(start: Vec3, end: Vec3, aabb: Aabb, expand: f64) -
         }
     }
     Some(t_min)
+}
+
+/// Flight target and deterministic expiry outcome for a thrown eye.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnderEyeFlight {
+    pub target: Vec3,
+    pub survives: bool,
+    pub item: super::ItemStack,
+}
+
+impl EnderEyeFlight {
+    pub fn new(origin: Vec3, target: Vec3, roll: u32, item: super::ItemStack) -> Self {
+        let dx = target.x - origin.x;
+        let dz = target.z - origin.z;
+        let horizontal = dx.hypot(dz);
+        let target = if horizontal > 12.0 {
+            Vec3::new(
+                origin.x + 12.0 * dx / horizontal,
+                origin.y + 8.0,
+                origin.z + 12.0 * dz / horizontal,
+            )
+        } else {
+            target
+        };
+        Self {
+            target,
+            survives: roll != 0,
+            item,
+        }
+    }
+
+    pub fn next_velocity(&self, position: Vec3, velocity: Vec3) -> Vec3 {
+        let dx = self.target.x - position.x;
+        let dz = self.target.z - position.z;
+        let horizontal = dx.hypot(dz);
+        let speed = velocity.x.hypot(velocity.z);
+        let mut next_speed = speed + (horizontal - speed) * 0.0025;
+        let mut vy = velocity.y;
+        if horizontal < 1.0 {
+            next_speed *= 0.8;
+            vy *= 0.8;
+        }
+        let wanted_y = if position.y - velocity.y < self.target.y {
+            1.0
+        } else {
+            -1.0
+        };
+        let scale = if horizontal == 0.0 {
+            0.0
+        } else {
+            next_speed / horizontal
+        };
+        Vec3::new(dx * scale, vy + (wanted_y - vy) * 0.015, dz * scale)
+    }
 }

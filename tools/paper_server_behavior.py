@@ -1,0 +1,235 @@
+"""Collect fixed-tick snapshots from a dedicated Paper server in a temporary world."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+
+
+class Console:
+    def __init__(self, process):
+        self.process = process
+        self.lines = Queue()
+        self.log = []
+        Thread(target=self.read_output, daemon=True).start()
+
+    def read_output(self):
+        for line in self.process.stdout:
+            clean = re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip()
+            self.log.append(clean)
+            self.lines.put(clean)
+        self.lines.put(None)
+
+    def read_until(self, predicate, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.lines.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                break
+            if line is None:
+                break
+            if predicate(line):
+                return line
+        raise RuntimeError(
+            "Paper console timed out or stopped:\n" + "\n".join(self.log[-35:])
+        )
+
+    def command(self, *commands):
+        before = len(self.log)
+        self.process.stdin.write("\n".join((*commands, "say ZCRAFT_COMMAND_END")) + "\n")
+        self.process.stdin.flush()
+        self.read_until(lambda line: "[Server] ZCRAFT_COMMAND_END" in line, 20)
+        return "\n".join(
+            line for line in self.log[before:] if "[Server] ZCRAFT_COMMAND_END" not in line
+        )
+
+    def game_time(self):
+        output = self.command("time query gametime")
+        return int(re.search(r"The game time is (\d+) tick", output).group(1))
+
+    def step(self, ticks):
+        target = self.game_time() + ticks
+        self.command(f"tick step {ticks}")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            current = self.game_time()
+            if current == target:
+                return
+            if current > target:
+                break
+            time.sleep(0.05)
+        raise RuntimeError(f"Expected game time {target}, got {current}")
+
+    def count(self, position):
+        output = self.command(f"data get block {position} Items")
+        if "has the following block data:" not in output:
+            raise RuntimeError(f"Failed reading container at {position}: {output}")
+        counts = re.findall(r'\bcount"?\s*:\s*(\d+)', output)
+        if not counts and not output.rstrip().endswith("[]"):
+            raise RuntimeError(f"Unrecognized container contents at {position}: {output}")
+        return sum(map(int, counts))
+
+    def water_level(self, position):
+        output = self.command(
+            f"execute if block {position} minecraft:air run say ZCRAFT_WATER_AIR",
+            *(f"execute if block {position} minecraft:water[level={level}] "
+              f"run say ZCRAFT_WATER_{level}" for level in range(16)),
+        )
+        match = re.search(r"\[Server\] ZCRAFT_WATER_(AIR|\d+)\b", output)
+        if not match:
+            raise RuntimeError(f"Expected water or air at {position}: {output}")
+        value = match.group(1)
+        return None if value == "AIR" else int(value)
+
+
+def pos(coordinates):
+    return " ".join(map(str, coordinates))
+
+
+def scene(console, case):
+    console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
+    console.command("tick freeze", "forceload add 0 0")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if "[Server] ZCRAFT_CHUNK_READY" in console.command(
+            "execute if loaded 1 -47 1 run say ZCRAFT_CHUNK_READY"
+        ):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("Fixture chunk did not load")
+
+    hopper, chest, power, water = (
+        pos(case[name]) for name in ("hopper", "chest", "power", "water_corner")
+    )
+    floor, rim, interior = (" ".join(map(pos, case[name])) for name in (
+        "pool_floor", "pool_rim", "pool_interior"
+    ))
+    console.command(
+        f"fill {floor} minecraft:stone",
+        f"fill {rim} minecraft:stone",
+        f"fill {interior} minecraft:water",
+        f"setblock {water} minecraft:air",
+        f"setblock {chest} minecraft:chest",
+        f"setblock {hopper} minecraft:hopper[facing=down]",
+        f"item replace block {hopper} container.0 with minecraft:cobblestone {case['source_count']}",
+        f"setblock {power} minecraft:redstone_block",
+    )
+    if console.count(hopper) != case["source_count"]:
+        raise RuntimeError("Failed seeding the hopper:\n" + "\n".join(console.log[-35:]))
+
+    current_tick = 0
+    snapshots = []
+    for tick in case["snapshots"]:
+        if tick > current_tick:
+            console.step(tick - current_tick)
+        snapshots.append({
+            "tick": tick,
+            "hopper": console.count(hopper),
+            "chest": console.count(chest),
+            "water_level": console.water_level(water),
+        })
+        if tick == case["unlock_after"]:
+            console.command(f"setblock {power} minecraft:stone")
+        current_tick = tick
+    return snapshots
+
+
+@contextmanager
+def paper_server(jar, work, options):
+    if os.environ.get("ZCRAFT_PAPER_EULA_ACCEPTED") != "1":
+        raise SystemExit("Set ZCRAFT_PAPER_EULA_ACCEPTED=1 after accepting the Minecraft EULA.")
+    java_home = os.environ.get("JAVA_HOME")
+    java = str(Path(java_home) / "bin/java") if java_home else "java"
+    (work / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+    (work / "server.properties").write_text(
+        "server-ip=127.0.0.1\nonline-mode=false\nwhite-list=false\nlevel-type=minecraft:flat\n"
+        "level-seed=42\nview-distance=2\nsimulation-distance=2\npause-when-empty-seconds=-1\n"
+        + options,
+        encoding="utf-8",
+    )
+    with subprocess.Popen(
+        [java, "-Xmx1G", "-jar", str(jar.resolve()), "--nogui"],
+        cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    ) as process:
+        console = Console(process)
+        try:
+            yield console
+        finally:
+            if process.poll() is None:
+                try:
+                    process.stdin.write("stop\n")
+                    process.stdin.flush()
+                    process.wait(timeout=30)
+                except (BrokenPipeError, subprocess.TimeoutExpired):
+                    process.kill()
+                    process.wait()
+
+
+def portal_comparison(jar, fixture, java, classpath, data_dir):
+    with TemporaryDirectory(prefix="zcraft-paper-portal-") as temp:
+        work = Path(temp)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        options = f"server-port={port}\ngamemode=survival\n"
+        # First boot: let Paper create the world metadata (level.dat) for the flat seed-42 world.
+        with paper_server(jar, work, options) as console:
+            console.read_until(lambda line: 'For help, type "help"' in line and "Done (" in line, 180)
+        if not (work / "world/level.dat").is_file():
+            raise RuntimeError("Paper did not create world/level.dat")
+        # Merge the ZCraft-generated region and player fixture into the Paper-created world.
+        # MC 26.3 stores regions per dimension and player data under players/data.
+        world = work / "world"
+        region_dir = world / "dimensions/minecraft/overworld/region"
+        region_dir.mkdir(parents=True, exist_ok=True)
+        for region in (fixture / "region").glob("*.mca"):
+            shutil.copy2(region, region_dir / region.name)
+        player_data = world / "players/data"
+        player_data.mkdir(parents=True, exist_ok=True)
+        for dat in (fixture / "playerdata").glob("*.dat"):
+            shutil.copy2(dat, player_data / dat.name)
+        with paper_server(jar, work, options) as console:
+            console.read_until(lambda line: 'For help, type "help"' in line and "Done (" in line, 180)
+            client = subprocess.run(
+                [java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1", str(port),
+                 "VanillaBot", data_dir, "minecraft:stone", "end_portal_parity"],
+                cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=150,
+            )
+            if client.returncode != 0 or "VANILLA_HEADLESS_OK" not in client.stdout:
+                raise RuntimeError(
+                    f"Paper client failed:\n{client.stdout}\n{client.stderr}\n"
+                    f"--- Paper console (tail) ---\n" + "\n".join(console.log[-60:])
+                )
+        for saved in (world / "players/data").glob("*.dat"):
+            shutil.copy2(saved, fixture / "playerdata" / saved.name)
+        print(client.stdout, end="")
+
+
+def main():
+    if sys.argv[1] == "--end-portal":
+        jar, fixture, java, classpath, data_dir = sys.argv[2:]
+        portal_comparison(Path(jar), Path(fixture), java, classpath, data_dir)
+        return
+    jar, fixture = map(Path, sys.argv[1:])
+    case = json.loads(fixture.read_text(encoding="utf-8"))
+    with TemporaryDirectory(prefix="zcraft-paper-server-") as temp:
+        with paper_server(jar, Path(temp), "server-port=0\n") as console:
+            snapshots = scene(console, case)
+        print(json.dumps(snapshots))
+
+
+if __name__ == "__main__":
+    main()

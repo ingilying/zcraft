@@ -552,7 +552,7 @@ async fn handle_play(
                 shared.overworld_spawn,
                 0.0,
                 0.0,
-                crate::entity::GameMode::Creative,
+                shared.config.default_game_mode,
             ),
         };
         let spawn_chunk = join_pos.block_pos().chunk_pos();
@@ -709,13 +709,18 @@ async fn send_initial_play_state(
         .await?;
 
     let dim_chunks = shared.chunks_for_dimension(join_dim);
-    let initial_radius = radius.min(super::level::INITIAL_LOGIN_CHUNK_RADIUS);
+    let initial_radius = super::level::initial_login_chunk_radius(join_dim, radius);
     let (to_load, _) = chunk_view_diff(None, spawn_chunk, initial_radius);
     if !to_load.is_empty() {
-        // Preload initial chunks + 1-chunk neighbor margin in parallel on Rayon (with TERRAIN cache)
-        // so border block/sky light is stable on first send.
-        let (preload_with_margin, _) = chunk_view_diff(None, spawn_chunk, initial_radius + 1);
-        dim_chunks.ensure_tickets_loaded(&preload_with_margin).await;
+        if join_dim == DIM_OVERWORLD {
+            // The spawn area is already warm. Include its neighbors to stabilize border light.
+            let (preload_with_margin, _) = chunk_view_diff(None, spawn_chunk, initial_radius + 1);
+            dim_chunks.ensure_tickets_loaded(&preload_with_margin).await;
+        } else {
+            // A restart can leave secondary dimensions cold. Start with the saved player chunk
+            // and let the dimension's chunk loader stream the surrounding area after login.
+            dim_chunks.ensure_tickets_loaded(&to_load).await;
+        }
         let encoded = dim_chunks.encode_chunks_batch_parallel(&to_load).await;
 
         framer

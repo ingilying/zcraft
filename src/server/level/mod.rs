@@ -35,7 +35,7 @@ pub use coordinator::{
 };
 pub use dimension::{
     BlockEvent, BlockEventQueue, DimensionRuntime, DimensionWorld, EMPTY_DIMENSION_PAUSE_TICKS,
-    END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS,
+    END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival,
 };
 pub use net::PacketBroadcaster;
 pub use player_data::{SavedJoinState, peek_saved_player_join_state};
@@ -48,7 +48,7 @@ pub use tracker::{SpatialEntityTracker, TrackedEntity, TrackerSyncDiff, wrap_in_
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -61,7 +61,9 @@ use crate::api::{
     PlayerMoveEvent, PlayerQuitEvent,
 };
 use crate::core::{BlockPos, ChunkPos, Direction, Vec3};
-use crate::entity::{EnderDragonFight, Entity, EntityId, ItemStack, calculate_fall_damage};
+use crate::entity::{
+    EnderDragonFight, Entity, EntityId, GameMode, ItemStack, calculate_fall_damage,
+};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
     encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add_with_gamemode,
@@ -90,6 +92,14 @@ pub const DEFAULT_AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
 /// Larger view distances stream their outer rings asynchronously via `PlayerChunkLoaderManager`
 /// with `PLAY_SB_CHUNK_BATCH_RECEIVED` flow control so players enter the world immediately.
 pub const INITIAL_LOGIN_CHUNK_RADIUS: i32 = 2;
+
+pub(super) fn initial_login_chunk_radius(dimension: &str, view_distance: i32) -> i32 {
+    if dimension == DIM_OVERWORLD {
+        view_distance.clamp(0, INITIAL_LOGIN_CHUNK_RADIUS)
+    } else {
+        0
+    }
+}
 
 /// Default player spawn point above the superflat stone floor.
 pub const SPAWN_POS: Vec3 = Vec3::new(0.5, -48.0, 0.5);
@@ -398,6 +408,7 @@ pub struct ServerLevel {
     pub commands: CommandTree,
     pub ops: HashSet<String>,
     pub enforce_op: bool,
+    pub(super) default_game_mode: GameMode,
     /// Player dimension + position at the last activation pass (drives incremental EAR).
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
@@ -405,6 +416,7 @@ pub struct ServerLevel {
     pub current_tick: u64,
     pub day_time: i64,
     pub level_data: LevelData,
+    pub(super) dragon_killed: Arc<std::sync::atomic::AtomicBool>,
     level_dat_path: Option<PathBuf>,
     player_data_dir: Option<PathBuf>,
     ops_path: Option<PathBuf>,
@@ -459,12 +471,14 @@ impl ServerLevel {
             commands: CommandTree::build_default(),
             ops: HashSet::new(),
             enforce_op: false,
+            default_game_mode: GameMode::Creative,
             activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
             current_tick: 0,
             day_time: 1000,
             level_data: LevelData::default(),
+            dragon_killed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             level_dat_path: None,
             player_data_dir: None,
             ops_path: None,
@@ -639,6 +653,7 @@ impl ServerLevel {
     pub fn save_level_data(&mut self) {
         self.level_data.game_time = self.current_tick as i64;
         self.level_data.day_time = self.day_time;
+        self.level_data.dragon_killed |= self.dragon_killed.load(Ordering::Acquire);
         if let Some(path) = &self.level_dat_path
             && let Err(e) = self.level_data.save(path)
         {
@@ -1244,6 +1259,12 @@ impl ServerLevel {
             view_distance,
         );
         entity.dimension = primary_dim;
+        if let Some(player) = entity.player.as_mut() {
+            player.game_mode = self.default_game_mode;
+            if self.default_game_mode != GameMode::Creative {
+                player.inventory = crate::entity::Inventory::new();
+            }
+        }
         self.load_player(&mut entity);
         if let Some(p) = entity.player.as_mut() {
             p.current_chunk = entity.transform.position.block_pos().chunk_pos();
@@ -1297,7 +1318,7 @@ impl ServerLevel {
         self.entities.insert(entity_id, entity);
         self.net.insert(entity_id, tx.clone());
         if let Some(dim) = self.dimensions.get_mut(&join_dim) {
-            let initial_r = join_vd.clamp(0, INITIAL_LOGIN_CHUNK_RADIUS);
+            let initial_r = initial_login_chunk_radius(&join_dim, join_vd);
             let mut already_sent = HashSet::new();
             for dz in -initial_r..=initial_r {
                 for dx in -initial_r..=initial_r {

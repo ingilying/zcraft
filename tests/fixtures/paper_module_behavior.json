@@ -1,0 +1,44 @@
+{
+  "transforms": [
+    {"name":"axe preserves log axis", "tool":"axe", "block":"oak_log", "axis":"x", "above":"air", "face":"up"},
+    {"name":"axe removes copper wax", "tool":"axe", "block":"waxed_oxidized_copper", "above":"air", "face":"north"},
+    {"name":"axe does not strip a log twice", "tool":"axe", "block":"stripped_oak_log", "axis":"z", "above":"air", "face":"up"},
+    {"name":"hoe tills grass with air above", "tool":"hoe", "block":"grass_block", "above":"air", "face":"up"},
+    {"name":"hoe checks the block above", "tool":"hoe", "block":"grass_block", "above":"stone", "face":"up"},
+    {"name":"hoe rejects the underside of grass", "tool":"hoe", "block":"grass_block", "above":"air", "face":"down"},
+    {"name":"rooted dirt uses the second hoe rule set", "tool":"hoe", "block":"rooted_dirt", "above":"stone", "face":"down"},
+    {"name":"shovel accepts cave air above dirt", "tool":"shovel", "block":"dirt", "above":"cave_air", "face":"east"},
+    {"name":"shovel rejects the underside of dirt", "tool":"shovel", "block":"dirt", "above":"air", "face":"down"}
+  ],
+  "hopper_pushes": [
+    {"name":"push one item into an empty chest", "source_count":2, "destination":[]},
+    {"name":"merge into the first partial stack", "source_count":2, "destination":[63]},
+    {"name":"skip a full stack", "source_count":2, "destination":[64]},
+    {"name":"retain the source item when the chest is full", "source_count":2,
+      "destination":[64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64,64]},
+    {"name":"empty slot before a partial stack", "source_count":2, "destination":[0,63]}
+  ],
+  "placements": [
+    {"name":"merge matching slabs from above", "block":"oak_slab", "existing":"oak_slab", "face":"up", "click_y":0.5, "yaw":0},
+    {"name":"adjacent slab placed below the clicked face", "block":"oak_slab", "existing":"stone", "face":"down", "click_y":0, "yaw":0},
+    {"name":"upper side click against solid block", "block":"oak_slab", "existing":"stone", "face":"east", "click_y":0.75, "yaw":0},
+    {"name":"side click at midpoint makes a bottom slab", "block":"oak_slab", "existing":"stone", "face":"east", "click_y":0.5, "yaw":0},
+    {"name":"upper side click makes top stairs", "block":"oak_stairs", "existing":"stone", "face":"east", "click_y":0.75, "yaw":0},
+    {"name":"waterlogged stairs face east", "block":"oak_stairs", "existing":"water", "face":"up", "click_y":0.25, "yaw":270},
+    {"name":"door faces north", "block":"oak_door", "existing":"stone", "face":"up", "click_y":1, "yaw":180},
+    {"name":"bed faces west", "block":"red_bed", "existing":"stone", "face":"up", "click_y":1, "yaw":90}
+  ],
+  "mining": [
+    {"name":"bare hand on stone", "block":"stone"},
+    {"name":"wrong tool on stone", "block":"stone", "tool":"iron_shovel"},
+    {"name":"iron pickaxe on stone", "block":"stone", "tool":"iron_pickaxe"},
+    {"name":"pickaxe tier too low for diamonds", "block":"diamond_ore", "tool":"stone_pickaxe"},
+    {"name":"airborne pickaxe", "block":"stone", "tool":"iron_pickaxe", "airborne":true},
+    {"name":"submerged pickaxe", "block":"stone", "tool":"iron_pickaxe", "underwater":true},
+    {"name":"haste II", "block":"stone", "tool":"iron_pickaxe", "haste":2},
+    {"name":"mining fatigue II", "block":"stone", "tool":"iron_pickaxe", "fatigue":2},
+    {"name":"mining fatigue III", "block":"stone", "tool":"iron_pickaxe", "fatigue":3},
+    {"name":"mining fatigue IV", "block":"stone", "tool":"iron_pickaxe", "fatigue":4},
+    {"name":"mining fatigue V", "block":"stone", "tool":"iron_pickaxe", "fatigue":5}
+  ]
+}

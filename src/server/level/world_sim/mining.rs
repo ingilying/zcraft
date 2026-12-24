@@ -547,15 +547,7 @@ impl ServerLevel {
                     }
                 }
             } else {
-                let stacks: Vec<crate::entity::ItemStack> = match be {
-                    BlockEntity::Chest { items } => items.into_values().collect(),
-                    BlockEntity::Furnace { items, .. } => items.to_vec(),
-                    BlockEntity::Sign { .. } => Vec::new(),
-                    BlockEntity::Hopper { items } => items.to_vec(),
-                    BlockEntity::BrewingStand { items, .. } => items.to_vec(),
-                    BlockEntity::Beacon { .. } => Vec::new(),
-                };
-                for stack in stacks {
+                for stack in be.into_item_contents() {
                     if !stack.is_empty() {
                         self.spawn_item_entity_in(dim, stack, drop_pos, 10);
                     }

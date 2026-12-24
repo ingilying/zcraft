@@ -80,7 +80,7 @@ flowchart LR
 
 ### Phase 8（当前核心重点）：原版生存玩法深度完善（Vanilla Gameplay Parity）（预计 5–8 周）
 
-> 工程级原子执行计划见 [`docs/PHASE8_PLAN.md`](PHASE8_PLAN.md)。
+> 工程级原子执行计划见 [`docs/PHASE8_PLAN.md`](PHASE8_PLAN.md)。下一批交付按 [生存通关计划](PHASE8_END_PROGRESSION_PLAN.md)推进入口激活、自然要塞和末影龙通关验收。
 
 - **阶段目标**：补齐真实原版 26.3 生存服中最影响体感与红石/建筑/探索深度的玩法缺失与行为偏差，让 ZCraft 在生存还原度上达到可日常长期开服的水准。
 - **细分里程碑**：

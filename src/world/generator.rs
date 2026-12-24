@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::core::ChunkPos;
+use crate::core::{BlockPos, ChunkPos};
 
 use super::chunk::{Chunk, ChunkSection, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 
@@ -14,6 +14,10 @@ use super::chunk::{Chunk, ChunkSection, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS};
 pub trait ChunkGenerator: Send + Sync {
     /// Generates a fully decorated chunk at `pos` standalone.
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk;
+
+    fn nearest_stronghold(&self, _origin: BlockPos) -> Option<BlockPos> {
+        None
+    }
 
     /// Chebyshev radius of cached `TERRAIN`-stage neighbor chunks needed to decorate `pos`.
     ///

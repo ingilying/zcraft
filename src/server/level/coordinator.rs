@@ -23,10 +23,13 @@ use crate::protocol::packets::{
     encode_system_chat, ids, obfuscate_seed,
 };
 use crate::world::{
-    DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, normalize_dimension_id,
+    ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, normalize_dimension_id,
 };
 
-use super::dimension::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS};
+use super::dimension::{
+    DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival,
+    end_exit_spawn,
+};
 use super::{LevelAction, OutboundPacket, SPAWN_POS, ServerLevel};
 use crate::server::tick::{TickMetrics, TickScheduler};
 
@@ -56,7 +59,7 @@ pub enum CoordinatorEvent {
         entity_id: EntityId,
         from_dim: String,
         target_dim: String,
-        target_pos: Option<Vec3>,
+        arrival: PortalArrival,
     },
     /// Player joined a dimension; coordinator syncs Tab-list (`PlayerInfoUpdate`) across all other dimensions.
     PlayerJoinedGlobal {
@@ -94,7 +97,7 @@ pub enum DimensionMessage {
     /// Atomically transfers ownership of an entity (and optional player channel) into this dimension.
     TransferIn {
         entity: Box<Entity>,
-        target_pos: Option<Vec3>,
+        arrival: PortalArrival,
         connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
         send_respawn_protocol: bool,
     },
@@ -123,6 +126,7 @@ pub enum DimensionMessage {
 #[derive(Clone)]
 pub struct DimensionHandle {
     pub id: String,
+    chunks: Arc<ChunkManager>,
     tx: mpsc::UnboundedSender<DimensionMessage>,
 }
 
@@ -277,7 +281,7 @@ impl DimensionActor {
         let dim_id = world.id.clone();
         let chunks = Arc::clone(&world.chunks);
         let (mut level, _unused_handle) =
-            ServerLevel::new(chunks, metrics, next_entity_id, shutdown_tx);
+            ServerLevel::new(Arc::clone(&chunks), metrics, next_entity_id, shutdown_tx);
         level.dimensions.clear();
         level.register_dimension(world);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -287,7 +291,14 @@ impl DimensionActor {
             rx,
             ticks_executed: 0,
         };
-        (actor, DimensionHandle { id: dim_id, tx })
+        (
+            actor,
+            DimensionHandle {
+                id: dim_id,
+                chunks,
+                tx,
+            },
+        )
     }
 
     /// Mutable access to the actor's inner `ServerLevel` for startup configuration
@@ -416,7 +427,7 @@ impl DimensionActor {
             }
             DimensionMessage::TransferIn {
                 mut entity,
-                target_pos,
+                arrival,
                 connection,
                 send_respawn_protocol,
             } => {
@@ -427,10 +438,20 @@ impl DimensionActor {
                     .get(&self.dim_id)
                     .map(|d| d.spawn_pos)
                     .unwrap_or_else(|| default_spawn_for(&self.dim_id));
-                let dest_pos = target_pos.unwrap_or(default_spawn);
+                let dest_pos = match arrival {
+                    PortalArrival::Direct(pos) => pos.unwrap_or(default_spawn),
+                    PortalArrival::NetherPortal(pos) => {
+                        self.level.nether_portal_arrival(&self.dim_id, pos).await
+                    }
+                    PortalArrival::EndEntry => self.level.prepare_end_entry().await,
+                    PortalArrival::EndExit => default_spawn,
+                };
                 let dest_chunk = dest_pos.block_pos().chunk_pos();
 
                 entity.dimension = self.dim_id.clone();
+                if send_respawn_protocol {
+                    entity.velocity = Vec3::ZERO;
+                }
                 entity.set_transform(dest_pos, None, None, false);
                 entity.dirty_transform = false;
                 let player_meta = entity.player.as_mut().map(|p| {
@@ -764,7 +785,7 @@ impl ServerCoordinator {
         let pos = entity.transform.position;
         if handle.send(DimensionMessage::TransferIn {
             entity: Box::new(entity),
-            target_pos: Some(pos),
+            arrival: PortalArrival::Direct(Some(pos)),
             connection,
             send_respawn_protocol: false,
         }) {
@@ -788,8 +809,14 @@ impl ServerCoordinator {
         let Some(from_dim) = self.entity_routes.get(&entity_id).cloned() else {
             return false;
         };
-        self.transfer_entity_between(entity_id, &from_dim, target_dim, Some(target_pos), false)
-            .await
+        self.transfer_entity_between(
+            entity_id,
+            &from_dim,
+            target_dim,
+            PortalArrival::Direct(Some(target_pos)),
+            false,
+        )
+        .await
     }
 
     async fn transfer_entity_between(
@@ -797,10 +824,10 @@ impl ServerCoordinator {
         entity_id: EntityId,
         from_dim: &str,
         target_dim: &str,
-        target_pos: Option<Vec3>,
+        mut arrival: PortalArrival,
         send_respawn_protocol: bool,
     ) -> bool {
-        let target_dim = normalize_dimension_id(target_dim)
+        let mut target_dim = normalize_dimension_id(target_dim)
             .unwrap_or(target_dim)
             .to_owned();
         if from_dim == target_dim {
@@ -809,15 +836,27 @@ impl ServerCoordinator {
         let Some(from_handle) = self.dimensions.get(from_dim).cloned() else {
             return false;
         };
-        let Some(to_handle) = self.dimensions.get(&target_dim).cloned() else {
+        let Some(mut to_handle) = self.dimensions.get(&target_dim).cloned() else {
             return false;
         };
-        let Some(transfer) = from_handle
-            .transfer_out(entity_id, &target_dim, target_pos)
-            .await
+        let Some(mut transfer) = from_handle.transfer_out(entity_id, &target_dim, None).await
         else {
             return false;
         };
+        if matches!(arrival, PortalArrival::EndExit)
+            && let Some((dim, pos, yaw)) = transfer
+                .entity
+                .player
+                .as_ref()
+                .and_then(|p| p.respawn_point.as_ref())
+            && let Some(handle) = self.dimensions.get(dim)
+            && let Some(stand) = end_exit_spawn(&handle.chunks, dim, *pos).await
+        {
+            target_dim.clone_from(dim);
+            to_handle = handle.clone();
+            transfer.entity.transform.yaw = *yaw;
+            arrival = PortalArrival::Direct(Some(stand));
+        }
         if let Some(router) = &self.router {
             router.set_entity_route(entity_id, &target_dim);
         }
@@ -826,7 +865,7 @@ impl ServerCoordinator {
         }
         if to_handle.send(DimensionMessage::TransferIn {
             entity: transfer.entity,
-            target_pos: Some(transfer.target_pos),
+            arrival,
             connection: transfer.connection,
             send_respawn_protocol,
         }) {
@@ -862,9 +901,9 @@ impl ServerCoordinator {
                 entity_id,
                 from_dim,
                 target_dim,
-                target_pos,
+                arrival,
             } => {
-                self.transfer_entity_between(entity_id, &from_dim, &target_dim, target_pos, true)
+                self.transfer_entity_between(entity_id, &from_dim, &target_dim, arrival, true)
                     .await;
             }
             CoordinatorEvent::PlayerJoinedGlobal {

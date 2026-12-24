@@ -24,31 +24,33 @@ fn find_java_bin(tool: &str) -> Option<PathBuf> {
     Some(PathBuf::from(tool))
 }
 
+/// Collects Paper's resolved Minecraft runtime dependency jars from its paperweight cache.
+fn collect_jars(dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jars(&path, out);
+        } else if path.extension().is_some_and(|e| e == "jar") {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+}
+
 fn build_paper_classpath() -> Option<String> {
     let jar = Path::new("Paper/paper-server/build/tmp/macheRemapJar/unsigned-server.jar");
     if !jar.exists() {
         return None;
     }
-    let home = std::env::var("HOME").ok()?;
-    let gradle_cache = PathBuf::from(home).join(".gradle/caches/modules-2");
-    if !gradle_cache.exists() {
+    let libraries = Path::new("Paper/paper-server/.gradle/caches/paperweight/jars/minecraft");
+    if !libraries.exists() {
         return None;
     }
 
     let mut jars = vec![jar.to_string_lossy().into_owned()];
-    fn collect_jars(dir: &Path, out: &mut Vec<String>) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    collect_jars(&p, out);
-                } else if p.extension().and_then(|e| e.to_str()) == Some("jar") {
-                    out.push(p.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    collect_jars(&gradle_cache, &mut jars);
+    collect_jars(libraries, &mut jars);
     Some(jars.join(":"))
 }
 
@@ -60,7 +62,7 @@ fn generate_paper_chunk_bin(seed: i64, chunk_x: i32, chunk_z: i32) -> PathBuf {
     std::fs::create_dir_all(&class_dir).expect("create temp class dir");
 
     let cp = build_paper_classpath()
-        .expect("Paper unsigned-server.jar and ~/.gradle/caches/modules-2 must exist");
+        .expect("Paper unsigned-server.jar and paperweight jars/minecraft must exist");
     let javac = find_java_bin("javac").expect("javac not found");
     let java = find_java_bin("java").expect("java not found");
 
@@ -99,7 +101,7 @@ fn generate_paper_chunk_bin(seed: i64, chunk_x: i32, chunk_z: i32) -> PathBuf {
 fn paper_26_3_overworld_terrain_chunk_exact_parity() {
     // The Paper reference server is a local, gitignored build artifact (not available in CI).
     if build_paper_classpath().is_none() {
-        eprintln!("skipping: Paper unsigned-server.jar or ~/.gradle/caches/modules-2 not found");
+        eprintln!("skipping: Paper unsigned-server.jar or paperweight jars/minecraft not found");
         return;
     }
     let data_dir = Path::new("assets/vanilla/26.3/data");

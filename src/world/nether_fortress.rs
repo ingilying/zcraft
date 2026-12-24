@@ -1314,7 +1314,7 @@ pub fn apply_nether_fortresses(
 
     let reg_x = center_pos.x.div_euclid(SPACING);
     let reg_z = center_pos.z.div_euclid(SPACING);
-    let mut fortresses: Vec<(BBox, Vec<Piece>)> = Vec::new();
+    let mut fortresses: Vec<(ChunkPos, BBox, Vec<Piece>)> = Vec::new();
     let grid_bb = BBox {
         min_x: (center_pos.x - 1) * 16,
         min_y,
@@ -1344,7 +1344,7 @@ pub fn apply_nether_fortresses(
             }
             let (enc, pieces) = FortressBuilder::build(seed, scx, scz);
             if enc.intersects(&grid_bb) {
-                fortresses.push((enc, pieces));
+                fortresses.push((ChunkPos::new(scx, scz), enc, pieces));
             }
         }
     }
@@ -1367,7 +1367,7 @@ pub fn apply_nether_fortresses(
                 max_y: min_y + height - 1,
                 max_z: cz * 16 + 15,
             };
-            for (enc, pieces) in &mut fortresses {
+            for (_, enc, pieces) in &mut fortresses {
                 if !enc.intersects(&chunk_bb) {
                     continue;
                 }
@@ -1378,5 +1378,77 @@ pub fn apply_nether_fortresses(
                 }
             }
         }
+    }
+    // The natural spawn pass uses structure starts and references to select fortress mobs.
+    let center = &mut grid[12];
+    let bounds = BBox {
+        min_x: center_pos.x * 16,
+        min_y,
+        min_z: center_pos.z * 16,
+        max_x: center_pos.x * 16 + 15,
+        max_y: min_y + height - 1,
+        max_z: center_pos.z * 16 + 15,
+    };
+    for (anchor, extent, _) in fortresses {
+        if !extent.intersects(&bounds) {
+            continue;
+        }
+        if anchor == center_pos {
+            center.set_structure_start(
+                "minecraft:fortress".to_owned(),
+                super::jigsaw::BoundingBox::new(
+                    extent.min_x,
+                    extent.min_y,
+                    extent.min_z,
+                    extent.max_x,
+                    extent.max_y,
+                    extent.max_z,
+                ),
+            );
+        }
+        center.add_structure_reference("minecraft:fortress", anchor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_fortress_records_the_start_and_cross_chunk_spawn_references() {
+        let seed = 42;
+        let mut anchors = (-2..=2).flat_map(|z| (-2..=2).map(move |x| (x, z)));
+        let start = anchors
+            .find_map(|(x, z)| {
+                let mut rng = WorldgenRandom::new_legacy(0);
+                rng.set_large_feature_with_salt(seed, x, z, 30084232);
+                let pos = ChunkPos::new(
+                    x * 27 + rng.next_u32_bounded(23) as i32,
+                    z * 27 + rng.next_u32_bounded(23) as i32,
+                );
+                rng.set_large_feature_seed(seed, pos.x, pos.z);
+                (rng.next_u32_bounded(5) < 2).then_some(pos)
+            })
+            .expect("a fortress candidate in the fixture region");
+        let generate = |center: ChunkPos| {
+            let mut grid: Vec<_> = (-2..=2)
+                .flat_map(|z| {
+                    (-2..=2).map(move |x| {
+                        Chunk::new_empty(ChunkPos::new(center.x + x, center.z + z), 0, 16)
+                    })
+                })
+                .collect();
+            apply_nether_fortresses(seed, center, 0, 256, &mut grid);
+            grid.swap_remove(12)
+        };
+        let chunk = generate(start);
+        let bounds = chunk.structure_starts()["minecraft:fortress"];
+        let corners = [
+            ChunkPos::new(bounds.min_x.div_euclid(16), bounds.min_z.div_euclid(16)),
+            ChunkPos::new(bounds.max_x.div_euclid(16), bounds.max_z.div_euclid(16)),
+        ];
+        let neighbor = corners.into_iter().find(|pos| *pos != start).unwrap();
+        let chunk = generate(neighbor);
+        assert!(chunk.structure_references()["minecraft:fortress"].contains(&start));
     }
 }

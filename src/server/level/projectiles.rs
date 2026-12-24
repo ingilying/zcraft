@@ -101,6 +101,94 @@ impl ServerLevel {
         Some(id)
     }
 
+    pub(super) fn launch_ender_eye(
+        &mut self,
+        entity_id: EntityId,
+        origin: Vec3,
+        target: BlockPos,
+        item: crate::entity::ItemStack,
+        survival_roll: u32,
+    ) {
+        let dim = self.entity_dimension(entity_id).to_owned();
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let mut entity = Entity::new_projectile(
+            id,
+            ProjectileKind::EnderEye,
+            Some(entity_id),
+            origin,
+            Vec3::ZERO,
+            0.0,
+            None,
+        );
+        entity.dimension = dim.clone();
+        let target = Vec3::new(
+            f64::from(target.x),
+            f64::from(target.y),
+            f64::from(target.z),
+        );
+        entity.projectile.as_mut().unwrap().ender_eye = Some(
+            crate::entity::projectile::EnderEyeFlight::new(origin, target, survival_roll, item),
+        );
+        self.entities.insert(id, entity);
+        self.play_ender_eye_sound(&dim, origin, "minecraft:entity.ender_eye.launch", 0.4);
+    }
+
+    fn play_ender_eye_sound(&self, dim: &str, position: Vec3, name: &str, pitch: f32) {
+        if let Some(sound) = GameplayTables::global().sound_event_id(name) {
+            self.broadcast_within_range_in_dimension(
+                dim,
+                position,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SOUND,
+                    crate::protocol::packets::encode_sound(
+                        sound,
+                        6,
+                        position,
+                        1.0,
+                        pitch,
+                        self.current_tick as i64,
+                    ),
+                ),
+            );
+        }
+    }
+
+    fn tick_ender_eye(&mut self, id: EntityId) {
+        let entity = self.entities.get_mut(&id).unwrap();
+        let data = entity.projectile.as_mut().unwrap();
+        let Some(flight) = data.ender_eye.as_ref() else {
+            return;
+        };
+        let pos = entity.transform.position;
+        let velocity = entity.velocity;
+        let position = Vec3::new(pos.x + velocity.x, pos.y + velocity.y, pos.z + velocity.z);
+        entity.velocity = flight.next_velocity(position, velocity);
+        data.age += 1;
+        if data.age <= 80 {
+            entity.set_transform(position, None, None, false);
+            return;
+        }
+        let dim = entity.dimension.clone();
+        let drop = flight.survives.then(|| flight.item.clone());
+        self.entities.remove(&id);
+        self.play_ender_eye_sound(&dim, position, "minecraft:entity.ender_eye.death", 1.0);
+        if let Some(stack) = drop {
+            self.spawn_item_entity_in(&dim, stack, position, 10);
+        } else {
+            let pos = position.block_pos();
+            self.broadcast_chunk_in_dimension(
+                &dim,
+                pos.chunk_pos(),
+                OutboundPacket::new(
+                    ids::PLAY_CB_LEVEL_EVENT,
+                    crate::protocol::packets::encode_level_event(2003, pos, 0, false),
+                ),
+            );
+        }
+    }
+
     /// Advances all projectiles by one tick (parabolic integration + ray/AABB collision).
     pub async fn tick_projectiles(&mut self) {
         let ids: Vec<EntityId> = self
@@ -117,6 +205,10 @@ impl ServerLevel {
             let Some(data) = entity.projectile.clone() else {
                 continue;
             };
+            if data.kind == ProjectileKind::EnderEye {
+                self.tick_ender_eye(id);
+                continue;
+            }
             let dim = entity.dimension.clone();
             let old_pos = entity.transform.position;
             let old_vel = entity.velocity;
@@ -318,7 +410,7 @@ impl ServerLevel {
                     );
                 }
             }
-            ProjectileKind::FishingBobber => {}
+            ProjectileKind::FishingBobber | ProjectileKind::EnderEye => {}
             ProjectileKind::Snowball | ProjectileKind::Egg => {
                 if let Some(target) = target {
                     self.hurt(

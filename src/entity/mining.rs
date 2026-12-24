@@ -91,12 +91,7 @@ pub fn calc_destroy_progress(
         speed *= 1.0 + 0.2 * f32::from(haste_level);
     }
     if fatigue_level > 0 {
-        let factor = match fatigue_level {
-            1 => 0.3,
-            2 => 0.09,
-            3 => 0.0027,
-            _ => 0.00081,
-        };
+        let factor = 0.3_f64.powi(i32::from(fatigue_level)) as f32;
         speed *= factor;
     }
 

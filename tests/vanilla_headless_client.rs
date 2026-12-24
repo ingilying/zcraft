@@ -87,6 +87,257 @@ fn resolve_jdk_bins() -> Option<(PathBuf, PathBuf)> {
 }
 
 #[tokio::test]
+async fn vanilla_minecraft_classes_fill_end_portal_in_survival() {
+    use std::sync::Arc;
+
+    use zcraft::core::{BlockPos, GameRegistries};
+    use zcraft::entity::{GameMode, ItemStack};
+    use zcraft::nbt::{NbtCompound, NbtTag, write_gzip_named_root};
+    use zcraft::protocol::offline_player_uuid;
+    use zcraft::world::end_portal::{frame_ring, frame_state};
+    use zcraft::world::{ChunkManager, LevelData, SuperflatGenerator};
+
+    let dir = std::env::temp_dir().join(format!("zcraft_vanilla_end_{}", uuid::Uuid::new_v4()));
+    let player_dir = dir.join("playerdata");
+    std::fs::create_dir_all(&player_dir).unwrap();
+    let player_path = player_dir.join(format!("{}.dat", offline_player_uuid("VanillaBot")));
+    let ingredients = [("minecraft:blaze_rod", 6), ("minecraft:ender_pearl", 12)]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, (name, count))| {
+            let mut stack = ItemStack::from_name(name, count).unwrap().to_nbt();
+            stack.insert("Slot", NbtTag::Byte(36 + slot as i8));
+            NbtTag::Compound(stack)
+        })
+        .collect();
+    let mut player = NbtCompound::new();
+    player.insert("playerGameType", NbtTag::Int(0));
+    player.insert("Inventory", NbtTag::List(ingredients));
+    std::fs::write(
+        player_path,
+        write_gzip_named_root("", &NbtTag::Compound(player)).unwrap(),
+    )
+    .unwrap();
+
+    let region = dir.join("region");
+    let chunks =
+        ChunkManager::with_region_dir(region.clone(), Arc::new(SuperflatGenerator::default()))
+            .unwrap();
+    let interior = BlockPos::new(2, -48, 2);
+    for (pos, facing) in frame_ring(interior) {
+        let handle = chunks.get_or_load_chunk(pos.chunk_pos()).await.unwrap();
+        let (x, _, z) = pos.section_local();
+        handle.write().unwrap().set_block(
+            usize::from(x),
+            pos.y,
+            usize::from(z),
+            frame_state(facing, false).unwrap(),
+        );
+    }
+    chunks.save_dirty_chunks().await.unwrap();
+    drop(chunks);
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        seed: Some(42),
+        default_game_mode: GameMode::Survival,
+        world_dir: Some(dir.clone()),
+        ..Default::default()
+    };
+    // If fixture dependencies are present, also independently reopen the world after shutdown.
+    let ran = run_vanilla_client_against(cfg.clone(), "minecraft:stone", "end_progression").await;
+    if ran {
+        {
+            let chunks =
+                ChunkManager::with_region_dir(region, Arc::new(SuperflatGenerator::default()))
+                    .unwrap();
+            let handle = chunks
+                .get_or_load_chunk(interior.chunk_pos())
+                .await
+                .unwrap();
+            let chunk = handle.read().unwrap();
+            let portal = GameRegistries::global()
+                .block_state_id("minecraft:end_portal")
+                .unwrap();
+            for z in 2..=4 {
+                for x in 2..=4 {
+                    assert_eq!(chunk.get_block(x, -48, z), portal);
+                }
+            }
+            for (pos, facing) in frame_ring(interior) {
+                let (x, _, z) = pos.section_local();
+                assert_eq!(
+                    chunk.get_block(usize::from(x), pos.y, usize::from(z)),
+                    frame_state(facing, true).unwrap()
+                );
+            }
+        }
+        assert_eq!(LevelData::load(dir.join("level.dat")).unwrap().seed, 42);
+        let saved = zcraft::server::level::peek_saved_player_join_state(
+            &player_dir,
+            offline_player_uuid("VanillaBot"),
+        )
+        .unwrap();
+        assert_eq!(saved.dimension, zcraft::world::DIM_THE_END);
+        assert_eq!(saved.game_mode, GameMode::Survival);
+        assert_eq!(saved.position, zcraft::core::Vec3::new(100.5, 49.0, 0.5));
+        assert!(
+            run_vanilla_client_against(cfg, "minecraft:obsidian", "end_progression_rejoin").await
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn dedicated_paper_end_portal_survival_comparison() {
+    use std::sync::Arc;
+
+    use zcraft::core::{BlockPos, Vec3, WORLD_VERSION};
+    use zcraft::entity::{GameMode, ItemStack};
+    use zcraft::nbt::{NbtCompound, NbtTag, write_gzip_named_root};
+    use zcraft::protocol::offline_player_uuid;
+    use zcraft::world::end_portal::{frame_ring, frame_state};
+    use zcraft::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
+
+    let paper_jar = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR").map(PathBuf::from);
+    if std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_some() {
+        assert!(
+            paper_jar.as_ref().is_some_and(|jar| jar.is_file()),
+            "Selected Paper comparison requires ZCRAFT_PAPER_SERVER_JAR"
+        );
+    }
+    if let Some(jar) = &paper_jar {
+        assert!(
+            jar.is_file(),
+            "Paper server jar is missing: {}",
+            jar.display()
+        );
+    }
+
+    let root = std::env::temp_dir().join(format!("zcraft_portal_parity_{}", uuid::Uuid::new_v4()));
+    let world = root.join("zcraft");
+    let paper_world = root.join("paper");
+    let region = world.join("region");
+    let uuid = offline_player_uuid("VanillaBot");
+    let save_fixture_player = |world: &Path, slot: i8| {
+        let mut stack = ItemStack::from_name("minecraft:ender_eye", 13)
+            .unwrap()
+            .to_nbt();
+        stack.insert("Slot", NbtTag::Byte(slot));
+        let mut player = NbtCompound::new();
+        player.insert("DataVersion", NbtTag::Int(WORLD_VERSION));
+        player.insert("Dimension", NbtTag::String(DIM_OVERWORLD.to_owned()));
+        player.insert(
+            "Pos",
+            NbtTag::List([3.5, -46.0, 3.5].into_iter().map(NbtTag::Double).collect()),
+        );
+        player.insert("playerGameType", NbtTag::Int(0));
+        player.insert("SelectedItemSlot", NbtTag::Int(0));
+        player.insert("Inventory", NbtTag::List(vec![NbtTag::Compound(stack)]));
+        let dir = world.join("playerdata");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{uuid}.dat")),
+            write_gzip_named_root("", &NbtTag::Compound(player)).unwrap(),
+        )
+        .unwrap();
+    };
+    save_fixture_player(&world, 36);
+    let chunks =
+        ChunkManager::with_region_dir(region.clone(), Arc::new(SuperflatGenerator::default()))
+            .unwrap();
+    let stone = zcraft::core::GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let ring = frame_ring(BlockPos::new(2, -48, 2))
+        .map(|(pos, facing)| (pos, frame_state(facing, false).unwrap()));
+    for (pos, state) in ring.chain([
+        (BlockPos::new(3, -48, 3), stone),
+        (BlockPos::new(3, -47, 3), stone),
+    ]) {
+        let handle = chunks.get_or_load_chunk(pos.chunk_pos()).await.unwrap();
+        let (x, _, z) = pos.section_local();
+        handle
+            .write()
+            .unwrap()
+            .set_block(usize::from(x), pos.y, usize::from(z), state);
+    }
+    chunks.save_dirty_chunks().await.unwrap();
+    drop(chunks);
+    if paper_jar.is_some() {
+        save_fixture_player(&paper_world, 0);
+        let target = paper_world.join("region");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::copy(region.join("r.0.0.mca"), target.join("r.0.0.mca")).unwrap();
+    }
+
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        seed: Some(42),
+        default_game_mode: GameMode::Survival,
+        world_dir: Some(world.clone()),
+        ..Default::default()
+    };
+    let paper = paper_jar.as_deref().map(|jar| (jar, paper_world.as_path()));
+    if run_vanilla_client_session(cfg, "minecraft:stone", "end_portal_parity", paper).await {
+        let landing = Vec3::new(100.5, 49.0, 0.5);
+        let expected = (String::from("minecraft:the_end"), landing, 1);
+        assert_eq!(
+            saved_portal_player(&world, uuid),
+            expected,
+            "ZCraft saved player"
+        );
+        if paper.is_some() {
+            assert_eq!(
+                saved_portal_player(&paper_world, uuid),
+                expected,
+                "Paper saved player"
+            );
+        }
+    } else {
+        assert!(
+            paper.is_none(),
+            "Selected Paper comparison requires the 26.3 client classes"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn saved_portal_player(world: &Path, uuid: uuid::Uuid) -> (String, zcraft::core::Vec3, u16) {
+    use zcraft::entity::ItemStack;
+    use zcraft::nbt::{NbtAccounter, NbtTag, read_auto_named_root};
+    use zcraft::server::level::peek_saved_player_join_state;
+
+    let path = world.join("playerdata");
+    let join = peek_saved_player_join_state(&path, uuid).expect("saved End position");
+    let bytes = std::fs::read(path.join(format!("{uuid}.dat"))).unwrap();
+    let (_, NbtTag::Compound(nbt)) =
+        read_auto_named_root(&bytes, &mut NbtAccounter::unlimited()).unwrap()
+    else {
+        panic!("invalid saved player");
+    };
+    let eye_id = zcraft::core::GameRegistries::global()
+        .item_id("minecraft:ender_eye")
+        .unwrap();
+    let eyes = nbt
+        .get_list("Inventory")
+        .unwrap()
+        .iter()
+        .filter_map(|tag| match tag {
+            NbtTag::Compound(item) => ItemStack::from_nbt(item),
+            _ => None,
+        })
+        .filter(|stack| stack.item_id == eye_id)
+        .map(|stack| u16::from(stack.count))
+        .sum();
+    (join.dimension, join.position, eyes)
+}
+
+#[tokio::test]
 async fn vanilla_minecraft_classes_headless_client_full_session() {
     run_vanilla_client_against(
         ServerConfig {
@@ -432,7 +683,16 @@ async fn run_vanilla_client_against(
     cfg: ServerConfig,
     expected_floor: &'static str,
     scenario: &'static str,
-) {
+) -> bool {
+    run_vanilla_client_session(cfg, expected_floor, scenario, None).await
+}
+
+async fn run_vanilla_client_session(
+    cfg: ServerConfig,
+    expected_floor: &'static str,
+    scenario: &'static str,
+    paper: Option<(&Path, &Path)>,
+) -> bool {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
     let mc_jar = paperweight.join("taskCache/codebook-minecraft.jar");
@@ -444,13 +704,21 @@ async fn run_vanilla_client_against(
             "Skipping vanilla headless client test (local Paper cache not found at {})",
             mc_jar.display()
         );
-        return;
+        assert!(
+            std::env::var_os("ZCRAFT_REQUIRE_PAPER").is_none(),
+            "Minecraft 26.3 client fixtures are required"
+        );
+        return false;
     }
     let Some((javac_bin, java_bin)) = resolve_jdk_bins() else {
         eprintln!(
             "Skipping vanilla headless client test (no working JDK found; install e.g. `brew install openjdk@21` or set JAVA_HOME)"
         );
-        return;
+        assert!(
+            std::env::var_os("ZCRAFT_REQUIRE_PAPER").is_none(),
+            "Minecraft 26.3 client fixtures are required"
+        );
+        return false;
     };
 
     // Build JVM classpath: Mojang MC 26.3 classes + 39 vanilla dependency jars + base resources
@@ -494,15 +762,18 @@ async fn run_vanilla_client_against(
     // Execute Mojang-backed headless client in a blocking thread
     let run_cp = format!("{}{sep}{compile_cp}", build_dir.display());
     let vanilla_data_dir = manifest_dir.join("assets/vanilla/26.3/data");
+    let client_java = java_bin.clone();
+    let client_classpath = run_cp.clone();
+    let client_data_dir = vanilla_data_dir.clone();
     let output = tokio::task::spawn_blocking(move || {
-        Command::new(&java_bin)
+        Command::new(&client_java)
             .arg("-cp")
-            .arg(&run_cp)
+            .arg(&client_classpath)
             .arg("VanillaHeadlessClient")
             .arg("127.0.0.1")
             .arg(addr.port().to_string())
             .arg("VanillaBot")
-            .arg(&vanilla_data_dir)
+            .arg(&client_data_dir)
             .arg(expected_floor)
             .arg(scenario)
             .output()
@@ -513,7 +784,6 @@ async fn run_vanilla_client_against(
 
     let _ = shutdown_tx.send(true);
     server_task.await.unwrap();
-    let _ = std::fs::remove_dir_all(&build_dir);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -522,4 +792,41 @@ async fn run_vanilla_client_against(
         "VanillaHeadlessClient failed (status={:?}):\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}",
         output.status
     );
+    if let Some((jar, fixture)) = paper {
+        let output = Command::new("python3")
+            .arg(manifest_dir.join("tools/paper_server_behavior.py"))
+            .arg("--end-portal")
+            .arg(jar)
+            .arg(fixture)
+            .arg(java_bin)
+            .arg(run_cp)
+            .arg(vanilla_data_dir)
+            .output()
+            .expect("run dedicated Paper portal scenario");
+        assert!(
+            output.status.success(),
+            "Dedicated Paper portal scenario failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reference_stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            portal_snapshot(&stdout),
+            portal_snapshot(&reference_stdout),
+            "Survival End entry differs from dedicated Paper"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&build_dir);
+    true
+}
+
+fn portal_snapshot(stdout: &str) -> serde_json::Value {
+    let snapshot = stdout
+        .lines()
+        .find_map(|line| {
+            line.split_once("ZCRAFT_PORTAL_SNAPSHOT ")
+                .map(|(_, snapshot)| snapshot)
+        })
+        .unwrap_or_else(|| panic!("missing End portal snapshot:\n{stdout}"));
+    serde_json::from_str(snapshot).expect("decode End portal snapshot")
 }

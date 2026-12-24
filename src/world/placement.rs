@@ -13,8 +13,7 @@ pub struct BlockPlacementContext<'a> {
     pub in_water: bool,
     /// True when placing a slab onto an existing matching slab to form a double slab.
     pub merge_double: bool,
-    /// True when the clicked block itself is replaceable (air/water/grass), so click_y selects
-    /// slab/stairs vertical half; otherwise the clicked face does.
+    /// True when the clicked block itself is replaceable (air/water/grass).
     pub replace_clicked: bool,
     /// Existing target block state (0 = air) and horizontal neighbors for shape joining.
     pub target_state: u32,
@@ -124,9 +123,13 @@ pub fn resolve_placement_state(ctx: &BlockPlacementContext<'_>) -> u32 {
         props.push(("facing".to_owned(), facing.to_owned()));
     }
 
-    // Stairs half (top/bottom).
+    // Slabs and stairs use the clicked face first and the hit height for horizontal faces.
+    let top_half = ctx.clicked_face == Direction::Down
+        || (is_horizontal(ctx.clicked_face) && ctx.click_y > 0.5);
     if prop_value(&default_props, "half").is_some() && !ctx.block_name.ends_with("_door") {
-        let top = if ctx.replace_clicked {
+        let top = if ctx.block_name.ends_with("_stairs") {
+            top_half
+        } else if ctx.replace_clicked {
             ctx.click_y > 0.5
         } else {
             ctx.clicked_face == Direction::Down
@@ -141,11 +144,7 @@ pub fn resolve_placement_state(ctx: &BlockPlacementContext<'_>) -> u32 {
     if ctx.block_name.ends_with("_slab") && prop_value(&default_props, "type").is_some() {
         let value = if ctx.merge_double {
             "double"
-        } else if if ctx.replace_clicked {
-            ctx.click_y > 0.5
-        } else {
-            ctx.clicked_face == Direction::Down
-        } {
+        } else if top_half {
             "top"
         } else {
             "bottom"

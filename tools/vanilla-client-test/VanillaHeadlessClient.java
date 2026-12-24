@@ -119,6 +119,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.BlockHitResult;
 
 /**
  * Headless Minecraft 26.3 integration test client powered directly by Mojang's vanilla
@@ -223,6 +225,25 @@ public final class VanillaHeadlessClient {
             }
             seen.add(pkt.getPos() + "=" + pkt.getBlockState());
         }
+    }
+
+    private static ClientboundContainerSetContentPacket clickPlayerInventory(
+        Connection conn,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundContainerSetContentPacket> updates,
+        ClientboundContainerSetContentPacket inventory,
+        int slot,
+        net.minecraft.world.inventory.ContainerInput input
+    ) throws InterruptedException {
+        updates.clear();
+        conn.send(new ServerboundContainerClickPacket(
+            0, inventory.stateId(), (short) slot, (byte) 0, input,
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(), net.minecraft.network.HashedStack.EMPTY
+        ));
+        var update = updates.poll(5, TimeUnit.SECONDS);
+        if (update == null) {
+            throw new AssertionError("No inventory update after clicking slot " + slot);
+        }
+        return update;
     }
 
     private static ClientboundBlockChangedAckPacket awaitAck(
@@ -663,6 +684,84 @@ public final class VanillaHeadlessClient {
             + ", lightUpdates=" + lightUpdates.size());
     }
 
+    private static void compareEndPortal(
+        Connection conn,
+        ClientboundLoginPacket login,
+        ClientboundPlayerPositionPacket initialPosition,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockUpdatePacket> updates,
+        java.util.concurrent.LinkedBlockingQueue<ClientboundBlockChangedAckPacket> acks,
+        CompletableFuture<ClientboundRespawnPacket> respawn,
+        CompletableFuture<ClientboundPlayerPositionPacket> arrival
+    ) throws Exception {
+        if (login.commonPlayerSpawnInfo().gameType() != net.minecraft.world.level.GameType.SURVIVAL) {
+            throw new AssertionError("Portal comparison requires Survival mode");
+        }
+        var start = initialPosition.change();
+        if (!start.position().equals(new Vec3(3.5, -46.0, 3.5))) {
+            throw new AssertionError("Wrong portal fixture position: " + start.position());
+        }
+        conn.send(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
+        var frames = new ArrayList<BlockPos>();
+        for (int k = 2; k <= 4; k++) {
+            frames.add(new BlockPos(k, -48, 1));
+            frames.add(new BlockPos(k, -48, 5));
+            frames.add(new BlockPos(1, -48, k));
+            frames.add(new BlockPos(5, -48, k));
+        }
+        var frameStates = new ArrayList<Integer>();
+        int sequence = 100;
+        for (BlockPos frame : frames) {
+            conn.send(new ServerboundUseItemOnPacket(net.minecraft.world.InteractionHand.MAIN_HAND,
+                new BlockHitResult(new Vec3(frame.getX() + 0.5, frame.getY() + 0.8125, frame.getZ() + 0.5),
+                    Direction.UP, frame, false), sequence));
+            var state = awaitBlockUpdate(updates, frame, 5000).getBlockState();
+            if (!state.is(Blocks.END_PORTAL_FRAME)
+                    || !state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.EYE)) {
+                throw new AssertionError("Frame was not filled at " + frame + ": " + state);
+            }
+            frameStates.add(net.minecraft.world.level.block.Block.getId(state));
+            awaitAck(acks, sequence++, 5000);
+        }
+
+        Map<BlockPos, Integer> portalStates = new HashMap<>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (portalStates.size() < 9 && System.nanoTime() < deadline) {
+            var update = updates.poll(100, TimeUnit.MILLISECONDS);
+            if (update == null) continue;
+            var pos = update.getPos();
+            if (pos.getY() == -48 && pos.getX() >= 2 && pos.getX() <= 4
+                    && pos.getZ() >= 2 && pos.getZ() <= 4 && update.getBlockState().is(Blocks.END_PORTAL)) {
+                portalStates.put(pos, net.minecraft.world.level.block.Block.getId(update.getBlockState()));
+            }
+        }
+        if (portalStates.size() != 9) {
+            throw new AssertionError("Expected nine portal block updates, got " + portalStates);
+        }
+        var orderedPortalStates = new ArrayList<Integer>();
+        for (int x = 2; x <= 4; x++) {
+            for (int z = 2; z <= 4; z++) orderedPortalStates.add(portalStates.get(new BlockPos(x, -48, z)));
+        }
+        // Step off the fixture pedestal and fall into the activated portal. Vanilla/Paper accept at most
+        // one position packet per tick and reset that flag on ClientTickEnd (sent at the end of each tick).
+        double[][] steps = {{4.5, -46.0, 3.5}, {4.5, -47.0, 3.5}, {4.5, -48.0, 3.5}};
+        for (double[] step : steps) {
+            conn.send(new ServerboundMovePlayerPacket.Pos(step[0], step[1], step[2], false, false));
+            conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+            Thread.sleep(100);
+        }
+        var target = respawn.get(45, TimeUnit.SECONDS).commonPlayerSpawnInfo();
+        var landing = arrival.get(15, TimeUnit.SECONDS).change().position();
+        var dimension = target.dimension().identifier().toString();
+        if (!dimension.equals("minecraft:the_end") || target.gameType() != net.minecraft.world.level.GameType.SURVIVAL) {
+            throw new AssertionError("Expected to arrive in the End in Survival: " + target);
+        }
+        System.out.println("ZCRAFT_PORTAL_SNAPSHOT " + new com.google.gson.Gson().toJson(Map.of(
+            "frames", frameStates, "portal", orderedPortalStates, "dimension", dimension,
+            "landing", new double[]{landing.x, landing.y, landing.z}
+        )));
+        conn.disconnect(net.minecraft.network.chat.Component.literal("Portal comparison complete"));
+    }
+
     private static void runFullPlaySession(String host, int port, String playerName, java.nio.file.Path dataDir, String expectedFloor, String scenario, EventLoopGroupHolder eventLoop) throws Exception {
         Connection conn = Connection.connectToServer(new InetSocketAddress(host, port), eventLoop, null);
 
@@ -701,6 +800,8 @@ public final class VanillaHeadlessClient {
         java.util.concurrent.LinkedBlockingQueue<ClientboundUpdateAttributesPacket> attrUpdates = new java.util.concurrent.LinkedBlockingQueue<>();
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
+        CompletableFuture<ClientboundPlayerPositionPacket> portalArrival = new CompletableFuture<>();
+        boolean portalParity = scenario.equals("end_portal_parity");
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
             new AtomicReference<>(chunkBatchFinishedFut);
         CompletableFuture<Throwable> disconnectErr = new CompletableFuture<>();
@@ -772,11 +873,23 @@ public final class VanillaHeadlessClient {
                         totalPlayPackets.incrementAndGet();
                         if (pkt instanceof ClientboundLoginPacket p) playLoginFut.complete(p);
                         else if (pkt instanceof ClientboundSetDefaultSpawnPositionPacket p) defaultSpawnFut.complete(p);
-                        else if (pkt instanceof ClientboundPlayerPositionPacket p) playerPosFut.complete(p);
+                        else if (pkt instanceof ClientboundPlayerPositionPacket p) {
+                            playerPosFut.complete(p);
+                            if (portalParity) {
+                                var move = p.change();
+                                var pos = move.position();
+                                conn.send(new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
+                                    p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
+                                if (respawnFut.isDone()) portalArrival.complete(p);
+                            }
+                        }
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
                         else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) receivedChunks.add(p);
-                        else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) activeBatchFinishedRef.get().complete(p);
+                        else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) {
+                            if (portalParity) conn.send(new net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket(10.0F));
+                            activeBatchFinishedRef.get().complete(p);
+                        }
                         else if (pkt instanceof ClientboundRespawnPacket p) respawnFut.complete(p);
                         else if (pkt instanceof ClientboundCommandsPacket p) commandsFut.complete(p);
                         else if (pkt instanceof ClientboundContainerSetContentPacket p) {
@@ -791,6 +904,9 @@ public final class VanillaHeadlessClient {
                         }
                         else if (pkt instanceof ClientboundUpdateAttributesPacket p) attrUpdates.add(p);
                         else if (pkt instanceof ClientboundBlockUpdatePacket p) blockUpdates.add(p);
+                        else if (portalParity && pkt instanceof net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket p) {
+                            p.runUpdates((pos, state) -> blockUpdates.add(new ClientboundBlockUpdatePacket(pos.immutable(), state)));
+                        }
                         else if (pkt instanceof ClientboundBlockChangedAckPacket p) blockAcks.add(p);
                         else if (pkt instanceof ClientboundSystemChatPacket p) chats.add(p);
                         else if (pkt instanceof ClientboundSetEntityDataPacket p) entityDatas.add(p);
@@ -916,6 +1032,18 @@ public final class VanillaHeadlessClient {
         System.out.println("[Login] OK (compression + LoginFinished + LoginAcknowledged decoded by vanilla Netty)");
 
         configFinishedFut.get(10, TimeUnit.SECONDS);
+        int appliedStaticTagRegistries = 0;
+        for (Map.Entry<ResourceKey<? extends Registry<?>>, net.minecraft.tags.TagNetworkSerialization.NetworkPayload> tagEntry
+            : syncedTags.entrySet()) {
+            if (syncedEntries.containsKey(tagEntry.getKey()) || tagEntry.getValue().isEmpty()) {
+                continue;
+            }
+            Registry<?> staticRegistry = BuiltInRegistries.REGISTRY.getValue(tagEntry.getKey().identifier());
+            if (staticRegistry instanceof net.minecraft.core.WritableRegistry<?> writable) {
+                applyServerTags(writable, tagEntry.getValue());
+                appliedStaticTagRegistries++;
+            }
+        }
         Map<ResourceKey<? extends Registry<?>>, RegistryDataLoader.NetworkedRegistryData> syncedRegistries = new HashMap<>();
         syncedEntries.forEach((k, v) -> syncedRegistries.put(
             k,
@@ -944,15 +1072,23 @@ public final class VanillaHeadlessClient {
             .forEach(net.minecraft.core.component.DataComponentInitializers.PendingComponents::apply);
 
         var decorator = RegistryFriendlyByteBuf.decorator(fullAccess);
-        conn.setupInboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(decorator), playListener);
-        conn.send(ServerboundFinishConfigurationPacket.INSTANCE);
-        conn.setupOutboundProtocol(GameProtocols.SERVERBOUND_TEMPLATE.bind(decorator, new GameProtocols.Context() {
+        var playInbound = GameProtocols.CLIENTBOUND_TEMPLATE.bind(decorator);
+        var playOutbound = GameProtocols.SERVERBOUND_TEMPLATE.bind(decorator, new GameProtocols.Context() {
             @Override
             public boolean hasInfiniteMaterials() { return true; }
             @Override
             public boolean canUseCommandBlocks() { return true; }
-        }));
-        System.out.println("[Configuration] OK: enabledFeatures=" + enabledFeatures + ", syncedRegistries=" + syncedEntries.size() + ", tagRegistries=" + syncedTags.size());
+        });
+        // Send FinishConfiguration and swap both directions to Play in one channel event-loop task.
+        // Otherwise a fast server (e.g. ZCraft) can send ClientboundPlayerPositionPacket while the outbound
+        // pipeline is still unconfigured, dropping the client's ServerboundAcceptTeleportationPacket reply.
+        connectionEventLoop(conn).execute(() -> {
+            conn.send(ServerboundFinishConfigurationPacket.INSTANCE);
+            conn.setupInboundProtocol(playInbound, playListener);
+            conn.setupOutboundProtocol(playOutbound);
+        });
+        System.out.println("[Configuration] OK: enabledFeatures=" + enabledFeatures + ", syncedRegistries=" + syncedEntries.size()
+            + ", tagRegistries=" + syncedTags.size() + ", staticTagRegistries=" + appliedStaticTagRegistries);
         if (!enabledFeatures.contains(Identifier.withDefaultNamespace("vanilla"))) {
             throw new AssertionError("Missing minecraft:vanilla enabled feature");
         }
@@ -969,6 +1105,22 @@ public final class VanillaHeadlessClient {
             throw new AssertionError("Timed out waiting for PlayLogin! connected=" + conn.isConnected()
                 + " disconnection=" + conn.getDisconnectionDetails()
                 + " totalPlayPackets=" + totalPlayPackets.get(), te);
+        }
+        if (portalParity) {
+            // ZCraft uses the vanilla batched chunk sender, while Paper's Moonrise chunk loader sends
+            // chunks directly without ChunkBatchStart/Finished; accept either signal that initial chunks arrived.
+            long chunkDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+            while (receivedChunks.isEmpty() && !chunkBatchFinishedFut.isDone()
+                    && System.nanoTime() < chunkDeadline) {
+                Thread.sleep(20);
+            }
+            if (receivedChunks.isEmpty() && !chunkBatchFinishedFut.isDone()) {
+                throw new AssertionError("Timed out waiting for initial chunks (chunks=" + receivedChunks.size()
+                    + ", batchFinished=" + chunkBatchFinishedFut.isDone() + ")");
+            }
+            compareEndPortal(conn, loginPkt, playerPosFut.get(10, TimeUnit.SECONDS),
+                blockUpdates, blockAcks, respawnFut, portalArrival);
+            return;
         }
         ClientboundSetDefaultSpawnPositionPacket defaultSpawn = defaultSpawnFut.get(5, TimeUnit.SECONDS);
         ClientboundPlayerPositionPacket playerPos = playerPosFut.get(5, TimeUnit.SECONDS);
@@ -988,6 +1140,31 @@ public final class VanillaHeadlessClient {
         }
         if (invPkt.items().size() != 46) {
             throw new AssertionError("Expected 46 inventory slots, got " + invPkt.items().size());
+        }
+
+        if (scenario.equals("end_progression_rejoin")) {
+            var spawn = loginPkt.commonPlayerSpawnInfo();
+            if (!spawn.dimension().identifier().toString().equals("minecraft:the_end")
+                    || spawn.gameType() != net.minecraft.world.level.GameType.SURVIVAL) {
+                throw new AssertionError("Rejoin should restore the End dimension and Survival mode");
+            }
+            if (invPkt.items().stream().anyMatch(item -> item.is(net.minecraft.world.item.Items.ENDER_EYE))) {
+                throw new AssertionError("Consumed eyes returned after restart");
+            }
+            var arrival = receivedChunks.stream().filter(c -> c.x() == 6 && c.z() == 0)
+                .findFirst().orElseThrow(() -> new AssertionError("Missing End arrival chunk"));
+            var factory = PalettedContainerFactory.create(frozenRegistriesRef.get());
+            var buffer = arrival.chunkData().getReadBuffer();
+            LevelChunkSection floor = null;
+            for (int i = 0; i < 4; i++) {
+                floor = new LevelChunkSection(factory);
+                floor.read(buffer);
+            }
+            if (!floor.getBlockState(4, 0, 0).is(Blocks.OBSIDIAN)) {
+                throw new AssertionError("End arrival platform was lost after restart");
+            }
+            conn.disconnect(net.minecraft.network.chat.Component.literal("End restart fixture complete"));
+            return;
         }
 
         // Decode chunk (0, 0) using Mojang's own LevelChunkSection.read()!
@@ -1013,6 +1190,63 @@ public final class VanillaHeadlessClient {
             throw new AssertionError("Trailing bytes in chunk buffer: " + chunkBuf.readableBytes());
         }
         System.out.println("[Play/Chunks] OK: decoded " + receivedChunks.size() + " chunks via vanilla LevelChunkSection (floor=" + floorBlock + ", 0 trailing bytes)");
+
+        if (scenario.equals("end_progression")) {
+            if (loginPkt.commonPlayerSpawnInfo().gameType() != net.minecraft.world.level.GameType.SURVIVAL) {
+                throw new AssertionError("End portal progression fixture must start in Survival");
+            }
+            var pickup = net.minecraft.world.inventory.ContainerInput.PICKUP;
+            var craftAll = net.minecraft.world.inventory.ContainerInput.QUICK_MOVE;
+            var crafting = clickPlayerInventory(conn, contentUpdates, invPkt, 36, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 1, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 0, craftAll);
+            if (!crafting.items().get(36).is(net.minecraft.world.item.Items.BLAZE_POWDER)) {
+                throw new AssertionError("Blaze rods did not craft into powder");
+            }
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 36, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 1, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 37, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 2, pickup);
+            crafting = clickPlayerInventory(conn, contentUpdates, crafting, 0, craftAll);
+            if (!crafting.items().get(36).is(net.minecraft.world.item.Items.ENDER_EYE)
+                    || crafting.items().get(36).getCount() != 12) {
+                throw new AssertionError("Powder and pearls did not craft twelve eyes");
+            }
+            conn.send(new ServerboundMovePlayerPacket.Pos(3.5, -48.0, 3.5, true, false));
+            var frames = new java.util.ArrayList<BlockPos>();
+            for (int k = 2; k <= 4; k++) {
+                frames.add(new BlockPos(k, -48, 1));
+                frames.add(new BlockPos(k, -48, 5));
+                frames.add(new BlockPos(1, -48, k));
+                frames.add(new BlockPos(5, -48, k));
+            }
+            int sequence = 100;
+            for (BlockPos frame : frames) {
+                conn.send(new ServerboundUseItemOnPacket(net.minecraft.world.InteractionHand.MAIN_HAND,
+                    new net.minecraft.world.phys.BlockHitResult(
+                        new net.minecraft.world.phys.Vec3(frame.getX() + 0.5, frame.getY() + 0.8125, frame.getZ() + 0.5),
+                        Direction.UP, frame, false), sequence));
+                var update = awaitBlockUpdate(blockUpdates, frame, 5000);
+                if (!update.getBlockState().getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.EYE)) {
+                    throw new AssertionError("Unfilled frame at " + frame);
+                }
+                awaitAck(blockAcks, sequence++, 5000);
+            }
+            var endPortal = awaitBlockUpdate(blockUpdates, new BlockPos(4, -48, 4), 5000);
+            if (!endPortal.getBlockState().is(Blocks.END_PORTAL)) {
+                throw new AssertionError("Expected a live portal after placing the twelfth eye");
+            }
+            conn.send(new ServerboundMovePlayerPacket.Pos(3.55, -48.0, 3.5, true, false));
+            var respawn = respawnFut.get(15, TimeUnit.SECONDS);
+            if (!respawn.commonPlayerSpawnInfo().dimension().identifier().toString().equals("minecraft:the_end")) {
+                throw new AssertionError("The activated portal did not transport the player to the End");
+            }
+            if (bossEvents.poll(15, TimeUnit.SECONDS) == null) {
+                throw new AssertionError("No dragon boss bar after entering the End through the portal");
+            }
+            conn.disconnect(net.minecraft.network.chat.Component.literal("Survival end portal fixture complete"));
+            return;
+        }
 
         // Test gameplay roundtrips: Move + Break block + Chat command (/list)
         conn.send(new ServerboundMovePlayerPacket.Pos(2.5, -48.0, 2.5, true, false));
@@ -1395,6 +1629,27 @@ public final class VanillaHeadlessClient {
             + " invSlots=" + invPkt.items().size()
             + " totalPlayPackets=" + totalPlayPackets.get());
         conn.disconnect(net.minecraft.network.chat.Component.literal("Test complete"));
+    }
+
+    private static io.netty.channel.EventLoop connectionEventLoop(Connection conn) {
+        try {
+            java.lang.reflect.Field field = Connection.class.getDeclaredField("channel");
+            field.setAccessible(true);
+            return ((io.netty.channel.Channel) field.get(conn)).eventLoop();
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void applyServerTags(
+        net.minecraft.core.WritableRegistry registry,
+        net.minecraft.tags.TagNetworkSerialization.NetworkPayload payload
+    ) {
+        // Server-synced tags use server registry ids; for static registries both sides share the same vanilla ids.
+        Map<net.minecraft.tags.TagKey<?>, List<net.minecraft.core.Holder<?>>> tags =
+            net.minecraft.tags.TagLoader.loadTagsFromNetwork(payload, registry);
+        registry.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult(registry.key(), tags)).apply();
     }
 
     @SuppressWarnings("unchecked")

@@ -133,6 +133,7 @@ impl SimulationBlocks {
                 | "minecraft:tnt"
                 | "minecraft:dispenser"
                 | "minecraft:dropper"
+                | "minecraft:hopper"
                 | "minecraft:note_block"
                 | "minecraft:tripwire_hook"
                 | "minecraft:iron_door"

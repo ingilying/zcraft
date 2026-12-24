@@ -41,6 +41,15 @@ pub enum BlockEntity {
 }
 
 impl BlockEntity {
+    pub fn into_item_contents(self) -> Vec<ItemStack> {
+        match self {
+            Self::Chest { items } => items.into_values().collect(),
+            Self::Furnace { items, .. } => items.to_vec(),
+            Self::Hopper { items } | Self::BrewingStand { items, .. } => items.to_vec(),
+            Self::Sign { .. } | Self::Beacon { .. } => Vec::new(),
+        }
+    }
+
     pub fn new_chest() -> Self {
         Self::Chest {
             items: BTreeMap::new(),

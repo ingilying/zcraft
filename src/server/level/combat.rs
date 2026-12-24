@@ -114,6 +114,13 @@ impl ServerLevel {
         let Some((attacker_dim, attacker_pos)) = self
             .entities
             .get(&attacker_id)
+            .filter(|entity| {
+                entity.living.is_some_and(|living| !living.dead)
+                    && entity
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| player.game_mode != GameMode::Spectator)
+            })
             .map(|e| (e.dimension.clone(), e.transform.position))
         else {
             return;
@@ -133,7 +140,11 @@ impl ServerLevel {
                 }
                 return;
             }
-            if self.dragon_fight.dragon_entity_id == Some(target_id) {
+            if self
+                .dragon_fight
+                .dragon_entity_id
+                .is_some_and(|id| (id..=id + 8).contains(&target_id))
+            {
                 if attacker_pos.distance_squared(self.dragon_fight.pos) <= 225.0 {
                     let tables = crate::core::GameplayTables::global();
                     let damage = if let Some(attacker) = self.entities.get_mut(&attacker_id)

@@ -104,12 +104,18 @@ impl RTreeNode {
         bounds_distance_sq(self.bounds(), target)
     }
 
-    fn search(&self, target: &[i64; 7], best: &mut (i64, u32)) {
+    fn search(&self, target: &[i64; 7], best: &mut (i64, Option<ClimateLeaf>)) {
         match self {
             Self::Leaf { bounds, biome_id } => {
                 let d = bounds_distance_sq(bounds, target);
                 if d < best.0 {
-                    *best = (d, *biome_id);
+                    *best = (
+                        d,
+                        Some(ClimateLeaf {
+                            bounds: *bounds,
+                            biome_id: *biome_id,
+                        }),
+                    );
                 }
             }
             Self::SubTree { children, .. } => {
@@ -238,6 +244,12 @@ fn build_tree(mut nodes: Vec<RTreeNode>) -> RTreeNode {
     RTreeNode::SubTree { bounds, children }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ClimateLeaf {
+    bounds: Bounds7,
+    biome_id: u32,
+}
+
 /// 6-way R-Tree for fast 6D multi-noise biome lookup.
 #[derive(Debug)]
 pub struct ClimateRTree {
@@ -290,10 +302,24 @@ impl ClimateRTree {
     /// Finds the nearest biome registry ID for `target` in 6D climate space.
     #[inline]
     pub fn sample(&self, target: ClimatePoint) -> u32 {
+        self.sample_cached(target, &mut None)
+    }
+
+    /// Reuses the nearest leaf across successive samples in one biome search, including
+    /// vanilla's preference for that leaf when it ties for the next point.
+    pub(super) fn sample_cached(
+        &self,
+        target: ClimatePoint,
+        previous: &mut Option<ClimateLeaf>,
+    ) -> u32 {
         let coords = target.to_target_7d();
-        let mut best = (i64::MAX, 0u32);
+        let mut best = (
+            previous.map_or(i64::MAX, |leaf| bounds_distance_sq(&leaf.bounds, &coords)),
+            *previous,
+        );
         self.root.search(&coords, &mut best);
-        best.1
+        *previous = best.1;
+        best.1.map_or(0, |leaf| leaf.biome_id)
     }
 }
 

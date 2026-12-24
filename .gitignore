@@ -22,4 +22,8 @@ eula.txt
 .idea/
 .vscode/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Build-time generated code is produced under OUT_DIR; src/generated/ and assets/ are tracked.

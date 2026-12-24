@@ -2,6 +2,11 @@ name: Paper parity
 
 on:
   workflow_dispatch:
+    inputs:
+      run_dedicated_server:
+        description: Run dedicated Paper scenarios and accept the Minecraft EULA for the temporary test server
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -56,9 +61,44 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run world generation and storage comparisons
+      - name: Run Paper comparisons
+        env:
+          ZCRAFT_REQUIRE_PAPER: '1'
         run: >-
           cargo test --locked
           --test paper_worldgen_parity
           --test paper_full_worldgen_parity
           --test mca_interop
+          --test paper_module_behavior
+          --test end_progression
+          --test paper_server_behavior
+
+      - name: Verify survival End portal and reconnect with the 26.3 headless client
+        env:
+          ZCRAFT_REQUIRE_PAPER: '1'
+        run: cargo test --locked --test vanilla_headless_client vanilla_minecraft_classes_fill_end_portal_in_survival
+
+      - name: Build dedicated Paper server
+        if: ${{ inputs.run_dedicated_server }}
+        working-directory: Paper
+        env:
+          GIT_AUTHOR_NAME: GitHub Actions
+          GIT_AUTHOR_EMAIL: no-reply@github.com
+          GIT_COMMITTER_NAME: GitHub Actions
+          GIT_COMMITTER_EMAIL: no-reply@github.com
+        run: |
+          ./gradlew applyPatches
+          ./gradlew createBundlerJar
+
+      - name: Compare dedicated Paper server snapshots
+        if: ${{ inputs.run_dedicated_server }}
+        env:
+          ZCRAFT_PAPER_EULA_ACCEPTED: '1'
+        run: |
+          jar=$(find Paper/paper-server/build/libs -maxdepth 1 -name 'paper-bundler-*.jar' -print -quit)
+          test -n "$jar"
+          export ZCRAFT_PAPER_SERVER_JAR="$jar"
+          export ZCRAFT_REQUIRE_PAPER=1
+          export ZCRAFT_REQUIRE_PAPER_SERVER=1
+          cargo test --locked --test paper_server_behavior
+          cargo test --locked --test vanilla_headless_client dedicated_paper_end_portal_survival_comparison

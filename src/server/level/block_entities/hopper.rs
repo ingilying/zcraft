@@ -35,6 +35,14 @@ impl ServerLevel {
                 }
             }
             for pos in hoppers {
+                let state = self.get_world_block_sync(&dim, pos);
+                let properties = BlockStateTable::global().properties(state);
+                if properties
+                    .iter()
+                    .any(|(key, value)| key == "enabled" && value == "false")
+                {
+                    continue;
+                }
                 let Some(BlockEntity::Hopper { mut items }) =
                     self.read_block_entity(&dim, pos).await
                 else {
@@ -112,9 +120,7 @@ impl ServerLevel {
                     }
                 }
                 // 2. Push one item along the hopper's `facing` block state property.
-                let hopper_state = self.get_world_block_in(&dim, pos).await;
-                let out_dir = BlockStateTable::global()
-                    .properties(hopper_state)
+                let out_dir = properties
                     .into_iter()
                     .find(|(k, _)| k == "facing")
                     .map(|(_, v)| match v.as_str() {
@@ -134,20 +140,14 @@ impl ServerLevel {
                         BlockEntity::Chest {
                             items: mut chest_items,
                         } => {
-                            let mut map: Vec<ItemStack> = (0..27)
-                                .map(|i| chest_items.get(&(i as u8)).cloned().unwrap_or_default())
-                                .collect();
-                            let probe = items[source_slot].clone();
-                            if vec_can_accept(&map, &probe) {
+                            let slot = (0..27).find(|slot| {
+                                chest_items.get(slot).is_none_or(|target| {
+                                    slot_can_accept(target, &items[source_slot])
+                                })
+                            });
+                            if let Some(slot) = slot {
                                 let one = items[source_slot].split(1);
-                                let ok = insert_into_vec(&mut map, one);
-                                debug_assert!(ok);
-                                chest_items.clear();
-                                for (i, stack) in map.into_iter().enumerate() {
-                                    if !stack.is_empty() {
-                                        chest_items.insert(i as u8, stack);
-                                    }
-                                }
+                                insert_one(chest_items.entry(slot).or_default(), one);
                                 self.write_block_entity(
                                     &dim,
                                     target_pos,
@@ -251,53 +251,29 @@ impl ServerLevel {
 }
 
 fn hopper_can_accept(items: &[ItemStack; 5], stack: &ItemStack) -> bool {
-    !stack.is_empty()
-        && items.iter().any(|slot| {
-            slot.is_empty() || (slot.can_stack_with(stack) && slot.count < slot.max_stack_size())
-        })
+    !stack.is_empty() && items.iter().any(|slot| slot_can_accept(slot, stack))
 }
 
-fn vec_can_accept(slots: &[ItemStack], stack: &ItemStack) -> bool {
-    !stack.is_empty()
-        && slots.iter().any(|slot| {
-            slot.is_empty() || (slot.can_stack_with(stack) && slot.count < slot.max_stack_size())
-        })
+fn slot_can_accept(slot: &ItemStack, stack: &ItemStack) -> bool {
+    slot.is_empty() || (slot.can_stack_with(stack) && slot.count < slot.max_stack_size())
 }
 
-fn hopper_insert(items: &mut [ItemStack; 5], mut stack: ItemStack) -> Option<ItemStack> {
+fn hopper_insert(items: &mut [ItemStack; 5], stack: ItemStack) -> Option<ItemStack> {
     if stack.is_empty() {
         return None;
     }
-    for slot in items.iter_mut() {
-        if slot.can_stack_with(&stack) && slot.count < slot.max_stack_size() {
-            slot.count += 1;
-            return None;
-        }
-    }
-    for slot in items.iter_mut() {
-        if slot.is_empty() {
-            *slot = stack.split(1);
-            return None;
-        }
+    if let Some(slot) = items.iter_mut().find(|slot| slot_can_accept(slot, &stack)) {
+        insert_one(slot, stack);
+        return None;
     }
     Some(stack)
 }
 
-fn insert_into_vec(slots: &mut [ItemStack], mut stack: ItemStack) -> bool {
-    if stack.is_empty() {
-        return false;
+fn insert_one(slot: &mut ItemStack, stack: ItemStack) {
+    debug_assert_eq!(stack.count, 1);
+    if slot.is_empty() {
+        *slot = stack;
+    } else {
+        slot.count += 1;
     }
-    for slot in slots.iter_mut() {
-        if slot.can_stack_with(&stack) && slot.count < slot.max_stack_size() {
-            slot.count += 1;
-            return true;
-        }
-    }
-    for slot in slots.iter_mut() {
-        if slot.is_empty() {
-            *slot = stack.split(1);
-            return true;
-        }
-    }
-    false
 }

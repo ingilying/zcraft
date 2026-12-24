@@ -271,6 +271,7 @@ impl ZCraftServer {
                 let mut defaults = LevelData {
                     level_name,
                     seed: effective_seed,
+                    game_type: config.default_game_mode as u8,
                     ..Default::default()
                 };
                 if !level_dat_existed && !is_void {
@@ -287,6 +288,7 @@ impl ZCraftServer {
             } else {
                 let mut defaults = LevelData {
                     seed: effective_seed,
+                    game_type: config.default_game_mode as u8,
                     ..Default::default()
                 };
                 if !is_void {
@@ -337,6 +339,9 @@ impl ZCraftServer {
             .map(level::load_ops_file)
             .unwrap_or_default();
 
+        let dragon_killed = Arc::new(std::sync::atomic::AtomicBool::new(
+            loaded_level_data.dragon_killed,
+        ));
         let configure_actor = |actor: &mut DimensionActor, save_level_dat: bool| {
             let lvl = actor.level_mut();
             lvl.set_gameplay_data(Arc::clone(&gameplay));
@@ -344,6 +349,8 @@ impl ZCraftServer {
                 lvl.set_spawn_table(Arc::clone(table));
             }
             lvl.enforce_op = config.enforce_op;
+            lvl.default_game_mode = config.default_game_mode;
+            lvl.dragon_killed = Arc::clone(&dragon_killed);
             lvl.pause_when_empty_seconds = config.pause_when_empty_seconds;
             for op in &config.ops {
                 lvl.add_op(op.clone());

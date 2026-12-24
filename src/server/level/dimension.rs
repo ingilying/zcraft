@@ -30,6 +30,15 @@ pub const END_SPAWN_POS: Vec3 = Vec3::new(0.5, 65.0, 0.5);
 /// Cooldown ticks after a portal transfer to prevent immediate bounce-back (4 seconds).
 pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
 
+/// Selects the landing behavior independently of the transfer transport.
+#[derive(Debug, Clone, Copy)]
+pub enum PortalArrival {
+    Direct(Option<Vec3>),
+    NetherPortal(Vec3),
+    EndEntry,
+    EndExit,
+}
+
 /// Vanilla empty-dimension threshold (15 seconds = 300 ticks) after which entity/block-entity/spawning ticks pause.
 pub const EMPTY_DIMENSION_PAUSE_TICKS: u32 = 300;
 
@@ -293,6 +302,36 @@ impl ServerLevel {
         target_dim: &str,
         target_pos: Option<Vec3>,
     ) -> bool {
+        self.transfer_player_with_arrival(entity_id, target_dim, PortalArrival::Direct(target_pos))
+            .await
+    }
+
+    async fn transfer_player_with_arrival(
+        &mut self,
+        entity_id: EntityId,
+        target_dim: &str,
+        arrival: PortalArrival,
+    ) -> bool {
+        let mut target_dim = target_dim;
+        let mut arrival = arrival;
+        let mut respawn_yaw = None;
+        if matches!(arrival, PortalArrival::EndExit)
+            && let Some((dim, pos, yaw)) = self
+                .entities
+                .get(&entity_id)
+                .and_then(|e| e.player.as_ref())
+                .and_then(|p| p.respawn_point.clone())
+            && let Some(world) = self.dimensions.get(&dim)
+            && let Some(stand) = end_exit_spawn(&world.chunks, &dim, pos).await
+        {
+            target_dim = if dim == DIM_THE_NETHER {
+                DIM_THE_NETHER
+            } else {
+                DIM_OVERWORLD
+            };
+            arrival = PortalArrival::Direct(Some(stand));
+            respawn_yaw = Some(yaw);
+        }
         let Some((
             target_dim_type_id,
             target_sea_level,
@@ -317,15 +356,27 @@ impl ServerLevel {
                         entity_id,
                         from_dim,
                         target_dim: target_dim.to_owned(),
-                        target_pos,
+                        arrival,
                     });
+                    if let Some(player) = self
+                        .entities
+                        .get_mut(&entity_id)
+                        .and_then(|e| e.player.as_mut())
+                    {
+                        player.portal_cooldown = PORTAL_COOLDOWN_TICKS;
+                    }
                     return true;
                 }
             }
             return false;
         };
 
-        let dest_pos = target_pos.unwrap_or(default_spawn);
+        let dest_pos = match arrival {
+            PortalArrival::Direct(pos) => pos.unwrap_or(default_spawn),
+            PortalArrival::NetherPortal(pos) => self.nether_portal_arrival(target_dim, pos).await,
+            PortalArrival::EndEntry => self.prepare_end_entry().await,
+            PortalArrival::EndExit => default_spawn,
+        };
         let dest_chunk = dest_pos.block_pos().chunk_pos();
 
         let Some((old_dim, player_uuid, entity_type_id, game_mode, view_distance, yaw, pitch)) =
@@ -337,7 +388,7 @@ impl ServerLevel {
                     e.entity_type_id,
                     p.game_mode,
                     p.view_distance,
-                    e.transform.yaw,
+                    respawn_yaw.unwrap_or(e.transform.yaw),
                     e.transform.pitch,
                 ))
             })
@@ -376,6 +427,7 @@ impl ServerLevel {
         if let Some(entity) = self.entities.get_mut(&entity_id) {
             entity.dimension = target_dim.to_owned();
             entity.transform.position = dest_pos;
+            entity.transform.yaw = yaw;
             entity.velocity = Vec3::ZERO;
             entity.dirty_transform = false;
             if let Some(p) = entity.player.as_mut() {
@@ -525,7 +577,14 @@ impl ServerLevel {
         }) else {
             return;
         };
-        if cooldown > 0 {
+        if cooldown > 0
+            || self.entities.get(&entity_id).is_some_and(|entity| {
+                entity.living.as_ref().is_some_and(|living| living.dead)
+                    || entity.player.as_ref().is_some_and(|player| {
+                        player.game_mode == crate::entity::GameMode::Spectator
+                    })
+            })
+        {
             return;
         }
 
@@ -550,8 +609,12 @@ impl ServerLevel {
                         .unwrap_or(8.0)
                         .max(1.0);
                     let dest = Vec3::new(pos.x / scale, pos.y.clamp(33.0, 118.0), pos.z / scale);
-                    self.transfer_player_dimension(entity_id, DIM_THE_NETHER, Some(dest))
-                        .await;
+                    self.transfer_player_with_arrival(
+                        entity_id,
+                        DIM_THE_NETHER,
+                        PortalArrival::NetherPortal(dest),
+                    )
+                    .await;
                 } else if cur_dim == DIM_THE_NETHER && has_dim(DIM_OVERWORLD) {
                     let scale = self
                         .dimensions
@@ -560,21 +623,221 @@ impl ServerLevel {
                         .unwrap_or(8.0)
                         .max(1.0);
                     let dest = Vec3::new(pos.x * scale, pos.y.clamp(-50.0, 200.0), pos.z * scale);
-                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(dest))
-                        .await;
+                    self.transfer_player_with_arrival(
+                        entity_id,
+                        DIM_OVERWORLD,
+                        PortalArrival::NetherPortal(dest),
+                    )
+                    .await;
                 }
             }
             "minecraft:end_portal" => {
-                if cur_dim == DIM_OVERWORLD && has_dim(DIM_THE_END) {
-                    self.transfer_player_dimension(entity_id, DIM_THE_END, Some(END_SPAWN_POS))
-                        .await;
+                if cur_dim != DIM_THE_END && has_dim(DIM_THE_END) {
+                    self.transfer_player_with_arrival(
+                        entity_id,
+                        DIM_THE_END,
+                        PortalArrival::EndEntry,
+                    )
+                    .await;
                 } else if cur_dim == DIM_THE_END && has_dim(DIM_OVERWORLD) {
-                    let spawn = self.overworld_spawn_pos();
-                    self.transfer_player_dimension(entity_id, DIM_OVERWORLD, Some(spawn))
-                        .await;
+                    self.transfer_player_with_arrival(
+                        entity_id,
+                        DIM_OVERWORLD,
+                        PortalArrival::EndExit,
+                    )
+                    .await;
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// Resolves an End exit without consuming a respawn anchor charge.
+pub(super) async fn end_exit_spawn(
+    chunks: &ChunkManager,
+    dim: &str,
+    spawn: BlockPos,
+) -> Option<Vec3> {
+    let blocks = GameRegistries::global();
+    let read = |pos: BlockPos| async move {
+        let chunk = chunks.get_or_load_chunk(pos.chunk_pos()).await.ok()?;
+        let (x, _, z) = pos.section_local();
+        Some(
+            chunk
+                .read()
+                .ok()?
+                .get_block(usize::from(x), pos.y, usize::from(z)),
+        )
+    };
+    let state = read(spawn).await?;
+    let name = blocks.block_name_from_state(state)?;
+    let is_bed = dim == DIM_OVERWORLD && name.ends_with("_bed");
+    let is_anchor = dim == DIM_THE_NETHER
+        && name == "minecraft:respawn_anchor"
+        && crate::core::BlockStateTable::global()
+            .properties(state)
+            .iter()
+            .any(|(key, value)| key == "charges" && value != "0");
+    if !is_bed && !is_anchor {
+        return None;
+    }
+    let air = |state| {
+        blocks.block_name_from_state(state).is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            )
+        })
+    };
+    let table = crate::world::BlockLightTable::global();
+    for dy in [0, -1, 1] {
+        for (dx, dz) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+            (-1, -1),
+        ] {
+            let pos = spawn.offset(dx, dy, dz);
+            if read(pos).await.is_some_and(air)
+                && read(pos.offset(0, 1, 0)).await.is_some_and(air)
+                && read(pos.offset(0, -1, 0))
+                    .await
+                    .is_some_and(|state| table.is_solid_render(state))
+            {
+                return Some(Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y),
+                    f64::from(pos.z) + 0.5,
+                ));
+            }
+        }
+    }
+    if is_bed
+        && read(spawn.offset(0, 1, 0)).await.is_some_and(air)
+        && read(spawn.offset(0, 2, 0)).await.is_some_and(air)
+    {
+        return Some(Vec3::new(
+            f64::from(spawn.x) + 0.5,
+            f64::from(spawn.y) + 0.5625,
+            f64::from(spawn.z) + 0.5,
+        ));
+    }
+    None
+}
+
+impl ServerLevel {
+    pub(super) async fn prepare_end_entry(&mut self) -> Vec3 {
+        let obsidian = GameRegistries::global()
+            .block_state_id("minecraft:obsidian")
+            .unwrap();
+        let arrival = BlockPos::new(100, 49, 0);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                for dy in -1..=2 {
+                    let state = if dy == -1 { obsidian } else { 0 };
+                    self.set_world_block_in(DIM_THE_END, arrival.offset(dx, dy, dz), state)
+                        .await;
+                }
+            }
+        }
+        Vec3::new(100.5, 49.0, 0.5)
+    }
+
+    /// Reuses a nearby portal when present. Otherwise builds a portal with a clear landing
+    /// and a solid floor in the destination chunk.
+    pub(super) async fn nether_portal_arrival(&mut self, dim: &str, target: Vec3) -> Vec3 {
+        let table = crate::core::BlockStateTable::global();
+        let ids = ["x", "z"].map(|axis| {
+            table
+                .state_id(
+                    "minecraft:nether_portal",
+                    &[("axis".to_owned(), axis.to_owned())],
+                )
+                .unwrap()
+        });
+        let obsidian = GameRegistries::global()
+            .block_state_id("minecraft:obsidian")
+            .unwrap();
+        let chunks = self.chunks_for_dimension(dim);
+        let block = target.block_pos();
+        let center = block.chunk_pos();
+        let Ok(handle) = chunks.get_or_load_chunk(center).await else {
+            return self.dimensions[dim].spawn_pos;
+        };
+        let mut nearest = None;
+        let mut shortest = i64::MAX;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                let Some(chunk) = chunks.get_loaded_sync(pos) else {
+                    continue;
+                };
+                let chunk = chunk.read().expect("chunk lock poisoned");
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in chunk.min_y() + 1..chunk.max_y() - 1 {
+                            let state = chunk.get_block(x, y, z);
+                            if !ids.contains(&state)
+                                || chunk.get_block(x, y - 1, z) != obsidian
+                                || chunk.get_block(x, y + 1, z) != state
+                            {
+                                continue;
+                            }
+                            let wx = pos.x * 16 + x as i32;
+                            let wz = pos.z * 16 + z as i32;
+                            let dx = i64::from(wx - block.x);
+                            let dz = i64::from(wz - block.z);
+                            let dy = i64::from(y - block.y);
+                            let distance = dx * dx + dy * dy + dz * dz;
+                            if distance < shortest {
+                                shortest = distance;
+                                nearest = Some(BlockPos::new(wx, y, wz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let at = if let Some(portal) = nearest {
+            portal
+        } else {
+            let (min, max) = {
+                let chunk = handle.read().expect("chunk lock poisoned");
+                (chunk.min_y() + 2, chunk.max_y() - 6)
+            };
+            let base = BlockPos::new(
+                block.x.clamp(center.x * 16 + 2, center.x * 16 + 12),
+                block.y.clamp(min, max),
+                block.z.clamp(center.z * 16 + 2, center.z * 16 + 13),
+            );
+            for dx in -2..=3 {
+                for dz in -2..=2 {
+                    for dy in -1..=3 {
+                        let state = if dy == -1
+                            || dz == 0 && (dx == -1 || dx == 2 || dy == 3) && (-1..=2).contains(&dx)
+                        {
+                            obsidian
+                        } else if dz == 0 && (0..=1).contains(&dx) && dy < 3 {
+                            ids[0]
+                        } else {
+                            0
+                        };
+                        self.set_world_block_in(dim, base.offset(dx, dy, dz), state)
+                            .await;
+                    }
+                }
+            }
+            base
+        };
+        Vec3::new(
+            f64::from(at.x) + 0.5,
+            f64::from(at.y),
+            f64::from(at.z) + 0.5,
+        )
     }
 }

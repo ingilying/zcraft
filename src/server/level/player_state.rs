@@ -424,6 +424,91 @@ impl ServerLevel {
             .map(ToString::to_string)
             .unwrap_or_default();
 
+        if name == "minecraft:ender_eye" {
+            let can_use = matches!(hand, 0 | 1)
+                && self.entities.get(&entity_id).is_some_and(|entity| {
+                    entity.living.as_ref().is_some_and(|living| !living.dead)
+                        && entity
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| player.game_mode != GameMode::Spectator)
+                });
+            if can_use && dim == crate::world::DIM_OVERWORLD {
+                let reach = if is_survival { 4.5 } else { 5.0 };
+                let direction = crate::entity::launch_velocity(yaw, pitch, 1.0);
+                let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+                let eye = crate::core::Vec3::new(pos.x, eye_y, pos.z);
+                let end = crate::core::Vec3::new(
+                    eye.x + direction.x * reach,
+                    eye.y + direction.y * reach,
+                    eye.z + direction.z * reach,
+                );
+                let min =
+                    crate::core::Vec3::new(eye.x.min(end.x), eye.y.min(end.y), eye.z.min(end.z))
+                        .block_pos();
+                let max =
+                    crate::core::Vec3::new(eye.x.max(end.x), eye.y.max(end.y), eye.z.max(end.z))
+                        .block_pos();
+                let mut hit = None;
+                let mut closest = f64::INFINITY;
+                for x in min.x..=max.x {
+                    for y in min.y..=max.y {
+                        for z in min.z..=max.z {
+                            let block = crate::core::BlockPos::new(x, y, z);
+                            let state = self.get_world_block_sync(&dim, block);
+                            if let Some(name) =
+                                crate::core::GameRegistries::global().block_name_from_state(state)
+                                && let Some(shape) = crate::world::placement::block_collision_aabb(
+                                    &name, state, block,
+                                )
+                                && let Some(t) =
+                                    crate::entity::segment_aabb_intersect(eye, end, shape, 0.0)
+                                && t < closest
+                            {
+                                closest = t;
+                                hit = Some(name);
+                            }
+                        }
+                    }
+                }
+                if hit.as_deref() != Some(crate::world::end_portal::FRAME)
+                    && let Some(target) = self
+                        .chunks_for_dimension(&dim)
+                        .generator()
+                        .nearest_stronghold(pos.block_pos())
+                {
+                    let mut remaining = stack;
+                    let item = remaining.split(1);
+                    let origin = crate::core::Vec3::new(pos.x, pos.y + 0.9, pos.z);
+                    self.launch_ender_eye(
+                        entity_id,
+                        origin,
+                        target,
+                        item,
+                        rand::random::<u32>() % 5,
+                    );
+                    if is_survival
+                        && let Some(player) = self
+                            .entities
+                            .get_mut(&entity_id)
+                            .and_then(|entity| entity.player.as_mut())
+                    {
+                        player.inventory.set(slot, remaining);
+                        self.sync_inventory(entity_id);
+                        self.broadcast_player_equipment(entity_id);
+                    }
+                }
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
+
         // Vanilla fluid raycast for empty bucket scooping and water/lava bucket placement via UseItem.
         if matches!(
             name.as_str(),

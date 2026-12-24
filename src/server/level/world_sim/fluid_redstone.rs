@@ -156,6 +156,8 @@ impl ServerLevel {
         {
             let new_block = if is_lava {
                 "minecraft:stone"
+            } else if fluid_level_of(below_state) == 0 {
+                "minecraft:obsidian"
             } else {
                 "minecraft:cobblestone"
             };
@@ -345,6 +347,20 @@ impl ServerLevel {
             "minecraft:tnt" => {
                 if self.redstone_power_at_sync(dim, pos) > 0 {
                     self.prime_tnt(dim, pos, None, 80).await;
+                }
+            }
+            "minecraft:hopper" => {
+                let table = crate::core::BlockStateTable::global();
+                let mut props = table.properties(state);
+                let enabled = self.redstone_power_at_sync(dim, pos) == 0;
+                if props
+                    .iter()
+                    .any(|(key, value)| key == "enabled" && (value == "true") != enabled)
+                {
+                    super::interactions::set_prop(&mut props, "enabled", enabled.to_string());
+                    if let Some(new_state) = table.state_id(&name, &props) {
+                        self.set_world_block_in(dim, pos, new_state).await;
+                    }
                 }
             }
             "minecraft:comparator" => {
