@@ -33,6 +33,7 @@ pub mod overworld_features;
 pub mod overworld_gen;
 pub(crate) mod overworld_tree;
 pub mod palette;
+pub mod path_type;
 pub mod placement;
 pub mod recipe;
 pub mod redstone;
@@ -48,6 +49,7 @@ pub mod worldgen_data;
 
 pub use crate::core::tags;
 pub use block_collision::BlockCollisionTable;
+pub use path_type::BlockPathTypeTable;
 
 pub use crate::core::TagRegistry;
 pub use anti_xray::{AntiXrayConfig, AntiXrayEngine, AntiXrayMode};

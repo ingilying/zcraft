@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use crate::api::DamageKind;
-use crate::core::{Aabb, BlockPos, ChunkPos, GameRegistries, GameplayTables, Vec3};
+use crate::core::{
+    Aabb, BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3,
+};
 use crate::entity::ai::find_path_with_neighbors;
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
@@ -18,7 +20,8 @@ use crate::protocol::packets::{
     encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
     encode_section_blocks_update, ids,
 };
-use crate::world::{BlockCollisionTable, DIM_OVERWORLD, effective_sky_light};
+use crate::world::path_type::kind as path_type;
+use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -84,12 +87,16 @@ fn navigation_kind(kind: MobKind) -> NavigationKind {
     }
 }
 
+fn can_open_wooden_door(kind: MobKind) -> bool {
+    matches!(kind, MobKind::Villager | MobKind::Piglin)
+}
+
 impl NavigationKind {
     fn neighbors(self, current: BlockPos, out: &mut Vec<BlockPos>) {
         match self {
             Self::Ground | Self::Climber => {
                 for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                    for dy in [0, 1, -1] {
+                    for dy in [0, 1, -1, -2, -3] {
                         out.push(current.offset(dx, dy, dz));
                     }
                 }
@@ -136,6 +143,71 @@ impl NavigationKind {
 }
 
 impl ServerLevel {
+    fn mob_ground_edge_clear(
+        &self,
+        dim: &str,
+        kind: MobKind,
+        from: BlockPos,
+        to: BlockPos,
+    ) -> bool {
+        let Some(from_y) = self.mob_node_y(dim, kind, from) else {
+            return false;
+        };
+        let Some(to_y) = self.mob_node_y(dim, kind, to) else {
+            return false;
+        };
+        let rise = to_y - from_y;
+        if rise > 1.125 || rise < -3.0 {
+            return false;
+        }
+        if rise < -1.0 {
+            for y in (to.y + 1)..=from.y {
+                let mut center = self.mob_node_center(dim, kind, BlockPos::new(to.x, y, to.z));
+                center.y = f64::from(y);
+                if !self.mob_body_clear_at(dim, kind, center) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    async fn open_mob_door(&mut self, dim: &str, kind: MobKind, pos: BlockPos) {
+        if !can_open_wooden_door(kind) {
+            return;
+        }
+        let state = self.get_world_block_sync(dim, pos);
+        if BlockPathTypeTable::global().type_id(state) != path_type::DOOR_WOOD_CLOSED {
+            return;
+        }
+        let props = BlockStateTable::global().properties(state);
+        let lower = if props.iter().any(|(k, v)| k == "half" && v == "upper") {
+            pos.offset(0, -1, 0)
+        } else {
+            pos
+        };
+        let Some(name) = GameRegistries::global().block_name_from_state(state) else {
+            return;
+        };
+        for door_pos in [lower, lower.offset(0, 1, 0)] {
+            let old = self.get_world_block_sync(dim, door_pos);
+            if GameRegistries::global()
+                .block_name_from_state(old)
+                .as_deref()
+                != Some(name.as_str())
+            {
+                continue;
+            }
+            let mut properties = BlockStateTable::global().properties(old);
+            if let Some((_, value)) = properties.iter_mut().find(|(key, _)| key == "open") {
+                *value = "true".to_owned();
+            }
+            if let Some(new_state) = BlockStateTable::global().state_id(&name, &properties) {
+                self.set_world_block_in(dim, door_pos, new_state).await;
+            }
+        }
+    }
+
     fn mob_node_center(&self, dim: &str, kind: MobKind, pos: BlockPos) -> Vec3 {
         let mut x = f64::from(pos.x) + 0.5;
         let mut z = f64::from(pos.z) + 0.5;
@@ -284,6 +356,23 @@ impl ServerLevel {
         let Some(feet_y) = self.mob_node_y(dim, kind, pos) else {
             return false;
         };
+        if matches!(nav, NavigationKind::Ground | NavigationKind::Climber) {
+            let path_type =
+                BlockPathTypeTable::global().type_id(self.get_world_block_sync(dim, pos));
+            if matches!(
+                path_type,
+                path_type::BLOCKED
+                    | path_type::FENCE
+                    | path_type::POWDER_SNOW
+                    | path_type::LAVA
+                    | path_type::DAMAGING
+                    | path_type::DOOR_IRON_CLOSED
+                    | path_type::LEAVES
+            ) || (path_type == path_type::DOOR_WOOD_CLOSED && !can_open_wooden_door(kind))
+            {
+                return false;
+            }
+        }
         let center = self.mob_node_center(dim, kind, pos);
         let cx = center.x;
         let cz = center.z;
@@ -315,7 +404,12 @@ impl ServerLevel {
                 for y in min_y..=max_y {
                     let block = BlockPos::new(x, y, z);
                     let state = self.get_world_block_sync(dim, block);
-                    if shapes.intersects(state, block, &body) || is_hazard_block(state) {
+                    let passable_door = can_open_wooden_door(kind)
+                        && BlockPathTypeTable::global().type_id(state)
+                            == path_type::DOOR_WOOD_CLOSED;
+                    if (!passable_door && shapes.intersects(state, block, &body))
+                        || is_hazard_block(state)
+                    {
                         return false;
                     }
                     if nav == NavigationKind::Water
@@ -331,8 +425,14 @@ impl ServerLevel {
     }
 
     /// Integer form of the relevant Paper `PathType` malus values.
-    fn mob_path_cost(&self, dim: &str, kind: MobKind, pos: BlockPos) -> Option<i32> {
+    fn mob_path_cost(&self, dim: &str, kind: MobKind, pos: BlockPos, on_rail: bool) -> Option<i32> {
         if !self.mob_can_occupy(dim, kind, pos) {
+            return None;
+        }
+        if BlockPathTypeTable::global().type_id(self.get_world_block_sync(dim, pos))
+            == path_type::RAIL
+            && !on_rail
+        {
             return None;
         }
         if navigation_kind(kind) == NavigationKind::Air {
@@ -1346,6 +1446,12 @@ impl ServerLevel {
                     target_pos.block_pos()
                 };
                 let mut cost_cache = HashMap::new();
+                let on_rail = [start_block, start_block.offset(0, -1, 0)]
+                    .into_iter()
+                    .any(|p| {
+                        BlockPathTypeTable::global().type_id(self.get_world_block_sync(&dim_id, p))
+                            == path_type::RAIL
+                    });
                 let path = find_path_with_neighbors(
                     start_block,
                     goal_block,
@@ -1359,13 +1465,17 @@ impl ServerLevel {
                         }
                         *cost_cache
                             .entry(p)
-                            .or_insert_with(|| self.mob_path_cost(&dim_id, mob_kind, p))
+                            .or_insert_with(|| self.mob_path_cost(&dim_id, mob_kind, p, on_rail))
                     },
                     |current, out| {
                         nav.neighbors(current, out);
                         if matches!(nav, NavigationKind::Air | NavigationKind::Water) {
                             out.retain(|&next| {
                                 self.mob_transition_clear(&dim_id, mob_kind, current, next)
+                            });
+                        } else if matches!(nav, NavigationKind::Ground | NavigationKind::Climber) {
+                            out.retain(|&next| {
+                                self.mob_ground_edge_clear(&dim_id, mob_kind, current, next)
                             });
                         }
                     },
@@ -1397,6 +1507,14 @@ impl ServerLevel {
                 .and_then(|m| m.path.get(m.path_index))
                 .copied();
             if let Some(wp) = next_waypoint {
+                if mob_pos.distance_squared(Vec3::new(
+                    f64::from(wp.x) + 0.5,
+                    f64::from(wp.y),
+                    f64::from(wp.z) + 0.5,
+                )) <= 4.0
+                {
+                    self.open_mob_door(&dim_id, mob_kind, wp).await;
+                }
                 if !self.mob_can_occupy(&dim_id, mob_kind, wp) {
                     if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
                         mob.path.clear();
