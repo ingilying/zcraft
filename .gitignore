@@ -26,4 +26,7 @@ eula.txt
 __pycache__/
 *.pyc
 
+# Local WorkBuddy workspace data
+.workbuddy/
+
 # Build-time generated code is produced under OUT_DIR; src/generated/ and assets/ are tracked.
