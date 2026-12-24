@@ -9,7 +9,7 @@ use crate::api::DamageKind;
 use crate::core::{
     Aabb, BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3,
 };
-use crate::entity::ai::find_path_with_neighbors;
+use crate::entity::ai::{DoorVisit, find_path_with_neighbors};
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
@@ -91,6 +91,25 @@ fn can_open_wooden_door(kind: MobKind) -> bool {
     matches!(kind, MobKind::Villager | MobKind::Piglin)
 }
 
+/// `Mob.getMaxFallDistance` with the Creeper override, using the world's difficulty ID.
+fn max_mob_fall_distance(
+    kind: MobKind,
+    health: f32,
+    max_health: f32,
+    difficulty: u8,
+    has_target: bool,
+) -> i32 {
+    if !has_target {
+        return 3;
+    }
+    if kind == MobKind::Creeper {
+        return (health - 1.0 + 3.0).floor().max(3.0) as i32;
+    }
+    let sacrifice =
+        ((health - max_health * 0.33) as i32 - (3 - i32::from(difficulty.min(3))) * 4).max(0);
+    3 + sacrifice
+}
+
 impl NavigationKind {
     fn neighbors(self, current: BlockPos, out: &mut Vec<BlockPos>) {
         match self {
@@ -149,6 +168,7 @@ impl ServerLevel {
         kind: MobKind,
         from: BlockPos,
         to: BlockPos,
+        max_fall: i32,
     ) -> bool {
         let Some(from_y) = self.mob_node_y(dim, kind, from) else {
             return false;
@@ -157,7 +177,7 @@ impl ServerLevel {
             return false;
         };
         let rise = to_y - from_y;
-        if rise > 1.125 || rise < -3.0 {
+        if rise > 1.125 || rise < -f64::from(max_fall) {
             return false;
         }
         if rise < -1.0 {
@@ -172,20 +192,8 @@ impl ServerLevel {
         true
     }
 
-    async fn open_mob_door(&mut self, dim: &str, kind: MobKind, pos: BlockPos) {
-        if !can_open_wooden_door(kind) {
-            return;
-        }
-        let state = self.get_world_block_sync(dim, pos);
-        if BlockPathTypeTable::global().type_id(state) != path_type::DOOR_WOOD_CLOSED {
-            return;
-        }
-        let props = BlockStateTable::global().properties(state);
-        let lower = if props.iter().any(|(k, v)| k == "half" && v == "upper") {
-            pos.offset(0, -1, 0)
-        } else {
-            pos
-        };
+    async fn set_mob_door_open(&mut self, dim: &str, lower: BlockPos, open: bool) {
+        let state = self.get_world_block_sync(dim, lower);
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
@@ -200,10 +208,85 @@ impl ServerLevel {
             }
             let mut properties = BlockStateTable::global().properties(old);
             if let Some((_, value)) = properties.iter_mut().find(|(key, _)| key == "open") {
-                *value = "true".to_owned();
+                *value = open.to_string();
             }
             if let Some(new_state) = BlockStateTable::global().state_id(&name, &properties) {
                 self.set_world_block_in(dim, door_pos, new_state).await;
+            }
+        }
+    }
+
+    async fn open_mob_door(&mut self, dim: &str, kind: MobKind, pos: BlockPos) -> Option<BlockPos> {
+        if !can_open_wooden_door(kind) {
+            return None;
+        }
+        let state = self.get_world_block_sync(dim, pos);
+        let path_type = BlockPathTypeTable::global().type_id(state);
+        if !matches!(
+            path_type,
+            path_type::DOOR_WOOD_CLOSED | path_type::DOOR_OPEN
+        ) {
+            return None;
+        }
+        let props = BlockStateTable::global().properties(state);
+        let lower = if props.iter().any(|(k, v)| k == "half" && v == "upper") {
+            pos.offset(0, -1, 0)
+        } else {
+            pos
+        };
+        if path_type == path_type::DOOR_WOOD_CLOSED {
+            self.set_mob_door_open(dim, lower, true).await;
+        }
+        Some(lower)
+    }
+
+    async fn close_passed_mob_doors(
+        &mut self,
+        dim: &str,
+        mob_id: EntityId,
+        kind: MobKind,
+        pos: Vec3,
+    ) {
+        let visits = self
+            .entities
+            .get(&mob_id)
+            .and_then(|e| e.mob.as_ref())
+            .map(|m| m.opened_doors.clone())
+            .unwrap_or_default();
+        for visit in visits {
+            let center = Vec3::new(
+                f64::from(visit.pos.x) + 0.5,
+                pos.y,
+                f64::from(visit.pos.z) + 0.5,
+            );
+            let from_x = center.x - visit.approach.x;
+            let from_z = center.z - visit.approach.z;
+            let now_x = center.x - pos.x;
+            let now_z = center.z - pos.z;
+            let passed = from_x * now_x + from_z * now_z < 0.0 && now_x.hypot(now_z) > 1.0;
+            let too_far = now_x.hypot(now_z) > 3.0;
+            if !passed && !too_far {
+                continue;
+            }
+            let other_coming = self.entities.iter().any(|(&other_id, entity)| {
+                other_id != mob_id
+                    && entity.dimension == dim
+                    && entity.mob.as_ref().is_some_and(|other| {
+                        other.mob_kind == kind
+                            && entity.transform.position.distance_squared(center) <= 4.0
+                            && (other.path.get(other.path_index) == Some(&visit.pos)
+                                || other.path.get(other.path_index.saturating_sub(1))
+                                    == Some(&visit.pos))
+                    })
+            });
+            if passed && !other_coming {
+                let state = self.get_world_block_sync(dim, visit.pos);
+                if BlockPathTypeTable::global().type_id(state) == path_type::DOOR_OPEN {
+                    self.set_mob_door_open(dim, visit.pos, false).await;
+                }
+            }
+            if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                mob.opened_doors.retain(|door| door.pos != visit.pos);
             }
         }
     }
@@ -764,6 +847,7 @@ impl ServerLevel {
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
         let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
         let mut fire_damage: Vec<EntityId> = Vec::new();
+        let mut fall_damage: Vec<(EntityId, f32)> = Vec::new();
         type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
         let mut metadata_broadcasts: Vec<MetadataBroadcast> = Vec::new();
         let mut particle_broadcasts: Vec<(String, Vec3)> = Vec::new();
@@ -797,6 +881,8 @@ impl ServerLevel {
                     burning,
                 )
             };
+            self.close_passed_mob_doors(&dim_id, mob_id, mob_kind, mob_pos)
+                .await;
 
             // 1. Undead daylight burning (Zombie / Skeleton in Overworld open sky during daytime)
             if mob_kind.burns_in_daylight() && dim_id == DIM_OVERWORLD && is_daytime {
@@ -1446,6 +1532,21 @@ impl ServerLevel {
                     target_pos.block_pos()
                 };
                 let mut cost_cache = HashMap::new();
+                let max_fall = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|entity| entity.living)
+                    .map(|living| {
+                        max_mob_fall_distance(
+                            mob_kind,
+                            living.health,
+                            living.max_health,
+                            self.level_data.difficulty,
+                            true,
+                        )
+                    })
+                    .unwrap_or(3);
+                let vertical_limit = max_fall.max(5) + 2;
                 let on_rail = [start_block, start_block.offset(0, -1, 0)]
                     .into_iter()
                     .any(|p| {
@@ -1459,7 +1560,7 @@ impl ServerLevel {
                     |p| {
                         if (p.x - start_block.x).abs() > 18
                             || (p.z - start_block.z).abs() > 18
-                            || (p.y - start_block.y).abs() > 5
+                            || (p.y - start_block.y).abs() > vertical_limit
                         {
                             return None;
                         }
@@ -1469,13 +1570,28 @@ impl ServerLevel {
                     },
                     |current, out| {
                         nav.neighbors(current, out);
+                        if matches!(nav, NavigationKind::Ground | NavigationKind::Climber)
+                            && max_fall > 3
+                        {
+                            for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                                for fall in 4..=max_fall {
+                                    let next = current.offset(dx, -fall, dz);
+                                    if self.mob_node_y(&dim_id, mob_kind, next).is_some() {
+                                        out.push(next);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         if matches!(nav, NavigationKind::Air | NavigationKind::Water) {
                             out.retain(|&next| {
                                 self.mob_transition_clear(&dim_id, mob_kind, current, next)
                             });
                         } else if matches!(nav, NavigationKind::Ground | NavigationKind::Climber) {
                             out.retain(|&next| {
-                                self.mob_ground_edge_clear(&dim_id, mob_kind, current, next)
+                                self.mob_ground_edge_clear(
+                                    &dim_id, mob_kind, current, next, max_fall,
+                                )
                             });
                         }
                     },
@@ -1513,7 +1629,16 @@ impl ServerLevel {
                     f64::from(wp.z) + 0.5,
                 )) <= 4.0
                 {
-                    self.open_mob_door(&dim_id, mob_kind, wp).await;
+                    if let Some(door) = self.open_mob_door(&dim_id, mob_kind, wp).await
+                        && let Some(mob) =
+                            self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+                        && !mob.opened_doors.iter().any(|visit| visit.pos == door)
+                    {
+                        mob.opened_doors.push(DoorVisit {
+                            pos: door,
+                            approach: mob_pos,
+                        });
+                    }
                 }
                 if !self.mob_can_occupy(&dim_id, mob_kind, wp) {
                     if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
@@ -1533,6 +1658,12 @@ impl ServerLevel {
                     center.y = y;
                     center
                 })
+            });
+            let water_landing = next_waypoint.is_some_and(|wp| {
+                GameRegistries::global()
+                    .block_name_from_state(self.get_world_block_sync(&dim_id, wp))
+                    .as_deref()
+                    == Some("minecraft:water")
             });
             if let Some(wp) = next_waypoint
                 && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
@@ -1568,6 +1699,13 @@ impl ServerLevel {
                     );
                     (next, (-dx).atan2(dz).to_degrees() as f32)
                 };
+                let drop = mob_pos.y - next_pos.y;
+                if navigation_kind(mob_kind) == NavigationKind::Ground
+                    && !water_landing
+                    && drop > 3.0
+                {
+                    fall_damage.push((mob_id, crate::entity::calculate_fall_damage(drop)));
+                }
                 entity.set_transform(
                     next_pos,
                     Some(yaw),
@@ -1619,6 +1757,9 @@ impl ServerLevel {
         }
         for eid in fire_damage {
             self.hurt(eid, None, DamageKind::Generic, 1.0);
+        }
+        for (eid, damage) in fall_damage {
+            self.hurt(eid, None, DamageKind::Fall, damage);
         }
         for (dim, shooter_id, origin, vel, kind) in ranged_shots {
             if let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
@@ -1749,6 +1890,34 @@ impl ServerLevel {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    #[test]
+    fn paper_fall_limit_tracks_health_difficulty_and_creeper_override() {
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Zombie, 20.0, 20.0, 1, true),
+            8
+        );
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Zombie, 20.0, 20.0, 2, true),
+            12
+        );
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Zombie, 20.0, 20.0, 3, true),
+            16
+        );
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Zombie, 5.0, 20.0, 2, true),
+            3
+        );
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Zombie, 20.0, 20.0, 3, false),
+            3
+        );
+        assert_eq!(
+            max_mob_fall_distance(MobKind::Creeper, 20.0, 20.0, 2, true),
+            22
+        );
+    }
 
     #[test]
     fn species_use_distinct_navigation_neighbors() {

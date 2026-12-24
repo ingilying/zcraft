@@ -395,14 +395,27 @@ async fn piglin_paths_through_and_opens_wooden_door() {
         path.contains(&door),
         "piglin did not route through wooden door: {path:?}"
     );
-    for _ in 0..20 {
+    let mut saw_open = false;
+    for _ in 0..35 {
         level.tick().await;
+        let lower_props =
+            states.properties(level.get_world_block_sync("minecraft:overworld", door));
+        saw_open |= lower_props
+            .iter()
+            .any(|(key, value)| key == "open" && value == "true");
     }
-    let open = BlockStateTable::global()
-        .properties(level.get_world_block_sync("minecraft:overworld", door));
+    let closed = states.properties(level.get_world_block_sync("minecraft:overworld", door));
+    let upper_closed =
+        states.properties(level.get_world_block_sync("minecraft:overworld", door.offset(0, 1, 0)));
+    assert!(saw_open, "piglin never opened the door");
     assert!(
-        open.iter()
-            .any(|(key, value)| key == "open" && value == "true")
+        closed
+            .iter()
+            .any(|(key, value)| key == "open" && value == "false")
+            && upper_closed
+                .iter()
+                .any(|(key, value)| key == "open" && value == "false"),
+        "piglin did not close both door halves after passing"
     );
     assert!(
         level.entities[&piglin].transform.position.x > 3.2,
@@ -446,6 +459,59 @@ async fn zombie_finds_a_three_block_drop() {
     assert!(
         path.iter().any(|p| p.y == -48),
         "zombie could not descend: {path:?}"
+    );
+}
+
+#[tokio::test]
+async fn zombie_takes_fall_damage_after_a_four_block_path_drop() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for x in 1..=2 {
+        level.set_world_block(BlockPos::new(x, -45, 8), stone).await;
+    }
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -44.0, 8.5))
+        .unwrap();
+    let initial_health = level.entities[&zombie].living.unwrap().health;
+    level.tick().await;
+    assert!(
+        level.entities[&zombie]
+            .mob
+            .as_ref()
+            .unwrap()
+            .path
+            .iter()
+            .any(|p| p.y == -48)
+    );
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert!(level.entities[&zombie].transform.position.y <= -48.0);
+    assert_eq!(
+        level.entities[&zombie].living.unwrap().health,
+        initial_health - 1.0
     );
 }
 

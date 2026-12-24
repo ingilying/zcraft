@@ -425,6 +425,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     }
 }
 
+/// Runtime record of a door approached while following a path.
+#[derive(Debug, Clone, Copy)]
+pub struct DoorVisit {
+    pub pos: BlockPos,
+    pub approach: Vec3,
+}
+
 /// Per-mob AI state stored on `Entity`.
 #[derive(Debug, Clone)]
 pub struct MobData {
@@ -442,6 +449,8 @@ pub struct MobData {
     pub stuck_check_ticks: u16,
     pub timeout_node: Option<BlockPos>,
     pub timeout_ticks: u16,
+    /// Doors opened while following a path; closed after the mob passes through.
+    pub opened_doors: Vec<DoorVisit>,
     pub attack_cooldown: u16,
     /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
     pub no_action_ticks: u32,
@@ -497,6 +506,7 @@ impl MobData {
             stuck_check_ticks: 0,
             timeout_node: None,
             timeout_ticks: 0,
+            opened_doors: Vec::new(),
             attack_cooldown: 0,
             no_action_ticks: 0,
             persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),

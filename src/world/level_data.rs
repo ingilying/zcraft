@@ -22,6 +22,8 @@ pub struct LevelData {
     pub spawn_pos: BlockPos,
     pub spawn_angle: f32,
     pub game_type: u8,
+    /// Vanilla difficulty ID: peaceful=0, easy=1, normal=2, hard=3.
+    pub difficulty: u8,
     pub hardcore: bool,
     pub last_played_ms: i64,
     pub dragon_killed: bool,
@@ -40,7 +42,8 @@ impl Default for LevelData {
             day_time: 1000,
             spawn_pos: BlockPos::new(0, -48, 0),
             spawn_angle: 0.0,
-            game_type: 1, // Creative
+            game_type: 1,  // Creative
+            difficulty: 2, // Normal
             hardcore: false,
             last_played_ms: current_epoch_millis(),
             dragon_killed: false,
@@ -72,6 +75,15 @@ impl LevelData {
         data.insert("Version", NbtTag::Compound(version));
         data.insert("LevelName", NbtTag::String(self.level_name.clone()));
         data.insert("GameType", NbtTag::Int(i32::from(self.game_type)));
+        let mut difficulty_settings = NbtCompound::new();
+        let difficulty_name = ["peaceful", "easy", "normal", "hard"]
+            .get(self.difficulty as usize)
+            .copied()
+            .unwrap_or("normal");
+        difficulty_settings.insert("difficulty", NbtTag::String(difficulty_name.to_owned()));
+        difficulty_settings.insert("hardcore", NbtTag::Byte(i8::from(self.hardcore)));
+        difficulty_settings.insert("locked", NbtTag::Byte(0));
+        data.insert("difficulty_settings", NbtTag::Compound(difficulty_settings));
         data.insert("Time", NbtTag::Long(self.game_time));
         data.insert("DayTime", NbtTag::Long(self.day_time));
         data.insert("LastPlayed", NbtTag::Long(self.last_played_ms));
@@ -123,7 +135,27 @@ impl LevelData {
                 .get_int("GameType")
                 .map(|v| v.clamp(0, 3) as u8)
                 .unwrap_or(defaults.game_type),
-            hardcore: data.get_byte("hardcore").unwrap_or(0) != 0,
+            difficulty: data
+                .get_compound("difficulty_settings")
+                .and_then(|settings| settings.get_string("difficulty"))
+                .and_then(|name| match name {
+                    "peaceful" => Some(0),
+                    "easy" => Some(1),
+                    "normal" => Some(2),
+                    "hard" => Some(3),
+                    _ => None,
+                })
+                .or_else(|| {
+                    data.get_byte("Difficulty")
+                        .map(|value| value.clamp(0, 3) as u8)
+                })
+                .unwrap_or(defaults.difficulty),
+            hardcore: data
+                .get_compound("difficulty_settings")
+                .and_then(|settings| settings.get_byte("hardcore"))
+                .or_else(|| data.get_byte("hardcore"))
+                .unwrap_or(0)
+                != 0,
             last_played_ms: data
                 .get_long("LastPlayed")
                 .unwrap_or(defaults.last_played_ms),
@@ -213,6 +245,7 @@ mod tests {
             spawn_pos: BlockPos::new(16, 72, -32),
             spawn_angle: 90.0,
             game_type: 0,
+            difficulty: 3,
             hardcore: true,
             last_played_ms: 0,
             dragon_killed: true,
