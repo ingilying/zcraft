@@ -40,7 +40,10 @@ pub use dimension::{
     BlockEvent, BlockEventQueue, DimensionRuntime, DimensionWorld, EMPTY_DIMENSION_PAUSE_TICKS,
     END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival,
 };
-pub use net::PacketBroadcaster;
+pub use net::{
+    DEFAULT_OUTBOUND_MAX_BYTES, DEFAULT_OUTBOUND_MAX_PACKETS, OutboundReceiver, OutboundSendError,
+    OutboundSender, PacketBroadcaster, outbound_channel, outbound_channel_with_limits,
+};
 pub use player_data::{SavedJoinState, peek_saved_player_join_state};
 pub use profile::{PhaseStats, TickPhase};
 pub use region::{
@@ -154,7 +157,7 @@ pub enum LevelAction {
         name: String,
         properties: Vec<ProfileProperty>,
         view_distance: i32,
-        tx: mpsc::UnboundedSender<OutboundPacket>,
+        tx: OutboundSender,
     },
     PlayerLeave {
         entity_id: EntityId,
@@ -915,6 +918,7 @@ impl ServerLevel {
                 self.sweep_idle_chunks().await;
                 self.profile.mark(TickPhase::Pause);
                 self.net.flush_tick_batch();
+                self.evict_overflowed_connections();
                 self.profile.mark(TickPhase::Replication);
                 self.profile.finish();
                 let elapsed_ns = start.elapsed().as_nanos() as u64;
@@ -957,6 +961,7 @@ impl ServerLevel {
             self.profile.mark(TickPhase::Mining);
             self.flush_dirty_transforms();
             self.net.flush_tick_batch();
+            self.evict_overflowed_connections();
             self.profile.mark(TickPhase::Replication);
             self.profile.finish();
             let elapsed_ns = start.elapsed().as_nanos() as u64;
@@ -1046,6 +1051,7 @@ impl ServerLevel {
         // 8. Sync & batch flush
         self.flush_dirty_transforms();
         self.net.flush_tick_batch();
+        self.evict_overflowed_connections();
         self.profile.mark(TickPhase::Replication);
 
         // Consume one sprint tick if tick-sprinting is active.
@@ -1288,7 +1294,7 @@ impl ServerLevel {
         name: String,
         properties: Vec<ProfileProperty>,
         view_distance: i32,
-        tx: mpsc::UnboundedSender<OutboundPacket>,
+        tx: OutboundSender,
     ) {
         let primary_dim = self.primary_dimension_id().to_owned();
         let default_spawn = self
@@ -1890,6 +1896,30 @@ impl ServerLevel {
         }
     }
 
+    /// Returns `(total_queued_packets, total_queued_bytes, max_single_player_packets)` across all
+    /// connected players.
+    pub fn outbound_backlog(&self) -> (usize, usize, usize) {
+        self.net.outbound_backlog()
+    }
+
+    fn evict_overflowed_connections(&mut self) {
+        loop {
+            let evicted = self.net.take_overflowed();
+            if evicted.is_empty() {
+                break;
+            }
+            for entity_id in evicted {
+                if self.entities.player(entity_id).is_some() || self.net.get(entity_id).is_some() {
+                    warn!(
+                        entity_id,
+                        "evicting slow client after outbound packet queue overflow"
+                    );
+                    self.handle_player_leave(entity_id);
+                }
+            }
+        }
+    }
+
     /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
     /// observers (advancing each entity's `synced_base` to its current position), then
     /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
@@ -1955,7 +1985,7 @@ pub fn load_ops_file(path: &std::path::Path) -> Vec<String> {
 /// Asynchronously loads and streams chunk view diff packets into `tx` without blocking the tick loop.
 pub fn spawn_chunk_view_stream(
     chunks: Arc<ChunkManager>,
-    tx: mpsc::UnboundedSender<OutboundPacket>,
+    tx: OutboundSender,
     old_center: Option<ChunkPos>,
     new_center: ChunkPos,
     radius: i32,

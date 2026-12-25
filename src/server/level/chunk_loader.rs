@@ -346,15 +346,15 @@ impl PlayerChunkLoaderManager {
 
 #[cfg(test)]
 mod tests {
+    use super::super::outbound_channel;
     use super::*;
     use crate::world::SuperflatGenerator;
-    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn unloads_before_updating_chunk_cache_center() {
         let mut mgr = PlayerChunkLoaderManager::new();
         let mut net = PacketBroadcaster::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = outbound_channel();
         net.insert(1, tx);
 
         let mut initial = HashSet::new();
@@ -389,7 +389,7 @@ mod tests {
         )));
         let mut mgr = PlayerChunkLoaderManager::new();
         let mut net = PacketBroadcaster::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = outbound_channel();
         net.insert(1, tx);
 
         // Preload 3x3 around (0, 0) so (0, 0) is neighbor-ready

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::time::interval;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -47,7 +47,8 @@ use crate::world::{ChunkManager, DIM_OVERWORLD, chunk_view_diff};
 use super::auth::MojangAuthClient;
 use super::config::ServerConfig;
 use super::level::{
-    LevelAction, LevelHandle, OutboundPacket, SPAWN_POS, peek_saved_player_join_state,
+    LevelAction, LevelHandle, OutboundReceiver, SPAWN_POS, outbound_channel,
+    peek_saved_player_join_state,
 };
 
 /// Shared server state visible to active client connections.
@@ -530,7 +531,7 @@ async fn handle_play(
     let entity_id = shared.next_entity_id.fetch_add(1, Ordering::Relaxed);
     info!(%peer, player = %player.name, uuid = %player.uuid, entity_id, "player joined play state");
 
-    let (out_tx, out_rx) = mpsc::unbounded_channel::<OutboundPacket>();
+    let (out_tx, out_rx) = outbound_channel();
     let play_res = async {
         let saved = shared
             .player_data_dir
@@ -758,7 +759,7 @@ async fn run_play_loop(
     level: &LevelHandle,
     entity_id: i32,
     server_view_distance: i32,
-    mut out_rx: mpsc::UnboundedReceiver<OutboundPacket>,
+    mut out_rx: OutboundReceiver,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let (mut read_half, mut write_half) = stream.into_split();
@@ -768,6 +769,7 @@ async fn run_play_loop(
 
     let mut writer_task = tokio::spawn(async move {
         let mut keepalive_timer = interval(Duration::from_secs(15));
+        let overflow = out_rx.overflow_signal();
         keepalive_timer.tick().await; // consume immediate first tick
 
         loop {
@@ -779,13 +781,42 @@ async fn run_play_loop(
                 }
                 return Ok(());
             }
+            if overflow.is_triggered() {
+                if let Ok(body) = encode_disconnect("Outbound packet queue overflow") {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(100),
+                        pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
+                    )
+                    .await;
+                }
+                return Ok(());
+            }
             tokio::select! {
+                _ = overflow.wait() => {
+                    if let Ok(body) = encode_disconnect("Outbound packet queue overflow") {
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(100),
+                            pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
+                        )
+                        .await;
+                    }
+                    return Ok(());
+                }
                 maybe_pkt = out_rx.recv() => {
                     let Some(first) = maybe_pkt else {
                         // Dimension shutdown can close this channel while the shutdown
                         // watch is also ready. Let the loop send the disconnect first.
                         if *writer_shutdown.borrow() {
                             continue;
+                        }
+                        if overflow.is_triggered()
+                            && let Ok(body) = encode_disconnect("Outbound packet queue overflow")
+                        {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(100),
+                                pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
+                            )
+                            .await;
                         }
                         return Ok(());
                     };
@@ -802,7 +833,14 @@ async fn run_play_loop(
                             Err(_) => break,
                         }
                     }
-                    pkt_writer.flush_wire(&mut write_half).await?;
+                    tokio::select! {
+                        res = pkt_writer.flush_wire(&mut write_half) => {
+                            res?;
+                        }
+                        _ = overflow.wait() => {
+                            return Ok(());
+                        }
+                    }
                 }
                 _ = keepalive_timer.tick() => {
                     let ts = SystemTime::now()
@@ -1174,7 +1212,7 @@ fn dispatch_play_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{ServerLevel, TickMetrics};
+    use crate::server::{OutboundPacket, ServerLevel, TickMetrics};
     use crate::world::SuperflatGenerator;
     use tokio::net::TcpListener;
 
@@ -1196,7 +1234,7 @@ mod tests {
                 Arc::new(AtomicI32::new(1)),
                 shutdown_tx.clone(),
             );
-            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            let (out_tx, out_rx) = outbound_channel();
             let task = tokio::spawn(async move {
                 run_play_loop(
                     stream,
@@ -1234,5 +1272,73 @@ mod tests {
             );
             task.await.unwrap().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn overflow_sends_disconnect_and_closes_writer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_level, level_handle) = ServerLevel::new(
+            Arc::new(ChunkManager::in_memory(Arc::new(
+                SuperflatGenerator::default(),
+            ))),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1)),
+            shutdown_tx,
+        );
+        let (out_tx, out_rx) = crate::server::level::outbound_channel_with_limits(2, 1024);
+        // Trigger overflow before starting the writer loop so it immediately sends Disconnect.
+        assert!(
+            out_tx
+                .send(OutboundPacket::new(
+                    ids::PLAY_CB_KEEP_ALIVE,
+                    encode_keep_alive(1),
+                ))
+                .is_ok()
+        );
+        assert!(
+            out_tx
+                .send(OutboundPacket::new(
+                    ids::PLAY_CB_KEEP_ALIVE,
+                    encode_keep_alive(2),
+                ))
+                .is_ok()
+        );
+        assert_eq!(
+            out_tx.send(OutboundPacket::new(
+                ids::PLAY_CB_KEEP_ALIVE,
+                encode_keep_alive(3),
+            )),
+            Err(crate::server::level::OutboundSendError::Overflow)
+        );
+        let task = tokio::spawn(async move {
+            run_play_loop(
+                stream,
+                PacketFramer::new(),
+                peer,
+                &level_handle,
+                1,
+                0,
+                out_rx,
+                shutdown_rx,
+            )
+            .await
+        });
+        let mut framer = PacketFramer::new();
+        let (id, body) =
+            tokio::time::timeout(Duration::from_secs(3), framer.read_packet(&mut client))
+                .await
+                .unwrap()
+                .expect("overflow must send a disconnect before closing TCP");
+        assert_eq!(id, ids::PLAY_CB_DISCONNECT);
+        assert_eq!(
+            crate::protocol::packets::decode_disconnect(&body).unwrap(),
+            "Outbound packet queue overflow"
+        );
+        task.await.unwrap().unwrap();
     }
 }

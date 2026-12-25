@@ -3,21 +3,19 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Vec3};
 use zcraft::entity::{EntityId, GameMode, Inventory, ItemStack, MobKind, VehicleKind, click_type};
 use zcraft::protocol::packets::ids;
-use zcraft::server::level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
+use zcraft::server::level::{
+    LevelAction, LevelHandle, OutboundPacket, OutboundReceiver, ServerLevel, outbound_channel,
+};
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
 
-fn create_test_level() -> (
-    ServerLevel,
-    LevelHandle,
-    mpsc::UnboundedReceiver<OutboundPacket>,
-) {
+fn create_test_level() -> (ServerLevel, LevelHandle, OutboundReceiver) {
     let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
         SuperflatGenerator::default(),
     )));
@@ -26,7 +24,7 @@ fn create_test_level() -> (
     let (shutdown_tx, _shutdown_rx) = watch::channel(false);
     let (level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
 
-    let (pkt_tx, pkt_rx) = mpsc::unbounded_channel();
+    let (pkt_tx, pkt_rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -38,7 +36,7 @@ fn create_test_level() -> (
     (level, handle, pkt_rx)
 }
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket> {
+fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     let mut out = Vec::new();
     while let Ok(p) = rx.try_recv() {
         out.push(p);
@@ -856,7 +854,7 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
 #[tokio::test]
 async fn container_state_machine_paper_parity() {
     let (mut level, tx, mut rx1) = create_test_level();
-    let (p2_tx, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+    let (p2_tx, mut rx2) = outbound_channel();
     tx.send(LevelAction::PlayerJoin {
         entity_id: 2,
         uuid: Uuid::from_u128(0x2222),

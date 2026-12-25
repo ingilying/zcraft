@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
 use zcraft::entity::{GameMode, ItemStack, MobKind};
 use zcraft::protocol::packets::ServerboundPlayerAction;
 use zcraft::server::level::{
-    LevelAction, LevelHandle, OutboundPacket, ServerLevel, load_ops_file,
+    LevelAction, LevelHandle, OutboundReceiver, ServerLevel, load_ops_file, outbound_channel,
     peek_saved_player_join_state,
 };
 use zcraft::server::{TickMetrics, execute_command, permission};
@@ -29,13 +29,9 @@ fn make_level() -> (ServerLevel, LevelHandle) {
     )
 }
 
-fn join_player(
-    handle: &LevelHandle,
-    entity_id: i32,
-    name: &str,
-) -> (Uuid, mpsc::UnboundedReceiver<OutboundPacket>) {
+fn join_player(handle: &LevelHandle, entity_id: i32, name: &str) -> (Uuid, OutboundReceiver) {
     let uuid = Uuid::new_v4();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id,
         uuid,

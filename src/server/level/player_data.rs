@@ -410,9 +410,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;
 
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::watch;
 
     use super::*;
+    use crate::server::level::outbound_channel;
     use crate::server::tick::TickMetrics;
     use crate::world::{ChunkManager, LevelData, SuperflatGenerator};
 
@@ -437,7 +438,7 @@ mod tests {
         level.apply_level_data(LevelData::default(), Some(dir.join("level.dat")));
 
         let uuid = Uuid::new_v4();
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = outbound_channel();
         level.handle_player_join(1, uuid, "tester".to_owned(), Vec::new(), 4, tx);
         {
             let (tf, living, player) = level
@@ -469,7 +470,7 @@ mod tests {
             shutdown_tx,
         );
         level.apply_level_data(LevelData::default(), Some(dir.join("level.dat")));
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = outbound_channel();
         level.handle_player_join(1, uuid, "tester".to_owned(), Vec::new(), 4, tx);
 
         let tf = level.entities.transform(1).unwrap();

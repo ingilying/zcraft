@@ -494,20 +494,16 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;
 
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::watch;
     use uuid::Uuid;
 
     use super::*;
     use crate::entity::MobKind;
-    use crate::server::level::OutboundPacket;
+    use crate::server::level::{OutboundReceiver, outbound_channel};
     use crate::server::tick::TickMetrics;
     use crate::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
 
-    fn level_with_ear(
-        monsters: u32,
-        items: u32,
-        cap: u32,
-    ) -> (ServerLevel, mpsc::UnboundedReceiver<OutboundPacket>) {
+    fn level_with_ear(monsters: u32, items: u32, cap: u32) -> (ServerLevel, OutboundReceiver) {
         let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
             SuperflatGenerator::default(),
         )));
@@ -523,7 +519,7 @@ mod tests {
             dim.entity_activation.items = items;
             dim.entity_activation.max_entities_per_chunk = cap;
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = outbound_channel();
         level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 2, tx);
         (level, rx)
     }
@@ -684,7 +680,7 @@ mod tests {
         if let Some(dim) = level.dimensions.get_mut(DIM_OVERWORLD) {
             dim.chunk_unload_delay_secs = 1;
         }
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = outbound_channel();
         level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 2, tx);
 
         // Chunk (20, 20) is far outside the player's view (2 + 1)

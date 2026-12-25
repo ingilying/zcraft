@@ -545,12 +545,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;
 
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::watch;
     use uuid::Uuid;
 
     use super::*;
     use crate::core::ChunkPos;
     use crate::protocol::PacketReader;
+    use crate::server::level::outbound_channel;
     use crate::server::tick::TickMetrics;
     use crate::world::{AntiXrayConfig, AntiXrayEngine, ChunkManager, SuperflatGenerator};
 
@@ -579,7 +580,7 @@ mod tests {
             shutdown_tx,
         );
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = outbound_channel();
         level.handle_player_join(1, Uuid::new_v4(), "tester".to_owned(), Vec::new(), 4, tx);
         while rx.try_recv().is_ok() {}
 

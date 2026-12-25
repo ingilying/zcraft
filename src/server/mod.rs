@@ -40,12 +40,14 @@ pub use config::{
 pub use connection::SharedServerState;
 pub use eula::{EULA_FILE_NAME, EULA_URL, EulaError, check_eula};
 pub use level::{
-    CoordinatorEvent, CrossDimensionTransfer, DEFAULT_REGION_MERGE_DISTANCE, DimensionActor,
-    DimensionHandle, DimensionMessage, DimensionRuntime, DimensionSummary, DimensionWorld,
-    END_SPAWN_POS, LevelAction, LevelHandle, LevelRouter, NETHER_SPAWN_POS, OutboundPacket,
-    PacketBroadcaster, RegionEntitySnapshot, RegionPartitioner, RegionScheduler, RegionTickDelta,
-    RegionWorkItem, SPAWN_POS, ServerCoordinator, ServerLevel, SpatialEntityTracker, TickRegion,
-    TrackedEntity, TrackerSyncDiff, wrap_in_bundles,
+    CoordinatorEvent, CrossDimensionTransfer, DEFAULT_OUTBOUND_MAX_BYTES,
+    DEFAULT_OUTBOUND_MAX_PACKETS, DEFAULT_REGION_MERGE_DISTANCE, DimensionActor, DimensionHandle,
+    DimensionMessage, DimensionRuntime, DimensionSummary, DimensionWorld, END_SPAWN_POS,
+    LevelAction, LevelHandle, LevelRouter, NETHER_SPAWN_POS, OutboundPacket, OutboundReceiver,
+    OutboundSendError, OutboundSender, PacketBroadcaster, RegionEntitySnapshot, RegionPartitioner,
+    RegionScheduler, RegionTickDelta, RegionWorkItem, SPAWN_POS, ServerCoordinator, ServerLevel,
+    SpatialEntityTracker, TickRegion, TrackedEntity, TrackerSyncDiff, outbound_channel,
+    outbound_channel_with_limits, wrap_in_bundles,
 };
 pub use tick::{
     DEFAULT_CATCHUP_TICKS, DEFAULT_TICK_DURATION, LevelPerfStats, MAX_TICK_RATE, MIN_TICK_RATE,

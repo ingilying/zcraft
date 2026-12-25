@@ -1,12 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, Direction, GameRegistries, Vec3};
 use zcraft::entity::{GameMode, ItemStack, MobKind, PLAYER_INVENTORY_SLOTS};
-use zcraft::server::level::{LevelAction, OutboundPacket, ServerLevel};
+use zcraft::server::level::{
+    LevelAction, OutboundPacket, OutboundReceiver, ServerLevel, outbound_channel,
+};
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{BlockEntity, ChunkManager, SuperflatGenerator};
 
@@ -30,8 +32,8 @@ async fn join(
     handle: &zcraft::server::level::LevelHandle,
     id: i32,
     name: &str,
-) -> mpsc::UnboundedReceiver<OutboundPacket> {
-    let (tx, rx) = mpsc::unbounded_channel();
+) -> OutboundReceiver {
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: id,
         uuid: Uuid::new_v4(),
@@ -44,7 +46,7 @@ async fn join(
     rx
 }
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket> {
+fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     let mut out = Vec::new();
     while let Ok(pkt) = rx.try_recv() {
         out.push(pkt);

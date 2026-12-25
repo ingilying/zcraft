@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::api::DamageKind;
@@ -18,7 +18,8 @@ use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind, Proj
 use zcraft::protocol::packets::ids;
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
-    DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction, OutboundPacket, ServerLevel,
+    DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction, OutboundPacket, OutboundReceiver,
+    ServerLevel, outbound_channel,
 };
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{
@@ -47,8 +48,8 @@ async fn join(
     handle: &zcraft::server::level::LevelHandle,
     id: i32,
     name: &str,
-) -> mpsc::UnboundedReceiver<OutboundPacket> {
-    let (tx, rx) = mpsc::unbounded_channel();
+) -> OutboundReceiver {
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: id,
         uuid: Uuid::new_v4(),
@@ -61,7 +62,7 @@ async fn join(
     rx
 }
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket> {
+fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     let mut out = Vec::new();
     while let Ok(pkt) = rx.try_recv() {
         out.push(pkt);

@@ -590,7 +590,7 @@ async fn read_expected(
 }
 
 fn recv_expected(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<zcraft::server::level::OutboundPacket>,
+    rx: &mut zcraft::server::level::OutboundReceiver,
     expected: i32,
 ) -> zcraft::server::level::OutboundPacket {
     loop {
@@ -1060,9 +1060,8 @@ async fn end_to_end_inventory_creative_click_drop_and_pickup() {
 
 #[tokio::test]
 async fn server_level_item_entity_proximity_pickup() {
-    use tokio::sync::mpsc;
     use zcraft::entity::ItemStack;
-    use zcraft::server::level::SPAWN_POS;
+    use zcraft::server::level::{SPAWN_POS, outbound_channel};
 
     let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
         SuperflatGenerator::default(),
@@ -1072,7 +1071,7 @@ async fn server_level_item_entity_proximity_pickup() {
     let (shutdown_tx, _shutdown_rx) = watch::channel(false);
 
     let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = outbound_channel();
 
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
@@ -1132,10 +1131,9 @@ async fn server_level_item_entity_proximity_pickup() {
 
 #[tokio::test]
 async fn server_level_fall_damage_melee_combat_death_and_respawn() {
-    use tokio::sync::mpsc;
     use zcraft::api::DamageKind;
     use zcraft::entity::GameMode;
-    use zcraft::server::level::SPAWN_POS;
+    use zcraft::server::level::{SPAWN_POS, outbound_channel};
 
     let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
         SuperflatGenerator::default(),
@@ -1145,8 +1143,8 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     let (shutdown_tx, _shutdown_rx) = watch::channel(false);
 
     let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
-    let (alice_tx, mut alice_rx) = mpsc::unbounded_channel();
-    let (bob_tx, mut bob_rx) = mpsc::unbounded_channel();
+    let (alice_tx, mut alice_rx) = outbound_channel();
+    let (bob_tx, mut bob_rx) = outbound_channel();
 
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
@@ -1362,9 +1360,8 @@ async fn server_level_fluid_flow_redstone_and_block_entity_persistence() {
 
 #[tokio::test]
 async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() {
-    use tokio::sync::mpsc;
     use zcraft::entity::{GameMode, MobKind};
-    use zcraft::server::level::SPAWN_POS;
+    use zcraft::server::level::{SPAWN_POS, outbound_channel};
 
     let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
         SuperflatGenerator::default(),
@@ -1377,8 +1374,8 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
     level.enforce_op = true;
     level.add_op("Admin");
 
-    let (player_tx, mut player_rx) = mpsc::unbounded_channel();
-    let (admin_tx, mut admin_rx) = mpsc::unbounded_channel();
+    let (player_tx, mut player_rx) = outbound_channel();
+    let (admin_tx, mut admin_rx) = outbound_channel();
 
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
@@ -1681,9 +1678,8 @@ async fn end_to_end_multi_dimension_commands_and_region_persistence() {
 
 #[tokio::test]
 async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
-    use tokio::sync::mpsc;
     use zcraft::core::GameRegistries;
-    use zcraft::server::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS};
+    use zcraft::server::{DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, outbound_channel};
     use zcraft::world::{
         DIM_THE_END, DIM_THE_NETHER, DimensionNoiseSettings, DimensionTypeDef, EndChunkGenerator,
         NetherChunkGenerator,
@@ -1732,7 +1728,7 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
         runtime: Default::default(),
     });
 
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),

@@ -1,13 +1,13 @@
 use std::sync::{Arc, atomic::AtomicI32};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 use zcraft::core::{BlockPos, Direction, GameRegistries, Vec3};
 use zcraft::entity::{GameMode, ItemStack, OFFHAND_SLOT};
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
-    DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, OutboundPacket,
-    ServerLevel,
+    DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction, LevelHandle, OutboundReceiver,
+    ServerLevel, outbound_channel,
 };
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::end_portal::{frame_ring, frame_state, match_ring};
@@ -40,8 +40,8 @@ fn level(chunks: Arc<ChunkManager>) -> (ServerLevel, LevelHandle) {
     (level, handle)
 }
 
-fn join(handle: &LevelHandle, entity_id: i32) -> mpsc::UnboundedReceiver<OutboundPacket> {
-    let (tx, rx) = mpsc::unbounded_channel();
+fn join(handle: &LevelHandle, entity_id: i32) -> OutboundReceiver {
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id,
         uuid: Uuid::new_v4(),

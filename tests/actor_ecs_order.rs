@@ -1,19 +1,17 @@
 use std::sync::{Arc, atomic::AtomicI32};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 use zcraft::core::{BlockPos, GameRegistries};
 use zcraft::entity::{GameMode, ItemStack};
 use zcraft::protocol::packets::{ServerboundPlayerAction as Action, encode_block_changed_ack, ids};
 use zcraft::server::TickMetrics;
-use zcraft::server::level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
+use zcraft::server::level::{
+    LevelAction, LevelHandle, OutboundReceiver, ServerLevel, outbound_channel,
+};
 use zcraft::world::{ChunkManager, SuperflatGenerator};
 
 const TARGET: BlockPos = BlockPos::new(1, -48, 0);
-async fn miner() -> (
-    ServerLevel,
-    LevelHandle,
-    mpsc::UnboundedReceiver<OutboundPacket>,
-) {
+async fn miner() -> (ServerLevel, LevelHandle, OutboundReceiver) {
     let (mut level, handle) = ServerLevel::new(
         Arc::new(ChunkManager::in_memory(Arc::new(
             SuperflatGenerator::default(),
@@ -24,7 +22,7 @@ async fn miner() -> (
     );
     level.natural_spawning_enabled = false;
     level.set_gameplay_data(Arc::new(zcraft::world::GameplayDataPack::embedded()));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::from_u128(1),
@@ -229,7 +227,7 @@ async fn cancelled_delayed_break_has_no_drops_or_tool_damage() {
 #[tokio::test]
 async fn simultaneous_delayed_breaks_settle_once() {
     let (mut level, h, _rx) = miner().await;
-    let (tx, _second) = mpsc::unbounded_channel();
+    let (tx, _second) = outbound_channel();
     h.send(LevelAction::PlayerJoin {
         entity_id: 2,
         uuid: Uuid::from_u128(2),

@@ -4,13 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, Vec3};
 use zcraft::entity::ItemStack;
 use zcraft::protocol::packets::ids;
-use zcraft::server::level::{BlockEvent, EMPTY_DIMENSION_PAUSE_TICKS, LevelAction, OutboundPacket};
+use zcraft::server::level::{
+    BlockEvent, EMPTY_DIMENSION_PAUSE_TICKS, LevelAction, outbound_channel,
+};
 use zcraft::server::{ServerLevel, TickMetrics, TickScheduler};
 use zcraft::world::{
     ChunkManager, DIM_OVERWORLD, LevelData, SuperflatGenerator, TickKind, TickPriority,
@@ -137,7 +139,7 @@ async fn entities_tick_before_block_entities_in_same_tick() {
         .unwrap();
 
     // Join a nearby player so EAR keeps the dropped item active.
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -194,7 +196,7 @@ async fn entities_tick_before_block_entities_in_same_tick() {
 #[tokio::test]
 async fn periodic_time_sync_broadcasts_every_20_ticks() {
     let (mut level, handle) = make_in_memory_level();
-    let (tx, mut rx) = mpsc::unbounded_channel::<OutboundPacket>();
+    let (tx, mut rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -255,7 +257,7 @@ async fn autosave_persists_dirty_chunks_players_and_level_dat() {
     level.set_autosave_interval(5);
 
     let player_uuid = Uuid::new_v4();
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: player_uuid,
@@ -342,7 +344,7 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
     );
 
     // Player joins -> dimension immediately wakes and resumes ticking on the same tick!
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -365,7 +367,7 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
 #[tokio::test]
 async fn tick_rate_freeze_pauses_world_but_keeps_player_actions_responsive() {
     let (mut level, handle) = make_in_memory_level();
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -443,7 +445,7 @@ async fn empty_server_saves_once_and_resumes_on_join() {
     level.tick().await;
     assert_eq!(level.level_data.game_time, -1);
     assert_eq!(level.current_tick, paused_at);
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::from_u128(1),
@@ -464,7 +466,7 @@ async fn level_profile_separates_frozen_and_normal_work_and_bounds_history() {
     level.tick().await;
     assert!(level.tick_profile().is_empty());
     level.set_tick_profiling(true);
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::from_u128(1),

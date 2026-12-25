@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{ChunkPos, MC_VERSION, PROTOCOL_VERSION, Vec3};
@@ -21,7 +21,9 @@ use zcraft::server::level::{
     DEFAULT_REGION_MERGE_DISTANCE, DimensionRuntime, DimensionWorld, END_SPAWN_POS,
     NETHER_SPAWN_POS, RegionPartitioner, RegionScheduler, SPAWN_POS, ServerCoordinator,
 };
-use zcraft::server::{LevelAction, ServerConfig, ServerLevel, TickMetrics, ZCraftServer};
+use zcraft::server::{
+    LevelAction, ServerConfig, ServerLevel, TickMetrics, ZCraftServer, outbound_channel,
+};
 use zcraft::world::{
     ChunkGenerator, ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef,
     RegionCompression, RegionFile, RegistryAnvilMapper, SuperflatGenerator, VoidGenerator,
@@ -149,7 +151,7 @@ async fn bench_server_level_tick_mspt(num_players: usize, num_zombies: usize, ti
     let mut receivers = Vec::with_capacity(num_players);
 
     for i in 0..num_players {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = outbound_channel();
         receivers.push(rx);
         let eid = (i + 1) as i32;
         handle.send(LevelAction::PlayerJoin {
@@ -267,7 +269,7 @@ async fn bench_entity_activation_range(
 
         let mut receivers = Vec::with_capacity(num_players);
         for i in 0..num_players {
-            let (tx, rx) = mpsc::unbounded_channel();
+            let (tx, rx) = outbound_channel();
             receivers.push(rx);
             handle.send(LevelAction::PlayerJoin {
                 entity_id: (i + 1) as i32,
@@ -481,7 +483,7 @@ async fn bench_phase7_500_players_5000_entities(
     level.chunks.ensure_tickets_loaded(&cluster_chunks).await;
 
     for i in 0..num_players {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = outbound_channel();
         receivers.push(rx);
         handle.send(LevelAction::PlayerJoin {
             entity_id: (i + 1) as i32,
@@ -717,7 +719,7 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
     let num_players = 50usize;
     let mut receivers = Vec::with_capacity(num_players);
     for i in 0..num_players {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = outbound_channel();
         receivers.push(rx);
         handle.send(LevelAction::PlayerJoin {
             entity_id: (i + 1) as i32,
@@ -930,7 +932,7 @@ async fn bench_continuous_actions() {
         level.natural_spawning_enabled = false;
         let mut clients = Vec::new();
         for id in 1..=PLAYERS {
-            let (tx, rx) = mpsc::unbounded_channel();
+            let (tx, rx) = outbound_channel();
             handle.send(LevelAction::PlayerJoin {
                 entity_id: id,
                 uuid: Uuid::from_u128(id as u128),

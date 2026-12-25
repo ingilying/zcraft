@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, ChunkPos, Vec3};
@@ -24,8 +24,8 @@ use zcraft::protocol::packets::{
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
     DEFAULT_REGION_MERGE_DISTANCE, DimensionRuntime, DimensionWorld, END_SPAWN_POS, LevelAction,
-    NETHER_SPAWN_POS, OutboundPacket, PacketBroadcaster, RegionPartitioner, RegionScheduler,
-    SPAWN_POS, ServerCoordinator, ServerLevel,
+    NETHER_SPAWN_POS, OutboundPacket, OutboundReceiver, PacketBroadcaster, RegionPartitioner,
+    RegionScheduler, SPAWN_POS, ServerCoordinator, ServerLevel, outbound_channel,
 };
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{
@@ -33,7 +33,7 @@ use zcraft::world::{
     SuperflatGenerator, TickChunkCache, TicketKind, TicketManager, VoidGenerator,
 };
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket> {
+fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     let mut out = Vec::new();
     while let Ok(p) = rx.try_recv() {
         out.push(p);
@@ -55,7 +55,7 @@ async fn zero_copy_bytes_broadcast_and_chunk_cache_share_buffers() {
     let mut net = PacketBroadcaster::new();
     let mut rxs = Vec::new();
     for id in 1..=100 {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = outbound_channel();
         net.insert(id, tx);
         rxs.push(rx);
     }
@@ -196,8 +196,8 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
         shutdown_tx,
     );
 
-    let (tx_a, mut rx_a) = mpsc::unbounded_channel();
-    let (tx_b, mut rx_b) = mpsc::unbounded_channel();
+    let (tx_a, mut rx_a) = outbound_channel();
+    let (tx_b, mut rx_b) = outbound_channel();
 
     // Join A at spawn (0.5, -48, 0.5) and move A to (100.5, -48, 0.5) before B joins at spawn.
     handle.send(LevelAction::PlayerJoin {
@@ -348,7 +348,7 @@ async fn three_dimension_actors_run_in_parallel_and_transfer_atomically() {
         Arc::clone(&next_id),
     );
 
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = outbound_channel();
     let player = TransferredEntity::from_player(PlayerBundle::new(
         1,
         Uuid::new_v4(),

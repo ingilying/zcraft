@@ -35,6 +35,7 @@ use super::dimension::{
     DimensionWorld, END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival,
     end_exit_spawn,
 };
+use super::net::OutboundSender;
 use super::{LevelAction, OutboundPacket, SPAWN_POS, ServerLevel};
 use crate::server::tick::{TickMetrics, TickScheduler};
 
@@ -53,7 +54,7 @@ pub struct CrossDimensionTransfer {
     pub entity: TransferredEntity,
     pub target_dimension: String,
     pub target_pos: Vec3,
-    pub connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
+    pub connection: Option<OutboundSender>,
 }
 
 /// Cross-dimension coordination events emitted by `DimensionActor` instances to `ServerCoordinator`.
@@ -73,7 +74,7 @@ pub enum CoordinatorEvent {
         name: String,
         properties: Vec<ProfileProperty>,
         dim_id: String,
-        tx: mpsc::UnboundedSender<OutboundPacket>,
+        tx: OutboundSender,
     },
     /// Player disconnected; coordinator broadcasts `PlayerInfoRemove` to all other dimensions.
     PlayerLeftGlobal {
@@ -104,7 +105,7 @@ pub enum DimensionMessage {
         entity: TransferredEntity,
         arrival: PortalArrival,
         override_yaw: Option<f32>,
-        connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
+        connection: Option<OutboundSender>,
         send_respawn_protocol: bool,
     },
     /// Ordered extraction into the shared transfer receipt.
@@ -572,11 +573,7 @@ impl DimensionActor {
             || self.level.entities.id_by_uuid(entity.uuid).is_some()
     }
 
-    fn attach_entity(
-        &mut self,
-        entity: TransferredEntity,
-        connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
-    ) {
+    fn attach_entity(&mut self, entity: TransferredEntity, connection: Option<OutboundSender>) {
         if let Some(tx) = connection {
             self.level.net.insert(entity.id, tx);
         }
@@ -885,7 +882,7 @@ struct GlobalPlayerEntry {
     name: String,
     properties: Vec<ProfileProperty>,
     dim_id: String,
-    tx: mpsc::UnboundedSender<OutboundPacket>,
+    tx: OutboundSender,
 }
 
 /// Top-level coordinator managing one independent `DimensionActor` per dimension and
@@ -982,7 +979,7 @@ impl ServerCoordinator {
         &mut self,
         dim_id: &str,
         entity: TransferredEntity,
-        connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
+        connection: Option<OutboundSender>,
     ) -> bool {
         let Some(handle) = self.dimensions.get(dim_id) else {
             return false;
@@ -1263,7 +1260,7 @@ mod tests {
             Arc::clone(&next_id),
         );
 
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = crate::server::level::outbound_channel();
         let player = TransferredEntity::from_player(crate::entity::PlayerBundle::new(
             1,
             Uuid::new_v4(),

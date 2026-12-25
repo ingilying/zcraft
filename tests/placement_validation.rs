@@ -5,21 +5,19 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, Direction, GameRegistries, Vec3};
 use zcraft::entity::{GameMode, ItemStack};
 use zcraft::protocol::packets::ids;
-use zcraft::server::level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
+use zcraft::server::level::{
+    LevelAction, LevelHandle, OutboundPacket, OutboundReceiver, ServerLevel, outbound_channel,
+};
 use zcraft::server::tick::TickMetrics;
 use zcraft::world::{ChunkManager, SuperflatGenerator};
 
-fn create_test_level() -> (
-    ServerLevel,
-    LevelHandle,
-    mpsc::UnboundedReceiver<OutboundPacket>,
-) {
+fn create_test_level() -> (ServerLevel, LevelHandle, OutboundReceiver) {
     let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
         SuperflatGenerator::default(),
     )));
@@ -27,7 +25,7 @@ fn create_test_level() -> (
     let next_id = Arc::new(AtomicI32::new(10));
     let (shutdown_tx, _shutdown_rx) = watch::channel(false);
     let (level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = outbound_channel();
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::from_u128(1),
@@ -39,7 +37,7 @@ fn create_test_level() -> (
     (level, handle, rx)
 }
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket> {
+fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     let mut out = Vec::new();
     while let Ok(p) = rx.try_recv() {
         out.push(p);
