@@ -18,7 +18,7 @@ use zcraft::protocol::packets::{
 };
 use zcraft::protocol::{PacketFramer, PacketReader};
 use zcraft::server::level::{
-    DEFAULT_REGION_MERGE_DISTANCE, DimensionRuntime, DimensionWorld, END_SPAWN_POS,
+    AiBudget, DEFAULT_REGION_MERGE_DISTANCE, DimensionRuntime, DimensionWorld, END_SPAWN_POS,
     NETHER_SPAWN_POS, RegionPartitioner, RegionScheduler, SPAWN_POS, ServerCoordinator,
 };
 use zcraft::server::{
@@ -710,6 +710,15 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
         shutdown_tx,
     );
     level.natural_spawning_enabled = false;
+    if std::env::var_os("ZCRAFT_AI_UNLIMITED").is_some() {
+        level.ai_budget = AiBudget::UNLIMITED;
+    } else if let Ok(limits) = std::env::var("ZCRAFT_AI_BUDGET") {
+        let (paths, strolls) = limits.split_once(',').expect("expected paths,strolls");
+        level.ai_budget = AiBudget {
+            max_path_searches: paths.parse().expect("path budget"),
+            max_stroll_starts: strolls.parse().expect("stroll budget"),
+        };
+    }
 
     let area: Vec<ChunkPos> = (-12..12)
         .flat_map(|cx| (-12..12).map(move |cz| ChunkPos::new(cx, cz)))
@@ -780,6 +789,9 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
     }
 
     level.tick().await;
+    let initial = level.ai_work();
+    println!("  AI warmup {initial:?}");
+    assert!(initial.path_searches <= level.ai_budget.max_path_searches);
     for rx in &mut receivers {
         while rx.try_recv().is_ok() {}
     }
@@ -788,15 +800,38 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
     level.set_replication_profiling(std::env::var_os("ZCRAFT_PROFILE_REPLICATION").is_some());
     let growths = level.outbound_buffer_growths();
     let live_count = level.entity_count();
+    let mut oldest = [0; 2];
+    let mut peak = [0usize; 4];
+    let mut totals = [0usize; 4];
     let mut durations = Vec::with_capacity(ticks);
     for _ in 0..ticks {
         let t0 = Instant::now();
         level.tick().await;
         durations.push(t0.elapsed());
+        let work = level.ai_work();
+        oldest[0] = oldest[0].max(work.oldest_path_ticks);
+        oldest[1] = oldest[1].max(work.oldest_stroll_ticks);
+        assert!(work.path_searches <= level.ai_budget.max_path_searches);
+        assert!(work.stroll_starts <= level.ai_budget.max_stroll_starts);
+        for (i, count) in [
+            work.path_searches,
+            work.paths_deferred,
+            work.stroll_starts,
+            work.strolls_deferred,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            peak[i] = peak[i].max(count);
+            totals[i] += count;
+        }
         for rx in &mut receivers {
             while rx.try_recv().is_ok() {}
         }
     }
+    println!(
+        "  AI [paths, deferred paths, strolls, deferred strolls] peak={peak:?} totals={totals:?} oldest={oldest:?}"
+    );
     durations.sort();
     assert!(
         receivers.iter().all(|rx| !rx.was_overflowed()),
