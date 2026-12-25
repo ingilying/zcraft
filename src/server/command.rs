@@ -67,6 +67,9 @@ impl CommandTree {
         tree.add_literal(0, "tps", true, permission::ALL);
         tree.add_literal(0, "perf", true, permission::ALL);
 
+        // /seed
+        tree.add_literal(0, "seed", true, permission::GAMEMASTER);
+
         // /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]
         let tp = tree.add_literal(0, "tp", false, permission::GAMEMASTER);
         let x = tree.add_arg(tp, "x", ArgParser::Double, false);
@@ -281,6 +284,11 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
                     }));
             send_reply(level, entity_id, &report);
         }
+        "seed" => send_reply(
+            level,
+            entity_id,
+            &format!("Seed: [{}]", level.level_data.seed),
+        ),
         "tp" => handle_tp(level, entity_id, &parts[1..]).await,
         "dimension" => handle_dimension(level, entity_id, &parts[1..]).await,
         "gamemode" => handle_gamemode(level, entity_id, &parts[1..]),
@@ -315,7 +323,7 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
             level,
             entity_id,
             &format!(
-                "Unknown command: /{other}. Available: /tps, /perf, /tp, /dimension, /gamemode, /time, /tick, /summon, /setblock, /op, /deop, /save-all, /stop"
+                "Unknown command: /{other}. Available: /tps, /perf, /seed, /tp, /dimension, /gamemode, /time, /tick, /summon, /setblock, /op, /deop, /save-all, /stop"
             ),
         ),
     }
@@ -760,6 +768,7 @@ mod tests {
         let tree = CommandTree::build_default();
         assert_eq!(tree.required_permission("tps"), permission::ALL);
         assert_eq!(tree.required_permission("perf"), permission::ALL);
+        assert_eq!(tree.required_permission("seed"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("tp"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("tick"), permission::GAMEMASTER);
         assert_eq!(tree.required_permission("setblock"), permission::GAMEMASTER);
@@ -770,10 +779,10 @@ mod tests {
         let admin_bytes = tree.encode_commands_packet(permission::ADMIN);
         let mut r = PacketReader::new(&admin_bytes);
         let node_count = r.read_varint().unwrap();
-        assert!(node_count >= 14);
-        // Root node flags = 0x00, children count = 13 for admin
+        assert!(node_count >= 15);
+        // Root node flags = 0x00, children count = 14 for admin
         assert_eq!(r.read_u8().unwrap(), 0x00);
-        assert_eq!(r.read_varint().unwrap(), 13);
+        assert_eq!(r.read_varint().unwrap(), 14);
 
         let player_bytes = tree.encode_commands_packet(permission::ALL);
         let mut r2 = PacketReader::new(&player_bytes);
@@ -781,5 +790,64 @@ mod tests {
         assert_eq!(r2.read_u8().unwrap(), 0x00);
         // /tps and /perf are visible to permission::ALL
         assert_eq!(r2.read_varint().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn seed_command_reports_world_seed_and_respects_permissions() {
+        use std::sync::{Arc, atomic::AtomicI32};
+        use tokio::sync::watch;
+        use uuid::Uuid;
+
+        use crate::protocol::packets::decode_system_chat;
+        use crate::server::{LevelAction, TickMetrics, outbound_channel};
+        use crate::world::{ChunkManager, LevelData, SuperflatGenerator};
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown, _) = watch::channel(false);
+        let (mut level, handle) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(10)),
+            shutdown,
+        );
+        level.apply_level_data(
+            LevelData {
+                seed: -424_242_424_242,
+                ..Default::default()
+            },
+            None,
+        );
+        level.enforce_op = true;
+
+        let (tx, mut rx) = outbound_channel();
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::from_u128(1),
+            name: "PlayerOne".to_owned(),
+            properties: Vec::new(),
+            view_distance: 2,
+            tx,
+        });
+        level.tick().await;
+        while rx.try_recv().is_ok() {}
+
+        execute_command(&mut level, 1, "/seed").await;
+        let denied = rx.try_recv().expect("permission reply");
+        assert_eq!(denied.id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(
+            decode_system_chat(&denied.body).unwrap(),
+            ("Insufficient permissions to run /seed.".to_owned(), false)
+        );
+
+        level.add_op("PlayerOne".to_owned());
+        execute_command(&mut level, 1, "/seed").await;
+        let reply = rx.try_recv().expect("seed reply");
+        assert_eq!(reply.id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(
+            decode_system_chat(&reply.body).unwrap(),
+            ("Seed: [-424242424242]".to_owned(), false)
+        );
     }
 }

@@ -518,6 +518,7 @@ impl ZCraftServer {
             tps = TICKS_PER_SECOND,
             online_mode = self.shared.config.online_mode,
             dimensions = 1 + self.secondary_actors.len(),
+            seed = self.shared.world_seed,
             "ZCraft server listening (multi-dimension parallel actors)"
         );
 
