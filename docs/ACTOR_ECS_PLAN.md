@@ -1,8 +1,28 @@
 # ServerLevel 的 Actor + ECS 实施计划
 
-状态为待实施。本文承接 [hecs 存储迁移](HECS_MIGRATION_PLAN.md)，与 [Tick 调度计划](TICK_SCHEDULING_PLAN.md) 一起使用。所有路径相对仓库根目录，表中的 `level/` 指 `src/server/level/`。勾选任务前记录对应提交、实际运行的测试和结果。
+状态为实施中。本文承接 [hecs 存储迁移](HECS_MIGRATION_PLAN.md)，与 [Tick 调度计划](TICK_SCHEDULING_PLAN.md) 一起使用。所有路径相对仓库根目录，表中的 `level/` 指 `src/server/level/`。勾选任务前记录对应提交、实际运行的测试和结果。
 
 **首个交付目标**是让玩家同一 tick 内的操作按接收顺序生效，并用挖掘验证跨 tick 动作可独立存储、推进和取消。先做 P0 → P1 → P2。P3 依赖 P2，P4 可在 P0 后独立开发，合并时复测所有已迁移组件。P5 只在测量支持时开启并行。
+
+## 首批实施记录
+
+基线提交为 `cfb336d`。首批变更覆盖 P0 至 P2 的动作顺序、冷却与挖掘。原有切槽、放置、攻击、取消、冻结挖掘行为已在迁移前运行测试。空服保存和多人竞争等补充测试在迁移后加入。P5 已在该提交上使用相同的压测程序补测性能基线。
+
+- 调用方从 `PlayerData.mining` 改用 `ServerLevel::mining_session(id)` 获取快照。写入由动作处理器负责，`cancel_mining` 统一处理动作中断及裂纹清除。旧字段已经删除。
+- `level/systems/mining.rs` 只计算进度和阶段。延迟完成按 EntityId 升序执行，目标状态已变化时发送方块修正。该检查比较方块状态 ID，无法辨别两次观察之间替换为相同状态的方块。
+- 该批交接只清理临时挖掘会话。后续的物品使用与路由改动见下文。
+
+首批验证通过格式、Clippy 和差异空白检查。库测试共 213 项通过（其中回环端口用例在沙箱外单独复测），2 项压力测试默认忽略。集成测试通过 actor_ecs_order 7 项、tick_scheduling 9 项、known_issues_regression 6 项、phase5_smoke 7 项。尚未跑完整集成测试集。
+
+## 第二批实施记录
+
+- `PlayerData.using_item` 已移除。查询当前有效会话使用 `ServerLevel::item_use(id)`。开始和释放分别通过 `PlayerUseItem`、`PlayerReleaseUse` 投递。切槽、死亡、断线、跨维度移出调用 `cancel_player_actions`，取消蓄力时不会触发发射。生存查询直接推进可选的 `UsingItem`，退出查询后统一移除已结束的组件。
+- `LevelRouter` 使用 `Active` 和 `Moving`。连接在 `connection.rs` 分配独立的递增 EntityId，重连使用新 ID。常规动作持读锁直到同步入队，切换路由和回放时持写锁，锁内没有异步等待。每次交接最多缓存 4096 个动作，下一条触发一次终止离开，离开后的输入不再转发。
+- `TransferOut` 先执行源维度已有的 pending_actions，不推进世界时钟。目标通过新增的 `DimensionMessage::Install` 检查网络 ID 和 UUID，完成安装后发回确认。初次加入仍走原有路径。上层若穷举匹配 DimensionMessage，需处理新增变体。
+- 目标通道已关闭或目标拒收时，用退回的唯一载荷恢复源端实体、原位置、冷却和连接，再回放输入。移出时取消的临时动作不会恢复。每次交接使用单独的 oneshot 通道，确认通道中断且未返还载荷时记录错误并撤销路由。尚未实现凭迁移编号二次查询所有权，调用方须等待交接完成，不应取消正在运行的转移 future。
+- 针对交接的单测使用独立邮箱按步骤接收消息。执行 `cargo test --lib coordinator`，并用下方 P3、P4 集成测试覆盖真实输入和跨维度传送。
+
+本轮最终复测通过 218 项库测试和 53 项集成测试，覆盖 actor_ecs_order、known_issues_regression、phase5_smoke、phase7_smoke、server_integration 与 tick_scheduling。两项默认忽略的压力测试未执行。P5 的参数、汇总和原始输出见[性能对照](ACTOR_ECS_BENCHMARK.md)。
 
 ## 运行时边界
 
@@ -48,7 +68,7 @@ cargo test --test actor_ecs_order
 
 ## P1 · 抽离第一个同步系统
 
-- [ ] 在 `level/mod.rs` 注册私有 `systems` 模块，在 `level/systems/mod.rs` 实现 `tick_cooldowns(entities: &mut EntityStore)`。原样移动 LivingStats 和 PlayerState 的两次查询，保留饱和减法和龙战之后、激活之前的调用点。
+- [x] 在 `level/mod.rs` 注册私有 `systems` 模块，在 `level/systems/mod.rs` 实现 `tick_cooldowns(entities: &mut EntityStore)`。原样移动 LivingStats 和 PlayerState 的两次查询，保留饱和减法和龙战之后、激活之前的调用点。
 - [ ] 用只有 LivingStats 的生物和同时具有两组件的玩家做单测。分别从 0 和 2 开始，验证正常 tick 只减一次，冻结和全部维度暂停时不减。
 - [ ] 对照 P0。此阶段不改 Actor 消息、组件布局和任何异步调用。通过后再考虑抽离激活计算，保持 `activation_players` 缓存的加入、移动、离开语义。
 
@@ -58,27 +78,27 @@ cargo test --test actor_ecs_order
 
 - [ ] 在 `level/entity_access.rs` 增加读取、开始或替换、取消挖掘的窄接口。先用现有 `PlayerData.mining` 实现，将 `level/world_sim/mining.rs` 和 `level/inventory.rs` 中的直接读写集中起来，验证 P0。
 - [ ] 单独提交存储切换。复用 `src/entity/mining.rs::MiningSession` 作为可选组件，用 EntityStore 的 insert_one、remove_one 和 query_one_mut 操作。校验玩家存在，结束 PlayerState 借用后再增删组件。同步删除 `src/entity/mod.rs` 的旧字段和 `src/entity/components.rs` 的初始化，禁止双写。记录公开字段移除对调用方的影响。
-- [ ] 将 `tick_player_mining` 的全玩家过滤改为查询带 MiningSession 的玩家。先收集 ID、维度、位置、目标状态，再读取世界并按当 tick 工具、落地、水下及效果重算 delta。在 `level/systems/mining.rs` 提取同步函数，输入会话、当前 tick、delta，输出裂纹变化、继续、完成或超时。保留起始进度、提前停止阈值及延迟销毁的 20 tick 超时判断。
-- [ ] 由 ServerLevel 逐条消费结果。提交前校验玩家、维度和目标状态，失效时清除裂纹并同步真实方块。沿用 `break_block_now` 的事件和世界写入路径。可取消事件被取消时不得扣耐久或生成掉落。协议确认仍在输入处理处发送。
-- [ ] 明确生命周期。切槽、取消、目标变化、死亡、离开和跨维度时清理会话，留在原维度的观察者收到裂纹清除。跨维度移除必须发生在 `take_for_transfer` 前，同时覆盖本地直接切换。临时会话不写入存档。
+- [x] 将 `tick_player_mining` 的全玩家过滤改为查询带 MiningSession 的玩家。先收集 ID、维度、位置、目标状态，再读取世界并按当 tick 工具、落地、水下及效果重算 delta。在 `level/systems/mining.rs` 提取同步函数，输入会话、当前 tick、delta，输出裂纹变化、继续、完成或超时。保留起始进度、提前停止阈值及延迟销毁的 20 tick 超时判断。
+- [x] 由 ServerLevel 逐条消费结果。提交前校验玩家、维度和目标状态，失效时清除裂纹并同步真实方块。沿用 `break_block_now` 的事件和世界写入路径。可取消事件被取消时不得扣耐久或生成掉落。协议确认仍在输入处理处发送。
+- [x] 明确生命周期。切槽、取消、目标变化、死亡、离开和跨维度时清理会话，留在原维度的观察者收到裂纹清除。跨维度移除必须发生在 `take_for_transfer` 前，同时覆盖本地直接切换。临时会话不写入存档。
 
 验收在 P0 基础上增加两人同 tick 延迟完成同一方块、目标被替换、事件取消、转移后原坐标同种方块四例。检查只有一次有效破坏、掉落和耐久结算，失败方收到修正。运行 `cargo test --test actor_ecs_order` 和 `cargo test --test phase5_smoke --test known_issues_regression`。
 
 ## P3 · 迁移持续使用物品
 
-- [ ] 复用 `UsingItem`，先迁移 `tests/phase5_smoke.rs` 中手动设置字段的夹具，再替换 `level/player_state.rs` 的开始、释放和每 tick 推进，`level/inventory.rs` 的切槽取消与 `level/combat.rs` 的盾牌判断和失效处理。最后移除旧字段及初始化。
-- [ ] 保留生存系统中饥饿、效果、物品使用的相对次序。推进时原地更新组件，仅在开始或结束时增删。释放和完成必须消费同一个会话，重复释放不得二次扣物或发射。
-- [ ] 覆盖进食中断、蓄弓提前释放、举盾后同 tick 受击、盾牌失效、死亡及传送中断。核对存量物品、弹射物数量、伤害和冷却。
+- [x] 复用 `UsingItem`，先迁移 `tests/phase5_smoke.rs` 中手动设置字段的夹具，再替换 `level/player_state.rs` 的开始、释放和每 tick 推进，`level/inventory.rs` 的切槽取消与 `level/combat.rs` 的盾牌判断和失效处理。最后移除旧字段及初始化。
+- [x] 保留生存系统中饥饿、效果、物品使用的相对次序。推进时原地更新组件，仅在开始或结束时增删。释放和完成必须消费同一个会话，重复释放不得二次扣物或发射。
+- [x] 覆盖进食中断、蓄弓提前释放、举盾后同 tick 受击、盾牌失效、死亡及传送中断。核对存量物品、弹射物数量、伤害和冷却。
 
 验收运行 `cargo test --test phase5_smoke --test actor_ecs_order`。用 `rg '\.(mining|using_item)\b' src tests` 核查剩余匹配，区分测试参考数据和玩家字段。
 
 ## P4 · 封闭跨维度交接窗口
 
-当前 `level/coordinator.rs` 将 Action 放入 pending_actions，但 TransferOut 可在输入执行前处理。另一个窗口位于 `transfer_entity_between`，路由更新早于 TransferIn 成功入队。以下协议是拟实施的修复，范围限定为进程内正常运行及可恢复的消息失败。
+原有两个窗口分别位于源端动作执行前和目标安装完成前。以下协议范围限定为进程内正常运行及可恢复的消息失败。
 
-- [ ] 在 `LevelRouter` 中把玩家路由表示为 Active 或 Transferring。路由选择与同步入队在同一临界区完成，锁内不 await。切入迁移态后缓存该玩家的新动作，保留 FIFO 和连接代次。设置队列上限，溢出时按断线清理，禁止静默丢弃后继续游戏。
-- [ ] 将 TransferOut 作为有序屏障放入源维度输入队列，在它之前的动作执行后才取出实体和连接。屏障不额外推进世界 tick。源端失败时恢复原路由并按序回放暂存输入。
-- [ ] 目标端安装实体、索引和连接后通过 oneshot 确认。在确认前不发布新路由。成功时在同一临界区内先投递暂存动作再开放直达，更新 coordinator 的 entity_routes、global_players。迁移中收到 Leave 时记录终止标记，后续动作拒收，最终所有者只清理一次。
+- [x] 在 `LevelRouter` 中把玩家路由表示为 Active 或 Moving。路由选择与同步入队在同一临界区完成，锁内不 await。切入迁移态后缓存该玩家的新动作，保留 FIFO 和连接代次。设置队列上限，溢出时按断线清理，禁止静默丢弃后继续游戏。
+- [x] 将 TransferOut 作为有序屏障放入源维度输入队列，在它之前的动作执行后才取出实体和连接。屏障不额外推进世界 tick。源端失败时恢复原路由并按序回放暂存输入。
+- [x] 目标端安装实体、索引和连接后通过 oneshot 确认。在确认前不发布新路由。成功时在同一临界区内先投递暂存动作再开放直达，更新 coordinator 的 entity_routes、global_players。迁移中收到 Leave 时记录终止标记，后续动作拒收，最终所有者只清理一次。
 - [ ] 修改仅返回 bool 的转移发送路径，发送失败时取回消息中的实体和连接，目标拒收也要返还载荷。保留源位置及恢复信息，回装确认后再恢复路由。确认丢失时通过迁移编号核实目标是否已接管，禁止盲目复制。无法确认归属时关闭该会话并记录故障，进程崩溃恢复另立方案。
 
 验收在 coordinator 单测中用通道屏障控制取出前、安装前、确认前各窗口，分别注入切槽、移动、离开和目标关闭。断言动作不丢不重、稳定状态仅一个所有者、路由与 UUID 索引一致、断线无残留。运行以下命令。
@@ -92,8 +112,8 @@ cargo test --test actor_ecs_order
 
 ## P5 · 测量后决定是否并行
 
-- [ ] P0 时保存一次基线，P2、P3、P4 后按相同条件复测。运行 `cargo run --release --example stress_bench`，记录机器、构建版本、在线玩家数、混合实体 5k / 10k 的实际存活数与 MSPT。每组至少三次，保留原始输出。
-- [ ] 在 `examples/stress_bench.rs` 增加固定输入的连续动作负载，分别模拟空闲、持续挖掘和频繁开始取消。采集逐 tick 耗时和动作入队到结算耗时，报告 p50、p95、p99 和最大积压。新增负载也要在迁移前版本运行，不能用混合实体均值推断输入延迟。
+- [x] 在 P0 之前的提交和 P4 工作区按相同条件复测。运行 `cargo run --release --locked --example stress_bench -- --actor-ecs`，记录机器、构建版本、在线玩家数、混合实体 5k / 10k 的实际存活数与 MSPT。每组至少三次，保留原始输出。
+- [x] 在 `examples/stress_bench.rs` 增加固定输入的连续动作负载，分别模拟空闲、持续挖掘和频繁开始取消。采集逐 tick 耗时和动作入队到 tick 刷新完成的耗时，报告 p50、p95、p99 和最大积压。新增负载也要在迁移前版本运行，不能用混合实体均值推断输入延迟。
 - [ ] 仅当分析显示计算占主要成本时，在 `level/region.rs` 试验只读快照并行计算。按稳定顺序回到维度线程重新校验和提交。先选独立的 AI 感知计算，保留串行路径。禁止工作线程直接修改世界、发送协议包或执行可取消回调。
 - [ ] 固定输入对比串行和并行的逐 tick 状态、事件顺序及包序列。任何语义差异均阻止启用。若收益未超出重复测量波动或输入尾延迟恶化，保留串行实现。
 

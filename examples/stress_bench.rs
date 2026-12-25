@@ -32,6 +32,13 @@ use zcraft::world::{
 async fn main() {
     println!("=== ZCraft Stress & Performance Benchmark (release) ===\n");
 
+    if std::env::args().any(|arg| arg == "--actor-ecs") {
+        bench_continuous_actions().await;
+        bench_hecs_mixed_entities(5_000, 200).await;
+        bench_hecs_mixed_entities(10_000, 200).await;
+        return;
+    }
+
     bench_chunk_gen_and_encode();
     bench_anvil_region_io();
     bench_server_level_tick_mspt(100, 30, 100).await;
@@ -894,4 +901,110 @@ async fn bench_phase7_500_tcp_bots_broadcast(num_bots: usize, view_distance: i32
         elapsed_ms / num_bots as f64,
         num_bots as f64 / (elapsed_ms / 1000.0)
     );
+}
+
+/// Compare fixed input patterns without sockets or client-side rendering.
+/// ACK latency ends at tick flush, including world simulation and outbound batching.
+async fn bench_continuous_actions() {
+    use zcraft::core::{BlockPos, GameRegistries};
+    use zcraft::protocol::packets::{ServerboundPlayerAction as Action, encode_block_changed_ack};
+    const PLAYERS: i32 = 50;
+    const WARMUP: i32 = 20;
+    const TICKS: i32 = 200;
+    for mode in ["idle", "mining", "restart"] {
+        let (mut level, handle) = ServerLevel::new(
+            Arc::new(ChunkManager::in_memory(Arc::new(
+                SuperflatGenerator::default(),
+            ))),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100_000)),
+            watch::channel(false).0,
+        );
+        level.natural_spawning_enabled = false;
+        let mut clients = Vec::new();
+        for id in 1..=PLAYERS {
+            let (tx, rx) = mpsc::unbounded_channel();
+            handle.send(LevelAction::PlayerJoin {
+                entity_id: id,
+                uuid: Uuid::from_u128(id as u128),
+                name: format!("Miner{id}"),
+                properties: vec![],
+                view_distance: 2,
+                tx,
+            });
+            clients.push(rx);
+        }
+        level.tick().await;
+        let pos_for = |id: i32| BlockPos::new((id - 1) % 10, -48, (id - 1) / 10);
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        for id in 1..=PLAYERS {
+            let pos = pos_for(id);
+            level.set_entity_position(id, Vec3::new(pos.x as f64 + 0.5, -48., pos.z as f64 - 0.5));
+            level.set_entity_on_ground(id, true);
+            level
+                .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+                .unwrap();
+            level.set_world_block(pos, stone).await;
+        }
+        let mut tick_ms = Vec::new();
+        let mut ack_ms = Vec::new();
+        let mut enqueue = Vec::new();
+        for t in 0..WARMUP + TICKS {
+            enqueue.clear();
+            for id in 1..=PLAYERS {
+                let action = match mode {
+                    "idle" => continue,
+                    "mining" if t > 0 => Action::CHANGE_DESTROY_DIRECTION,
+                    "restart" if t % 2 == 1 => Action::ABORT_DESTROY_BLOCK,
+                    _ => Action::START_DESTROY_BLOCK,
+                };
+                enqueue.push(Instant::now());
+                handle.send(LevelAction::PlayerBreakBlock {
+                    entity_id: id,
+                    action,
+                    pos: pos_for(id),
+                    sequence: t,
+                });
+            }
+            let start = Instant::now();
+            level.tick().await;
+            let end = Instant::now();
+            let expected = encode_block_changed_ack(t);
+            for (index, rx) in clients.iter_mut().enumerate() {
+                let mut count = 0;
+                while let Ok(pkt) = rx.try_recv() {
+                    if pkt.id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
+                        assert_eq!(pkt.body.as_ref(), expected.as_slice());
+                        count += 1;
+                    }
+                }
+                assert_eq!(
+                    count,
+                    usize::from(mode != "idle"),
+                    "missing or duplicate ACK at tick {t}"
+                );
+                if t >= WARMUP && count > 0 {
+                    ack_ms.push((end - enqueue[index]).as_secs_f64() * 1000.);
+                }
+            }
+            if t >= WARMUP {
+                tick_ms.push((end - start).as_secs_f64() * 1000.);
+            }
+        }
+        let stats = |values: &mut Vec<f64>| {
+            if values.is_empty() {
+                return String::from("n/a");
+            }
+            values.sort_unstable_by(f64::total_cmp);
+            let p = |pct: usize| values[(values.len() * pct).div_ceil(100) - 1];
+            format!("{:.3}/{:.3}/{:.3}", p(50), p(95), p(99))
+        };
+        println!(
+            "[actions] {mode} players={PLAYERS} ticks={TICKS} p50/p95/p99 ms tick={} enqueue-to-flush={} max_unacked_after_tick=0",
+            stats(&mut tick_ms),
+            stats(&mut ack_ms)
+        );
+    }
 }
