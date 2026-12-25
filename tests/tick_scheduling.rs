@@ -426,3 +426,33 @@ async fn block_event_queue_deduplicates_duplicate_piston_triggers() {
         1
     );
 }
+
+#[tokio::test]
+async fn empty_server_saves_once_and_resumes_on_join() {
+    let (mut level, handle) = make_in_memory_level();
+    level.pause_when_empty_seconds = 1;
+    level.set_autosave_interval(0);
+    for _ in 0..zcraft::core::TICKS_PER_SECOND {
+        level.tick().await;
+    }
+    assert!(level.is_paused_when_empty());
+    let paused_at = level.current_tick;
+    assert_eq!(level.level_data.game_time, paused_at as i64);
+    // save_level_data copies the current tick to game_time on every save.
+    level.level_data.game_time = -1;
+    level.tick().await;
+    assert_eq!(level.level_data.game_time, -1);
+    assert_eq!(level.current_tick, paused_at);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::from_u128(1),
+        name: "Waker".into(),
+        properties: vec![],
+        view_distance: 2,
+        tx,
+    });
+    level.tick().await;
+    assert!(!level.is_paused_when_empty());
+    assert_eq!(level.current_tick, paused_at + 1);
+}

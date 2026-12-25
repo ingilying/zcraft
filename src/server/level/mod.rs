@@ -22,6 +22,7 @@ mod player_state;
 mod projectiles;
 mod region;
 mod spawner;
+mod systems;
 mod tracker;
 mod vehicle;
 mod villager;
@@ -974,12 +975,7 @@ impl ServerLevel {
         // 6. Entities & 7. Block entities (paused when all dimensions exceed emptyTime >= 300)
         if !all_dims_empty_paused {
             self.tick_dragon_fight().await;
-            for living in self.entities.query_mut::<&mut LivingStats>() {
-                living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
-            }
-            for player in self.entities.query_mut::<&mut PlayerState>() {
-                player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
-            }
+            systems::tick_cooldowns(&mut self.entities);
             self.update_entity_activation();
             self.tick_player_mining().await;
             self.tick_player_survival();
