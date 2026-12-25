@@ -185,6 +185,18 @@ cargo test --test actor_ecs_order
 
 回归运行 `cargo test --test actor_ecs_order --test phase5_smoke --test tick_scheduling`。重点检查同 tick 输入顺序、断线和跨维度清理、冻结时换手、重复释放、延迟销毁截止时间及观察者元数据。
 
+## P9 · 多维度 Actor 压测
+
+- [x] 用 `examples/actor_stress.rs` 启动三个真实的 20 TPS 维度 Actor、路由器和协调器。使用内存客户端队列，覆盖主世界集中入服和三维度均分两种分布。
+- [x] 每轮批量请求跨维度交接，交接期间继续投递输入。按客户端收到的 Respawn 计时。检查每轮玩家 ID 唯一且归属正确，结束时用全员移动验证路由。
+- [x] 让三个玩家反复跨区块移动，正常客户端确认区块批次。额外加入一个停读连接，验证服务器将其摘除，健康连接保持在线。
+- [x] 记录各维度 TPS 和 MSPT、交接耗时、路由积压、出站积压、区块集合变化和进程 RSS。短测与持续运行数据分开报告。
+- [x] `cargo test --example actor_stress` 覆盖实际 Actor 交接、摘除和关服。另运行 `cargo test --lib server::level::coordinator::tests` 回归交接失败与取消路径。
+
+新增 `DimensionHandle::player_positions()` 和 `DimensionMessage::QueryPlayerPositions`。外部对消息枚举的穷尽匹配需处理新变体。快照只包含该 Actor 已提交的玩家 ID 和位置，不会提前执行等待下一个 tick 的输入。跨维度核对须等当前批次交接完成。
+
+复测命令、采样范围及结果见[多维度压测报告](ACTOR_STRESS.md)。
+
 ## 合并与回退
 
 每阶段独立提交。先执行阶段验收，再按项目要求在提交前运行以下检查。合并前运行完整测试，记录被忽略或因环境未运行的用例。

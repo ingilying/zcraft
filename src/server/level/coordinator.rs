@@ -141,6 +141,10 @@ pub enum DimensionMessage {
     QueryTickProfile {
         reply: oneshot::Sender<Vec<super::PhaseStats>>,
     },
+    /// One local snapshot. Queued gameplay inputs still wait for the next tick.
+    QueryPlayerPositions {
+        reply: oneshot::Sender<Vec<(EntityId, Vec3)>>,
+    },
     /// Queries a read-only summary of this dimension's runtime state.
     QuerySummary {
         reply: oneshot::Sender<DimensionSummary>,
@@ -174,6 +178,15 @@ impl DimensionHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(DimensionMessage::QueryTickProfile { reply })
+            .ok()?;
+        rx.await.ok()
+    }
+
+    /// Inspect committed player ownership and positions without draining the actor mailbox.
+    pub async fn player_positions(&self) -> Option<Vec<(EntityId, Vec3)>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DimensionMessage::QueryPlayerPositions { reply })
             .ok()?;
         rx.await.ok()
     }
@@ -830,6 +843,16 @@ impl DimensionActor {
             DimensionMessage::SetTickProfiling(enabled) => self.level.set_tick_profiling(enabled),
             DimensionMessage::QueryTickProfile { reply } => {
                 let _ = reply.send(self.level.tick_profile());
+            }
+            DimensionMessage::QueryPlayerPositions { reply } => {
+                let positions = self
+                    .level
+                    .entities
+                    .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
+                    .iter()
+                    .map(|(ident, tf)| (ident.id, tf.position))
+                    .collect();
+                let _ = reply.send(positions);
             }
             DimensionMessage::QuerySummary { reply } => {
                 let player_count = self
@@ -1590,6 +1613,32 @@ mod tests {
         receive(&mut dest).await;
         assert!(!source.level.has_entity(1));
         assert!(dest.level.has_entity(1));
+    }
+
+    #[tokio::test]
+    async fn position_snapshot_reads_committed_state_without_advancing_inputs() {
+        let (coord, router, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        let ow = coord.dimension(DIM_OVERWORLD).unwrap();
+        let nether = coord.dimension(DIM_THE_NETHER).unwrap();
+        let moved = Vec3::new(SPAWN_POS.x + 1., SPAWN_POS.y, SPAWN_POS.z);
+        router.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: moved,
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        });
+        receive(&mut source).await;
+        let (before, ()) = tokio::join!(ow.player_positions(), receive(&mut source));
+        assert_eq!(before.unwrap(), [(1, SPAWN_POS)]);
+        assert_eq!(source.level.pending_actions.len(), 1);
+        let (other, ()) = tokio::join!(nether.player_positions(), receive(&mut dest));
+        assert!(other.unwrap().is_empty());
+
+        source.level.tick().await;
+        let (after, ()) = tokio::join!(ow.player_positions(), receive(&mut source));
+        assert_eq!(after.unwrap(), [(1, moved)]);
     }
 
     #[tokio::test]
