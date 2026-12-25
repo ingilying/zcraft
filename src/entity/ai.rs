@@ -214,7 +214,7 @@ impl MobKind {
     pub fn attack_damage(self) -> f32 {
         match self {
             Self::IronGolem => 15.0,
-            Self::WitherSkeleton => 8.0,
+            Self::WitherSkeleton => 4.0,
             Self::Enderman => 7.0,
             Self::Guardian => 6.0,
             Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
@@ -472,6 +472,14 @@ pub struct MobData {
     pub panic_ticks: u16,
     /// Bow/fireball charge ticks for Skeleton / Blaze.
     pub ranged_cooldown: u16,
+    /// Consecutive visible ticks and bow-use ticks for Skeleton's ranged goal.
+    pub bow_see_ticks: i16,
+    pub bow_draw_ticks: u8,
+    pub bow_strafe_ticks: u8,
+    pub bow_strafe_clockwise: bool,
+    pub bow_strafe_backwards: bool,
+    pub attack_goal_ticks: u16,
+    pub aggressive: bool,
     /// Guardian beam charge; resets when the target is lost or leaves sight.
     pub guardian_beam_ticks: u16,
     /// Remaining ticks of burning (e.g. undead in daylight).
@@ -518,6 +526,13 @@ impl MobData {
             love_ticks: 0,
             panic_ticks: 0,
             ranged_cooldown: 0,
+            bow_see_ticks: 0,
+            bow_draw_ticks: 0,
+            bow_strafe_ticks: 0,
+            bow_strafe_clockwise: false,
+            bow_strafe_backwards: false,
+            attack_goal_ticks: 0,
+            aggressive: false,
             guardian_beam_ticks: 0,
             fire_ticks: 0,
             villager_profession: 0,

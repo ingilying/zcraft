@@ -591,6 +591,153 @@ async fn iron_golem_attacks_nearby_zombie() {
 }
 
 #[tokio::test]
+async fn zombie_prefers_villager_target_over_nearer_golem() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Builder").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(7.5, -48.0, 8.5))
+        .unwrap();
+    level.entities.get_mut(&golem).unwrap().active = false;
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(10.5, -48.0, 8.5))
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(
+        level.entities[&zombie].mob.as_ref().unwrap().target_entity,
+        Some(villager)
+    );
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(level.entities[&zombie].mob.as_ref().unwrap().aggressive);
+}
+
+#[tokio::test]
+async fn skeleton_targets_golem_and_uses_hard_difficulty_bow_interval() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Builder").await;
+    level.day_time = 18_000;
+    level.level_data.difficulty = 3;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    level.entities.get_mut(&golem).unwrap().active = false;
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(
+        level.entities[&skeleton]
+            .mob
+            .as_ref()
+            .unwrap()
+            .target_entity,
+        Some(golem)
+    );
+    for _ in 0..19 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.entities[&skeleton]
+            .mob
+            .as_ref()
+            .unwrap()
+            .ranged_cooldown,
+        20
+    );
+    assert!(level.entities[&skeleton].mob.as_ref().unwrap().aggressive);
+    assert_ne!(level.entities[&skeleton].transform.position.z, 8.5);
+    assert!(
+        level
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Projectile)
+    );
+}
+
+#[tokio::test]
+async fn wither_skeleton_targets_piglin_with_paper_melee_damage() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Builder").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let piglin = level
+        .spawn_mob(MobKind::Piglin, Vec3::new(7.5, -48.0, 8.5))
+        .unwrap();
+    level.entities.get_mut(&piglin).unwrap().active = false;
+    let skeleton = level
+        .spawn_mob(MobKind::WitherSkeleton, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(
+        level.entities[&skeleton]
+            .mob
+            .as_ref()
+            .unwrap()
+            .target_entity,
+        Some(piglin)
+    );
+    assert_eq!(MobKind::WitherSkeleton.attack_damage(), 4.0);
+}
+
+#[tokio::test]
+async fn drowned_ignores_dry_player_in_daylight_but_targets_at_night() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(5.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let drowned = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(1.5, -48.0, 8.5))
+        .unwrap();
+    level.day_time = 6_000;
+    level.tick().await;
+    assert_eq!(
+        level.entities[&drowned].mob.as_ref().unwrap().target_entity,
+        None
+    );
+    level.day_time = 18_000;
+    level.tick().await;
+    assert_eq!(
+        level.entities[&drowned].mob.as_ref().unwrap().target_entity,
+        Some(1)
+    );
+}
+
+#[tokio::test]
 async fn witch_throws_potion_instead_of_arrow() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
@@ -794,9 +941,18 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
         .spawn_mob(MobKind::Zombie, Vec3::new(14.5, -48.0, 2.5))
         .expect("spawn zombie");
 
-    // After 2 ticks, the skeleton's arrow is in flight
+    // Paper's bow goal draws for 20 visible ticks before firing.
     level.tick().await;
     level.tick().await;
+    assert!(
+        !level
+            .entities
+            .values()
+            .any(|e| e.kind == EntityKind::Projectile)
+    );
+    for _ in 0..18 {
+        level.tick().await;
+    }
     let has_arrow = level
         .entities
         .values()
