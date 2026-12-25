@@ -1761,6 +1761,29 @@ impl ServerLevel {
                 ),
             ));
         }
+        if let Some(mob) = &target.mob
+            && mob.mob_kind == crate::entity::MobKind::Creeper
+            && (mob.creeper_powered || mob.creeper_swell_dir == 1)
+        {
+            let mut metadata = Vec::new();
+            if mob.creeper_powered {
+                metadata.push((
+                    crate::protocol::entity_data::DATA_CREEPER_IS_POWERED,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                ));
+            }
+            if mob.creeper_swell_dir == 1 {
+                metadata.push((
+                    crate::protocol::entity_data::DATA_CREEPER_SWELL_DIR,
+                    crate::protocol::entity_data::EntityDataValue::VarInt(1),
+                ));
+            }
+            if let Ok(body) =
+                crate::protocol::entity_data::encode_set_entity_data(target.id, &metadata)
+            {
+                pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+            }
+        }
         pkts.push(OutboundPacket::new(
             ids::PLAY_CB_ROTATE_HEAD,
             encode_rotate_head(target.id, target.transform.yaw),

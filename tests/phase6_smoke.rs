@@ -269,6 +269,57 @@ async fn spider_can_path_up_a_wall() {
 }
 
 #[tokio::test]
+async fn spider_targets_golem_in_dark_and_retaliates_in_daylight() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let spider = level
+        .spawn_mob(MobKind::Spider, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(11.5, -48.0, 8.5))
+        .unwrap();
+    level.entities.get_mut(&golem).unwrap().active = false;
+    level.day_time = 6_000;
+    level.tick().await;
+    assert_eq!(
+        level.entities[&spider].mob.as_ref().unwrap().target_entity,
+        None
+    );
+    level.day_time = 18_000;
+    level.tick().await;
+    assert_eq!(
+        level.entities[&spider].mob.as_ref().unwrap().target_entity,
+        Some(golem)
+    );
+
+    level.day_time = 6_000;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    assert!(level.hurt(spider, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(
+        level.entities[&spider].mob.as_ref().unwrap().target_entity,
+        Some(1)
+    );
+}
+
+#[tokio::test]
 async fn zombie_prefers_detour_over_magma_floor() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
@@ -1091,6 +1142,124 @@ async fn creeper_swells_and_detonates_with_explode_and_section_blocks_update() {
     // Survival player took explosion damage
     let hp = level.entities[&1].living.unwrap().health;
     assert!(hp < 20.0, "expected explosion damage, hp={hp}");
+}
+
+#[tokio::test]
+async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(10.5, -48.0, 8.5))
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(9, y, 8), stone).await;
+    }
+    {
+        let mob = level
+            .entities
+            .get_mut(&creeper)
+            .unwrap()
+            .mob
+            .as_mut()
+            .unwrap();
+        mob.creeper_swell_dir = 1;
+        mob.creeper_fuse = 15;
+    }
+    level.tick().await;
+    let mob = level.entities[&creeper].mob.as_ref().unwrap();
+    assert_eq!(mob.creeper_swell_dir, -1);
+    assert_eq!(mob.creeper_fuse, 14);
+
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(9, y, 8), 0).await;
+    }
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(5.5, -48.0, 8.5), None, None, true);
+    let before = level.entities[&creeper].transform.position;
+    {
+        let mob = level
+            .entities
+            .get_mut(&creeper)
+            .unwrap()
+            .mob
+            .as_mut()
+            .unwrap();
+        mob.creeper_swell_dir = 1;
+        mob.creeper_fuse = 15;
+    }
+    level.tick().await;
+    assert_eq!(level.entities[&creeper].transform.position, before);
+    assert_eq!(
+        level.entities[&creeper].mob.as_ref().unwrap().creeper_fuse,
+        16
+    );
+
+    level.entities.remove(&creeper);
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let charged = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(9.5, -48.0, 8.5))
+        .unwrap();
+    level.strike_lightning(zcraft::world::DIM_OVERWORLD, Vec3::new(9.5, -48.0, 8.5));
+    assert!(
+        level.entities[&charged]
+            .mob
+            .as_ref()
+            .unwrap()
+            .creeper_powered
+    );
+    let mut late_rx = join(&mut level, &handle, 2, "Observer").await;
+    assert!(drain(&mut late_rx).iter().any(|packet| {
+        packet.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && zcraft::protocol::entity_data::decode_set_entity_data(&packet.body).is_ok_and(
+                |(id, metadata)| {
+                    id == charged
+                        && metadata.contains(&(
+                            zcraft::protocol::entity_data::DATA_CREEPER_IS_POWERED,
+                            zcraft::protocol::entity_data::EntityDataValue::Boolean(true),
+                        ))
+                },
+            )
+    }));
+    assert!(
+        zcraft::entity::Entity::from_nbt(999, &level.entities[&charged].to_nbt())
+            .unwrap()
+            .mob
+            .unwrap()
+            .creeper_powered
+    );
+    for _ in 0..32 {
+        level.tick().await;
+    }
+    assert!(!level.entities.contains_key(&charged));
+    assert_eq!(level.get_world_block(BlockPos::new(13, -49, 8)).await, 0);
 }
 
 #[tokio::test]

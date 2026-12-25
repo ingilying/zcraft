@@ -698,6 +698,7 @@ impl ServerLevel {
                         | MobKind::Drowned
                         | MobKind::Skeleton
                         | MobKind::WitherSkeleton
+                        | MobKind::Spider
                 ) && let Some(aid) = attacker_id
                     && self.entities.get(&aid).is_some_and(|attacker| {
                         attacker.dimension == dim

@@ -999,11 +999,20 @@ impl ServerLevel {
                 }
             }
 
+            let spider_dark = if mob_kind == MobKind::Spider {
+                let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
+                effective_sky_light(sky, self.day_time) < 8
+            } else {
+                false
+            };
+
             // Nearest survival/adventure player in the SAME dimension within 16 blocks
             let mut nearest = survival_players
                 .iter()
                 .filter(|(_, pdim, ppos, _)| {
-                    *pdim == dim_id && ppos.distance_squared(mob_pos) <= 256.0
+                    *pdim == dim_id
+                        && ppos.distance_squared(mob_pos) <= 256.0
+                        && (mob_kind != MobKind::Spider || spider_dark)
                 })
                 .min_by(|(_, _, a, _), (_, _, b, _)| {
                     a.distance_squared(mob_pos)
@@ -1053,6 +1062,7 @@ impl ServerLevel {
                     }
                     MobKind::Skeleton => &[MobKind::IronGolem],
                     MobKind::WitherSkeleton => &[MobKind::IronGolem, MobKind::Piglin],
+                    MobKind::Spider if spider_dark => &[MobKind::IronGolem],
                     _ => &[],
                 };
                 for &target_kind in target_kinds {
@@ -1090,6 +1100,35 @@ impl ServerLevel {
                     }
                 }
             }
+            if mob_kind == MobKind::Spider && !spider_dark {
+                let previous = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .and_then(|mob| mob.target_entity);
+                let abandon =
+                    crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 3, 7)
+                        .is_multiple_of(100);
+                if abandon {
+                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                        mob.target_entity = None;
+                        mob.path.clear();
+                        mob.path_index = 0;
+                    }
+                } else if let Some(target) = previous
+                    .and_then(|id| self.entities.get(&id))
+                    .filter(|e| {
+                        e.dimension == dim_id && e.living.is_some_and(|living| !living.dead)
+                    })
+                    .filter(|e| {
+                        e.player.as_ref().is_none_or(|player| {
+                            matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                        })
+                    })
+                {
+                    nearest = Some((target.id, target.transform.position, false));
+                }
+            }
             if matches!(
                 mob_kind,
                 MobKind::Zombie
@@ -1097,6 +1136,7 @@ impl ServerLevel {
                     | MobKind::Drowned
                     | MobKind::Skeleton
                     | MobKind::WitherSkeleton
+                    | MobKind::Spider
             ) && let Some(attacker) = self
                 .entities
                 .get(&mob_id)
@@ -1122,6 +1162,17 @@ impl ServerLevel {
             {
                 nearest = Some((attacker.id, attacker.transform.position, false));
             }
+            if mob_kind == MobKind::Spider
+                && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
+            {
+                let target = nearest.map(|(id, _, _)| id);
+                if mob.target_entity != target {
+                    mob.target_entity = target;
+                    mob.path.clear();
+                    mob.path_index = 0;
+                    mob.repath_cooldown = 0;
+                }
+            }
 
             // Target rules are evaluated before the goal selector chooses a control owner.
             let should_aggro = match mob_kind {
@@ -1145,16 +1196,7 @@ impl ServerLevel {
                     .get(&mob_id)
                     .and_then(|e| e.mob.as_ref())
                     .is_some_and(|m| m.angry_ticks > 0),
-                MobKind::Spider => {
-                    let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
-                    let eff = effective_sky_light(sky, self.day_time);
-                    eff < 12
-                        || self
-                            .entities
-                            .get(&mob_id)
-                            .and_then(|e| e.mob.as_ref())
-                            .is_some_and(|m| m.angry_ticks > 0)
-                }
+                MobKind::Spider => nearest.is_some(),
                 _ => mob_kind.is_hostile(),
             };
 
@@ -1228,64 +1270,48 @@ impl ServerLevel {
 
             // 2. CreeperSwellGoal: stop moving < 3 blocks, swell fuse 0..=30, detonate at 30
             if mob_kind == MobKind::Creeper {
-                if let Some((_, target_pos, _)) = nearest {
-                    let dist_sq = mob_pos.distance_squared(target_pos);
-                    let mut detonate = false;
-                    let mut swell_changed = None;
-                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
-                        if dist_sq <= 9.0 {
-                            if mob.creeper_swell_dir != 1 {
-                                mob.creeper_swell_dir = 1;
-                                swell_changed = Some(1);
-                            }
-                            mob.creeper_fuse = mob.creeper_fuse.saturating_add(1);
-                            if mob.creeper_fuse >= 30 {
-                                detonate = true;
-                            }
-                        } else if dist_sq > 49.0 && mob.creeper_swell_dir == 1 {
-                            mob.creeper_swell_dir = -1;
-                            mob.creeper_fuse = mob.creeper_fuse.saturating_sub(1);
-                            swell_changed = Some(-1);
-                        } else if mob.creeper_swell_dir == 1 {
-                            mob.creeper_fuse = mob.creeper_fuse.saturating_add(1);
-                            if mob.creeper_fuse >= 30 {
-                                detonate = true;
-                            }
-                        }
-                    }
-                    if let Some(dir) = swell_changed {
+                let dist_sq = nearest.map(|(_, pos, _)| mob_pos.distance_squared(pos));
+                let was_swelling = self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|e| e.mob.as_ref())
+                    .is_some_and(|mob| mob.creeper_swell_dir == 1);
+                let can_swell = nearest.is_some_and(|(_, target_pos, _)| {
+                    dist_sq.is_some_and(|distance| {
+                        distance <= 49.0 && (distance <= 9.0 || was_swelling)
+                    }) && self.mob_has_line_of_sight(
+                        &dim_id,
+                        Vec3::new(mob_pos.x, mob_pos.y + 1.4, mob_pos.z),
+                        Vec3::new(target_pos.x, target_pos.y + 1.1, target_pos.z),
+                    )
+                });
+                let direction = if can_swell { 1 } else { -1 };
+                if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
+                    if mob.creeper_swell_dir != direction {
+                        mob.creeper_swell_dir = direction;
                         metadata_broadcasts.push((
                             dim_id.clone(),
                             mob_id,
-                            vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(dir))],
+                            vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(direction))],
                         ));
                     }
-                    if detonate {
-                        explosions.push((dim_id.clone(), mob_id, mob_pos, 3.0));
-                        continue;
-                    }
-                    if dist_sq <= 9.0 {
-                        continue; // stand still while swelling
-                    }
-                } else {
-                    // Target lost (e.g. player switched to Creative or left range): cancel swell.
-                    let mut swell_reset = false;
-                    if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut()) {
-                        if mob.creeper_swell_dir == 1 {
-                            mob.creeper_swell_dir = -1;
-                            swell_reset = true;
+                    if can_swell {
+                        mob.creeper_fuse = mob.creeper_fuse.saturating_add(1);
+                        if mob.creeper_fuse >= 30 {
+                            explosions.push((
+                                dim_id.clone(),
+                                mob_id,
+                                mob_pos,
+                                if mob.creeper_powered { 6.0 } else { 3.0 },
+                            ));
+                            continue;
                         }
-                        if mob.creeper_fuse > 0 {
-                            mob.creeper_fuse = mob.creeper_fuse.saturating_sub(1);
-                        }
+                    } else {
+                        mob.creeper_fuse = mob.creeper_fuse.saturating_sub(1);
                     }
-                    if swell_reset {
-                        metadata_broadcasts.push((
-                            dim_id.clone(),
-                            mob_id,
-                            vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(-1))],
-                        ));
-                    }
+                }
+                if can_swell {
+                    continue; // CreeperSwellGoal stops navigation until it loses the target.
                 }
             }
 

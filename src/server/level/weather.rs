@@ -174,6 +174,9 @@ impl ServerLevel {
         for (tid, mob_kind, tpos) in nearby {
             match mob_kind {
                 Some(MobKind::Creeper) => {
+                    if let Some(mob) = self.entities.get_mut(&tid).and_then(|e| e.mob.as_mut()) {
+                        mob.creeper_powered = true;
+                    }
                     if let Ok(body) = encode_set_entity_data(
                         tid,
                         &[(DATA_CREEPER_IS_POWERED, EntityDataValue::Boolean(true))],

@@ -535,6 +535,9 @@ impl Entity {
             );
         }
         if let Some(mob) = &self.mob {
+            if mob.mob_kind == MobKind::Creeper {
+                tag.insert("powered", NbtTag::Byte(i8::from(mob.creeper_powered)));
+            }
             if matches!(mob.mob_kind, MobKind::Skeleton | MobKind::WitherSkeleton) {
                 tag.insert(
                     "HandItems",
@@ -602,6 +605,9 @@ impl Entity {
             entity.uuid = uuid;
         }
         if let Some(mob) = entity.mob.as_mut() {
+            if mob.mob_kind == MobKind::Creeper {
+                mob.creeper_powered = tag.get_byte("powered").unwrap_or(0) != 0;
+            }
             if let Some(NbtTag::List(hands)) = tag.get("HandItems")
                 && let Some(NbtTag::Compound(main_hand)) = hands.first()
             {

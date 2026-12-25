@@ -478,6 +478,8 @@ pub struct MobData {
     pub creeper_fuse: u8,
     /// Creeper swell direction (`-1` idle, `1` swelling) synced via `DATA_SWELL_DIR = 16`.
     pub creeper_swell_dir: i32,
+    /// Charged creepers have twice the explosion radius.
+    pub creeper_powered: bool,
     /// Whether this ageable mob is a baby (`DATA_BABY_ID = 16`).
     pub is_baby: bool,
     /// Whether this sheep has been sheared.
@@ -547,6 +549,7 @@ impl MobData {
             persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
             creeper_fuse: 0,
             creeper_swell_dir: -1,
+            creeper_powered: false,
             is_baby: false,
             sheared: false,
             angry_ticks: 0,
