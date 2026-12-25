@@ -4,9 +4,9 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::core::{BlockPos, Direction, MobCategory, Vec3};
+use crate::core::{BlockPos, Direction, GameRegistries, MobCategory, Vec3};
 
-use super::EntityId;
+use super::{EntityId, ItemStack};
 
 /// Supported multi-dimension passive, neutral, tameable, and hostile mob species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -222,6 +222,7 @@ impl MobKind {
         match self {
             Self::IronGolem => 15.0,
             Self::WitherSkeleton => 4.0,
+            Self::Skeleton => 2.0,
             Self::Enderman => 7.0,
             Self::Guardian => 6.0,
             Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
@@ -417,9 +418,12 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         | MobKind::Drowned
         | MobKind::Guardian
         | MobKind::Phantom => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
-        MobKind::Skeleton | MobKind::Ghast | MobKind::Witch => {
-            &[MobGoal::RangedBow, MobGoal::RandomStroll]
-        }
+        MobKind::Skeleton => &[
+            MobGoal::RangedBow,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::Ghast | MobKind::Witch => &[MobGoal::RangedBow, MobGoal::RandomStroll],
         MobKind::Creeper => &[MobGoal::CreeperSwell, MobGoal::RandomStroll],
         MobKind::Enderman => &[
             MobGoal::EndermanAnger,
@@ -448,6 +452,8 @@ pub struct MobData {
     /// Runtime goal ownership; rebuilt from current conditions after loading.
     pub goal_selector: GoalSelector,
     pub target_entity: Option<EntityId>,
+    /// Main hand equipment determines the skeleton's bow or melee goal.
+    pub main_hand: ItemStack,
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,
     pub hurt_by_ticks: u16,
@@ -514,10 +520,17 @@ pub struct MobData {
 
 impl MobData {
     pub fn new(mob_kind: MobKind) -> Self {
+        let main_hand = match mob_kind {
+            MobKind::Skeleton => ItemStack::from_name("minecraft:bow", 1),
+            MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
+            _ => None,
+        }
+        .unwrap_or_default();
         Self {
             mob_kind,
             goal_selector: GoalSelector::default(),
             target_entity: None,
+            main_hand,
             hurt_by_target: None,
             hurt_by_ticks: 0,
             target_uuid: None,
@@ -558,6 +571,11 @@ impl MobData {
             leashed_to: None,
             stroll_cooldown: 40,
         }
+    }
+
+    pub fn holds_bow(&self) -> bool {
+        !self.main_hand.is_empty()
+            && GameRegistries::global().item_id("minecraft:bow") == Some(self.main_hand.item_id)
     }
 
     pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {

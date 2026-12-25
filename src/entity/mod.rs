@@ -535,6 +535,15 @@ impl Entity {
             );
         }
         if let Some(mob) = &self.mob {
+            if matches!(mob.mob_kind, MobKind::Skeleton | MobKind::WitherSkeleton) {
+                tag.insert(
+                    "HandItems",
+                    NbtTag::List(vec![
+                        NbtTag::Compound(mob.main_hand.to_nbt()),
+                        NbtTag::Compound(ItemStack::empty().to_nbt()),
+                    ]),
+                );
+            }
             // ZCraft-specific AI state (vanilla re-derives paths on load)
             if !mob.path.is_empty() {
                 let path: Vec<NbtTag> = mob
@@ -593,6 +602,11 @@ impl Entity {
             entity.uuid = uuid;
         }
         if let Some(mob) = entity.mob.as_mut() {
+            if let Some(NbtTag::List(hands)) = tag.get("HandItems")
+                && let Some(NbtTag::Compound(main_hand)) = hands.first()
+            {
+                mob.main_hand = ItemStack::from_nbt(main_hand).unwrap_or_default();
+            }
             if let Some(NbtTag::List(path)) = tag.get("ZCraftPath") {
                 mob.path = path
                     .iter()
@@ -715,6 +729,20 @@ fn nbt_float(tag: &NbtTag) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skeleton_main_hand_roundtrips_and_controls_bow_goal() {
+        let mut skeleton = Entity::new_mob(7, MobKind::Skeleton, Vec3::new(1.5, -48.0, 2.5));
+        assert!(skeleton.mob.as_ref().unwrap().holds_bow());
+        skeleton.mob.as_mut().unwrap().main_hand =
+            ItemStack::from_name("minecraft:stone_sword", 1).unwrap();
+        let restored = Entity::from_nbt(8, &skeleton.to_nbt()).unwrap();
+        assert_eq!(
+            restored.mob.as_ref().unwrap().main_hand,
+            skeleton.mob.as_ref().unwrap().main_hand
+        );
+        assert!(!restored.mob.as_ref().unwrap().holds_bow());
+    }
 
     #[test]
     fn entity_nbt_roundtrips_position_ai_and_item_components() {

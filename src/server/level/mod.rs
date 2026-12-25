@@ -1750,6 +1750,17 @@ impl ServerLevel {
                 crate::protocol::entity_data::encode_set_equipment(target.id, &slots),
             ));
         }
+        if let Some(mob) = &target.mob
+            && !mob.main_hand.is_empty()
+        {
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                crate::protocol::entity_data::encode_set_equipment(
+                    target.id,
+                    &[(0, mob.main_hand.clone())],
+                ),
+            ));
+        }
         pkts.push(OutboundPacket::new(
             ids::PLAY_CB_ROTATE_HEAD,
             encode_rotate_head(target.id, target.transform.yaw),

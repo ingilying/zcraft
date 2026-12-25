@@ -11,11 +11,11 @@ use crate::core::{
 };
 use crate::entity::ai::{DoorVisit, find_path_with_neighbors};
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
-use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
+use crate::entity::{Entity, EntityId, EntityKind, GameMode, ItemStack, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
     DATA_MOB_FLAGS, DATA_SHARED_FLAGS, DATA_VILLAGER_DATA, DATA_ZOMBIE_VILLAGER_DATA,
-    EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
+    EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data, encode_set_equipment,
 };
 use crate::protocol::packets::{
     encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
@@ -605,6 +605,21 @@ impl ServerLevel {
         );
         self.entities.insert(id, mob);
         self.broadcast_in_dimension(dim_id, add_pkt);
+        if let Some(main_hand) = self
+            .entities
+            .get(&id)
+            .and_then(|entity| entity.mob.as_ref())
+            .map(|mob| mob.main_hand.clone())
+            && !main_hand.is_empty()
+        {
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_EQUIPMENT,
+                    encode_set_equipment(id, &[(0, main_hand)]),
+                ),
+            );
+        }
         if matches!(mob_kind, MobKind::Villager | MobKind::ZombieVillager)
             && let Ok(meta) = encode_set_entity_data(
                 id,
@@ -628,6 +643,34 @@ impl ServerLevel {
             );
         }
         Some(id)
+    }
+
+    /// Equips a mob and immediately switches a skeleton between bow and melee behavior.
+    pub fn set_mob_main_hand(&mut self, id: EntityId, stack: ItemStack) -> bool {
+        let Some(entity) = self.entities.get_mut(&id) else {
+            return false;
+        };
+        let Some(mob) = entity.mob.as_mut() else {
+            return false;
+        };
+        if mob.main_hand == stack {
+            return true;
+        }
+        mob.main_hand = stack.clone();
+        mob.bow_draw_ticks = 0;
+        mob.bow_see_ticks = 0;
+        mob.bow_strafe_ticks = 0;
+        mob.ranged_cooldown = 0;
+        mob.repath_cooldown = 0;
+        let dim = entity.dimension.clone();
+        self.broadcast_in_dimension(
+            &dim,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                encode_set_equipment(id, &[(0, stack)]),
+            ),
+        );
+        true
     }
 
     /// Returns whether `player_id` is holding an item that tempts `mob_kind`.
@@ -1115,12 +1158,17 @@ impl ServerLevel {
                 _ => mob_kind.is_hostile(),
             };
 
+            let skeleton_uses_bow = mob_kind == MobKind::Skeleton
+                && self
+                    .entities
+                    .get(&mob_id)
+                    .and_then(|entity| entity.mob.as_ref())
+                    .is_some_and(|mob| mob.holds_bow());
             let combat_goal = if should_aggro && nearest.is_some() {
                 Some(match mob_kind {
                     MobKind::Creeper => MobGoal::CreeperSwell,
-                    MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch => {
-                        MobGoal::RangedBow
-                    }
+                    MobKind::Skeleton if skeleton_uses_bow => MobGoal::RangedBow,
+                    MobKind::Blaze | MobKind::Ghast | MobKind::Witch => MobGoal::RangedBow,
                     _ => MobGoal::MeleeChase,
                 })
             } else {
@@ -1331,10 +1379,9 @@ impl ServerLevel {
             }
 
             // 3. RangedBowGoal (Skeleton, Blaze, Ghast, Witch)
-            if matches!(
-                mob_kind,
-                MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch
-            ) {
+            if skeleton_uses_bow
+                || matches!(mob_kind, MobKind::Blaze | MobKind::Ghast | MobKind::Witch)
+            {
                 if let Some((_, target_pos, _)) = nearest {
                     let dist_sq = mob_pos.distance_squared(target_pos);
                     let visible = dist_sq <= 225.0
@@ -1409,10 +1456,18 @@ impl ServerLevel {
                             .and_then(|e| e.mob.as_ref())
                             .map_or(0, |m| m.bow_see_ticks);
                         if see_ticks >= 20 {
-                            let flip = self
-                                .current_tick
-                                .wrapping_add(u64::from(mob_id.unsigned_abs()))
-                                .is_multiple_of(3);
+                            let strafe_roll = crate::world::noise::coord_hash(
+                                self.current_tick as i64,
+                                mob_id,
+                                0,
+                                0,
+                            );
+                            let back_roll = crate::world::noise::coord_hash(
+                                self.current_tick as i64,
+                                mob_id,
+                                1,
+                                0,
+                            );
                             let (clockwise, backwards) = self
                                 .entities
                                 .get_mut(&mob_id)
@@ -1421,8 +1476,11 @@ impl ServerLevel {
                                     mob.bow_strafe_ticks = mob.bow_strafe_ticks.saturating_add(1);
                                     if mob.bow_strafe_ticks >= 20 {
                                         mob.bow_strafe_ticks = 0;
-                                        if flip {
+                                        if strafe_roll % 10 < 3 {
                                             mob.bow_strafe_clockwise = !mob.bow_strafe_clockwise;
+                                        }
+                                        if back_roll % 10 < 3 {
+                                            mob.bow_strafe_backwards = !mob.bow_strafe_backwards;
                                         }
                                     }
                                     if dist_sq > 225.0 * 0.75 {
@@ -1706,7 +1764,10 @@ impl ServerLevel {
             };
 
             // Melee attack range
-            if mob_pos.distance_squared(target_pos) <= 2.25 && mob_kind.attack_damage() > 0.0 {
+            if mob_pos.distance_squared(target_pos) <= 2.25
+                && mob_kind.attack_damage() > 0.0
+                && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
+            {
                 if let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
                     && mob.attack_cooldown == 0
                 {

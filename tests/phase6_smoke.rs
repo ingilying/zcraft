@@ -787,6 +787,72 @@ async fn skeleton_targets_golem_and_uses_hard_difficulty_bow_interval() {
 }
 
 #[tokio::test]
+async fn skeleton_switches_between_melee_and_bow_when_equipped() {
+    let (mut level, handle) = make_level();
+    let mut rx = join(&mut level, &handle, 1, "Target").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .player
+        .as_mut()
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    level
+        .entities
+        .get_mut(&1)
+        .unwrap()
+        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(7.5, -48.0, 8.5))
+        .unwrap();
+    assert!(level.set_mob_main_hand(
+        skeleton,
+        ItemStack::from_name("minecraft:stone_sword", 1).unwrap()
+    ));
+    level.tick().await;
+    let mob = level.entities[&skeleton].mob.as_ref().unwrap();
+    assert!(mob.goal_selector.is_running(MobGoal::MeleeChase));
+    assert!(!mob.goal_selector.is_running(MobGoal::RangedBow));
+    assert!(level.entities[&1].living.unwrap().health < 20.0);
+    assert!(
+        !level
+            .entities
+            .values()
+            .any(|entity| entity.kind == EntityKind::Projectile)
+    );
+    assert!(level.set_mob_main_hand(skeleton, ItemStack::from_name("minecraft:bow", 1).unwrap()));
+    level.tick().await;
+    let mob = level.entities[&skeleton].mob.as_ref().unwrap();
+    assert!(mob.goal_selector.is_running(MobGoal::RangedBow));
+    assert!(!mob.goal_selector.is_running(MobGoal::MeleeChase));
+    for _ in 0..19 {
+        level.tick().await;
+    }
+    assert!(
+        level.entities[&skeleton]
+            .mob
+            .as_ref()
+            .unwrap()
+            .ranged_cooldown
+            > 0
+    );
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .filter(|packet| packet.id == ids::PLAY_CB_SET_EQUIPMENT)
+            .count()
+            >= 3
+    );
+}
+
+#[tokio::test]
 async fn wither_skeleton_targets_piglin_with_paper_melee_damage() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Builder").await;
