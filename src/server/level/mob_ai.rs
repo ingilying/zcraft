@@ -515,6 +515,14 @@ fn mob_has_line_of_sight_cached(cache: &mut OwnedChunkReadCache, from: Vec3, to:
     true
 }
 
+// Retain capacity across ticks. Each search clears all terrain and path data.
+#[derive(Default)]
+pub(super) struct NavigationScratch {
+    cost_cache: HashMap<BlockPos, Option<i32>>,
+    heights: HashMap<BlockPos, Option<f64>>,
+    path_scratch: PathScratch,
+}
+
 struct PathSearchCtx<'a> {
     cache: &'a mut OwnedChunkReadCache,
     cost_cache: &'a mut HashMap<BlockPos, Option<i32>>,
@@ -892,14 +900,17 @@ impl ServerLevel {
         let is_daytime = (0..12_500).contains(&self.day_time.rem_euclid(24_000));
 
         let mut dim_cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
-        let mut cost_cache = HashMap::new();
-        let mut heights = HashMap::new();
-        let mut path_scratch = PathScratch::default();
+        let mut scratch = std::mem::take(&mut self.navigation_scratch);
+        let NavigationScratch {
+            cost_cache,
+            heights,
+            path_scratch,
+        } = &mut scratch;
+        let mut dim_id = String::new();
 
         for (mob_id, mob_handle) in active_mobs {
             let (
                 mob_kind,
-                dim_id,
                 mob_pos,
                 needs_repath,
                 was_burning,
@@ -952,9 +963,9 @@ impl ServerLevel {
                 if core.fire_ticks > 0 {
                     core.fire_ticks = core.fire_ticks.saturating_sub(1);
                 }
+                dim_id.clone_from(&ident.dimension);
                 (
                     core.mob_kind,
-                    ident.dimension.clone(),
                     tf.position,
                     nav.repath_cooldown == 0 || nav.path_index >= nav.path.len(),
                     burning,
@@ -1080,12 +1091,13 @@ impl ServerLevel {
                             continue;
                         };
                         for &(seq, handle) in bucket {
-                            let mut q = self
-                                .entities
-                                .query_handle::<(&EntityIdentity, &Transform, &LivingStats)>(
-                                    handle,
-                                );
-                            let Ok((ident, tf, living)) = q.get() else {
+                            let Some((ident, tf, living)) = self.entities.query_handle_mut::<(
+                                &EntityIdentity,
+                                &Transform,
+                                &LivingStats,
+                            )>(
+                                handle
+                            ) else {
                                 continue;
                             };
                             if ident.id == mob_id || ident.dimension != dim_id || living.dead {
@@ -1139,12 +1151,13 @@ impl ServerLevel {
                                 continue;
                             };
                             for &(seq, handle) in bucket {
-                                let mut q = self.entities.query_handle::<(
+                                let Some((ident, tf, living)) = self.entities.query_handle_mut::<(
                                     &EntityIdentity,
                                     &Transform,
                                     &LivingStats,
-                                )>(handle);
-                                let Ok((ident, tf, living)) = q.get() else {
+                                )>(
+                                    handle
+                                ) else {
                                     continue;
                                 };
                                 if ident.id == mob_id || ident.dimension != dim_id || living.dead {
@@ -1729,8 +1742,8 @@ impl ServerLevel {
                     });
                 let mut search_ctx = PathSearchCtx {
                     cache,
-                    cost_cache: &mut cost_cache,
-                    heights: &mut heights,
+                    cost_cache,
+                    heights,
                 };
                 let path_start = self.profile.start_path();
                 let path = find_path_with_context(
@@ -1738,7 +1751,7 @@ impl ServerLevel {
                     goal_block,
                     512,
                     &mut search_ctx,
-                    &mut path_scratch,
+                    path_scratch,
                     |ctx, p| {
                         if (p.x - start_block.x).abs() > 18
                             || (p.z - start_block.z).abs() > 18
@@ -1824,10 +1837,14 @@ impl ServerLevel {
 
             let next_waypoint = self
                 .entities
-                .query_handle::<&MobNavigation>(mob_handle)
-                .get()
-                .ok()
-                .and_then(|n| n.path.get(n.path_index).copied());
+                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                .and_then(|nav| {
+                    let waypoint = nav.path.get(nav.path_index).copied();
+                    if waypoint.is_none() {
+                        nav.reset_navigation_progress();
+                    }
+                    waypoint
+                });
             let mut waypoint_feet_state = None;
             if let Some(wp) = next_waypoint {
                 if can_open_wooden_door(mob_kind)
@@ -1864,11 +1881,6 @@ impl ServerLevel {
                     continue;
                 };
                 waypoint_feet_state = Some(feet_state);
-            } else if let Some(nav) = self
-                .entities
-                .query_handle_mut::<&mut MobNavigation>(mob_handle)
-            {
-                nav.reset_navigation_progress();
             }
             let waypoint_pos = next_waypoint.and_then(|wp| {
                 let cache = dim_cache.for_dim(&dim_id);
@@ -1888,10 +1900,10 @@ impl ServerLevel {
             {
                 continue;
             }
-            if let Some((tf, nav)) = self
-                .entities
-                .query_handle_mut::<(&mut Transform, &mut MobNavigation)>(mob_handle)
-                && let Some(wp_pos) = waypoint_pos
+            if let Some(wp_pos) = waypoint_pos
+                && let Some((tf, nav)) = self
+                    .entities
+                    .query_handle_mut::<(&mut Transform, &mut MobNavigation)>(mob_handle)
             {
                 let dx = wp_pos.x - mob_pos.x;
                 let dy = wp_pos.y - mob_pos.y;
@@ -1929,6 +1941,8 @@ impl ServerLevel {
                 );
             }
         }
+
+        self.navigation_scratch = scratch;
 
         // Apply deferred side effects
         for (dim, eid, entries) in metadata_broadcasts {

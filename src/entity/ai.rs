@@ -360,8 +360,14 @@ impl GoalSelector {
             keep
         });
 
-        let mut ordered = definitions.to_vec();
-        ordered.sort_by_key(|entry| entry.priority);
+        let mut sorted;
+        let ordered = if definitions.is_sorted_by_key(|entry| entry.priority) {
+            definitions
+        } else {
+            sorted = definitions.to_vec();
+            sorted.sort_by_key(|entry| entry.priority);
+            &sorted
+        };
         for candidate in ordered {
             if self.is_running(candidate.goal)
                 || candidate.flags & self.disabled_flags != 0
@@ -531,12 +537,16 @@ where
     })
 }
 
+struct Visit {
+    parent: BlockPos,
+    cost: i32,
+}
+
 /// Reusable scratch buffers for repeated A* pathfinding searches on a single tick thread.
 #[derive(Default)]
 pub struct PathScratch {
     open: BinaryHeap<Node>,
-    came_from: HashMap<BlockPos, BlockPos>,
-    g_score: HashMap<BlockPos, i32>,
+    visited: HashMap<BlockPos, Visit>,
     adjacent: Vec<BlockPos>,
 }
 
@@ -560,10 +570,14 @@ where
     }
 
     scratch.open.clear();
-    scratch.came_from.clear();
-    scratch.g_score.clear();
-
-    scratch.g_score.insert(start, 0);
+    scratch.visited.clear();
+    scratch.visited.insert(
+        start,
+        Visit {
+            parent: start,
+            cost: 0,
+        },
+    );
     scratch.open.push(Node {
         pos: start,
         g_cost: 0,
@@ -577,7 +591,7 @@ where
             let mut cur = goal;
             while cur != start {
                 path.push(cur);
-                cur = *scratch.came_from.get(&cur)?;
+                cur = scratch.visited.get(&cur)?.parent;
             }
             path.reverse();
             return Some(path);
@@ -588,7 +602,7 @@ where
             return None;
         }
 
-        if current.g_cost > *scratch.g_score.get(&current.pos).unwrap_or(&i32::MAX) {
+        if current.g_cost > scratch.visited[&current.pos].cost {
             continue;
         }
 
@@ -601,9 +615,15 @@ where
             };
             let vertical_cost = (next.y - current.pos.y).abs();
             let tentative_g = current.g_cost + cost.max(1) + vertical_cost;
-            if tentative_g < *scratch.g_score.get(&next).unwrap_or(&i32::MAX) {
-                scratch.came_from.insert(next, current.pos);
-                scratch.g_score.insert(next, tentative_g);
+            let visit = scratch.visited.entry(next).or_insert(Visit {
+                parent: current.pos,
+                cost: i32::MAX,
+            });
+            if tentative_g < visit.cost {
+                *visit = Visit {
+                    parent: current.pos,
+                    cost: tentative_g,
+                };
                 scratch.open.push(Node {
                     pos: next,
                     g_cost: tentative_g,
@@ -780,5 +800,41 @@ mod tests {
             vec![MobGoal::RandomStroll, MobGoal::EndermanAnger]
         );
         assert!(!selector.is_running(MobGoal::FollowOwner));
+
+        let unsorted = [definitions[2], definitions[1], definitions[0]];
+        let mut selector = GoalSelector::default();
+        let change = selector.update(&unsorted, |_| true, |_| true);
+        assert_eq!(
+            change.started,
+            vec![MobGoal::FollowOwner, MobGoal::EndermanAnger]
+        );
+    }
+
+    #[test]
+    fn reused_path_scratch_forgets_previous_route() {
+        let mut scratch = PathScratch::default();
+        let start = BlockPos::new(0, 0, 0);
+        let goal = BlockPos::new(2, 0, 0);
+        let direct = BlockPos::new(1, 0, 0);
+        let detour = BlockPos::new(1, 0, 1);
+        for (blocked, expected) in [(detour, direct), (direct, detour)] {
+            let path = find_path_with_context(
+                start,
+                goal,
+                8,
+                &mut (),
+                &mut scratch,
+                |_, pos| (pos != blocked).then_some(1),
+                |_, pos, out| {
+                    if pos == start {
+                        out.extend([direct, detour]);
+                    } else {
+                        out.push(goal);
+                    }
+                },
+            );
+            assert_eq!(path, Some(vec![expected, goal]));
+            assert!(!scratch.visited.contains_key(&blocked));
+        }
     }
 }
