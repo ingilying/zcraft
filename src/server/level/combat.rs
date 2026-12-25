@@ -2,7 +2,11 @@
 
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
 use crate::core::{GameRegistries, Identifier, Vec3};
-use crate::entity::{EntityId, GameMode, ItemStack, MobKind, knockback_velocity};
+use crate::entity::{
+    Ageable, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget, MobCore,
+    MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity, VillagerState,
+    knockback_velocity,
+};
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
 };
@@ -39,21 +43,21 @@ impl ServerLevel {
             return;
         }
         let tables = crate::core::GameplayTables::global();
-        let (slot_idx, updated, broken, pos) = {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let (slot_idx, updated, broken, pos, state_id) = {
+            let Some((tf, player)) = self
+                .entities
+                .query_one_mut::<(&Transform, &mut PlayerState)>(entity_id)
+            else {
                 return;
             };
-            let pos = entity.transform.position;
-            let Some(player) = entity.player.as_mut() else {
-                return;
-            };
+            let pos = tf.position;
             let idx = explicit_slot.unwrap_or_else(|| player.inventory.selected_slot_index());
             let mut stack = player.inventory.get(idx).clone();
-            if stack.is_empty() || stack.components.unbreakable {
+            if stack.is_empty() || stack.components().unbreakable {
                 return;
             }
             let max_damage = stack
-                .components
+                .components()
                 .max_damage
                 .map(|d| d.max(0) as u32)
                 .unwrap_or_else(|| u32::from(tables.item_max_damage(stack.item_id)));
@@ -74,22 +78,17 @@ impl ServerLevel {
                     return;
                 }
             }
-            let new_damage = (stack.components.damage.unwrap_or(0).max(0) as u32) + amount;
+            let new_damage = (stack.components().damage.unwrap_or(0).max(0) as u32) + amount;
             let broken = new_damage >= max_damage;
             if broken {
                 stack = ItemStack::empty();
             } else {
-                stack.components.damage = Some(new_damage as i32);
+                stack.components_mut().damage = Some(new_damage as i32);
             }
             player.inventory.set(idx, stack.clone());
-            (idx, stack, broken, pos)
+            let state_id = player.inventory.next_state_id();
+            (idx, stack, broken, pos, state_id)
         };
-        let state_id = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-            .map(|p| p.inventory.next_state_id())
-            .unwrap_or(1);
         self.send_to(
             entity_id,
             OutboundPacket::new(
@@ -124,15 +123,13 @@ impl ServerLevel {
         }
         let Some((attacker_dim, attacker_pos)) = self
             .entities
-            .get(&attacker_id)
-            .filter(|entity| {
-                entity.living.is_some_and(|living| !living.dead)
-                    && entity
-                        .player
-                        .as_ref()
-                        .is_some_and(|player| player.game_mode != GameMode::Spectator)
+            .query_one::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>(attacker_id)
+            .get()
+            .ok()
+            .filter(|(_, _, living, player)| {
+                !living.dead && player.game_mode != GameMode::Spectator
             })
-            .map(|e| (e.dimension.clone(), e.transform.position))
+            .map(|(ident, tf, _, _)| (ident.dimension.clone(), tf.position))
         else {
             return;
         };
@@ -158,20 +155,18 @@ impl ServerLevel {
             {
                 if attacker_pos.distance_squared(self.dragon_fight.pos) <= 225.0 {
                     let tables = crate::core::GameplayTables::global();
-                    let damage = if let Some(attacker) = self.entities.get_mut(&attacker_id)
-                        && let Some(player) = attacker.player.as_mut()
-                    {
+                    let damage = if let Some((tf, living, player)) =
+                        self.entities
+                            .query_one_mut::<(&Transform, Option<&LivingStats>, &mut PlayerState)>(
+                                attacker_id,
+                            ) {
                         let held = player.inventory.held_item().clone();
                         let props =
                             tables.item_props(if held.is_empty() { 0 } else { held.item_id });
                         let ticks = player.ticks_since_last_attack;
                         player.ticks_since_last_attack = 0;
-                        let on_ground = attacker.transform.on_ground;
-                        let fall_distance = attacker
-                            .living
-                            .as_ref()
-                            .map(|l| l.fall_distance)
-                            .unwrap_or(0.0);
+                        let on_ground = tf.on_ground;
+                        let fall_distance = living.map(|l| l.fall_distance).unwrap_or(0.0);
                         let is_crit = !on_ground && fall_distance > 0.0;
                         let (dmg, _) = crate::entity::combat::compute_melee_damage(
                             props.attack_damage.max(1.0),
@@ -193,8 +188,10 @@ impl ServerLevel {
 
         let Some((target_dim, target_pos)) = self
             .entities
-            .get(&target_id)
-            .map(|e| (e.dimension.clone(), e.transform.position))
+            .query_one::<(&EntityIdentity, &Transform)>(target_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
         else {
             return;
         };
@@ -203,39 +200,40 @@ impl ServerLevel {
         }
         // Deflect Ghast large fireball when struck by a player.
         if self
-            .entities
-            .get(&target_id)
-            .and_then(|e| e.projectile.as_ref())
-            .is_some_and(|p| p.kind == crate::entity::ProjectileKind::LargeFireball)
+            .with_projectile(target_id, |p| {
+                p.kind == crate::entity::ProjectileKind::LargeFireball
+            })
+            .unwrap_or(false)
         {
             let (yaw, pitch) = self
                 .entities
-                .get(&attacker_id)
-                .map(|e| (e.transform.yaw, e.transform.pitch))
+                .transform(attacker_id)
+                .map(|tf| (tf.yaw, tf.pitch))
                 .unwrap_or((0.0, 0.0));
             let deflected = crate::entity::launch_velocity(yaw, pitch, 1.5);
-            if let Some(fb) = self.entities.get_mut(&target_id) {
-                fb.velocity = deflected;
-                fb.dirty_transform = true;
-                if let Some(p) = fb.projectile.as_mut() {
-                    p.shooter_id = Some(attacker_id);
-                }
+            if let Some((tf, vel, proj)) =
+                self.entities
+                    .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(
+                        target_id,
+                    )
+            {
+                vel.0 = deflected;
+                tf.dirty = true;
+                proj.shooter_id = Some(attacker_id);
             }
             return;
         }
         let tables = crate::core::GameplayTables::global();
-        let Some(attacker) = self.entities.get_mut(&attacker_id) else {
+        let Some((tf, living, player)) =
+            self.entities
+                .query_one_mut::<(&Transform, Option<&mut LivingStats>, &mut PlayerState)>(
+                    attacker_id,
+                )
+        else {
             return;
         };
-        let on_ground = attacker.transform.on_ground;
-        let fall_distance = attacker
-            .living
-            .as_ref()
-            .map(|l| l.fall_distance)
-            .unwrap_or(0.0);
-        let Some(player) = attacker.player.as_mut() else {
-            return;
-        };
+        let on_ground = tf.on_ground;
+        let fall_distance = living.as_deref().map(|l| l.fall_distance).unwrap_or(0.0);
         let held = player.inventory.held_item().clone();
         let props = tables.item_props(if held.is_empty() { 0 } else { held.item_id });
         let ticks = player.ticks_since_last_attack;
@@ -265,11 +263,7 @@ impl ServerLevel {
                 .map(ToString::to_string)
                 .unwrap_or_default()
         };
-        if let Some(living) = self
-            .entities
-            .get_mut(&attacker_id)
-            .and_then(|e| e.living.as_mut())
-        {
+        if let Some(living) = living {
             let _ = crate::entity::hunger::add_exhaustion(living, 0.1);
         }
         if crit {
@@ -291,15 +285,15 @@ impl ServerLevel {
         if sweep {
             let nearby: Vec<EntityId> = self
                 .entities
-                .values()
-                .filter(|e| {
-                    e.id != attacker_id
-                        && e.id != target_id
-                        && e.dimension == attacker_dim
-                        && e.living.is_some()
-                        && e.transform.position.distance_squared(target_pos) <= 9.0
+                .query::<hecs::With<(&EntityIdentity, &Transform), &LivingStats>>()
+                .iter()
+                .filter(|(ident, tf)| {
+                    ident.id != attacker_id
+                        && ident.id != target_id
+                        && ident.dimension == attacker_dim
+                        && tf.position.distance_squared(target_pos) <= 9.0
                 })
-                .map(|e| e.id)
+                .map(|(ident, _)| ident.id)
                 .collect();
             for id in nearby {
                 self.hurt(id, Some(attacker_id), DamageKind::Melee, damage * 0.4);
@@ -316,30 +310,30 @@ impl ServerLevel {
         kind: DamageKind,
         amount: f32,
     ) -> bool {
-        let (can_hurt, victim_pos) = match self.entities.get(&victim_id) {
-            Some(e) => {
-                let is_invuln_mode = e.player.as_ref().is_some_and(|p| match kind {
-                    DamageKind::OutOfWorld => p.game_mode == GameMode::Spectator,
-                    _ => matches!(p.game_mode, GameMode::Creative | GameMode::Spectator),
-                });
-                let fire_immune = matches!(
-                    kind,
-                    DamageKind::Lava
-                        | DamageKind::InFire
-                        | DamageKind::OnFire
-                        | DamageKind::HotFloor
-                ) && e.player.as_ref().is_some_and(|p| {
-                    crate::entity::has_effect(&p.effects, "minecraft:fire_resistance")
-                });
-                let living_ok = e
-                    .living
-                    .is_some_and(|l| !l.dead && l.invulnerable_ticks == 0);
-                (
-                    !is_invuln_mode && !fire_immune && living_ok,
-                    e.transform.position,
-                )
+        let (can_hurt, victim_pos) = {
+            let mut q = self
+                .entities
+                .query_one::<(&Transform, &LivingStats, Option<&PlayerState>)>(victim_id);
+            match q.get() {
+                Ok((tf, living, player)) => {
+                    let is_invuln_mode = player.is_some_and(|p| match kind {
+                        DamageKind::OutOfWorld => p.game_mode == GameMode::Spectator,
+                        _ => matches!(p.game_mode, GameMode::Creative | GameMode::Spectator),
+                    });
+                    let fire_immune = matches!(
+                        kind,
+                        DamageKind::Lava
+                            | DamageKind::InFire
+                            | DamageKind::OnFire
+                            | DamageKind::HotFloor
+                    ) && player.is_some_and(|p| {
+                        crate::entity::has_effect(&p.effects, "minecraft:fire_resistance")
+                    });
+                    let living_ok = !living.dead && living.invulnerable_ticks == 0;
+                    (!is_invuln_mode && !fire_immune && living_ok, tf.position)
+                }
+                Err(_) => return false,
             }
-            None => return false,
         };
 
         if !can_hurt || amount <= 0.0 {
@@ -360,27 +354,23 @@ impl ServerLevel {
         let mut ev_amount = ev.amount;
         // Shield blocking (front 180 degrees) and axe disable.
         if kind == DamageKind::Melee
-            && let Some(attacker_pos) = attacker_id
-                .and_then(|aid| self.entities.get(&aid))
-                .map(|e| e.transform.position)
+            && let Some(attacker_pos) = attacker_id.and_then(|aid| self.entities.position(aid))
         {
             let victim_yaw = self
                 .entities
-                .get(&victim_id)
-                .map(|e| e.transform.yaw)
+                .transform(victim_id)
+                .map(|tf| tf.yaw)
                 .unwrap_or(0.0);
             let shield_raised = self
-                .entities
-                .get(&victim_id)
-                .and_then(|e| e.player.as_ref())
-                .is_some_and(|p| {
+                .with_player(victim_id, |p| {
                     p.using_item.as_ref().is_some_and(|u| {
                         crate::core::GameRegistries::global()
                             .items
                             .get_key_by_id(u.item_id)
                             .is_some_and(|k| k.to_string() == "minecraft:shield")
                     })
-                });
+                })
+                .unwrap_or(false);
             if shield_raised
                 && crate::entity::combat::shield_blocks_attack(
                     victim_yaw,
@@ -389,9 +379,7 @@ impl ServerLevel {
                 )
             {
                 let attacker_axe = attacker_id
-                    .and_then(|aid| self.entities.get(&aid))
-                    .and_then(|e| e.player.as_ref())
-                    .map(|p| p.inventory.held_item().clone())
+                    .and_then(|aid| self.with_player(aid, |p| p.inventory.held_item().clone()))
                     .is_some_and(|stack| {
                         !stack.is_empty()
                             && crate::core::GameRegistries::global()
@@ -408,9 +396,7 @@ impl ServerLevel {
                         ids::PLAY_CB_ENTITY_EVENT,
                         crate::protocol::packets::encode_entity_event(victim_id, 30),
                     ));
-                    if let Some(victim) = self.entities.get_mut(&victim_id)
-                        && let Some(p) = victim.player.as_mut()
-                    {
+                    if let Some(p) = self.entities.player_mut(victim_id) {
                         p.using_item = None;
                         p.shield_cooldown_ticks = 100;
                     }
@@ -440,9 +426,7 @@ impl ServerLevel {
                     );
                 } else {
                     // Damage shield durability.
-                    if let Some(victim) = self.entities.get_mut(&victim_id)
-                        && let Some(p) = victim.player.as_mut()
-                    {
+                    if let Some(p) = self.entities.player_mut(victim_id) {
                         let slot = p
                             .using_item
                             .as_ref()
@@ -450,15 +434,15 @@ impl ServerLevel {
                             .unwrap_or(crate::entity::OFFHAND_SLOT);
                         let mut shield = p.inventory.get(slot).clone();
                         let max = shield
-                            .components
+                            .components()
                             .max_damage
                             .or_else(|| shield.max_damage())
                             .unwrap_or(336);
-                        let damage_value = shield.components.damage.unwrap_or(0) + 1;
+                        let damage_value = shield.components().damage.unwrap_or(0) + 1;
                         if damage_value >= max {
                             p.inventory.set(slot, ItemStack::empty());
                         } else {
-                            shield.components.damage = Some(damage_value);
+                            shield.components_mut().damage = Some(damage_value);
                             p.inventory.set(slot, shield);
                         }
                     }
@@ -475,26 +459,21 @@ impl ServerLevel {
             | DamageKind::HotFloor
             | DamageKind::Explosion
             | DamageKind::LightningBolt => {
-                let (armor, toughness, epf, resistance) = match self.entities.get(&victim_id) {
-                    Some(entity) => {
-                        if let Some(player) = entity.player.as_ref() {
-                            let slots = player.inventory.slots();
-                            let (armor, toughness) = crate::entity::combat::armor_totals(slots);
-                            let mut stacks: Vec<&ItemStack> = Vec::new();
-                            for i in [5usize, 6, 7, 8] {
-                                stacks.push(&slots[i]);
-                            }
-                            let epf = crate::entity::combat::protection_epf_for(&stacks, false);
-                            let resistance = crate::entity::effect_amplifier(
-                                &player.effects,
-                                "minecraft:resistance",
-                            );
-                            (armor, toughness, epf, resistance)
-                        } else {
-                            (0.0, 0.0, 0, None)
-                        }
+                let (armor, toughness, epf, resistance) = if let Some(player) =
+                    self.entities.player(victim_id)
+                {
+                    let slots = player.inventory.slots();
+                    let (armor, toughness) = crate::entity::combat::armor_totals(slots);
+                    let mut stacks: Vec<&ItemStack> = Vec::new();
+                    for i in [5usize, 6, 7, 8] {
+                        stacks.push(&slots[i]);
                     }
-                    None => (0.0, 0.0, 0, None),
+                    let epf = crate::entity::combat::protection_epf_for(&stacks, false);
+                    let resistance =
+                        crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
+                    (armor, toughness, epf, resistance)
+                } else {
+                    (0.0, 0.0, 0, None)
                 };
                 let after_armor = crate::entity::combat::apply_armor(ev_amount, armor, toughness);
                 let after_ench =
@@ -502,9 +481,7 @@ impl ServerLevel {
                 ev_amount = crate::entity::combat::apply_resistance(after_ench, resistance);
             }
             DamageKind::Fall => {
-                if let Some(entity) = self.entities.get(&victim_id)
-                    && let Some(player) = entity.player.as_ref()
-                {
+                if let Some(player) = self.entities.player(victim_id) {
                     let slots = player.inventory.slots();
                     let stacks = [&slots[5], &slots[6], &slots[7], &slots[8]];
                     let epf = crate::entity::combat::protection_epf_for(&stacks, true);
@@ -520,9 +497,7 @@ impl ServerLevel {
             | DamageKind::OnFire
             | DamageKind::InWall
             | DamageKind::Freeze => {
-                if let Some(entity) = self.entities.get(&victim_id)
-                    && let Some(player) = entity.player.as_ref()
-                {
+                if let Some(player) = self.entities.player(victim_id) {
                     let resistance =
                         crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
                     ev_amount = crate::entity::combat::apply_resistance(ev_amount, resistance);
@@ -537,9 +512,8 @@ impl ServerLevel {
         let damage_type_id = match kind {
             DamageKind::Fall => "minecraft:fall",
             DamageKind::Melee => {
-                let attacker_is_player = attacker_id
-                    .and_then(|aid| self.entities.get(&aid))
-                    .is_some_and(|e| e.player.is_some());
+                let attacker_is_player =
+                    attacker_id.is_some_and(|aid| self.entities.player(aid).is_some());
                 if attacker_is_player {
                     "minecraft:player_attack"
                 } else {
@@ -567,60 +541,72 @@ impl ServerLevel {
             .map(|d| d.exhaustion)
             .unwrap_or(0.0);
 
-        let mut totem_used = false;
-        let (new_health, food, saturation, died, player_name, entity_type_id) = {
-            let Some(entity) = self.entities.get_mut(&victim_id) else {
-                return false;
-            };
-            let entity_type_id = entity.entity_type_id;
-            let Some(living) = entity.living.as_mut() else {
-                return false;
-            };
+        let Some(entity_type_id) = self.entities.entity_type_id(victim_id) else {
+            return false;
+        };
+        let apply_damage = |living: &mut LivingStats| -> (f32, i32, f32, bool) {
             living.health = (living.health - ev_amount).max(0.0);
             let _ = crate::entity::hunger::add_exhaustion(living, 0.1);
             if exhaustion > 0.0 {
                 living.saturation = (living.saturation - exhaustion).max(0.0);
             }
             living.invulnerable_ticks = 10;
-            let mut died = living.health <= 0.0;
-            // Totem of Undying check (mainhand or offhand, bypassed only by void damage).
-            if died
-                && kind != DamageKind::OutOfWorld
-                && let Some(player) = entity.player.as_mut()
-            {
-                let main_slot = player.inventory.selected_slot_index();
-                let totem_slot = [main_slot, crate::entity::OFFHAND_SLOT]
-                    .into_iter()
-                    .find(|&s| {
-                        let st = player.inventory.get(s);
-                        !st.is_empty()
-                            && GameRegistries::global()
-                                .items
-                                .get_key_by_id(st.item_id)
-                                .is_some_and(|k| k.to_string() == "minecraft:totem_of_undying")
-                    });
-                if let Some(tslot) = totem_slot {
-                    let mut st = player.inventory.get(tslot).clone();
-                    st.split(1);
-                    player.inventory.set(tslot, st);
-                    living.health = 1.0;
-                    died = false;
-                    totem_used = true;
-                }
-            }
-            if died {
-                living.dead = true;
-            }
-            let name = entity.player.as_ref().map(|p| p.name.clone());
             (
                 living.health,
                 living.food,
                 living.saturation,
-                died,
-                name,
-                entity_type_id,
+                living.health <= 0.0,
             )
         };
+        // Disjoint mutable `LivingStats` borrow when attacker and victim are distinct entities.
+        let Some((mut new_health, food, saturation, mut died)) = (if let Some(aid) =
+            attacker_id.filter(|&aid| aid != victim_id)
+            && let (Some(ah), Some(vh)) =
+                (self.entities.handle(aid), self.entities.handle(victim_id))
+        {
+            let mut living_view = self.entities.view_mut::<&mut LivingStats>();
+            let [_attacker_living, victim_living] = living_view.get_disjoint_mut([ah, vh]);
+            victim_living.map(apply_damage)
+        } else {
+            self.entities.living_mut(victim_id).map(apply_damage)
+        }) else {
+            return false;
+        };
+
+        let mut totem_used = false;
+        // Totem of Undying check (mainhand or offhand, bypassed only by void damage).
+        if died
+            && kind != DamageKind::OutOfWorld
+            && let Some(player) = self.entities.player_mut(victim_id)
+        {
+            let main_slot = player.inventory.selected_slot_index();
+            let totem_slot = [main_slot, crate::entity::OFFHAND_SLOT]
+                .into_iter()
+                .find(|&s| {
+                    let st = player.inventory.get(s);
+                    !st.is_empty()
+                        && GameRegistries::global()
+                            .items
+                            .get_key_by_id(st.item_id)
+                            .is_some_and(|k| k.to_string() == "minecraft:totem_of_undying")
+                });
+            if let Some(tslot) = totem_slot {
+                let mut st = player.inventory.get(tslot).clone();
+                st.split(1);
+                player.inventory.set(tslot, st);
+                died = false;
+                totem_used = true;
+            }
+        }
+        if let Some(living) = self.entities.living_mut(victim_id) {
+            if totem_used {
+                living.health = 1.0;
+                new_health = 1.0;
+            } else if died {
+                living.dead = true;
+            }
+        }
+        let player_name = self.entities.player(victim_id).map(|p| p.name.clone());
 
         if totem_used {
             let dim = self.entity_dimension(victim_id).to_owned();
@@ -651,8 +637,8 @@ impl ServerLevel {
         // Combat feedback: hurt animation, damage event and hurt sound.
         let victim_yaw = self
             .entities
-            .get(&victim_id)
-            .map(|e| e.transform.yaw)
+            .transform(victim_id)
+            .map(|tf| tf.yaw)
             .unwrap_or(0.0);
         self.broadcast(OutboundPacket::new(
             ids::PLAY_CB_HURT_ANIMATION,
@@ -688,8 +674,10 @@ impl ServerLevel {
         if !died && attacker_id.is_some() {
             let mob_info = self
                 .entities
-                .get(&victim_id)
-                .and_then(|e| e.mob.as_ref().map(|m| (m.mob_kind, e.dimension.clone())));
+                .query_one::<(&EntityIdentity, &MobCore)>(victim_id)
+                .get()
+                .ok()
+                .map(|(ident, m)| (m.mob_kind, ident.dimension.clone()));
             if let Some((mob_kind, dim)) = mob_info {
                 if matches!(
                     mob_kind,
@@ -700,44 +688,50 @@ impl ServerLevel {
                         | MobKind::WitherSkeleton
                         | MobKind::Spider
                 ) && let Some(aid) = attacker_id
-                    && self.entities.get(&aid).is_some_and(|attacker| {
-                        attacker.dimension == dim
-                            && attacker.living.is_some_and(|living| !living.dead)
-                    })
-                {
-                    if let Some(mob) = self
+                    && self
                         .entities
-                        .get_mut(&victim_id)
-                        .and_then(|entity| entity.mob.as_mut())
+                        .query_one::<(&EntityIdentity, &LivingStats)>(aid)
+                        .get()
+                        .ok()
+                        .is_some_and(|(a_ident, living)| a_ident.dimension == dim && !living.dead)
+                {
+                    if let Some((nav, combat)) = self
+                        .entities
+                        .query_one_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(victim_id)
                     {
-                        mob.hurt_by_target = Some(aid);
-                        mob.hurt_by_ticks = 300;
-                        mob.repath_cooldown = 0;
+                        combat.hurt_by_target = Some(aid);
+                        combat.hurt_by_ticks = 300;
+                        nav.repath_cooldown = 0;
                     }
                     if matches!(
                         mob_kind,
                         MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned
                     ) {
-                        for entity in self.entities.values_mut() {
-                            if entity.id == victim_id || entity.id == aid || entity.dimension != dim
-                            {
+                        for (ident, tf, core, nav, combat) in self.entities.query_mut::<(
+                            &EntityIdentity,
+                            &Transform,
+                            &MobCore,
+                            &mut MobNavigation,
+                            &mut MobCombatTarget,
+                        )>(
+                        ) {
+                            if ident.id == victim_id || ident.id == aid || ident.dimension != dim {
                                 continue;
                             }
-                            let pos = entity.transform.position;
+                            let pos = tf.position;
                             if (pos.x - victim_pos.x).abs() > 35.0
                                 || (pos.z - victim_pos.z).abs() > 35.0
                                 || (pos.y - victim_pos.y).abs() > 10.0
                             {
                                 continue;
                             }
-                            if let Some(other) = entity.mob.as_mut()
-                                && other.mob_kind == mob_kind
-                                && other.target_entity.is_none()
-                                && other.hurt_by_target.is_none()
+                            if core.mob_kind == mob_kind
+                                && combat.target_entity.is_none()
+                                && combat.hurt_by_target.is_none()
                             {
-                                other.hurt_by_target = Some(aid);
-                                other.hurt_by_ticks = 300;
-                                other.repath_cooldown = 0;
+                                combat.hurt_by_target = Some(aid);
+                                combat.hurt_by_ticks = 300;
+                                nav.repath_cooldown = 0;
                             }
                         }
                     }
@@ -747,13 +741,17 @@ impl ServerLevel {
                         self.anger_enderman(victim_id);
                     }
                     crate::entity::MobKind::ZombifiedPiglin => {
-                        for e in self.entities.values_mut() {
-                            if e.dimension == dim
-                                && e.transform.position.distance_squared(victim_pos) <= 1024.0
-                                && let Some(m) = e.mob.as_mut()
-                                && m.mob_kind == crate::entity::MobKind::ZombifiedPiglin
+                        for (ident, tf, core, combat) in self.entities.query_mut::<(
+                            &EntityIdentity,
+                            &Transform,
+                            &MobCore,
+                            &mut MobCombatTarget,
+                        )>() {
+                            if ident.dimension == dim
+                                && tf.position.distance_squared(victim_pos) <= 1024.0
+                                && core.mob_kind == crate::entity::MobKind::ZombifiedPiglin
                             {
-                                m.angry_ticks = 600;
+                                combat.angry_ticks = 600;
                             }
                         }
                     }
@@ -762,12 +760,8 @@ impl ServerLevel {
                     | crate::entity::MobKind::Sheep
                     | crate::entity::MobKind::Chicken
                     | crate::entity::MobKind::Villager => {
-                        if let Some(m) = self
-                            .entities
-                            .get_mut(&victim_id)
-                            .and_then(|e| e.mob.as_mut())
-                        {
-                            m.panic_ticks = 80; // panic flee timer
+                        if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(victim_id) {
+                            age.panic_ticks = 80; // panic flee timer
                         }
                     }
                     _ => {}
@@ -777,12 +771,10 @@ impl ServerLevel {
 
         if kind == DamageKind::Melee
             && let Some(aid) = attacker_id
-            && let Some(attacker_pos) = self.entities.get(&aid).map(|e| e.transform.position)
+            && let Some(attacker_pos) = self.entities.position(aid)
         {
             let kb = knockback_velocity(attacker_pos, victim_pos, 0.4);
-            if let Some(victim) = self.entities.get_mut(&victim_id) {
-                victim.velocity = kb;
-            }
+            self.entities.set_velocity(victim_id, kb);
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_SET_ENTITY_MOTION,
                 encode_set_entity_motion(victim_id, kb),
@@ -805,22 +797,25 @@ impl ServerLevel {
                 let victim_dim = self.entity_dimension(victim_id).to_owned();
                 let villager_data = self
                     .entities
-                    .get(&victim_id)
-                    .and_then(|entity| entity.mob.as_ref())
-                    .filter(|mob| mob.mob_kind == MobKind::Villager)
-                    .cloned();
+                    .query_one::<(&MobCore, &VillagerState, Option<&Ageable>)>(victim_id)
+                    .get()
+                    .ok()
+                    .filter(|(core, _, _)| core.mob_kind == MobKind::Villager)
+                    .map(|(core, villager, age)| {
+                        (
+                            villager.clone(),
+                            age.is_some_and(|a| a.is_baby),
+                            core.persistence_required,
+                        )
+                    });
                 let infection_chance = zombie_infection_chance(self.level_data.difficulty);
                 let infected = villager_data.as_ref().is_some_and(|_| {
-                    attacker_id
-                        .and_then(|aid| self.entities.get(&aid))
-                        .and_then(|entity| entity.mob.as_ref())
-                        .is_some_and(|mob| {
-                            matches!(
-                                mob.mob_kind,
-                                MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned
-                            )
-                        })
-                        && infection_chance > 0
+                    attacker_id.is_some_and(|aid| {
+                        matches!(
+                            self.mob_kind(aid),
+                            Some(MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned)
+                        )
+                    }) && infection_chance > 0
                         && coord_hash(
                             self.current_tick as i64,
                             victim_id,
@@ -829,7 +824,7 @@ impl ServerLevel {
                         ) % 100
                             < u64::from(infection_chance)
                 });
-                self.entities.remove(&victim_id);
+                self.entities.despawn(victim_id);
                 self.broadcast_in_dimension(
                     &victim_dim,
                     OutboundPacket::new(
@@ -838,31 +833,32 @@ impl ServerLevel {
                     ),
                 );
                 if infected
-                    && let Some(villager) = villager_data
+                    && let Some((villager, is_baby, persistence_required)) = villager_data
                     && let Some(converted_id) =
                         self.spawn_mob_in(&victim_dim, MobKind::ZombieVillager, victim_pos)
                 {
-                    if let Some(mob) = self
-                        .entities
-                        .get_mut(&converted_id)
-                        .and_then(|entity| entity.mob.as_mut())
-                    {
-                        mob.villager_profession = villager.villager_profession;
-                        mob.villager_level = villager.villager_level;
-                        mob.villager_xp = villager.villager_xp;
-                        mob.trade_uses = villager.trade_uses;
-                        mob.is_baby = villager.is_baby;
-                        mob.persistence_required = villager.persistence_required;
-                    }
                     let mut metadata = vec![(
                         DATA_ZOMBIE_VILLAGER_DATA,
                         EntityDataValue::VillagerData {
                             villager_type: 2,
-                            profession: villager.villager_profession,
-                            level: villager.villager_level,
+                            profession: villager.profession,
+                            level: villager.level,
                         },
                     )];
-                    if villager.is_baby {
+                    if let Some((core, vstate, age)) = self.entities.query_one_mut::<(
+                        &mut MobCore,
+                        &mut VillagerState,
+                        Option<&mut Ageable>,
+                    )>(
+                        converted_id
+                    ) {
+                        *vstate = villager;
+                        core.persistence_required = persistence_required;
+                        if let Some(age) = age {
+                            age.is_baby = is_baby;
+                        }
+                    }
+                    if is_baby {
                         metadata.push((DATA_AGEABLE_BABY, EntityDataValue::Boolean(true)));
                     }
                     if let Ok(encoded) = encode_set_entity_data(converted_id, &metadata) {
@@ -901,21 +897,15 @@ impl ServerLevel {
     }
 
     pub(super) async fn handle_player_respawn(&mut self, entity_id: EntityId) {
-        let is_dead = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.living.as_ref())
-            .is_some_and(|l| l.dead);
+        let is_dead = self.entity_living(entity_id).is_some_and(|l| l.dead);
         if !is_dead {
             return;
         }
 
         // Resolve personal respawn point (bed or charged respawn anchor).
         let saved_respawn = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.respawn_point.clone());
+            .with_player(entity_id, |p| p.respawn_point.clone())
+            .flatten();
         let mut target_dim = "minecraft:overworld".to_owned();
         let mut target_pos = self.overworld_spawn_pos();
         let mut target_yaw = 0.0f32;
@@ -957,11 +947,7 @@ impl ServerLevel {
                     );
                     target_yaw = rangle;
                 } else {
-                    if let Some(p) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
-                    {
+                    if let Some(p) = self.entities.player_mut(entity_id) {
                         p.respawn_point = None;
                     }
                     self.send_to(
@@ -974,11 +960,7 @@ impl ServerLevel {
                 }
             } else {
                 // Bed or anchor was destroyed: notify client and fall back to world spawn.
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     p.respawn_point = None;
                 }
                 self.send_to(
@@ -998,10 +980,15 @@ impl ServerLevel {
         self.events.dispatch(&mut ev);
 
         let (game_mode_id, portal_cooldown) = {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
+            let Some((ident, vel, living, player)) = self.entities.query_one_mut::<(
+                &mut EntityIdentity,
+                &mut Velocity,
+                Option<&mut LivingStats>,
+                Option<&mut PlayerState>,
+            )>(entity_id) else {
                 return;
             };
-            if let Some(living) = entity.living.as_mut() {
+            if let Some(living) = living {
                 living.health = living.max_health;
                 living.food = 20;
                 living.saturation = 5.0;
@@ -1016,25 +1003,17 @@ impl ServerLevel {
                 living.suffocate_timer = 0;
                 living.freeze_timer = 0;
             }
-            if let Some(p) = entity.player.as_mut() {
+            ident.dimension = target_dim.clone();
+            vel.0 = Vec3::ZERO;
+            if let Some(p) = player {
                 p.sleeping_pos = None;
                 p.sleep_ticks = 0;
                 p.fall_flying = false;
                 p.fall_flying_ticks = 0;
+                (p.game_mode as u8, p.portal_cooldown as i32)
+            } else {
+                (0, 0)
             }
-            entity.dimension = target_dim.clone();
-            entity.velocity = Vec3::ZERO;
-            let gm = entity
-                .player
-                .as_ref()
-                .map(|p| p.game_mode as u8)
-                .unwrap_or(0);
-            let cd = entity
-                .player
-                .as_ref()
-                .map(|p| p.portal_cooldown as i32)
-                .unwrap_or(0);
-            (gm, cd)
         };
 
         if let Ok(dim_ident) = Identifier::parse(&target_dim) {
@@ -1065,10 +1044,7 @@ impl ServerLevel {
             OutboundPacket::new(ids::PLAY_CB_SET_HEALTH, encode_set_health(20.0, 20, 5.0)),
         );
         let mode = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| p.game_mode)
+            .with_player(entity_id, |p| p.game_mode)
             .unwrap_or(GameMode::Survival);
         self.send_to(
             entity_id,

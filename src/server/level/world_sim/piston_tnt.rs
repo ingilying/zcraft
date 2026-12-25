@@ -3,7 +3,10 @@
 use uuid::Uuid;
 
 use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
-use crate::entity::{Entity, EntityId, EntityKind, PrimedTntData, Transform};
+use crate::entity::{
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, PrimedTntBundle,
+    PrimedTntData, Transform, Velocity,
+};
 use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
 
 use super::super::dimension::BlockEvent;
@@ -364,34 +367,27 @@ impl ServerLevel {
         );
         let vel = Vec3::new(0.0, 0.2, 0.0);
         let uuid = Uuid::new_v4();
-        let entity = Entity {
-            id: eid,
+        self.entities.spawn_bundle(
+            eid,
             uuid,
-            entity_type_id,
-            kind: EntityKind::PrimedTnt,
-            dimension: dim.to_owned(),
-            transform: Transform::new(spawn_pos, 0.0, 0.0, false),
-            velocity: vel,
-            half_width: 0.49,
-            height: 0.98,
-            living: None,
-            player: None,
-            item: None,
-            mob: None,
-            projectile: None,
-            falling_block: None,
-            primed_tnt: Some(PrimedTntData {
-                fuse_ticks,
-                source_id,
-            }),
-            xp_orb: None,
-            vehicle: None,
-            dirty_transform: false,
-            active: true,
-            active_until_tick: 0,
-            activation_dirty: true,
-        };
-        self.entities.insert(eid, entity);
+            PrimedTntBundle {
+                identity: EntityIdentity {
+                    id: eid,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::PrimedTnt,
+                    dimension: dim.to_owned(),
+                },
+                transform: Transform::new(spawn_pos, 0.0, 0.0, false),
+                velocity: Velocity(vel),
+                collider: Collider::new(0.49, 0.98),
+                activation: ActivationState::default(),
+                primed_tnt: PrimedTntData {
+                    fuse_ticks,
+                    source_id,
+                },
+            },
+        );
         self.broadcast_in_dimension(
             dim,
             OutboundPacket::new(
@@ -414,65 +410,59 @@ impl ServerLevel {
 
     /// Ticks all active `PrimedTnt` entities (gravity, fuse countdown, explosion + chain ignition).
     pub(in crate::server::level) async fn tick_primed_tnt(&mut self) {
-        let tnt_ids: Vec<EntityId> = self
-            .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::PrimedTnt)
-            .map(|e| e.id)
-            .collect();
-
         let mut detonations: Vec<(EntityId, String, Vec3, Option<EntityId>)> = Vec::new();
 
-        for eid in tnt_ids {
-            let Some((dim, pos, mut vel)) = self
-                .entities
-                .get(&eid)
-                .map(|e| (e.dimension.clone(), e.transform.position, e.velocity))
-            else {
-                continue;
-            };
-            vel.y = (vel.y - 0.04) * 0.98;
-            let next_y = pos.y + vel.y;
-            let below = self.get_world_block_sync(
-                &dim,
-                BlockPos::new(
-                    pos.x.floor() as i32,
-                    next_y.floor() as i32,
-                    pos.z.floor() as i32,
+        {
+            let dimensions = &self.dimensions;
+            let fallback_chunks = &self.chunks;
+            let (world, cmd, pending_despawns) = self.entities.split_mut();
+
+            for (handle, (ident, tf, velocity, tnt)) in world.query_mut::<(
+                hecs::Entity,
+                (
+                    &EntityIdentity,
+                    &mut Transform,
+                    &mut Velocity,
+                    &mut PrimedTntData,
                 ),
-            );
-            let new_pos = if below != 0 && vel.y < 0.0 {
-                vel.y = 0.0;
-                Vec3::new(pos.x, next_y.floor() + 1.0, pos.z)
-            } else {
-                Vec3::new(pos.x, next_y, pos.z)
-            };
-
-            let explode = if let Some(e) = self.entities.get_mut(&eid) {
-                e.transform.position = new_pos;
-                e.velocity = vel;
-                e.dirty_transform = true;
-                if let Some(tnt) = e.primed_tnt.as_mut() {
-                    if tnt.fuse_ticks <= 1 {
-                        Some(tnt.source_id)
-                    } else {
-                        tnt.fuse_ticks -= 1;
-                        None
-                    }
+            )>() {
+                let dim = &ident.dimension;
+                let pos = tf.position;
+                let mut vel = velocity.0;
+                vel.y = (vel.y - 0.04) * 0.98;
+                let next_y = pos.y + vel.y;
+                let below = super::block_sync_in(
+                    dimensions,
+                    fallback_chunks,
+                    dim,
+                    BlockPos::new(
+                        pos.x.floor() as i32,
+                        next_y.floor() as i32,
+                        pos.z.floor() as i32,
+                    ),
+                );
+                let new_pos = if below != 0 && vel.y < 0.0 {
+                    vel.y = 0.0;
+                    Vec3::new(pos.x, next_y.floor() + 1.0, pos.z)
                 } else {
-                    None
-                }
-            } else {
-                None
-            };
+                    Vec3::new(pos.x, next_y, pos.z)
+                };
 
-            if let Some(source_id) = explode {
-                detonations.push((eid, dim, new_pos, source_id));
+                tf.position = new_pos;
+                velocity.0 = vel;
+                tf.dirty = true;
+                if tnt.fuse_ticks <= 1 {
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    detonations.push((ident.id, dim.clone(), new_pos, tnt.source_id));
+                } else {
+                    tnt.fuse_ticks -= 1;
+                }
             }
         }
+        self.entities.flush_commands();
 
         for (eid, dim, pos, source_id) in detonations {
-            self.entities.remove(&eid);
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),

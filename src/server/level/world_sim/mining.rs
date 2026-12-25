@@ -7,7 +7,7 @@
 
 use crate::api::BlockBreakEvent;
 use crate::core::{BlockPos, GameRegistries, Vec3};
-use crate::entity::{EntityId, GameMode};
+use crate::entity::{EntityId, EntityIdentity, GameMode, PlayerState, Transform};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 use crate::world::BlockEntity;
 use crate::world::noise::coord_hash;
@@ -25,18 +25,15 @@ impl ServerLevel {
         use crate::entity::mining::{MiningSession, calc_destroy_progress, session_progress};
         let dim = self.entity_dimension(entity_id).to_owned();
         let previous_block = self.get_world_block_in(&dim, pos).await;
-        let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = match self
-            .entities
-            .get(&entity_id)
-        {
-            Some(entity) => {
-                let Some(player) = entity.player.as_ref() else {
-                    return;
-                };
-                (
+        let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = {
+            let mut q = self
+                .entities
+                .query_one::<(&Transform, &PlayerState)>(entity_id);
+            match q.get() {
+                Ok((tf, player)) => (
                     player.game_mode,
-                    entity.transform.on_ground,
-                    entity.transform.position,
+                    tf.on_ground,
+                    tf.position,
                     player.inventory.held_item().clone(),
                     player.sneaking,
                     crate::entity::effect_amplifier(&player.effects, "minecraft:haste")
@@ -45,9 +42,9 @@ impl ServerLevel {
                     crate::entity::effect_amplifier(&player.effects, "minecraft:mining_fatigue")
                         .unwrap_or(-1)
                         + 1,
-                )
+                ),
+                Err(_) => return,
             }
-            None => return,
         };
         let _ = sneaking;
 
@@ -105,11 +102,7 @@ impl ServerLevel {
                         );
                     } else {
                         let stage = crate::entity::mining::crack_stage(progress.delta_per_tick);
-                        if let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        if let Some(player) = self.entities.player_mut(entity_id) {
                             player.mining = Some(MiningSession {
                                 pos,
                                 start_tick: self.current_tick,
@@ -131,10 +124,7 @@ impl ServerLevel {
             crate::protocol::packets::ServerboundPlayerAction::ABORT_DESTROY_BLOCK => {
                 // ABORT_DESTROY_BLOCK
                 let mut had_session = false;
-                if let Some(player) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                if let Some(player) = self.entities.player_mut(entity_id)
                     && player.mining.as_ref().is_some_and(|m| m.pos == pos)
                 {
                     player.mining = None;
@@ -147,11 +137,10 @@ impl ServerLevel {
             crate::protocol::packets::ServerboundPlayerAction::STOP_DESTROY_BLOCK => {
                 // STOP_DESTROY_BLOCK
                 let has_matching = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .and_then(|p| p.mining.as_ref())
-                    .is_some_and(|m| m.pos == pos);
+                    .with_player(entity_id, |p| {
+                        p.mining.as_ref().is_some_and(|m| m.pos == pos)
+                    })
+                    .unwrap_or(false);
                 if !has_matching {
                     // Resync authoritative block state so client doesn't desync on missing session.
                     self.send_to(
@@ -173,19 +162,16 @@ impl ServerLevel {
 
                 let cur_delta = self.calc_player_block_delta(&dim, entity_id, previous_block);
                 let progress = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .and_then(|p| p.mining.as_ref())
-                    .map(|s| session_progress(s, self.current_tick).max(s.accumulated))
+                    .with_player(entity_id, |p| {
+                        p.mining
+                            .as_ref()
+                            .map(|s| session_progress(s, self.current_tick).max(s.accumulated))
+                    })
+                    .flatten()
                     .unwrap_or(0.0);
 
                 if progress >= 0.7 || cur_delta >= 1.0 {
-                    if let Some(player) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
-                    {
+                    if let Some(player) = self.entities.player_mut(entity_id) {
                         player.mining = None;
                     }
                     self.broadcast_destruction(&dim, pos, entity_id, 255);
@@ -196,8 +182,7 @@ impl ServerLevel {
                     // completes the break as soon as accumulated progress reaches 1.0.
                     if let Some(session) = self
                         .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
+                        .player_mut(entity_id)
                         .and_then(|p| p.mining.as_mut())
                     {
                         session.delayed_destroy = true;
@@ -205,11 +190,7 @@ impl ServerLevel {
                         session.delta = cur_delta;
                     }
                 } else {
-                    if let Some(player) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
-                    {
+                    if let Some(player) = self.entities.player_mut(entity_id) {
                         player.mining = None;
                     }
                     self.broadcast_destruction(&dim, pos, entity_id, 255);
@@ -260,17 +241,17 @@ impl ServerLevel {
 
     fn calc_player_block_delta(&self, dim: &str, entity_id: EntityId, block_state: u32) -> f32 {
         use crate::entity::mining::{calc_destroy_progress, enchantment_level};
-        let Some(entity) = self.entities.get(&entity_id) else {
-            return 0.0;
-        };
-        let Some(player) = entity.player.as_ref() else {
+        let mut q = self
+            .entities
+            .query_one::<(&Transform, &PlayerState)>(entity_id);
+        let Ok((tf, player)) = q.get() else {
             return 0.0;
         };
         let block_name = GameRegistries::global()
             .block_name_from_state(block_state)
             .unwrap_or_default();
         let tool = player.inventory.held_item();
-        let underwater = self.is_underwater_sync(dim, entity.transform.position);
+        let underwater = self.is_underwater_sync(dim, tf.position);
         let has_aqua = enchantment_level(tool, "minecraft:aqua_affinity").is_some_and(|l| l > 0);
         let haste =
             (crate::entity::effect_amplifier(&player.effects, "minecraft:haste").unwrap_or(-1) + 1)
@@ -283,7 +264,7 @@ impl ServerLevel {
             block_state,
             &block_name,
             tool,
-            entity.transform.on_ground,
+            tf.on_ground,
             underwater,
             has_aqua,
             haste,
@@ -307,10 +288,11 @@ impl ServerLevel {
         use crate::entity::mining::crack_stage;
         let active: Vec<(EntityId, String, BlockPos, u32)> = self
             .entities
-            .values()
-            .filter_map(|e| {
-                let s = e.player.as_ref()?.mining.as_ref()?;
-                Some((e.id, e.dimension.clone(), s.pos, s.block_state))
+            .query::<(&EntityIdentity, &PlayerState)>()
+            .iter()
+            .filter_map(|(ident, p)| {
+                let s = p.mining.as_ref()?;
+                Some((ident.id, ident.dimension.clone(), s.pos, s.block_state))
             })
             .collect();
 
@@ -322,7 +304,7 @@ impl ServerLevel {
         for (eid, dim, pos, expected_state) in active {
             let current_state = self.get_world_block_sync(&dim, pos);
             if current_state == 0 || current_state != expected_state {
-                if let Some(player) = self.entities.get_mut(&eid).and_then(|e| e.player.as_mut()) {
+                if let Some(player) = self.entities.player_mut(eid) {
                     player.mining = None;
                 }
                 updates.push((dim, pos, eid, 255));
@@ -331,10 +313,7 @@ impl ServerLevel {
 
             let delta = self.calc_player_block_delta(&dim, eid, current_state);
             let now = self.current_tick;
-            let Some(entity) = self.entities.get_mut(&eid) else {
-                continue;
-            };
-            let Some(player) = entity.player.as_mut() else {
+            let Some(player) = self.entities.player_mut(eid) else {
                 continue;
             };
             let tool = player.inventory.held_item().clone();
@@ -582,11 +561,7 @@ impl ServerLevel {
         );
 
         if survival && previous_block != 0 {
-            if let Some(living) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.living.as_mut())
-            {
+            if let Some(living) = self.entities.living_mut(entity_id) {
                 let _ = crate::entity::hunger::add_exhaustion(living, 0.005);
             }
             if let Some(block_name) = GameRegistries::global().block_name_from_state(previous_block)
@@ -594,7 +569,9 @@ impl ServerLevel {
                 let seed = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
                 if is_shulker {
                     if let Some(mut stack) = crate::entity::ItemStack::from_name(&block_name, 1) {
-                        stack.components.custom_data = shulker_items_nbt;
+                        if let Some(nbt) = shulker_items_nbt {
+                            stack.components_mut().custom_data = Some(nbt);
+                        }
                         self.spawn_item_entity_in(dim, stack, drop_pos, 10);
                     }
                 } else {
@@ -695,11 +672,11 @@ impl ServerLevel {
             return;
         }
         let max_damage = tool
-            .components
+            .components()
             .max_damage
             .map(|d| d.max(0) as u32)
             .unwrap_or_else(|| u32::from(tables.item_max_damage(tool.item_id)));
-        if max_damage == 0 || tool.components.unbreakable {
+        if max_damage == 0 || tool.components().unbreakable {
             return;
         }
         let amount = u32::from(tables.item_damage_per_block(tool.item_id));
@@ -715,13 +692,10 @@ impl ServerLevel {
                 return;
             }
         }
-        let old_damage = tool.components.damage.unwrap_or(0).max(0) as u32;
+        let old_damage = tool.components().damage.unwrap_or(0).max(0) as u32;
         let new_damage = old_damage.saturating_add(amount);
         let (slot_idx, broken, mut updated) = {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
-                return;
-            };
-            let Some(player) = entity.player.as_mut() else {
+            let Some(player) = self.entities.player_mut(entity_id) else {
                 return;
             };
             let idx = player.inventory.selected_slot_index();
@@ -733,15 +707,14 @@ impl ServerLevel {
             if broken {
                 stack = crate::entity::ItemStack::empty();
             } else {
-                stack.components.damage = Some(new_damage as i32);
+                stack.components_mut().damage = Some(new_damage as i32);
             }
             player.inventory.set(idx, stack.clone());
             (idx, broken, stack)
         };
         let state_id = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .map(|p| p.inventory.next_state_id())
             .unwrap_or(1);
         self.send_to(

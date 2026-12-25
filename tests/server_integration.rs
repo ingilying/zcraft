@@ -1107,7 +1107,7 @@ async fn server_level_item_entity_proximity_pickup() {
 
     // Next tick picks up the item entity
     level.tick().await;
-    assert!(!level.entities.contains_key(&item_id));
+    assert!(!level.has_entity(item_id));
     assert_eq!(
         recv_expected(&mut out_rx, ids::PLAY_CB_CONTAINER_SET_CONTENT).id,
         ids::PLAY_CB_CONTAINER_SET_CONTENT
@@ -1122,11 +1122,12 @@ async fn server_level_item_entity_proximity_pickup() {
     );
 
     // Verify diamonds are now in player's inventory (hotbar slot 5, first empty slot)
-    let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert_eq!(
-        *player.inventory.get(zcraft::entity::HOTBAR_START + 5),
-        diamonds
-    );
+    let slot_item = level
+        .with_player(1, |p| {
+            p.inventory.get(zcraft::entity::HOTBAR_START + 5).clone()
+        })
+        .unwrap();
+    assert_eq!(slot_item, diamonds);
 }
 
 #[tokio::test]
@@ -1169,13 +1170,8 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
 
     // Switch Bob to Survival so he can take damage
     level
-        .entities
-        .get_mut(&2)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(2, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
 
     // 1. Fall damage: Bob drops 7.0 blocks onto ground -> 4.0 HP damage (health 20 -> 16)
     handle.send(LevelAction::PlayerMove {
@@ -1193,14 +1189,12 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
         on_ground: true,
     });
     level.tick().await;
-    assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 16.0);
+    assert_eq!(level.entity_health(2), Some(16.0));
     let _pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH);
 
     // Immediate second hit during 10-tick invulnerability frames is ignored
     assert!(!level.hurt(2, Some(1), DamageKind::Melee, 1.0));
-    if let Some(living) = level.entities.get_mut(&2).and_then(|e| e.living.as_mut()) {
-        living.food = 12;
-    }
+    level.with_living_mut(2, |living| living.food = 12);
     for _ in 0..10 {
         level.tick().await;
     }
@@ -1213,7 +1207,7 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
         target_id: 2,
     });
     level.tick().await;
-    assert_eq!(level.entities.get(&2).unwrap().living.unwrap().health, 15.0);
+    assert_eq!(level.entity_health(2), Some(15.0));
     assert_eq!(
         recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH).id,
         ids::PLAY_CB_SET_HEALTH
@@ -1232,7 +1226,7 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
         level.tick().await;
     }
     assert!(level.hurt(2, Some(1), DamageKind::Generic, 20.0));
-    assert!(level.entities.get(&2).unwrap().living.unwrap().dead);
+    assert!(level.entity_living(2).unwrap().dead);
     let _ = recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH);
     let death_pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_SYSTEM_CHAT);
     assert_eq!(decode_system_chat(&death_pkt.body).unwrap().0, "Bob died");
@@ -1240,7 +1234,7 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     // 4. Bob requests respawn -> Respawn + SetHealth(20) + PlayerPosition
     handle.send(LevelAction::PlayerRespawn { entity_id: 2 });
     level.tick().await;
-    let living = level.entities.get(&2).unwrap().living.unwrap();
+    let living = level.entity_living(2).unwrap();
     assert!(!living.dead);
     assert_eq!(living.health, 20.0);
     assert_eq!(
@@ -1436,28 +1430,28 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
 
     // 2. Hostile Zombie spawns 3 blocks away from Survival Guest -> walks over & attacks
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .chunks
+        .get_or_load_chunk(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
 
     let zombie_start = Vec3::new(SPAWN_POS.x + 3.0, SPAWN_POS.y, SPAWN_POS.z);
     let zombie_id = level.spawn_mob(MobKind::Zombie, zombie_start).unwrap();
     assert_eq!(
-        level.entities.get(&zombie_id).unwrap().entity_type_id,
-        154 // exact MC 26.3 minecraft:zombie ID
+        level.entity_type_id(zombie_id),
+        Some(154) // exact MC 26.3 minecraft:zombie ID
     );
 
     for _ in 0..30 {
         level.tick().await;
     }
 
-    let zombie_pos = level.entities.get(&zombie_id).unwrap().transform.position;
+    let zombie_pos = level.entity_position(zombie_id).unwrap();
     assert!(zombie_pos.x < zombie_start.x);
-    assert!(level.entities.get(&1).unwrap().living.unwrap().health < 20.0);
+    assert!(level.entity_health(1).unwrap() < 20.0);
 }
 
 #[tokio::test]
@@ -1767,12 +1761,11 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     });
     level.tick().await;
 
-    let player = level.entities.get(&1).unwrap();
-    assert_eq!(player.dimension, DIM_THE_NETHER);
+    assert_eq!(level.entity_dimension(1), DIM_THE_NETHER);
     // The scaled target (10.0625, 33, 10.0625) gets a destination portal;
     // arrival is centered in its bottom portal block.
-    assert_eq!(player.transform.position, Vec3::new(10.5, 33.0, 10.5));
-    assert!(player.player.as_ref().unwrap().portal_cooldown > 0);
+    assert_eq!(level.entity_position(1), Some(Vec3::new(10.5, 33.0, 10.5)));
+    assert!(level.with_player(1, |p| p.portal_cooldown).unwrap() > 0);
 
     // Return to Overworld and step into an end_portal block
     assert!(
@@ -1780,14 +1773,7 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
             .transfer_player_dimension(1, "minecraft:overworld", None)
             .await
     );
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .portal_cooldown = 0;
+    level.with_player_mut(1, |p| p.portal_cooldown = 0).unwrap();
 
     let end_portal = GameRegistries::global()
         .block_state_id("minecraft:end_portal")
@@ -1804,10 +1790,9 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     });
     level.tick().await;
 
-    let player = level.entities.get(&1).unwrap();
-    assert_eq!(player.dimension, DIM_THE_END);
+    assert_eq!(level.entity_dimension(1), DIM_THE_END);
     // End portal entry uses the obsidian platform, not the dimension's default spawn.
-    assert_eq!(player.transform.position, Vec3::new(100.5, 49.0, 0.5));
+    assert_eq!(level.entity_position(1), Some(Vec3::new(100.5, 49.0, 0.5)));
 }
 
 #[tokio::test]
@@ -1916,12 +1901,13 @@ async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconne
 
     // 3. Extended ItemComponents in creative armor slot 6 -> echoes ContainerSetSlot + UpdateAttributes (134)
     let mut chest = ItemStack::from_name("minecraft:leather_chestplate", 1).unwrap();
-    chest.components.lore = vec!["Parity".to_owned()];
-    chest.components.dyed_color = Some(0x3366CC);
-    chest.components.repair_cost = Some(2);
+    let comp = chest.components_mut();
+    comp.lore = vec!["Parity".to_owned()];
+    comp.dyed_color = Some(0x3366CC);
+    comp.repair_cost = Some(2);
     let mut custom = NbtCompound::new();
     custom.insert("zcraft", NbtTag::Int(777));
-    chest.components.custom_data = Some(custom);
+    comp.custom_data = Some(custom);
     let creative_pkt = ServerboundSetCreativeModeSlot {
         slot: 6,
         stack: chest.clone(),
@@ -1951,8 +1937,8 @@ async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconne
                 let slot = r.read_i16().unwrap();
                 if slot == 6 {
                     let decoded = ItemStack::decode_network(&mut r).unwrap();
-                    assert_eq!(decoded.components.dyed_color, Some(0x3366CC));
-                    assert_eq!(decoded.components.lore, vec!["Parity".to_owned()]);
+                    assert_eq!(decoded.components().dyed_color, Some(0x3366CC));
+                    assert_eq!(decoded.components().lore, vec!["Parity".to_owned()]);
                     saw_slot = true;
                 }
             } else if id == ids::PLAY_CB_UPDATE_ATTRIBUTES {

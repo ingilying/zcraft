@@ -7,7 +7,10 @@
 use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
-use crate::entity::{Entity, EntityKind, FallingBlockData, ItemStack, Transform};
+use crate::entity::{
+    ActivationState, Collider, EntityIdentity, EntityKind, FallingBlockBundle, FallingBlockData,
+    ItemStack, Transform, Velocity,
+};
 use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
 
 use super::super::{OutboundPacket, ServerLevel};
@@ -89,34 +92,27 @@ impl ServerLevel {
             f64::from(pos.z) + 0.5,
         );
         let uuid = Uuid::new_v4();
-        let entity = Entity {
-            id: eid,
+        self.entities.spawn_bundle(
+            eid,
             uuid,
-            entity_type_id,
-            kind: EntityKind::FallingBlock,
-            dimension: dim.to_owned(),
-            transform: Transform::new(spawn_pos, 0.0, 0.0, false),
-            velocity: Vec3::ZERO,
-            half_width: 0.49,
-            height: 0.98,
-            living: None,
-            player: None,
-            item: None,
-            mob: None,
-            projectile: None,
-            falling_block: Some(FallingBlockData {
-                block_state_id: state,
-                age_ticks: 0,
-            }),
-            primed_tnt: None,
-            xp_orb: None,
-            vehicle: None,
-            dirty_transform: false,
-            active: true,
-            active_until_tick: 0,
-            activation_dirty: true,
-        };
-        self.entities.insert(eid, entity);
+            FallingBlockBundle {
+                identity: EntityIdentity {
+                    id: eid,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::FallingBlock,
+                    dimension: dim.to_owned(),
+                },
+                transform: Transform::new(spawn_pos, 0.0, 0.0, false),
+                velocity: Velocity::ZERO,
+                collider: Collider::new(0.49, 0.98),
+                activation: ActivationState::default(),
+                falling_block: FallingBlockData {
+                    block_state_id: state,
+                    age_ticks: 0,
+                },
+            },
+        );
         self.broadcast_in_dimension(
             dim,
             OutboundPacket::new(
@@ -139,83 +135,102 @@ impl ServerLevel {
 
     /// Ticks all active `FallingBlock` entities (gravity, landing, or torch-drop).
     pub(in crate::server::level) async fn tick_falling_blocks(&mut self) {
-        let fb_ids: Vec<i32> = self
-            .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::FallingBlock)
-            .map(|e| e.id)
-            .collect();
-
         let mut landed: Vec<(i32, String, BlockPos, u32, bool)> = Vec::new();
 
-        for eid in fb_ids {
-            let Some((dim, pos, vy, block_state_id, age)) = self.entities.get(&eid).and_then(|e| {
-                let fb = e.falling_block.as_ref()?;
-                Some((
-                    e.dimension.clone(),
-                    e.transform.position,
-                    e.velocity.y,
-                    fb.block_state_id,
-                    fb.age_ticks,
-                ))
-            }) else {
-                continue;
-            };
-            let new_vy = (vy - 0.04) * 0.98;
-            let new_y = pos.y + new_vy;
-            let new_pos = Vec3::new(pos.x, new_y, pos.z);
-            let min_y = self
-                .dimensions
-                .get(&dim)
-                .map(|d| d.dimension_type.min_y)
-                .unwrap_or(-64);
+        {
+            let dimensions = &self.dimensions;
+            let fallback_chunks = &self.chunks;
+            let (world, cmd, pending_despawns) = self.entities.split_mut();
 
-            if new_y < f64::from(min_y - 16) || age > 600 {
-                landed.push((eid, dim, new_pos.block_pos(), block_state_id, true));
-                continue;
-            }
+            for (handle, (ident, tf, vel, fb)) in world.query_mut::<(
+                hecs::Entity,
+                (
+                    &EntityIdentity,
+                    &mut Transform,
+                    &mut Velocity,
+                    &mut FallingBlockData,
+                ),
+            )>() {
+                let dim = &ident.dimension;
+                let pos = tf.position;
+                let new_vy = (vel.0.y - 0.04) * 0.98;
+                let new_y = pos.y + new_vy;
+                let new_pos = Vec3::new(pos.x, new_y, pos.z);
+                let min_y = dimensions
+                    .get(dim)
+                    .map(|d| d.dimension_type.min_y)
+                    .unwrap_or(-64);
 
-            let feet_bp = BlockPos::new(
-                new_pos.x.floor() as i32,
-                new_y.floor() as i32,
-                new_pos.z.floor() as i32,
-            );
-            let feet_state = self.get_world_block_sync(&dim, feet_bp);
-            let below_bp = feet_bp.offset(0, -1, 0);
-            let below_state = self.get_world_block_sync(&dim, below_bp);
+                if new_y < f64::from(min_y - 16) || fb.age_ticks > 600 {
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    landed.push((
+                        ident.id,
+                        dim.clone(),
+                        new_pos.block_pos(),
+                        fb.block_state_id,
+                        true,
+                    ));
+                    continue;
+                }
 
-            if !can_fall_through(feet_state) {
-                let land_bp = feet_bp.offset(0, 1, 0);
-                let land_existing = self.get_world_block_sync(&dim, land_bp);
-                let drop_as_item = land_existing != 0
-                    && !matches!(
-                        GameRegistries::global()
-                            .block_name_from_state(land_existing)
-                            .as_deref(),
-                        Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
-                    );
-                landed.push((eid, dim, land_bp, block_state_id, drop_as_item));
-            } else if !can_fall_through(below_state) && (new_y - new_y.floor()) <= 0.15 {
-                let drop_as_item = feet_state != 0
-                    && !matches!(
-                        GameRegistries::global()
-                            .block_name_from_state(feet_state)
-                            .as_deref(),
-                        Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
-                    );
-                landed.push((eid, dim, feet_bp, block_state_id, drop_as_item));
-            } else if let Some(e) = self.entities.get_mut(&eid) {
-                e.transform.position = new_pos;
-                e.velocity.y = new_vy;
-                e.dirty_transform = true;
-                if let Some(fb) = e.falling_block.as_mut() {
+                let feet_bp = BlockPos::new(
+                    new_pos.x.floor() as i32,
+                    new_y.floor() as i32,
+                    new_pos.z.floor() as i32,
+                );
+                let feet_state = super::block_sync_in(dimensions, fallback_chunks, dim, feet_bp);
+                let below_bp = feet_bp.offset(0, -1, 0);
+                let below_state = super::block_sync_in(dimensions, fallback_chunks, dim, below_bp);
+
+                if !can_fall_through(feet_state) {
+                    let land_bp = feet_bp.offset(0, 1, 0);
+                    let land_existing =
+                        super::block_sync_in(dimensions, fallback_chunks, dim, land_bp);
+                    let drop_as_item = land_existing != 0
+                        && !matches!(
+                            GameRegistries::global()
+                                .block_name_from_state(land_existing)
+                                .as_deref(),
+                            Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
+                        );
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    landed.push((
+                        ident.id,
+                        dim.clone(),
+                        land_bp,
+                        fb.block_state_id,
+                        drop_as_item,
+                    ));
+                } else if !can_fall_through(below_state) && (new_y - new_y.floor()) <= 0.15 {
+                    let drop_as_item = feet_state != 0
+                        && !matches!(
+                            GameRegistries::global()
+                                .block_name_from_state(feet_state)
+                                .as_deref(),
+                            Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
+                        );
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    landed.push((
+                        ident.id,
+                        dim.clone(),
+                        feet_bp,
+                        fb.block_state_id,
+                        drop_as_item,
+                    ));
+                } else {
+                    tf.position = new_pos;
+                    vel.0.y = new_vy;
+                    tf.dirty = true;
                     fb.age_ticks += 1;
                 }
             }
         }
+        self.entities.flush_commands();
 
         for (eid, dim, land_bp, block_state_id, drop_as_item) in landed {
-            self.entities.remove(&eid);
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),

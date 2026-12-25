@@ -17,7 +17,29 @@ use crate::world::{
     BlockEntity, BlockLightTable, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority,
 };
 
-use super::{OutboundPacket, ServerLevel};
+use super::{DimensionWorld, OutboundPacket, ServerLevel};
+
+/// Synchronously reads a loaded block state using disjoint borrows of `dimensions` and fallback
+/// `chunks` so callers can iterate `EntityStore::split_mut()` without conflicting with `&self`.
+pub(in crate::server::level) fn block_sync_in(
+    dimensions: &std::collections::HashMap<String, DimensionWorld>,
+    fallback: &crate::world::ChunkManager,
+    dim_id: &str,
+    pos: BlockPos,
+) -> u32 {
+    let chunks = dimensions
+        .get(dim_id)
+        .map(|d| d.chunks.as_ref())
+        .unwrap_or(fallback);
+    let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
+        return 0;
+    };
+    let (lx, _, lz) = pos.section_local();
+    handle
+        .read()
+        .expect("chunk lock poisoned")
+        .get_block(usize::from(lx), pos.y, usize::from(lz))
+}
 
 impl ServerLevel {
     pub async fn get_world_block(&self, pos: BlockPos) -> u32 {
@@ -25,16 +47,7 @@ impl ServerLevel {
     }
 
     pub fn get_world_block_sync(&self, dim_id: &str, pos: BlockPos) -> u32 {
-        let chunks = self.chunks_for_dimension(dim_id);
-        let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
-            return 0;
-        };
-        let (lx, _, lz) = pos.section_local();
-        handle.read().expect("chunk lock poisoned").get_block(
-            usize::from(lx),
-            pos.y,
-            usize::from(lz),
-        )
+        block_sync_in(&self.dimensions, &self.chunks, dim_id, pos)
     }
 
     pub async fn get_world_block_in(&self, dim_id: &str, pos: BlockPos) -> u32 {

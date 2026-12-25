@@ -231,7 +231,11 @@ fn zcraft_reads_vanilla_written_region() {
 #[test]
 fn vanilla_classes_read_zcraft_entity_nbt() {
     use zcraft::core::{BlockPos, Vec3};
-    use zcraft::entity::{Entity, ItemStack, MobKind};
+    use zcraft::entity::{
+        EntityStore, ItemBundle, ItemStack, MobCombatTarget, MobKind, MobNavigation,
+        build_mob_entity, entity_to_nbt,
+    };
+    use zcraft::world::DIM_OVERWORLD;
 
     let Some(java) = java_interop() else {
         return;
@@ -242,20 +246,48 @@ fn vanilla_classes_read_zcraft_entity_nbt() {
         let mut storage = RegionStorage::open(&dir).unwrap();
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
 
-        let mut pig = Entity::new_mob(1, MobKind::Pig, Vec3::new(1.5, -48.0, 2.5));
-        if let Some(mob) = pig.mob.as_mut() {
-            mob.path = vec![BlockPos::new(1, -48, 3), BlockPos::new(1, -48, 4)];
-            mob.path_index = 1;
-            mob.repath_cooldown = 7;
-            mob.target_uuid = Some(uuid::Uuid::new_v4());
+        let mut store = EntityStore::new();
+        let pig_uuid = uuid::Uuid::new_v4();
+        store.with_spawn_builder(1, pig_uuid, |b| {
+            build_mob_entity(
+                b,
+                1,
+                pig_uuid,
+                DIM_OVERWORLD.to_owned(),
+                MobKind::Pig,
+                Vec3::new(1.5, -48.0, 2.5),
+            );
+        });
+        if let Some((nav, combat)) =
+            store.query_one_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(1)
+        {
+            nav.path = vec![BlockPos::new(1, -48, 3), BlockPos::new(1, -48, 4)];
+            nav.path_index = 1;
+            nav.repath_cooldown = 7;
+            combat.target_uuid = Some(uuid::Uuid::new_v4());
         }
 
         let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
-        sword.components.damage = Some(7);
-        sword.components.custom_name = Some("Excalibur".to_owned());
-        let item = Entity::new_item(2, sword, Vec3::new(3.5, -48.0, 4.5), 10);
+        sword.components_mut().damage = Some(7);
+        sword.components_mut().custom_name = Some("Excalibur".to_owned());
+        let item_uuid = uuid::Uuid::new_v4();
+        store.spawn_bundle(
+            2,
+            item_uuid,
+            ItemBundle::new(
+                2,
+                item_uuid,
+                DIM_OVERWORLD.to_owned(),
+                sword,
+                Vec3::new(3.5, -48.0, 4.5),
+                10,
+            ),
+        );
 
-        chunk.set_saved_entities(vec![pig.to_nbt(), item.to_nbt()]);
+        chunk.set_saved_entities(vec![
+            entity_to_nbt(store.entity_ref(1).unwrap()),
+            entity_to_nbt(store.entity_ref(2).unwrap()),
+        ]);
         storage.save_chunk(&chunk).unwrap();
     }
 
@@ -278,9 +310,9 @@ fn vanilla_classes_read_zcraft_entity_nbt() {
 #[test]
 fn zcraft_reads_vanilla_written_entities() {
     use zcraft::core::Vec3;
-    use zcraft::entity::{Entity, MobKind};
+    use zcraft::entity::{EntityStore, ItemEntityData, MobCore, MobKind, entity_from_nbt};
     use zcraft::nbt::NbtTag;
-    use zcraft::world::RegionFile;
+    use zcraft::world::{DIM_OVERWORLD, RegionFile};
 
     let Some(java) = java_interop() else {
         return;
@@ -306,19 +338,26 @@ fn zcraft_reads_vanilla_written_entities() {
     let entities = root.get_list("entities").expect("entities list").to_vec();
     assert_eq!(entities.len(), 2);
 
+    let mut store = EntityStore::new();
+    let mut builder = hecs::EntityBuilder::new();
+
     let NbtTag::Compound(pig_tag) = &entities[0] else {
         panic!("entity 0 is not a compound");
     };
-    let pig = Entity::from_nbt(1, pig_tag).expect("pig must load");
-    assert_eq!(pig.mob.as_ref().unwrap().mob_kind, MobKind::Pig);
-    assert_eq!(pig.transform.position, Vec3::new(1.5, -48.0, 2.5));
-    assert_eq!(pig.living.as_ref().unwrap().health, 8.0);
+    let pig_uuid = entity_from_nbt(1, DIM_OVERWORLD, pig_tag, &mut builder).expect("pig must load");
+    store.spawn_builder(1, pig_uuid, &mut builder);
+    assert_eq!(store.get_comp::<MobCore>(1).unwrap().mob_kind, MobKind::Pig);
+    assert_eq!(store.position(1), Some(Vec3::new(1.5, -48.0, 2.5)));
+    assert_eq!(store.living(1).unwrap().health, 8.0);
 
     let NbtTag::Compound(item_tag) = &entities[1] else {
         panic!("entity 1 is not a compound");
     };
-    let item = Entity::from_nbt(2, item_tag).expect("item entity must load");
-    let stack = &item.item.as_ref().unwrap().stack;
+    let item_uuid =
+        entity_from_nbt(2, DIM_OVERWORLD, item_tag, &mut builder).expect("item entity must load");
+    store.spawn_builder(2, item_uuid, &mut builder);
+    let item_data = store.get_comp::<ItemEntityData>(2).unwrap();
+    let stack = &item_data.stack;
     assert_eq!(stack.count, 1);
     assert_eq!(
         stack.item_id,
@@ -326,8 +365,8 @@ fn zcraft_reads_vanilla_written_entities() {
             .item_id("minecraft:diamond_sword")
             .unwrap()
     );
-    assert_eq!(stack.components.damage, Some(7));
-    assert_eq!(stack.components.custom_name.as_deref(), Some("Excalibur"));
+    assert_eq!(stack.components().damage, Some(7));
+    assert_eq!(stack.components().custom_name.as_deref(), Some("Excalibur"));
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&java.build_dir);
@@ -349,13 +388,14 @@ fn vanilla_classes_read_zcraft_block_entities_and_enchanted_items() {
         let mut chunk = SuperflatGenerator::default().generate_chunk(ChunkPos::ZERO);
 
         let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
-        sword.components.damage = Some(15);
-        sword.components.unbreakable = true;
-        sword.components.custom_name = Some("Excalibur".to_owned());
+        let comp = sword.components_mut();
+        comp.damage = Some(15);
+        comp.unbreakable = true;
+        comp.custom_name = Some("Excalibur".to_owned());
         let sharp = GameplayTables::global()
             .enchantment_id("minecraft:sharpness")
             .unwrap() as u16;
-        sword.components.enchantments.push((sharp, 5));
+        comp.enchantments.push((sharp, 5));
 
         let mut chest = BlockEntity::new_chest();
         if let BlockEntity::Chest { items } = &mut chest {

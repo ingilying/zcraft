@@ -5,7 +5,8 @@ use uuid::Uuid;
 
 use crate::core::{GameRegistries, GameplayTables, Identifier, Vec3};
 use crate::entity::{
-    Entity, EntityId, EntityKind, ExperienceOrbData, GameMode, OFFHAND_SLOT, Transform,
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, ExperienceOrbBundle,
+    ExperienceOrbData, GameMode, LivingStats, OFFHAND_SLOT, PlayerState, Transform, Velocity,
 };
 use crate::protocol::entity_data::{EntityDataValue, encode_set_entity_data};
 use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, encode_sound, ids};
@@ -48,35 +49,28 @@ impl ServerLevel {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let uuid = Uuid::new_v4();
             let vel = Vec3::new(0.0, 0.15, 0.0);
-            let entity = Entity {
-                id: eid,
+            self.entities.spawn_bundle(
+                eid,
                 uuid,
-                entity_type_id,
-                kind: EntityKind::ExperienceOrb,
-                dimension: dim.to_owned(),
-                transform: Transform::new(pos, 0.0, 0.0, false),
-                velocity: vel,
-                half_width: 0.25,
-                height: 0.5,
-                living: None,
-                player: None,
-                item: None,
-                mob: None,
-                projectile: None,
-                falling_block: None,
-                primed_tnt: None,
-                xp_orb: Some(ExperienceOrbData {
-                    value: chunk,
-                    age_ticks: 0,
-                    pickup_delay: 2,
-                }),
-                vehicle: None,
-                dirty_transform: false,
-                active: true,
-                active_until_tick: 0,
-                activation_dirty: true,
-            };
-            self.entities.insert(eid, entity);
+                ExperienceOrbBundle {
+                    identity: EntityIdentity {
+                        id: eid,
+                        uuid,
+                        entity_type_id,
+                        kind: EntityKind::ExperienceOrb,
+                        dimension: dim.to_owned(),
+                    },
+                    transform: Transform::new(pos, 0.0, 0.0, false),
+                    velocity: Velocity(vel),
+                    collider: Collider::new(0.25, 0.5),
+                    activation: ActivationState::default(),
+                    xp_orb: ExperienceOrbData {
+                        value: chunk,
+                        age_ticks: 0,
+                        pickup_delay: 2,
+                    },
+                },
+            );
             self.broadcast_in_dimension(
                 dim,
                 OutboundPacket::new(
@@ -111,97 +105,96 @@ impl ServerLevel {
     pub(super) fn tick_experience_orbs(&mut self) {
         let players: Vec<(EntityId, String, Vec3)> = self
             .entities
-            .values()
-            .filter(|e| {
-                e.player
-                    .as_ref()
-                    .is_some_and(|p| p.game_mode != GameMode::Spectator)
-                    && e.living.is_some_and(|l| !l.dead)
-            })
-            .map(|e| (e.id, e.dimension.clone(), e.transform.position))
-            .collect();
-
-        let orb_ids: Vec<EntityId> = self
-            .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::ExperienceOrb)
-            .map(|e| e.id)
+            .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
+            .iter()
+            .filter(|(_, _, living, p)| p.game_mode != GameMode::Spectator && !living.dead)
+            .map(|(ident, tf, _, _)| (ident.id, ident.dimension.clone(), tf.position))
             .collect();
 
         let mut despawned: Vec<(EntityId, String)> = Vec::new();
         let mut pickups: Vec<(EntityId, EntityId, String, Vec3, i32)> = Vec::new();
 
-        for eid in orb_ids {
-            let Some((dim, pos, mut vel, value, age, delay)) =
-                self.entities.get(&eid).and_then(|e| {
-                    let orb = e.xp_orb.as_ref()?;
-                    Some((
-                        e.dimension.clone(),
-                        e.transform.position,
-                        e.velocity,
-                        orb.value,
-                        orb.age_ticks,
-                        orb.pickup_delay,
-                    ))
-                })
-            else {
-                continue;
-            };
+        {
+            let dimensions = &self.dimensions;
+            let fallback_chunks = &self.chunks;
+            let (world, cmd, pending_despawns) = self.entities.split_mut();
 
-            if age >= XP_ORB_DESPAWN_TICKS {
-                despawned.push((eid, dim));
-                continue;
-            }
-
-            // Find nearest player within 8.0 blocks
-            let nearest = players
-                .iter()
-                .filter(|(_, pdim, _)| pdim == &dim)
-                .map(|(pid, _, ppos)| (*pid, *ppos, ppos.distance_squared(pos)))
-                .filter(|(_, _, d2)| *d2 <= XP_ORB_ATTRACT_RANGE_SQ)
-                .min_by(|a, b| a.2.total_cmp(&b.2));
-
-            if let Some((pid, ppos, d2)) = nearest {
-                if delay == 0 && d2 <= XP_ORB_PICKUP_RANGE_SQ {
-                    pickups.push((eid, pid, dim, ppos, value));
+            for (handle, (ident, tf, velocity, orb)) in world.query_mut::<(
+                hecs::Entity,
+                (
+                    &EntityIdentity,
+                    &mut Transform,
+                    &mut Velocity,
+                    &mut ExperienceOrbData,
+                ),
+            )>() {
+                let dim = &ident.dimension;
+                if orb.age_ticks >= XP_ORB_DESPAWN_TICKS {
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    despawned.push((ident.id, dim.clone()));
                     continue;
                 }
-                let raw_dx = ppos.x - pos.x;
-                let raw_dy = ppos.y + 0.9 - pos.y;
-                let raw_dz = ppos.z - pos.z;
-                let pull_dist = (raw_dx * raw_dx + raw_dy * raw_dy + raw_dz * raw_dz)
-                    .sqrt()
-                    .max(0.1);
-                let strength = (1.0 - pull_dist / 8.0).clamp(0.0, 1.0);
-                vel.x = (vel.x + (raw_dx / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
-                vel.y = (vel.y + (raw_dy / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
-                vel.z = (vel.z + (raw_dz / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
-            } else {
-                vel.y = (vel.y - 0.03) * 0.98;
-            }
 
-            let next_pos = Vec3::new(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
-            let below = self.get_world_block_sync(&dim, next_pos.block_pos());
-            let final_pos = if below != 0 && vel.y < 0.0 {
-                vel.y = 0.0;
-                Vec3::new(next_pos.x, pos.y, next_pos.z)
-            } else {
-                next_pos
-            };
+                let pos = tf.position;
+                let mut vel = velocity.0;
 
-            if let Some(e) = self.entities.get_mut(&eid) {
-                e.transform.position = final_pos;
-                e.velocity = vel;
-                e.dirty_transform = true;
-                if let Some(orb) = e.xp_orb.as_mut() {
-                    orb.age_ticks += 1;
-                    orb.pickup_delay = orb.pickup_delay.saturating_sub(1);
+                // Find nearest player within 8.0 blocks
+                let nearest = players
+                    .iter()
+                    .filter(|(_, pdim, _)| pdim == dim)
+                    .map(|(pid, _, ppos)| (*pid, *ppos, ppos.distance_squared(pos)))
+                    .filter(|(_, _, d2)| *d2 <= XP_ORB_ATTRACT_RANGE_SQ)
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+
+                if let Some((pid, ppos, d2)) = nearest {
+                    if orb.pickup_delay == 0 && d2 <= XP_ORB_PICKUP_RANGE_SQ {
+                        cmd.despawn(handle);
+                        pending_despawns.push(ident.id);
+                        pickups.push((ident.id, pid, dim.clone(), ppos, orb.value));
+                        continue;
+                    }
+                    let raw_dx = ppos.x - pos.x;
+                    let raw_dy = ppos.y + 0.9 - pos.y;
+                    let raw_dz = ppos.z - pos.z;
+                    let pull_dist = (raw_dx * raw_dx + raw_dy * raw_dy + raw_dz * raw_dz)
+                        .sqrt()
+                        .max(0.1);
+                    let strength = (1.0 - pull_dist / 8.0).clamp(0.0, 1.0);
+                    vel.x =
+                        (vel.x + (raw_dx / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
+                    vel.y =
+                        (vel.y + (raw_dy / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
+                    vel.z =
+                        (vel.z + (raw_dz / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
+                } else {
+                    vel.y = (vel.y - 0.03) * 0.98;
                 }
+
+                let next_pos = Vec3::new(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
+                let below = super::world_sim::block_sync_in(
+                    dimensions,
+                    fallback_chunks,
+                    dim,
+                    next_pos.block_pos(),
+                );
+                let final_pos = if below != 0 && vel.y < 0.0 {
+                    vel.y = 0.0;
+                    Vec3::new(next_pos.x, pos.y, next_pos.z)
+                } else {
+                    next_pos
+                };
+
+                tf.position = final_pos;
+                velocity.0 = vel;
+                tf.dirty = true;
+                orb.age_ticks += 1;
+                orb.pickup_delay = orb.pickup_delay.saturating_sub(1);
             }
         }
+        self.entities.flush_commands();
 
         for (eid, dim) in despawned {
-            self.entities.remove(&eid);
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
@@ -209,7 +202,6 @@ impl ServerLevel {
         }
 
         for (eid, pid, dim, ppos, xp_value) in pickups {
-            self.entities.remove(&eid);
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
@@ -236,11 +228,7 @@ impl ServerLevel {
     /// returning any leftover XP to add to the player's XP bar.
     fn apply_mending_repair(&mut self, player_id: EntityId, mut xp: i32) -> i32 {
         let mut repaired_any = false;
-        if let Some(player) = self
-            .entities
-            .get_mut(&player_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(player_id) {
             let candidates = [
                 player.inventory.selected_slot_index(),
                 OFFHAND_SLOT,
@@ -260,12 +248,12 @@ impl ServerLevel {
                 let has_mending =
                     crate::entity::mining::enchantment_level(&stack, "minecraft:mending")
                         .is_some_and(|lvl| lvl > 0);
-                let cur_damage = stack.components.damage.unwrap_or(0);
+                let cur_damage = stack.components().damage.unwrap_or(0);
                 if has_mending && cur_damage > 0 {
                     let repair_points = (xp * 2).min(cur_damage);
                     let xp_used = (repair_points + 1) / 2;
                     let mut updated = stack;
-                    updated.components.damage = Some((cur_damage - repair_points).max(0));
+                    updated.components_mut().damage = Some((cur_damage - repair_points).max(0));
                     player.inventory.set(slot, updated);
                     xp -= xp_used;
                     repaired_any = true;

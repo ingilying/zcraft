@@ -22,10 +22,7 @@ impl ServerLevel {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
         };
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
-            return;
-        };
-        let Some(player) = entity.player.as_mut() else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         if let Some(existing) = player
@@ -52,11 +49,7 @@ impl ServerLevel {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
         };
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player
                 .effects
                 .retain(|effect| effect.effect_id != effect_id);
@@ -71,8 +64,7 @@ impl ServerLevel {
     pub fn clear_effects(&mut self, entity_id: EntityId) {
         let ids_removed: Vec<u32> = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .map(|p| {
                 let ids: Vec<u32> = p.effects.iter().map(|e| e.effect_id).collect();
                 p.effects.clear();
@@ -91,10 +83,7 @@ impl ServerLevel {
     /// Computes and pushes `ClientboundUpdateAttributesPacket (134)` for movement speed,
     /// max health, and armor/toughness derived from active status effects and equipped armor.
     pub(super) fn sync_player_attributes(&self, entity_id: EntityId) {
-        let Some(entity) = self.entities.get(&entity_id) else {
-            return;
-        };
-        let Some(player) = entity.player.as_ref() else {
+        let Some(player) = self.entities.player(entity_id) else {
             return;
         };
         let tables = GameplayTables::global();
@@ -193,11 +182,7 @@ impl ServerLevel {
             return;
         }
         let (progress, level, total) = {
-            let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            else {
+            let Some(player) = self.entities.player_mut(entity_id) else {
                 return;
             };
             player.total_xp = player.total_xp.saturating_add(amount);

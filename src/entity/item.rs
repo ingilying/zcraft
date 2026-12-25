@@ -37,7 +37,28 @@ pub struct ItemComponents {
     pub raw_unknown: Vec<(u32, Vec<u8>)>,
 }
 
+static EMPTY_ITEM_COMPONENTS: ItemComponents = ItemComponents::empty();
+
 impl ItemComponents {
+    pub const fn empty() -> Self {
+        Self {
+            damage: None,
+            max_damage: None,
+            unbreakable: false,
+            custom_name: None,
+            enchantments: Vec::new(),
+            potion_id: None,
+            lore: Vec::new(),
+            stored_enchantments: Vec::new(),
+            dyed_color: None,
+            custom_data: None,
+            max_stack_size: None,
+            repair_cost: None,
+            removed_components: Vec::new(),
+            raw_unknown: Vec::new(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.damage.is_none()
             && self.max_damage.is_none()
@@ -251,11 +272,19 @@ impl ItemComponents {
 }
 
 /// An item stack (`net.minecraft.world.item.ItemStack`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ItemStack {
     pub item_id: u32,
     pub count: u8,
-    pub components: ItemComponents,
+    components: Option<Box<ItemComponents>>,
+}
+
+impl PartialEq for ItemStack {
+    fn eq(&self, other: &Self) -> bool {
+        self.item_id == other.item_id
+            && self.count == other.count
+            && self.components() == other.components()
+    }
 }
 
 impl Default for ItemStack {
@@ -269,22 +298,7 @@ impl ItemStack {
         Self {
             item_id: 0,
             count: 0,
-            components: ItemComponents {
-                damage: None,
-                max_damage: None,
-                unbreakable: false,
-                custom_name: None,
-                enchantments: Vec::new(),
-                potion_id: None,
-                lore: Vec::new(),
-                stored_enchantments: Vec::new(),
-                dyed_color: None,
-                custom_data: None,
-                max_stack_size: None,
-                repair_cost: None,
-                removed_components: Vec::new(),
-                raw_unknown: Vec::new(),
-            },
+            components: None,
         }
     }
 
@@ -296,7 +310,7 @@ impl ItemStack {
         Self {
             item_id,
             count: count.min(max),
-            components: ItemComponents::default(),
+            components: None,
         }
     }
 
@@ -310,29 +324,68 @@ impl ItemStack {
         self.item_id == 0 || self.count == 0
     }
 
+    /// Returns a read-only view of this stack's data components without allocating.
+    pub fn components(&self) -> &ItemComponents {
+        self.components.as_deref().unwrap_or(&EMPTY_ITEM_COMPONENTS)
+    }
+
+    /// Lazily allocates and returns mutable access to this stack's data components.
+    pub fn components_mut(&mut self) -> &mut ItemComponents {
+        self.components
+            .get_or_insert_with(|| Box::new(ItemComponents::default()))
+    }
+
+    /// Replaces this stack's components, dropping the allocation if empty.
+    pub fn set_components(&mut self, components: ItemComponents) {
+        if components.is_empty() {
+            self.components = None;
+        } else {
+            self.components = Some(Box::new(components));
+        }
+    }
+
+    /// Copies components from `other`, avoiding heap allocation when `other` has none.
+    pub fn clone_components_from(&mut self, other: &Self) {
+        if other.has_components() {
+            self.components = other.components.clone();
+        } else {
+            self.components = None;
+        }
+    }
+
+    /// Whether this stack has any non-default data components.
+    pub fn has_components(&self) -> bool {
+        self.components.as_deref().is_some_and(|c| !c.is_empty())
+    }
+
     /// Stack limit resolving component overrides first, then the generated gameplay table.
     pub fn max_stack_size(&self) -> u8 {
-        if let Some(override_max) = self.components.max_stack_size {
-            return override_max.clamp(1, 99) as u8;
-        }
-        if self.components.max_damage.is_some_and(|d| d > 0) {
-            return 1;
+        if let Some(comp) = self.components.as_deref() {
+            if let Some(override_max) = comp.max_stack_size {
+                return override_max.clamp(1, 99) as u8;
+            }
+            if comp.max_damage.is_some_and(|d| d > 0) {
+                return 1;
+            }
         }
         GameplayTables::global().item_max_stack(self.item_id).max(1)
     }
 
     pub fn max_damage(&self) -> Option<i32> {
-        self.components.max_damage.or_else(|| {
-            let d = GameplayTables::global().item_max_damage(self.item_id);
-            (d > 0).then_some(i32::from(d))
-        })
+        self.components
+            .as_deref()
+            .and_then(|c| c.max_damage)
+            .or_else(|| {
+                let d = GameplayTables::global().item_max_damage(self.item_id);
+                (d > 0).then_some(i32::from(d))
+            })
     }
 
     pub fn can_stack_with(&self, other: &Self) -> bool {
         !self.is_empty()
             && !other.is_empty()
             && self.item_id == other.item_id
-            && self.components == other.components
+            && self.components() == other.components()
     }
 
     /// Splits up to `amount` items off this stack and returns the removed portion.
@@ -345,7 +398,11 @@ impl ItemStack {
         let out = Self {
             item_id: self.item_id,
             count: taken,
-            components: self.components.clone(),
+            components: if self.has_components() {
+                self.components.clone()
+            } else {
+                None
+            },
         };
         if self.count == 0 {
             *self = Self::empty();
@@ -363,7 +420,7 @@ impl ItemStack {
             .unwrap_or_else(|| "minecraft:air".to_owned());
         tag.insert("id", NbtTag::String(name));
         tag.insert("count", NbtTag::Int(i32::from(self.count)));
-        if let Some(components) = self.components.to_nbt() {
+        if let Some(components) = self.components.as_deref().and_then(ItemComponents::to_nbt) {
             tag.insert("components", NbtTag::Compound(components));
         }
         tag
@@ -378,7 +435,7 @@ impl ItemStack {
             .clamp(0, 255) as u8;
         let mut stack = ItemStack::from_name(name, count)?;
         if let Some(components) = tag.get_compound("components") {
-            stack.components = ItemComponents::from_nbt(components);
+            stack.set_components(ItemComponents::from_nbt(components));
         }
         if stack.count == 0 {
             return Some(Self::empty());
@@ -412,7 +469,21 @@ mod tests {
         let stone = ItemStack::from_name("minecraft:stone", 64).unwrap();
         assert_eq!(stone.max_stack_size(), 64);
         let mut custom = stone.clone();
-        custom.components.max_damage = Some(100);
+        custom.components_mut().max_damage = Some(100);
         assert_eq!(custom.max_stack_size(), 1);
+    }
+
+    #[test]
+    fn item_stack_is_compact_and_empty_components_equal_none() {
+        assert!(
+            std::mem::size_of::<ItemStack>() <= 24,
+            "ItemStack should be boxed and <= 24 bytes, got {}",
+            std::mem::size_of::<ItemStack>()
+        );
+        let a = ItemStack::from_name("minecraft:stone", 1).unwrap();
+        let mut b = a.clone();
+        let _ = b.components_mut();
+        assert_eq!(a, b);
+        assert!(a.can_stack_with(&b));
     }
 }

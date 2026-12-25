@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::core::{ChunkPos, TICKS_PER_SECOND, Vec3};
-use crate::entity::{Entity, EntityId, EntityKind};
+use crate::entity::{
+    ActivationState, EntityId, EntityIdentity, EntityKind, MobCombatTarget, MobCore, PlayerState,
+    Transform, entity_from_nbt, entity_to_nbt,
+};
 use crate::nbt::NbtCompound;
 use crate::protocol::packets::{encode_add_entity, encode_remove_entities, ids};
 use crate::server::config::EntityActivationConfig;
@@ -71,10 +74,14 @@ impl PlayerIndex {
     }
 }
 
-/// Activation range in blocks for `entity`, or `None` when it is always active (players).
-fn activation_range(cfg: Option<&EntityActivationConfig>, entity: &Entity) -> Option<f64> {
+/// Activation range in blocks for an entity, or `None` when it is always active (players).
+fn activation_range(
+    cfg: Option<&EntityActivationConfig>,
+    kind: EntityKind,
+    is_hostile_mob: bool,
+) -> Option<f64> {
     let cfg = cfg?;
-    let blocks = match entity.kind {
+    let blocks = match kind {
         EntityKind::Player => return None,
         EntityKind::Item
         | EntityKind::Projectile
@@ -83,7 +90,7 @@ fn activation_range(cfg: Option<&EntityActivationConfig>, entity: &Entity) -> Op
         | EntityKind::ExperienceOrb
         | EntityKind::Vehicle => cfg.items,
         EntityKind::Mob => {
-            if entity.mob.as_ref().is_some_and(|m| m.mob_kind.is_hostile()) {
+            if is_hostile_mob {
                 cfg.monsters
             } else {
                 cfg.animals
@@ -161,9 +168,10 @@ impl ServerLevel {
 
         let current: HashMap<EntityId, (String, Vec3)> = self
             .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::Player)
-            .map(|e| (e.id, (e.dimension.clone(), e.transform.position)))
+            .query::<(&EntityIdentity, &Transform)>()
+            .iter()
+            .filter(|(ident, _)| ident.kind == EntityKind::Player)
+            .map(|(ident, tf)| (ident.id, (ident.dimension.clone(), tf.position)))
             .collect();
 
         let mut index: HashMap<String, PlayerIndex> = HashMap::new();
@@ -203,39 +211,46 @@ impl ServerLevel {
         let dimensions = &self.dimensions;
         let dirty = &dirty;
 
-        for entity in self.entities.values_mut() {
+        for (ident, tf, act, mob) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &mut ActivationState,
+            Option<&MobCore>,
+        )>() {
+            let is_hostile = mob.is_some_and(|m| m.mob_kind.is_hostile());
             let range = activation_range(
                 dimensions
-                    .get(&entity.dimension)
+                    .get(&ident.dimension)
                     .map(|d| &d.entity_activation),
-                entity,
+                ident.kind,
+                is_hostile,
             );
             let Some(range) = range else {
-                entity.active = true;
+                act.active = true;
                 continue;
             };
 
-            let chunk = entity.transform.position.block_pos().chunk_pos();
-            let needs_check = entity.activation_dirty
-                || entity.dirty_transform
+            let chunk = tf.position.block_pos().chunk_pos();
+            let needs_check = act.dirty
+                || tf.dirty
                 // Immunity window expired: re-check whether a player is still in range
-                || (entity.active && entity.active_until_tick <= now)
+                || (act.active && act.active_until_tick <= now)
                 || dirty
-                    .get(&entity.dimension)
+                    .get(&ident.dimension)
                     .is_some_and(|d| d.contains(chunk));
             if !needs_check {
                 continue;
             }
-            entity.activation_dirty = false;
+            act.dirty = false;
 
             let within = index
-                .get(&entity.dimension)
-                .is_some_and(|players| players.within(entity.transform.position, range));
+                .get(&ident.dimension)
+                .is_some_and(|players| players.within(tf.position, range));
             if within {
-                entity.active = true;
-                entity.active_until_tick = now + WAKE_UP_IMMUNITY_TICKS;
+                act.active = true;
+                act.active_until_tick = now + WAKE_UP_IMMUNITY_TICKS;
             } else {
-                entity.active = now < entity.active_until_tick;
+                act.active = now < act.active_until_tick;
             }
         }
     }
@@ -243,9 +258,10 @@ impl ServerLevel {
     /// Number of non-player entities currently inside `chunk_pos` of `dim_id`.
     pub(super) fn chunk_entity_count(&self, dim_id: &str, chunk_pos: ChunkPos) -> usize {
         self.entities
-            .values()
-            .filter(|e| e.kind != EntityKind::Player && e.dimension == dim_id)
-            .filter(|e| e.transform.position.block_pos().chunk_pos() == chunk_pos)
+            .query::<(&EntityIdentity, &Transform)>()
+            .iter()
+            .filter(|(ident, _)| ident.kind != EntityKind::Player && ident.dimension == dim_id)
+            .filter(|(_, tf)| tf.position.block_pos().chunk_pos() == chunk_pos)
             .count()
     }
 
@@ -289,13 +305,10 @@ impl ServerLevel {
             // Sync player tickets and expire temporary tickets (e.g. Portal TTL) in TicketManager.
             let active_players: Vec<(EntityId, ChunkPos, i32)> = self
                 .entities
-                .values()
-                .filter(|e| e.dimension == dim_id)
-                .filter_map(|e| {
-                    e.player
-                        .as_ref()
-                        .map(|p| (e.id, p.current_chunk, p.view_distance))
-                })
+                .query::<(&EntityIdentity, &PlayerState)>()
+                .iter()
+                .filter(|(ident, _)| ident.dimension == dim_id)
+                .map(|(ident, p)| (ident.id, p.current_chunk, p.view_distance))
                 .collect();
             let active_player_ids: HashSet<EntityId> =
                 active_players.iter().map(|(id, _, _)| *id).collect();
@@ -332,40 +345,59 @@ impl ServerLevel {
 
             // 1. Restore saved entities in active ticketed chunks (synchronous fast path)
             let mut restored_any = false;
+            let mut builder = hecs::EntityBuilder::new();
             for pos in &occupied {
                 let saved = chunks.take_entities_if_loaded_sync(*pos);
                 loaded.insert(*pos);
                 for tag in saved {
                     let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-                    let Some(entity) = Entity::from_nbt(id, &tag) else {
+                    let Some(mut uuid) = entity_from_nbt(id, &dim_id, &tag, &mut builder) else {
                         continue;
                     };
+                    if self.entities.id_by_uuid(uuid).is_some() {
+                        uuid = uuid::Uuid::new_v4();
+                        if let Some(ident) = builder.get_mut::<&mut EntityIdentity>() {
+                            ident.uuid = uuid;
+                        }
+                    }
+                    let entity_type_id = builder
+                        .get::<&EntityIdentity>()
+                        .map_or(0, |i| i.entity_type_id);
+                    let tf = builder
+                        .get::<&Transform>()
+                        .copied()
+                        .unwrap_or_else(|| Transform::new(Vec3::ZERO, 0.0, 0.0, true));
                     restored_any = true;
                     let add_pkt = OutboundPacket::new(
                         ids::PLAY_CB_ADD_ENTITY,
                         encode_add_entity(
                             id,
-                            entity.uuid,
-                            entity.entity_type_id as i32,
-                            entity.transform.position,
-                            entity.transform.yaw,
-                            entity.transform.pitch,
+                            uuid,
+                            entity_type_id as i32,
+                            tf.position,
+                            tf.yaw,
+                            tf.pitch,
                         ),
                     );
-                    self.entities.insert(id, entity);
+                    self.entities.spawn_builder(id, uuid, &mut builder);
                     self.broadcast_chunk_in_dimension(&dim_id, *pos, add_pkt);
                 }
             }
 
-            // Resolve persisted AI targets (UUID) back to live entity IDs only when entities were restored
+            // Resolve persisted AI targets (UUID) back to live entity IDs via O(1) index lookup.
             if restored_any {
-                let by_uuid: HashMap<uuid::Uuid, EntityId> =
-                    self.entities.values().map(|e| (e.uuid, e.id)).collect();
-                for entity in self.entities.values_mut() {
-                    if let Some(mob) = entity.mob.as_mut()
-                        && let Some(uuid) = mob.target_uuid.take()
-                    {
-                        mob.target_entity = by_uuid.get(&uuid).copied();
+                let pending_targets: Vec<(EntityId, uuid::Uuid)> = self
+                    .entities
+                    .query_mut::<(&EntityIdentity, &mut MobCombatTarget)>()
+                    .into_iter()
+                    .filter_map(|(ident, combat)| {
+                        combat.target_uuid.take().map(|uuid| (ident.id, uuid))
+                    })
+                    .collect();
+                for (id, uuid) in pending_targets {
+                    let resolved = self.entities.id_by_uuid(uuid);
+                    if let Some(combat) = self.entities.query_one_mut::<&mut MobCombatTarget>(id) {
+                        combat.target_entity = resolved;
                     }
                 }
             }
@@ -384,27 +416,40 @@ impl ServerLevel {
             //    into the chunk, so nothing is lost and memory stays bounded
             let mut to_store: HashMap<ChunkPos, Vec<NbtCompound>> = HashMap::new();
             let mut unloaded: Vec<EntityId> = Vec::new();
-            for entity in self.entities.values() {
-                if entity.kind == EntityKind::Player || entity.dimension != dim_id {
+            for (ident, tf) in self
+                .entities
+                .query::<(&EntityIdentity, &Transform)>()
+                .iter()
+            {
+                if ident.kind == EntityKind::Player || ident.dimension != dim_id {
                     continue;
                 }
-                let chunk_pos = entity.transform.position.block_pos().chunk_pos();
+                let chunk_pos = tf.position.block_pos().chunk_pos();
                 if !loaded.contains(&chunk_pos) || due_set.contains(&chunk_pos) {
-                    unloaded.push(entity.id);
+                    unloaded.push(ident.id);
                 }
             }
             if !unloaded.is_empty() {
-                let uuids: HashMap<EntityId, uuid::Uuid> =
-                    self.entities.values().map(|e| (e.id, e.uuid)).collect();
                 for &id in &unloaded {
-                    if let Some(entity) = self.entities.get_mut(&id) {
-                        if let Some(mob) = entity.mob.as_mut()
-                            && let Some(target) = mob.target_entity
-                        {
-                            mob.target_uuid = uuids.get(&target).copied();
-                        }
-                        let chunk_pos = entity.transform.position.block_pos().chunk_pos();
-                        to_store.entry(chunk_pos).or_default().push(entity.to_nbt());
+                    let target_id = self
+                        .entities
+                        .get_comp::<MobCombatTarget>(id)
+                        .and_then(|c| c.target_entity);
+                    let target_uuid = target_id.and_then(|tid| self.entities.uuid(tid));
+                    if let Some(uuid) = target_uuid
+                        && let Some(combat) =
+                            self.entities.query_one_mut::<&mut MobCombatTarget>(id)
+                    {
+                        combat.target_uuid = Some(uuid);
+                    }
+                    if let Some(pos) = self.entities.position(id)
+                        && let Some(ent_ref) = self.entities.entity_ref(id)
+                    {
+                        let chunk_pos = pos.block_pos().chunk_pos();
+                        to_store
+                            .entry(chunk_pos)
+                            .or_default()
+                            .push(entity_to_nbt(ent_ref));
                     }
                 }
             }
@@ -412,8 +457,8 @@ impl ServerLevel {
                 let _ = chunks.store_entities(chunk_pos, tags).await;
             }
             if !unloaded.is_empty() {
-                for id in &unloaded {
-                    self.entities.remove(id);
+                for &id in &unloaded {
+                    self.entities.despawn(id);
                 }
                 self.broadcast_in_dimension(
                     &dim_id,
@@ -493,10 +538,10 @@ mod tests {
             .unwrap();
 
         level.update_entity_activation();
-        assert!(level.entities[&near].active);
-        assert!(!level.entities[&far].active);
+        assert!(level.entities.is_active(near));
+        assert!(!level.entities.is_active(far));
         // Players are always active
-        assert!(level.entities[&1].active);
+        assert!(level.entities.is_active(1));
     }
 
     #[tokio::test]
@@ -507,17 +552,17 @@ mod tests {
             .unwrap();
         level.current_tick = 100;
         level.update_entity_activation();
-        assert!(level.entities[&mob].active);
+        assert!(level.entities.is_active(mob));
 
         // Player walks far away: the mob stays active until the immunity window expires
-        level.entities.get_mut(&1).unwrap().transform.position = Vec3::new(900.5, -48.0, 0.5);
+        level.entities.set_position(1, Vec3::new(900.5, -48.0, 0.5));
         level.current_tick = 100 + WAKE_UP_IMMUNITY_TICKS - 1;
         level.update_entity_activation();
-        assert!(level.entities[&mob].active);
+        assert!(level.entities.is_active(mob));
 
         level.current_tick = 100 + WAKE_UP_IMMUNITY_TICKS;
         level.update_entity_activation();
-        assert!(!level.entities[&mob].active);
+        assert!(!level.entities.is_active(mob));
     }
 
     #[tokio::test]
@@ -528,23 +573,31 @@ mod tests {
             .spawn_mob(MobKind::Zombie, Vec3::new(16.5, -48.0, 0.5))
             .unwrap();
         level.update_entity_activation();
-        assert!(level.entities[&mob].active);
+        assert!(level.entities.is_active(mob));
 
         // One block further (17) is outside a 16 block range
-        let entity = level.entities.get_mut(&mob).unwrap();
-        entity.transform.position = Vec3::new(17.5, -48.0, 0.5);
-        entity.active_until_tick = 0;
-        entity.activation_dirty = true;
+        if let Some((tf, act)) = level
+            .entities
+            .query_one_mut::<(&mut Transform, &mut ActivationState)>(mob)
+        {
+            tf.position = Vec3::new(17.5, -48.0, 0.5);
+            act.active_until_tick = 0;
+            act.dirty = true;
+        }
         level.update_entity_activation();
-        assert!(!level.entities[&mob].active);
+        assert!(!level.entities.is_active(mob));
 
         // Very wide ranges fall back to the flat player list
         if let Some(dim) = level.dimensions.get_mut(DIM_OVERWORLD) {
             dim.entity_activation.monsters = 1024;
         }
-        level.entities.get_mut(&mob).unwrap().activation_dirty = true;
+        level
+            .entities
+            .query_one_mut::<&mut ActivationState>(mob)
+            .unwrap()
+            .dirty = true;
         level.update_entity_activation();
-        assert!(level.entities[&mob].active);
+        assert!(level.entities.is_active(mob));
     }
 
     #[tokio::test]
@@ -559,15 +612,15 @@ mod tests {
             .unwrap();
         level.current_tick = 100;
         level.update_entity_activation();
-        assert!(level.entities[&near].active);
-        assert!(!level.entities[&far].active);
+        assert!(level.entities.is_active(near));
+        assert!(!level.entities.is_active(far));
 
         // Player walks away: only chunks around the old / new position are dirty
-        level.entities.get_mut(&1).unwrap().transform.position = Vec3::new(900.5, -48.0, 0.5);
+        level.entities.set_position(1, Vec3::new(900.5, -48.0, 0.5));
         level.current_tick = 100 + WAKE_UP_IMMUNITY_TICKS;
         level.update_entity_activation();
-        assert!(!level.entities[&near].active);
-        assert!(!level.entities[&far].active);
+        assert!(!level.entities.is_active(near));
+        assert!(!level.entities.is_active(far));
     }
 
     #[tokio::test]
@@ -582,9 +635,15 @@ mod tests {
             level.update_entity_activation();
             level.tick_item_entities();
         }
-        let item = &level.entities[&far];
-        assert!(!item.active);
-        assert_eq!(item.item.as_ref().unwrap().age_ticks, 0);
+        assert!(!level.entities.is_active(far));
+        assert_eq!(
+            level
+                .entities
+                .get_comp::<crate::entity::ItemEntityData>(far)
+                .unwrap()
+                .age_ticks,
+            0
+        );
     }
 
     #[tokio::test]
@@ -670,11 +729,12 @@ mod tests {
 
         // Player walks over: the chunk loads again and the mob comes back
         {
-            let player = level.entities.get_mut(&1).unwrap();
-            player.transform.position = mob_pos;
-            if let Some(p) = player.player.as_mut() {
-                p.current_chunk = ChunkPos::new(20, 20);
-            }
+            let (tf, player) = level
+                .entities
+                .query_one_mut::<(&mut Transform, &mut PlayerState)>(1)
+                .unwrap();
+            tf.position = mob_pos;
+            player.current_chunk = ChunkPos::new(20, 20);
         }
         while rx.try_recv().is_ok() {}
         level.current_tick = 60;
@@ -685,13 +745,15 @@ mod tests {
         level.current_tick = 80;
         level.sweep_idle_chunks().await;
 
-        let restored: Vec<&Entity> = level
+        let restored: Vec<MobKind> = level
             .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::Mob && e.transform.position == mob_pos)
+            .query::<(&EntityIdentity, &Transform, &MobCore)>()
+            .iter()
+            .filter(|(ident, tf, _)| ident.kind == EntityKind::Mob && tf.position == mob_pos)
+            .map(|(_, _, m)| m.mob_kind)
             .collect();
         assert_eq!(restored.len(), 1, "exactly one restored mob");
-        assert_eq!(restored[0].mob.as_ref().unwrap().mob_kind, MobKind::Pig);
+        assert_eq!(restored[0], MobKind::Pig);
         assert!(
             std::iter::from_fn(|| rx.try_recv().ok()).any(|p| p.id == ids::PLAY_CB_ADD_ENTITY),
             "restored entity must be sent to the client"

@@ -307,7 +307,12 @@ impl ItemStack {
         }
         w.write_varint(i32::from(self.count));
         w.write_varint(self.item_id as i32);
-        let _ = self.components.encode_components(w);
+        if !self.has_components() {
+            w.write_varint(0);
+            w.write_varint(0);
+            return;
+        }
+        let _ = self.components().encode_components(w);
     }
 
     /// Encodes the delimited untrusted variant (`DELIMITED_STREAM_CODEC`), each component value
@@ -319,25 +324,26 @@ impl ItemStack {
         }
         w.write_varint(i32::from(self.count));
         w.write_varint(self.item_id as i32);
+        let comp = self.components();
         let tables = GameplayTables::global();
         let present: Vec<&str> = KNOWN_COMPONENTS
             .iter()
             .copied()
-            .filter(|name| self.components.has_named_component(name))
+            .filter(|name| comp.has_named_component(name))
             .collect();
-        w.write_varint((present.len() + self.components.raw_unknown.len()) as i32);
-        w.write_varint(self.components.removed_components.len() as i32);
+        w.write_varint((present.len() + comp.raw_unknown.len()) as i32);
+        w.write_varint(comp.removed_components.len() as i32);
         for name in present {
             let mut tmp = PacketWriter::new();
-            let _ = self.components.encode_component_value(name, &mut tmp);
+            let _ = comp.encode_component_value(name, &mut tmp);
             w.write_varint(tables.data_component_type_id(name).unwrap_or(0) as i32);
             w.write_byte_array(tmp.as_slice());
         }
-        for (type_id, raw_bytes) in &self.components.raw_unknown {
+        for (type_id, raw_bytes) in &comp.raw_unknown {
             w.write_varint(*type_id as i32);
             w.write_byte_array(raw_bytes);
         }
-        for &removed_id in &self.components.removed_components {
+        for &removed_id in &comp.removed_components {
             w.write_varint(removed_id as i32);
         }
     }
@@ -352,13 +358,17 @@ impl ItemStack {
         let positive = r.read_varint()?.max(0) as usize;
         let negative = r.read_varint()?.max(0) as usize;
         let mut stack = Self::new(item_id, count.min(i32::from(u8::MAX)) as u8);
+        if positive == 0 && negative == 0 {
+            return Ok(stack);
+        }
         let tables = GameplayTables::global();
+        let comp = stack.components_mut();
         for _ in 0..positive {
             let type_id = r.read_varint()? as u32;
             let name = tables.data_component_type_name(type_id).ok_or_else(|| {
                 ProtocolError::InvalidData(format!("unknown data component {type_id}"))
             })?;
-            let handled = stack.components.decode_component_value(name, r)?;
+            let handled = comp.decode_component_value(name, r)?;
             if !handled {
                 return Err(ProtocolError::InvalidData(format!(
                     "unsupported data component {name}"
@@ -367,7 +377,7 @@ impl ItemStack {
         }
         for _ in 0..negative {
             let type_id = r.read_varint()? as u32;
-            stack.components.removed_components.push(type_id);
+            comp.removed_components.push(type_id);
         }
         Ok(stack)
     }
@@ -383,7 +393,11 @@ impl ItemStack {
         let positive = r.read_varint()?.max(0) as usize;
         let negative = r.read_varint()?.max(0) as usize;
         let mut stack = Self::new(item_id, count.min(i32::from(u8::MAX)) as u8);
+        if positive == 0 && negative == 0 {
+            return Ok(stack);
+        }
         let tables = GameplayTables::global();
+        let comp = stack.components_mut();
         for _ in 0..positive {
             let type_id = r.read_varint()? as u32;
             let len = r.read_varint()?;
@@ -392,17 +406,17 @@ impl ItemStack {
             }
             let bytes = r.read_bytes(len as usize)?;
             let Some(name) = tables.data_component_type_name(type_id) else {
-                stack.components.raw_unknown.push((type_id, bytes));
+                comp.raw_unknown.push((type_id, bytes));
                 continue;
             };
             let mut sub = PacketReader::new(&bytes);
-            if !stack.components.decode_component_value(name, &mut sub)? {
-                stack.components.raw_unknown.push((type_id, bytes));
+            if !comp.decode_component_value(name, &mut sub)? {
+                comp.raw_unknown.push((type_id, bytes));
             }
         }
         for _ in 0..negative {
             let type_id = r.read_varint()? as u32;
-            stack.components.removed_components.push(type_id);
+            comp.removed_components.push(type_id);
         }
         Ok(stack)
     }
@@ -438,14 +452,15 @@ mod tests {
 
     fn complex_sword() -> ItemStack {
         let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
-        sword.components.damage = Some(42);
-        sword.components.max_damage = Some(1561);
-        sword.components.unbreakable = true;
-        sword.components.custom_name = Some("Excalibur".to_owned());
+        let comp = sword.components_mut();
+        comp.damage = Some(42);
+        comp.max_damage = Some(1561);
+        comp.unbreakable = true;
+        comp.custom_name = Some("Excalibur".to_owned());
         let sharpness = GameplayTables::global()
             .enchantment_id("minecraft:sharpness")
             .unwrap();
-        sword.components.enchantments = vec![(sharpness as u16, 5)];
+        comp.enchantments = vec![(sharpness as u16, 5)];
         sword
     }
 
@@ -489,9 +504,15 @@ mod tests {
 
         let mut r = PacketReader::new(w.as_slice());
         let decoded = ItemStack::decode_network_untrusted(&mut r).unwrap();
-        assert_eq!(decoded.components.custom_name.as_deref(), Some("Excalibur"));
-        assert_eq!(decoded.components.raw_unknown, vec![(9999, vec![1, 2, 3])]);
-        assert_eq!(decoded.components.removed_components, vec![lore_id]);
+        assert_eq!(
+            decoded.components().custom_name.as_deref(),
+            Some("Excalibur")
+        );
+        assert_eq!(
+            decoded.components().raw_unknown,
+            vec![(9999, vec![1, 2, 3])]
+        );
+        assert_eq!(decoded.components().removed_components, vec![lore_id]);
         assert_eq!(r.remaining(), 0);
 
         // Re-encoding untrusted preserves both unknown bytes and removed components.
@@ -508,15 +529,16 @@ mod tests {
         let mut book = ItemStack::from_name("minecraft:leather_chestplate", 1).unwrap();
         let tables = GameplayTables::global();
         let mending = tables.enchantment_id("minecraft:mending").unwrap() as u16;
-        book.components.lore = vec!["Forged in ZCraft".to_owned(), "MC 26.3".to_owned()];
-        book.components.stored_enchantments = vec![(mending, 1)];
-        book.components.dyed_color = Some(0x3366CC);
+        let comp = book.components_mut();
+        comp.lore = vec!["Forged in ZCraft".to_owned(), "MC 26.3".to_owned()];
+        comp.stored_enchantments = vec![(mending, 1)];
+        comp.dyed_color = Some(0x3366CC);
         let mut custom = NbtCompound::new();
         custom.insert("zcraft_tag", NbtTag::Int(777));
-        book.components.custom_data = Some(custom);
-        book.components.max_stack_size = Some(16);
-        book.components.repair_cost = Some(3);
-        book.components.removed_components = vec![component_id("minecraft:attribute_modifiers")];
+        comp.custom_data = Some(custom);
+        comp.max_stack_size = Some(16);
+        comp.repair_cost = Some(3);
+        comp.removed_components = vec![component_id("minecraft:attribute_modifiers")];
 
         let mut w = PacketWriter::new();
         book.encode_network(&mut w);

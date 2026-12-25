@@ -9,7 +9,10 @@
 //! - Bone meal crop aging & sapling tree growth (`LevelEvent(1505)`)
 
 use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, GameplayTables, Vec3};
-use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
+use crate::entity::{
+    ActivationState, EntityId, EntityIdentity, EntityKind, GameMode, ItemStack, OFFHAND_SLOT,
+    Transform,
+};
 use crate::protocol::packets::{encode_level_event, encode_sound, ids};
 use crate::world::block_transformer::{TransformContext, apply_transformer};
 use crate::world::noise::coord_hash;
@@ -173,10 +176,7 @@ impl ServerLevel {
         let regs = GameRegistries::global();
         let table = BlockStateTable::global();
         let slot_idx = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| {
+            .with_player(entity_id, |p| {
                 if hand == 1 {
                     OFFHAND_SLOT
                 } else {
@@ -185,10 +185,8 @@ impl ServerLevel {
             })
             .unwrap_or(0);
         let is_survival = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.game_mode == GameMode::Survival);
+            .with_player(entity_id, |p| p.game_mode == GameMode::Survival)
+            .unwrap_or(false);
 
         // 1. Empty bucket scooping water/lava source or waterlogged block.
         if held_name == "minecraft:bucket" {
@@ -538,9 +536,10 @@ impl ServerLevel {
         let table = BlockStateTable::global();
         let positions: Vec<(String, BlockPos)> = self
             .entities
-            .values()
-            .filter(|e| e.active || e.player.is_some())
-            .map(|e| (e.dimension.clone(), e.transform.position.block_pos()))
+            .query::<(&EntityIdentity, &Transform, &ActivationState)>()
+            .iter()
+            .filter(|(ident, _, act)| act.active || ident.kind == EntityKind::Player)
+            .map(|(ident, tf, _)| (ident.dimension.clone(), tf.position.block_pos()))
             .collect();
 
         for (dim, pos) in positions {
@@ -620,11 +619,7 @@ impl ServerLevel {
         let Some(filled_stack) = ItemStack::from_name(filled_item, 1) else {
             return;
         };
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             let mut cur = player.inventory.get(slot_idx).clone();
             cur.split(1);
             if cur.is_empty() {
@@ -642,11 +637,7 @@ impl ServerLevel {
         if !is_survival {
             return;
         }
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             let mut cur = player.inventory.get(slot_idx).clone();
             cur.split(1);
             player.inventory.set(slot_idx, cur);

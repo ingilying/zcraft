@@ -4,7 +4,9 @@
 //! Runs lock-free inside `ServerLevel`'s 20 TPS tick loop.
 
 use crate::core::{BlockPos, GameRegistries, TICKS_PER_SECOND, Vec3};
-use crate::entity::{EntityId, GameMode, MobKind};
+use crate::entity::{
+    EntityId, EntityIdentity, GameMode, LivingStats, MobKind, PlayerState, Transform,
+};
 use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, encode_game_event, encode_player_info_gamemode,
@@ -256,11 +258,11 @@ pub async fn execute_command(level: &mut ServerLevel, entity_id: EntityId, raw_c
         "perf" => {
             let players = level
                 .entities
-                .values()
-                .filter(|e| e.player.is_some())
+                .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+                .iter()
                 .count();
             let entities_total = level.entities.len();
-            let entities_active = level.entities.values().filter(|e| e.active).count();
+            let entities_active = level.active_entity_count();
             let mut loaded_chunks = 0usize;
             let mut scheduled_ticks = 0usize;
             for dim in level.dimensions.values() {
@@ -360,13 +362,10 @@ fn handle_op(level: &mut ServerLevel, entity_id: EntityId, args: &[&str], grant:
     let target_lower = target_name.to_ascii_lowercase();
     let online_target = level
         .entities
-        .values()
-        .find(|e| {
-            e.player
-                .as_ref()
-                .is_some_and(|p| p.name.to_ascii_lowercase() == target_lower)
-        })
-        .map(|e| e.id);
+        .query::<(&EntityIdentity, &PlayerState)>()
+        .iter()
+        .find(|(_, p)| p.name.to_ascii_lowercase() == target_lower)
+        .map(|(ident, _)| ident.id);
     if let Some(target_id) = online_target {
         level.send_commands_packet(target_id);
         if target_id != entity_id {
@@ -417,11 +416,7 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
             .transfer_player_dimension(entity_id, target_dim, dest_pos)
             .await
         {
-            let pos = level
-                .entities
-                .get(&entity_id)
-                .map(|e| e.transform.position)
-                .unwrap_or(Vec3::ZERO);
+            let pos = level.entities.position(entity_id).unwrap_or(Vec3::ZERO);
             send_reply(
                 level,
                 entity_id,
@@ -545,20 +540,14 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         }
     };
 
-    if let Some(player) = level
+    if let Some((player, living)) = level
         .entities
-        .get_mut(&entity_id)
-        .and_then(|e| e.player.as_mut())
+        .query_one_mut::<(&mut PlayerState, Option<&mut LivingStats>)>(entity_id)
     {
         player.game_mode = mode;
-    }
-
-    if let Some(entity) = level.entities.get_mut(&entity_id) {
-        if let Some(player) = entity.player.as_mut() {
-            player.flying = matches!(mode, GameMode::Spectator);
-        }
+        player.flying = matches!(mode, GameMode::Spectator);
         if matches!(mode, GameMode::Survival | GameMode::Adventure)
-            && let Some(living) = entity.living.as_mut()
+            && let Some(living) = living
         {
             living.fall_distance = 0.0;
         }
@@ -569,7 +558,7 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         entity_id,
         OutboundPacket::new(ids::PLAY_CB_GAME_EVENT, encode_game_event(3, mode.as_f32())),
     );
-    if let Some(uuid) = level.entities.get(&entity_id).map(|e| e.uuid) {
+    if let Some(uuid) = level.entities.uuid(entity_id) {
         level.broadcast(OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
             encode_player_info_gamemode(uuid, mode as u8),
@@ -739,8 +728,10 @@ fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     };
     let Some((dim, pos)) = level
         .entities
-        .get(&entity_id)
-        .map(|e| (e.dimension.clone(), e.transform.position))
+        .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+        .get()
+        .ok()
+        .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
     else {
         return;
     };

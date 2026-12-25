@@ -8,7 +8,7 @@
 //! 7. Multi-dimension parallel `DimensionActor` + `ServerCoordinator` atomic transfer
 //! 8. Intra-dimension `RegionPartitioner` + `RegionScheduler` deterministic parallel execution
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
 
@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, ChunkPos, Vec3};
-use zcraft::entity::{Entity, MobKind};
+use zcraft::entity::{MobKind, PlayerBundle, TransferredEntity, build_mob_entity};
 use zcraft::protocol::PacketFramer;
 use zcraft::protocol::packets::{
     VecDeltaCodec, encode_entity_position_sync, encode_rotate_head, ids,
@@ -349,14 +349,15 @@ async fn three_dimension_actors_run_in_parallel_and_transfer_atomically() {
     );
 
     let (tx, _rx) = mpsc::unbounded_channel();
-    let player = Entity::new_player(
+    let player = TransferredEntity::from_player(PlayerBundle::new(
         1,
         Uuid::new_v4(),
         "Explorer".into(),
         Vec::new(),
+        DIM_OVERWORLD.to_owned(),
         SPAWN_POS,
         4,
-    );
+    ));
     assert!(coord.insert_entity(DIM_OVERWORLD, player, Some(tx)));
 
     // Allow all 3 actors to advance at least 2 independent ticks concurrently
@@ -397,61 +398,73 @@ async fn region_scheduler_four_clusters_parallel_matches_serial_deterministicall
         Vec3::new(512.5, -48.0, 512.5),
     ];
 
-    let mut entities = HashMap::new();
-    let mut active_chunks = Vec::new();
-    let mut eid = 1;
-    for (idx, &center) in centers.iter().enumerate() {
-        let cpos = center.block_pos().chunk_pos();
-        chunks.get_or_load_chunk(cpos).await.unwrap();
-        active_chunks.push(cpos);
-        entities.insert(
-            eid,
-            Entity::new_player(
+    let build_store = || {
+        let mut store = zcraft::entity::EntityStore::new();
+        let mut eid = 1;
+        for (idx, &center) in centers.iter().enumerate() {
+            let puuid = Uuid::from_u128(eid as u128);
+            store.spawn_bundle(
                 eid,
-                Uuid::new_v4(),
-                format!("Cluster{idx}"),
-                Vec::new(),
-                center,
-                4,
-            ),
-        );
-        eid += 1;
-        for m in 0..25 {
-            entities.insert(
-                eid,
-                Entity::new_mob(
+                puuid,
+                PlayerBundle::new(
                     eid,
-                    MobKind::Zombie,
-                    Vec3::new(
-                        center.x + 6.0 + f64::from(m % 5),
-                        center.y,
-                        center.z + f64::from(m / 5),
-                    ),
+                    puuid,
+                    format!("Cluster{idx}"),
+                    Vec::new(),
+                    DIM_OVERWORLD.to_owned(),
+                    center,
+                    4,
                 ),
             );
             eid += 1;
+            for m in 0..25 {
+                let muuid = Uuid::from_u128(eid as u128);
+                store.with_spawn_builder(eid, muuid, |b| {
+                    build_mob_entity(
+                        b,
+                        eid,
+                        muuid,
+                        DIM_OVERWORLD.to_owned(),
+                        MobKind::Zombie,
+                        Vec3::new(
+                            center.x + 6.0 + f64::from(m % 5),
+                            center.y,
+                            center.z + f64::from(m / 5),
+                        ),
+                    );
+                });
+                eid += 1;
+            }
         }
+        store
+    };
+
+    let mut active_chunks = Vec::new();
+    for &center in &centers {
+        let cpos = center.block_pos().chunk_pos();
+        chunks.get_or_load_chunk(cpos).await.unwrap();
+        active_chunks.push(cpos);
     }
+
+    let mut entities_s = build_store();
+    let mut entities_p = build_store();
 
     let regions = RegionPartitioner::partition(
         &active_chunks,
-        &entities,
+        &entities_s,
         DIM_OVERWORLD,
         DEFAULT_REGION_MERGE_DISTANCE,
     );
     assert_eq!(regions.len(), 4);
 
-    let work = RegionScheduler::prepare(&regions, &entities, &chunks);
+    let work = RegionScheduler::prepare(&regions, &entities_s, &chunks);
     let serial = RegionScheduler::execute_serial(&work);
     let parallel = RegionScheduler::execute_parallel(&work);
     assert_eq!(serial, parallel);
 
-    let mut entities_s = entities.clone();
-    let mut entities_p = entities;
     RegionScheduler::commit(&serial, &mut entities_s);
     RegionScheduler::commit(&parallel, &mut entities_p);
-    for (id, es) in &entities_s {
-        let ep = &entities_p[id];
-        assert_eq!(es.transform.position, ep.transform.position);
+    for id in entities_s.ids() {
+        assert_eq!(entities_s.position(id), entities_p.position(id));
     }
 }

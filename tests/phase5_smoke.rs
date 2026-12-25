@@ -65,14 +65,8 @@ async fn crafting_2x2_and_workbench_window() {
     // Give 4 oak logs in main inventory slot 9.
     let logs = ItemStack::from_name("minecraft:oak_log", 4).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(9, logs);
+        .with_player_mut(1, |p| p.inventory.set(9, logs))
+        .unwrap();
 
     // Move logs into the 2x2 grid one by one (container slots 1..=4).
     for slot in 1..=4 {
@@ -94,14 +88,17 @@ async fn crafting_2x2_and_workbench_window() {
         });
     }
     tick(&mut level).await;
-    let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert_eq!(player.inventory.get(0).count, 4);
-    assert!(
-        zcraft::core::GameRegistries::global()
-            .items
-            .get_key_by_id(player.inventory.get(0).item_id)
-            .is_some_and(|k| k.to_string() == "minecraft:oak_planks")
-    );
+    level
+        .with_player(1, |player| {
+            assert_eq!(player.inventory.get(0).count, 4);
+            assert!(
+                zcraft::core::GameRegistries::global()
+                    .items
+                    .get_key_by_id(player.inventory.get(0).item_id)
+                    .is_some_and(|k| k.to_string() == "minecraft:oak_planks")
+            );
+        })
+        .unwrap();
     // Take crafted planks.
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
@@ -112,14 +109,17 @@ async fn crafting_2x2_and_workbench_window() {
         mode: 0,
     });
     tick(&mut level).await;
-    let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert!(
-        zcraft::core::GameRegistries::global()
-            .items
-            .get_key_by_id(player.inventory.carried.item_id)
-            .is_some_and(|k| k.to_string() == "minecraft:oak_planks")
-    );
-    assert_eq!(player.inventory.carried.count, 4);
+    level
+        .with_player(1, |player| {
+            assert!(
+                zcraft::core::GameRegistries::global()
+                    .items
+                    .get_key_by_id(player.inventory.carried.item_id)
+                    .is_some_and(|k| k.to_string() == "minecraft:oak_planks")
+            );
+            assert_eq!(player.inventory.carried.count, 4);
+        })
+        .unwrap();
 
     // Place and open a crafting table.
     let table_pos = BlockPos::new(2, -48, 2);
@@ -146,18 +146,14 @@ async fn crafting_2x2_and_workbench_window() {
             .any(|p| p.id == zcraft::protocol::packets::ids::PLAY_CB_OPEN_SCREEN),
         "crafting table must open OpenScreen"
     );
-    let cid = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.inventory.carried = ItemStack::from_name("minecraft:oak_log", 4).unwrap();
-    }
+    let cid = level
+        .with_player(1, |p| p.open_menu.as_ref().unwrap().container_id)
+        .unwrap();
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.carried = ItemStack::from_name("minecraft:oak_log", 4).unwrap();
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
@@ -167,35 +163,32 @@ async fn crafting_2x2_and_workbench_window() {
         mode: 0,
     });
     tick(&mut level).await;
-    match &level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .kind
-    {
-        zcraft::entity::OpenMenuKind::CraftingTable { grid, result, .. } => {
-            assert_eq!(grid[0].count, 4);
-            assert_eq!(result.count, 4);
-        }
-        _ => panic!("workbench menu expected"),
-    }
+    level
+        .with_player(1, |p| match &p.open_menu.as_ref().unwrap().kind {
+            zcraft::entity::OpenMenuKind::CraftingTable { grid, result, .. } => {
+                assert_eq!(grid[0].count, 4);
+                assert_eq!(result.count, 4);
+            }
+            _ => panic!("workbench menu expected"),
+        })
+        .unwrap();
     // Close the menu: grid items return to the player's inventory.
     handle.send(LevelAction::PlayerContainerClose {
         entity_id: 1,
         container_id: cid,
     });
     tick(&mut level).await;
-    let inv = &level.entities[&1].player.as_ref().unwrap().inventory;
-    assert!(inv.slots().iter().any(|s| {
-        !s.is_empty()
-            && GameRegistries::global()
-                .items
-                .get_key_by_id(s.item_id)
-                .is_some_and(|k| k.to_string() == "minecraft:oak_log")
-    }));
+    level
+        .with_player(1, |p| {
+            assert!(p.inventory.slots().iter().any(|s| {
+                !s.is_empty()
+                    && GameRegistries::global()
+                        .items
+                        .get_key_by_id(s.item_id)
+                        .is_some_and(|k| k.to_string() == "minecraft:oak_log")
+            }));
+        })
+        .unwrap();
 }
 
 #[tokio::test]
@@ -233,34 +226,18 @@ async fn chest_shared_and_furnace_smelts() {
     let pkts2 = drain(&mut rx2);
     assert!(pkts1.iter().any(|p| p.id == 60));
     assert!(pkts2.iter().any(|p| p.id == 60));
-    let cid1 = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
-    let cid2 = level.entities[&2]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
+    let cid1 = level
+        .with_player(1, |p| p.open_menu.as_ref().unwrap().container_id)
+        .unwrap();
+    let cid2 = level
+        .with_player(2, |p| p.open_menu.as_ref().unwrap().container_id)
+        .unwrap();
 
     // Put 4 diamonds into chest slot 0 via Alice (creative carried item path: use pickup swap).
     let diamonds = ItemStack::from_name("minecraft:diamond", 4).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .carried = diamonds.clone();
+        .with_player_mut(1, |p| p.inventory.carried = diamonds.clone())
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid1,
@@ -317,22 +294,17 @@ async fn chest_shared_and_furnace_smelts() {
     });
     tick(&mut level).await;
     drain(&mut rx1);
-    let cid = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
+    let cid = level
+        .with_player(1, |p| p.open_menu.as_ref().unwrap().container_id)
+        .unwrap();
     let raw_iron = ItemStack::from_name("minecraft:raw_iron", 2).unwrap();
     let coal = ItemStack::from_name("minecraft:coal", 2).unwrap();
-    {
-        let entity = level.entities.get_mut(&1).unwrap();
-        let player = entity.player.as_mut().unwrap();
-        player.inventory.carried = raw_iron.clone();
-        // place via container click slot 0
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.carried = raw_iron.clone();
+            // place via container click slot 0
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
@@ -342,11 +314,11 @@ async fn chest_shared_and_furnace_smelts() {
         mode: 0,
     });
     tick(&mut level).await;
-    {
-        let entity = level.entities.get_mut(&1).unwrap();
-        let player = entity.player.as_mut().unwrap();
-        player.inventory.carried = coal.clone();
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.carried = coal.clone();
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
@@ -390,18 +362,18 @@ async fn chest_shared_and_furnace_smelts() {
 async fn mining_requires_progress_and_tool_tier() {
     let (mut level, handle) = make_level();
     let mut _rx = join(&mut level, &handle, 1, "Miner").await;
-    {
-        let entity = level.entities.get_mut(&1).unwrap();
-        let player = entity.player.as_mut().unwrap();
-        player.game_mode = GameMode::Survival;
-        for slot in 0..PLAYER_INVENTORY_SLOTS {
-            player.inventory.set(slot, ItemStack::empty());
-        }
-        player.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:wooden_pickaxe", 1).unwrap(),
-        );
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            for slot in 0..PLAYER_INVENTORY_SLOTS {
+                player.inventory.set(slot, ItemStack::empty());
+            }
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:wooden_pickaxe", 1).unwrap(),
+            );
+        })
+        .unwrap();
     let pos = BlockPos::new(0, -48, 0);
     let stone = GameRegistries::global()
         .block_state_id("minecraft:stone")
@@ -426,8 +398,10 @@ async fn mining_requires_progress_and_tool_tier() {
     });
     tick(&mut level).await;
     assert_eq!(level.get_world_block(pos).await, 0);
-    let player = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert_eq!(player.inventory.get(36).components.damage, Some(1));
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).components().damage),
+        Some(Some(1))
+    );
 
     // Tool tier: wooden pickaxe cannot harvest diamond ore; silk touch returns the block.
     let regs = GameRegistries::global();
@@ -443,7 +417,7 @@ async fn mining_requires_progress_and_tool_tier() {
     assert!(tables.correct_for_drops(iron.item_id, "minecraft:diamond_ore"));
     let mut silk = iron.clone();
     let silk_id = tables.enchantment_id("minecraft:silk_touch").unwrap() as u16;
-    silk.components.enchantments.push((silk_id, 1));
+    silk.components_mut().enchantments.push((silk_id, 1));
     let drops = level.gameplay_data.loot_tables.roll_block_drop_with_tool(
         "minecraft:diamond_ore",
         &silk,
@@ -459,7 +433,7 @@ async fn mining_requires_progress_and_tool_tier() {
     );
     let mut fortune = iron.clone();
     let fortune_id = tables.enchantment_id("minecraft:fortune").unwrap() as u16;
-    fortune.components.enchantments.push((fortune_id, 3));
+    fortune.components_mut().enchantments.push((fortune_id, 3));
     let drops = level.gameplay_data.loot_tables.roll_block_drop_with_tool(
         "minecraft:diamond_ore",
         &fortune,
@@ -498,16 +472,16 @@ async fn enchanting_and_arrow_projectile() {
             }
         }
     }
-    let (pick, lapis) = {
-        let entity = level.entities.get_mut(&1).unwrap();
-        let player = entity.player.as_mut().unwrap();
-        player.game_mode = zcraft::entity::GameMode::Survival;
-        player.xp_level = 30;
-        (
-            ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
-            ItemStack::from_name("minecraft:lapis_lazuli", 3).unwrap(),
-        )
-    };
+    let (pick, lapis) = level
+        .with_player_mut(1, |player| {
+            player.game_mode = zcraft::entity::GameMode::Survival;
+            player.xp_level = 30;
+            (
+                ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
+                ItemStack::from_name("minecraft:lapis_lazuli", 3).unwrap(),
+            )
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -521,18 +495,14 @@ async fn enchanting_and_arrow_projectile() {
     });
     tick(&mut level).await;
     drain(&mut rx);
-    let cid = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.inventory.carried = pick;
-    }
+    let cid = level
+        .with_player(1, |p| p.open_menu.as_ref().unwrap().container_id)
+        .unwrap();
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.carried = pick;
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
@@ -542,10 +512,11 @@ async fn enchanting_and_arrow_projectile() {
         mode: 0,
     });
     tick(&mut level).await;
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.inventory.carried = lapis;
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.carried = lapis;
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
         container_id: cid,
@@ -561,15 +532,18 @@ async fn enchanting_and_arrow_projectile() {
         button_id: 2,
     });
     tick(&mut level).await;
-    let player = level.entities[&1].player.as_ref().unwrap();
-    assert_eq!(player.xp_level, 27);
-    match &player.open_menu.as_ref().unwrap().kind {
-        zcraft::entity::OpenMenuKind::Enchanting { lapis_and_item, .. } => {
-            assert!(!lapis_and_item[0].components.enchantments.is_empty());
-            assert!(lapis_and_item[1].is_empty());
-        }
-        _ => panic!(),
-    }
+    level
+        .with_player(1, |player| {
+            assert_eq!(player.xp_level, 27);
+            match &player.open_menu.as_ref().unwrap().kind {
+                zcraft::entity::OpenMenuKind::Enchanting { lapis_and_item, .. } => {
+                    assert!(!lapis_and_item[0].components().enchantments.is_empty());
+                    assert!(lapis_and_item[1].is_empty());
+                }
+                _ => panic!(),
+            }
+        })
+        .unwrap();
 
     // Arrow test: close menu, give bow, spawn zombie in front (+Z), draw 20 ticks, release.
     handle.send(LevelAction::PlayerContainerClose {
@@ -578,14 +552,15 @@ async fn enchanting_and_arrow_projectile() {
     });
     tick(&mut level).await;
     let zombie = level.spawn_mob(MobKind::Zombie, Vec3::new(0.5, -48.0, 4.0));
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.game_mode = zcraft::entity::GameMode::Creative;
-        player
-            .inventory
-            .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap());
-        player.inventory.selected_hotbar = 0;
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = zcraft::entity::GameMode::Creative;
+            player
+                .inventory
+                .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            player.inventory.selected_hotbar = 0;
+        })
+        .unwrap();
     // Ensure player is at spawn, looking +Z (yaw 0) horizontally.
     level.handle_player_move(1, Vec3::new(0.5, -48.0, 0.5), Some(0.0), Some(0.0), true);
     handle.send(LevelAction::PlayerUseItem {
@@ -603,12 +578,7 @@ async fn enchanting_and_arrow_projectile() {
         tick(&mut level).await;
     }
     if let Some(id) = zombie {
-        let health = level
-            .entities
-            .get(&id)
-            .and_then(|e| e.living.as_ref())
-            .map(|l| l.health)
-            .unwrap_or(0.0);
+        let health = level.entity_health(id).unwrap_or(0.0);
         assert!(health < 20.0, "arrow should damage zombie, health={health}");
     }
 }
@@ -790,27 +760,27 @@ async fn combat_armor_shield_and_eating() {
     let _rx2 = join(&mut level, &handle, 2, "Target").await;
     drain(&mut rx);
     // Target survival, full diamond armor.
-    {
-        let entity = level.entities.get_mut(&2).unwrap();
-        entity.player.as_mut().unwrap().game_mode = GameMode::Survival;
-        let player = entity.player.as_mut().unwrap();
-        player.inventory.set(
-            5,
-            ItemStack::from_name("minecraft:diamond_helmet", 1).unwrap(),
-        );
-        player.inventory.set(
-            6,
-            ItemStack::from_name("minecraft:diamond_chestplate", 1).unwrap(),
-        );
-        player.inventory.set(
-            7,
-            ItemStack::from_name("minecraft:diamond_leggings", 1).unwrap(),
-        );
-        player.inventory.set(
-            8,
-            ItemStack::from_name("minecraft:diamond_boots", 1).unwrap(),
-        );
-    }
+    level
+        .with_player_mut(2, |player| {
+            player.game_mode = GameMode::Survival;
+            player.inventory.set(
+                5,
+                ItemStack::from_name("minecraft:diamond_helmet", 1).unwrap(),
+            );
+            player.inventory.set(
+                6,
+                ItemStack::from_name("minecraft:diamond_chestplate", 1).unwrap(),
+            );
+            player.inventory.set(
+                7,
+                ItemStack::from_name("minecraft:diamond_leggings", 1).unwrap(),
+            );
+            player.inventory.set(
+                8,
+                ItemStack::from_name("minecraft:diamond_boots", 1).unwrap(),
+            );
+        })
+        .unwrap();
     // Direct combat helpers match vanilla formula.
     let raw = zcraft::entity::combat::compute_melee_damage(6.0, 100, 1.6, false, false);
     assert!((raw.0 - 6.0).abs() < 1e-6);
@@ -818,14 +788,11 @@ async fn combat_armor_shield_and_eating() {
     assert!(un < raw.0);
     let (crit, is_crit) = zcraft::entity::combat::compute_melee_damage(6.0, 100, 1.6, true, false);
     assert!(is_crit && (crit - 9.0).abs() < 1e-6);
-    let armour = zcraft::entity::combat::armor_totals(
-        level.entities[&2]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .slots(),
-    );
+    let armour = level
+        .with_player(2, |p| {
+            zcraft::entity::combat::armor_totals(p.inventory.slots())
+        })
+        .unwrap();
     assert_eq!(armour.0, 20.0);
     let reduced = zcraft::entity::combat::apply_armor(6.0, armour.0, armour.1);
     assert!(reduced < 3.0);
@@ -833,34 +800,35 @@ async fn combat_armor_shield_and_eating() {
     // Shield block: give target a raised shield facing attacker and attack from front.
     level.handle_player_move(2, Vec3::new(0.5, -48.0, 0.5), Some(0.0), Some(0.0), true);
     level.handle_player_move(1, Vec3::new(0.5, -48.0, 3.0), Some(180.0), Some(0.0), true);
-    {
-        let player = level.entities.get_mut(&2).unwrap().player.as_mut().unwrap();
-        player
-            .inventory
-            .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap());
-        player.using_item = Some(zcraft::entity::UsingItem {
-            hand: 1,
-            slot: 45,
-            item_id: ItemStack::from_name("minecraft:shield", 1).unwrap().item_id,
-            ticks: 5,
-        });
-    }
-    let before = level.entities[&2].living.unwrap().health;
+    level
+        .with_player_mut(2, |player| {
+            player
+                .inventory
+                .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap());
+            player.using_item = Some(zcraft::entity::UsingItem {
+                hand: 1,
+                slot: 45,
+                item_id: ItemStack::from_name("minecraft:shield", 1).unwrap().item_id,
+                ticks: 5,
+            });
+        })
+        .unwrap();
+    let before = level.entity_health(2).unwrap();
     // Attacker at z=3 (in front of victim looking +Z yaw 0).
     level.hurt(2, Some(1), zcraft::api::DamageKind::Melee, 6.0);
-    assert_eq!(level.entities[&2].living.unwrap().health, before);
+    assert_eq!(level.entity_health(2), Some(before));
 
     // Eating steak: start use, tick 32, food restored and EntityEvent(9) emitted.
-    {
-        let entity = level.entities.get_mut(&1).unwrap();
-        entity.living.as_mut().unwrap().food = 12;
-        let player = entity.player.as_mut().unwrap();
-        player.inventory.selected_hotbar = 0;
-        player.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:cooked_beef", 1).unwrap(),
-        );
-    }
+    level.with_living_mut(1, |l| l.food = 12).unwrap();
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.selected_hotbar = 0;
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:cooked_beef", 1).unwrap(),
+            );
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerUseItem {
         entity_id: 1,
         hand: 0,
@@ -871,7 +839,7 @@ async fn combat_armor_shield_and_eating() {
     for _ in 0..32 {
         tick(&mut level).await;
     }
-    assert_eq!(level.entities.get(&1).unwrap().living.unwrap().food, 20);
+    assert_eq!(level.entity_living(1).unwrap().food, 20);
     let pkts = drain(&mut rx);
     assert!(
         pkts.iter()
@@ -898,15 +866,16 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     level
         .set_world_block(torch_pos, regs.block_state_id("minecraft:torch").unwrap())
         .await;
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.game_mode = GameMode::Survival;
-        player.inventory.selected_hotbar = 0;
-        player.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
-        );
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            player.inventory.selected_hotbar = 0;
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
+            );
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerBreakBlock {
         entity_id: 1,
         action: 0,
@@ -916,26 +885,22 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     tick(&mut level).await;
     assert_eq!(level.get_world_block(torch_pos).await, 0);
     assert_eq!(
-        level.entities[&1]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .get(36)
-            .components
-            .damage,
+        level
+            .with_player(1, |p| p.inventory.get(36).components().damage)
+            .unwrap(),
         None,
         "breaking a zero-hardness torch must not consume pickaxe durability"
     );
 
     // 2. Survival water_bucket placement returns an empty `minecraft:bucket`.
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:water_bucket", 1).unwrap(),
-        );
-    }
+    level
+        .with_player_mut(1, |player| {
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:water_bucket", 1).unwrap(),
+            );
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -948,13 +913,9 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
         sequence: 11,
     });
     tick(&mut level).await;
-    let bucket_after = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .get(36)
-        .clone();
+    let bucket_after = level
+        .with_player(1, |p| p.inventory.get(36).clone())
+        .unwrap();
     assert_eq!(
         bucket_after.item_id,
         regs.item_id("minecraft:bucket").unwrap()
@@ -1010,22 +971,12 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
         sequence: 13,
     });
     tick(&mut level).await;
-    let m1 = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .clone();
-    let m2 = level.entities[&2]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .clone();
+    let m1 = level
+        .with_player(1, |p| p.open_menu.as_ref().unwrap().clone())
+        .unwrap();
+    let m2 = level
+        .with_player(2, |p| p.open_menu.as_ref().unwrap().clone())
+        .unwrap();
     match (&m1.kind, &m2.kind) {
         (
             zcraft::entity::OpenMenuKind::Chest {
@@ -1102,19 +1053,23 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     }
 
     // 5. Feather Falling IV reduces fall damage; axe shield-break emits Cooldown (id = 22).
-    {
-        let bob = level.entities.get_mut(&2).unwrap();
-        bob.living.as_mut().unwrap().health = 20.0;
-        bob.living.as_mut().unwrap().invulnerable_ticks = 0;
-        let player = bob.player.as_mut().unwrap();
-        player.game_mode = GameMode::Survival;
-        let mut boots = ItemStack::from_name("minecraft:diamond_boots", 1).unwrap();
-        let ff_id = tables.enchantment_id("minecraft:feather_falling").unwrap() as u16;
-        boots.components.enchantments.push((ff_id, 4));
-        player.inventory.set(8, boots);
-    }
+    level
+        .with_living_mut(2, |l| {
+            l.health = 20.0;
+            l.invulnerable_ticks = 0;
+        })
+        .unwrap();
+    level
+        .with_player_mut(2, |player| {
+            player.game_mode = GameMode::Survival;
+            let mut boots = ItemStack::from_name("minecraft:diamond_boots", 1).unwrap();
+            let ff_id = tables.enchantment_id("minecraft:feather_falling").unwrap() as u16;
+            boots.components_mut().enchantments.push((ff_id, 4));
+            player.inventory.set(8, boots);
+        })
+        .unwrap();
     level.hurt(2, None, zcraft::api::DamageKind::Fall, 10.0);
-    let hp_after_fall = level.entities[&2].living.unwrap().health;
+    let hp_after_fall = level.entity_health(2).unwrap();
     // FF IV = 12 EPF = 48% reduction -> 5.2 damage -> health ~ 14.8 (> 10.0 unmitigated)
     assert!(
         hp_after_fall > 14.0,
@@ -1125,26 +1080,31 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     drain(&mut rx2);
     level.handle_player_move(2, Vec3::new(0.5, -48.0, 0.5), Some(0.0), Some(0.0), true);
     level.handle_player_move(1, Vec3::new(0.5, -48.0, 2.5), Some(180.0), Some(0.0), true);
-    {
-        let alice = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        alice.inventory.selected_hotbar = 0;
-        alice.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:diamond_axe", 1).unwrap(),
-        );
-        let bob_ent = level.entities.get_mut(&2).unwrap();
-        bob_ent.living.as_mut().unwrap().invulnerable_ticks = 0;
-        let bob = bob_ent.player.as_mut().unwrap();
-        let shield = ItemStack::from_name("minecraft:shield", 1).unwrap();
-        let shield_id = shield.item_id;
-        bob.inventory.set(45, shield);
-        bob.using_item = Some(zcraft::entity::UsingItem {
-            hand: 1,
-            slot: 45,
-            item_id: shield_id,
-            ticks: 4,
-        });
-    }
+    level
+        .with_player_mut(1, |alice| {
+            alice.inventory.selected_hotbar = 0;
+            alice.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:diamond_axe", 1).unwrap(),
+            );
+        })
+        .unwrap();
+    level
+        .with_living_mut(2, |l| l.invulnerable_ticks = 0)
+        .unwrap();
+    level
+        .with_player_mut(2, |bob| {
+            let shield = ItemStack::from_name("minecraft:shield", 1).unwrap();
+            let shield_id = shield.item_id;
+            bob.inventory.set(45, shield);
+            bob.using_item = Some(zcraft::entity::UsingItem {
+                hand: 1,
+                slot: 45,
+                item_id: shield_id,
+                ticks: 4,
+            });
+        })
+        .unwrap();
     level.hurt(2, Some(1), zcraft::api::DamageKind::Melee, 8.0);
     let bob_pkts = drain(&mut rx2);
     assert!(
@@ -1153,12 +1113,5 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
             .any(|p| p.id == zcraft::protocol::packets::ids::PLAY_CB_COOLDOWN),
         "axe shield disable must send ClientboundCooldownPacket"
     );
-    assert_eq!(
-        level.entities[&2]
-            .player
-            .as_ref()
-            .unwrap()
-            .shield_cooldown_ticks,
-        100
-    );
+    assert_eq!(level.with_player(2, |p| p.shield_cooldown_ticks), Some(100));
 }

@@ -12,6 +12,7 @@ mod coordinator;
 mod dimension;
 mod dragon;
 mod effects;
+mod entity_access;
 mod environment;
 mod inventory;
 mod mob_ai;
@@ -62,7 +63,9 @@ use crate::api::{
 };
 use crate::core::{BlockPos, ChunkPos, Direction, Vec3};
 use crate::entity::{
-    EnderDragonFight, Entity, EntityId, GameMode, ItemStack, calculate_fall_damage,
+    CreeperState, EnderDragonFight, EntityId, EntityIdentity, EntityStore, GameMode, HandEquipment,
+    ItemEntityData, ItemStack, LivingStats, PlayerBundle, PlayerState, Transform, Velocity,
+    calculate_fall_damage,
 };
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
@@ -396,7 +399,7 @@ impl LevelHandle {
 
 /// Authoritative world state owned exclusively by the 20 TPS tick loop (zero gameplay locks).
 pub struct ServerLevel {
-    pub entities: HashMap<EntityId, Entity>,
+    pub entities: EntityStore,
     pub(super) net: PacketBroadcaster,
     pub chunks: Arc<ChunkManager>,
     pub dimensions: HashMap<String, DimensionWorld>,
@@ -459,7 +462,7 @@ impl ServerLevel {
             },
         );
         let level = Self {
-            entities: HashMap::new(),
+            entities: EntityStore::new(),
             net: PacketBroadcaster::new(),
             chunks,
             dimensions,
@@ -666,10 +669,10 @@ impl ServerLevel {
             return permission::ADMIN;
         }
         let is_op = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| self.ops.contains(&p.name.to_ascii_lowercase()));
+            .with_player(entity_id, |p| {
+                self.ops.contains(&p.name.to_ascii_lowercase())
+            })
+            .unwrap_or(false);
         if is_op {
             permission::ADMIN
         } else {
@@ -726,7 +729,11 @@ impl ServerLevel {
 
     /// Returns `true` if at least one player entity is currently online in this level.
     pub fn has_online_players(&self) -> bool {
-        self.entities.values().any(|e| e.player.is_some())
+        self.entities
+            .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+            .iter()
+            .next()
+            .is_some()
     }
 
     /// Returns `true` if the server has entered empty-server pause mode.
@@ -907,9 +914,9 @@ impl ServerLevel {
         // Per-dimension `emptyTime` tracking (vanilla `ServerLevel.EMPTY_TIME_NO_TICK = 300`).
         let player_dims: HashSet<String> = self
             .entities
-            .values()
-            .filter(|e| e.player.is_some())
-            .map(|e| e.dimension.clone())
+            .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+            .iter()
+            .map(|ident| ident.dimension.clone())
             .collect();
         for (dim_id, dim) in &mut self.dimensions {
             if player_dims.contains(dim_id) || dim.runtime.tickets.ticket_count() > 0 {
@@ -967,13 +974,11 @@ impl ServerLevel {
         // 6. Entities & 7. Block entities (paused when all dimensions exceed emptyTime >= 300)
         if !all_dims_empty_paused {
             self.tick_dragon_fight().await;
-            for entity in self.entities.values_mut() {
-                if let Some(living) = &mut entity.living {
-                    living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
-                }
-                if let Some(player) = &mut entity.player {
-                    player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
-                }
+            for living in self.entities.query_mut::<&mut LivingStats>() {
+                living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
+            }
+            for player in self.entities.query_mut::<&mut PlayerState>() {
+                player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
             }
             self.update_entity_activation();
             self.tick_player_mining().await;
@@ -1059,10 +1064,7 @@ impl ServerLevel {
                 entity_id,
                 teleport_id,
             } => {
-                if let Some(player) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                if let Some(player) = self.entities.player_mut(entity_id)
                     && player.pending_teleport_id == Some(teleport_id)
                 {
                     player.pending_teleport_id = None;
@@ -1250,31 +1252,23 @@ impl ServerLevel {
             .get(&primary_dim)
             .map(|d| d.spawn_pos)
             .unwrap_or_else(|| self.overworld_spawn_pos());
-        let mut entity = Entity::new_player(
+        let mut bundle = PlayerBundle::new(
             entity_id,
             uuid,
             name.clone(),
             properties.clone(),
+            primary_dim,
             default_spawn,
             view_distance,
         );
-        entity.dimension = primary_dim;
-        if let Some(player) = entity.player.as_mut() {
-            player.game_mode = self.default_game_mode;
-            if self.default_game_mode != GameMode::Creative {
-                player.inventory = crate::entity::Inventory::new();
-            }
+        bundle.player.game_mode = self.default_game_mode;
+        if self.default_game_mode != GameMode::Creative {
+            bundle.player.inventory = crate::entity::Inventory::new();
         }
-        self.load_player(&mut entity);
-        if let Some(p) = entity.player.as_mut() {
-            p.current_chunk = entity.transform.position.block_pos().chunk_pos();
-        }
+        self.load_player(&mut bundle);
+        bundle.player.current_chunk = bundle.transform.position.block_pos().chunk_pos();
 
-        let join_game_mode = entity
-            .player
-            .as_ref()
-            .map(|p| p.game_mode as u8)
-            .unwrap_or(1);
+        let join_game_mode = bundle.player.game_mode as u8;
         let _ = tx.send(OutboundPacket::new(
             ids::PLAY_CB_PLAYER_INFO_UPDATE,
             encode_player_info_add_with_gamemode(uuid, &name, &properties, join_game_mode, true),
@@ -1286,36 +1280,30 @@ impl ServerLevel {
         );
 
         // Exchange global tab-list entries (`PlayerInfoUpdate`) with all online players.
-        for existing in self.entities.values() {
-            if let Some(p) = &existing.player {
-                let _ = tx.send(OutboundPacket::new(
-                    ids::PLAY_CB_PLAYER_INFO_UPDATE,
-                    encode_player_info_add_with_gamemode(
-                        existing.uuid,
-                        &p.name,
-                        &p.properties,
-                        p.game_mode as u8,
-                        true,
-                    ),
-                ));
-                if let Some(other_tx) = self.net.get(existing.id) {
-                    let _ = other_tx.send(newcomer_info.clone());
-                }
+        for (ident, p) in self
+            .entities
+            .query::<(&EntityIdentity, &PlayerState)>()
+            .iter()
+        {
+            let _ = tx.send(OutboundPacket::new(
+                ids::PLAY_CB_PLAYER_INFO_UPDATE,
+                encode_player_info_add_with_gamemode(
+                    ident.uuid,
+                    &p.name,
+                    &p.properties,
+                    p.game_mode as u8,
+                    true,
+                ),
+            ));
+            if let Some(other_tx) = self.net.get(ident.id) {
+                let _ = other_tx.send(newcomer_info.clone());
             }
         }
 
-        let join_dim = entity.dimension.clone();
-        let join_chunk = entity
-            .player
-            .as_ref()
-            .map(|p| p.current_chunk)
-            .unwrap_or(ChunkPos::ZERO);
-        let join_vd = entity
-            .player
-            .as_ref()
-            .map(|p| p.view_distance)
-            .unwrap_or(view_distance);
-        self.entities.insert(entity_id, entity);
+        let join_dim = bundle.identity.dimension.clone();
+        let join_chunk = bundle.player.current_chunk;
+        let join_vd = bundle.player.view_distance;
+        self.entities.spawn_bundle(entity_id, uuid, bundle);
         self.net.insert(entity_id, tx.clone());
         if let Some(dim) = self.dimensions.get_mut(&join_dim) {
             let initial_r = initial_login_chunk_radius(&join_dim, join_vd);
@@ -1371,20 +1359,32 @@ impl ServerLevel {
     fn handle_player_leave(&mut self, entity_id: EntityId) {
         if let Some(menu) = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.take())
         {
             self.return_menu_items(entity_id, menu);
         }
         self.save_player(entity_id);
         self.net.remove(entity_id);
-        let Some(removed) = self.entities.remove(&entity_id) else {
+        let Some((removed_dim, removed_uuid, removed_name)) = self
+            .entities
+            .query_one::<(&EntityIdentity, Option<&PlayerState>)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, player)| {
+                (
+                    ident.dimension.clone(),
+                    ident.uuid,
+                    player.map(|p| p.name.clone()),
+                )
+            })
+        else {
             return;
         };
+        self.entities.despawn(entity_id);
         let observers = self
             .dimensions
-            .get_mut(&removed.dimension)
+            .get_mut(&removed_dim)
             .map(|d| {
                 d.runtime.chunk_loader.remove_player(entity_id);
                 d.runtime.tracker.remove_entity(entity_id)
@@ -1399,22 +1399,22 @@ impl ServerLevel {
                 ),
             );
         }
-        if let Some(player) = removed.player {
+        if let Some(player_name) = removed_name {
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_PLAYER_INFO_REMOVE,
-                encode_player_info_remove(&[removed.uuid]),
+                encode_player_info_remove(&[removed_uuid]),
             ));
             if let Some(coord_tx) = &self.coordinator_tx {
                 let _ = coord_tx.send(CoordinatorEvent::PlayerLeftGlobal {
                     entity_id,
-                    uuid: removed.uuid,
-                    from_dim: removed.dimension,
+                    uuid: removed_uuid,
+                    from_dim: removed_dim,
                 });
             }
             let mut ev = PlayerQuitEvent {
                 entity_id,
-                uuid: removed.uuid,
-                name: player.name,
+                uuid: removed_uuid,
+                name: player_name,
                 quit_message: None,
             };
             self.events.dispatch(&mut ev);
@@ -1432,14 +1432,12 @@ impl ServerLevel {
         pitch: Option<f32>,
         on_ground: bool,
     ) {
-        let Some(from) = self.entities.get(&entity_id).map(|e| e.transform.position) else {
+        let Some(from) = self.entities.position(entity_id) else {
             return;
         };
         if self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.pending_teleport_id.is_some())
+            .with_player(entity_id, |p| p.pending_teleport_id.is_some())
+            .unwrap_or(false)
         {
             return;
         }
@@ -1454,17 +1452,13 @@ impl ServerLevel {
 
         if ev.cancelled {
             let tp_id = self.next_teleport_id();
-            if let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(player) = self.entities.player_mut(entity_id) {
                 player.pending_teleport_id = Some(tp_id);
             }
             let (cur_yaw, cur_pitch) = self
                 .entities
-                .get(&entity_id)
-                .map(|e| (e.transform.yaw, e.transform.pitch))
+                .transform(entity_id)
+                .map(|tf| (tf.yaw, tf.pitch))
                 .unwrap_or((0.0, 0.0));
             let rollback = ClientboundPlayerPositionPacket {
                 teleport_id: tp_id,
@@ -1484,10 +1478,7 @@ impl ServerLevel {
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
 
         let (flying, sprinting, is_survival) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| {
+            .with_player(entity_id, |p| {
                 (
                     p.flying || p.fall_flying,
                     p.sprinting,
@@ -1501,8 +1492,7 @@ impl ServerLevel {
         let in_water = {
             let dim_str = self
                 .entities
-                .get(&entity_id)
-                .map(|e| e.dimension.clone())
+                .dimension(entity_id)
                 .unwrap_or_else(|| crate::world::DIM_OVERWORLD.to_owned());
             let st = self.get_world_block_sync(&dim_str, ev.to.block_pos());
             crate::core::GameRegistries::global()
@@ -1510,11 +1500,7 @@ impl ServerLevel {
                 .as_deref()
                 == Some("minecraft:water")
         };
-        let fall_damage = if let Some(living) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.living.as_mut())
-        {
+        let fall_damage = if let Some(living) = self.entities.living_mut(entity_id) {
             if is_survival {
                 let horiz_dist = ((ev.to.x - from.x).powi(2) + (ev.to.z - from.z).powi(2)).sqrt();
                 if sprinting && horiz_dist > 0.01 {
@@ -1568,14 +1554,18 @@ impl ServerLevel {
         pitch: Option<f32>,
         on_ground: bool,
     ) {
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let Some((tf, living, player)) = self.entities.query_one_mut::<(
+            &mut Transform,
+            Option<&mut LivingStats>,
+            Option<&PlayerState>,
+        )>(entity_id) else {
             return;
         };
-        let pos = entity.transform.position;
-        entity.set_transform(pos, yaw, pitch, on_ground);
+        let pos = tf.position;
+        tf.set_transform(pos, yaw, pitch, on_ground);
 
-        let flying = entity.player.as_ref().is_some_and(|p| p.flying);
-        let fall_damage = if let Some(living) = entity.living.as_mut() {
+        let flying = player.is_some_and(|p| p.flying);
+        let fall_damage = if let Some(living) = living {
             if flying {
                 living.fall_distance = 0.0;
                 0.0
@@ -1604,13 +1594,18 @@ impl ServerLevel {
         pitch: Option<f32>,
         on_ground: bool,
     ) {
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let Some((ident, tf, player)) =
+            self.entities
+                .query_one_mut::<(&EntityIdentity, &mut Transform, Option<&mut PlayerState>)>(
+                    entity_id,
+                )
+        else {
             return;
         };
-        entity.set_transform(position, yaw, pitch, on_ground);
-        let dim_id = entity.dimension.clone();
+        tf.set_transform(position, yaw, pitch, on_ground);
+        let dim_id = ident.dimension.clone();
 
-        let chunk_change = entity.player.as_mut().and_then(|p| {
+        let chunk_change = player.and_then(|p| {
             let next_chunk = position.block_pos().chunk_pos();
             if next_chunk != p.current_chunk {
                 let old_chunk = p.current_chunk;
@@ -1640,10 +1635,7 @@ impl ServerLevel {
 
     fn handle_player_chat(&self, entity_id: EntityId, message: String) {
         let player_name = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| p.name.clone())
+            .with_player(entity_id, |p| p.name.clone())
             .unwrap_or_else(|| "Unknown".to_owned());
 
         let mut ev = PlayerChatEvent {
@@ -1683,27 +1675,36 @@ impl ServerLevel {
     /// Builds the atomic spawn packet bundle (`AddEntity` + initial metadata/equipment + `RotateHead`)
     /// wrapped in MC 26.3 `BundleDelimiter` frames for an entity entering a player's view.
     fn build_entity_spawn_bundle(&self, target_id: EntityId) -> Vec<OutboundPacket> {
-        let Some(target) = self.entities.get(&target_id) else {
+        let mut q = self.entities.query_one::<(
+            &EntityIdentity,
+            &Transform,
+            &Velocity,
+            Option<&ItemEntityData>,
+            Option<&PlayerState>,
+            Option<&HandEquipment>,
+            Option<&CreeperState>,
+        )>(target_id);
+        let Ok((ident, tf, vel, item_opt, player_opt, hand_opt, creeper_opt)) = q.get() else {
             return Vec::new();
         };
         let mut pkts = Vec::with_capacity(4);
         pkts.push(OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
             encode_add_entity_full(
-                target.id,
-                target.uuid,
-                target.entity_type_id as i32,
-                target.transform.position,
-                target.velocity,
-                target.transform.yaw,
-                target.transform.pitch,
-                target.transform.yaw,
+                ident.id,
+                ident.uuid,
+                ident.entity_type_id as i32,
+                tf.position,
+                vel.0,
+                tf.yaw,
+                tf.pitch,
+                tf.yaw,
                 0,
             ),
         ));
-        if let Some(item) = &target.item
+        if let Some(item) = item_opt
             && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                target.id,
+                ident.id,
                 &[(
                     crate::protocol::entity_data::DATA_ITEM,
                     crate::protocol::entity_data::EntityDataValue::ItemStack(item.stack.clone()),
@@ -1712,9 +1713,9 @@ impl ServerLevel {
         {
             pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
         }
-        if let Some(p) = &target.player {
+        let is_player = if let Some(p) = player_opt {
             if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                target.id,
+                ident.id,
                 &[
                     (
                         crate::protocol::entity_data::DATA_SHARED_FLAGS,
@@ -1744,49 +1745,56 @@ impl ServerLevel {
             ) {
                 pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
             }
-            let slots = self.player_equipment(target.id);
-            pkts.push(OutboundPacket::new(
-                ids::PLAY_CB_SET_EQUIPMENT,
-                crate::protocol::entity_data::encode_set_equipment(target.id, &slots),
-            ));
-        }
-        if let Some(mob) = &target.mob
-            && !mob.main_hand.is_empty()
+            true
+        } else {
+            false
+        };
+        if let Some(hand) = hand_opt
+            && !hand.main_hand.is_empty()
         {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_SET_EQUIPMENT,
                 crate::protocol::entity_data::encode_set_equipment(
-                    target.id,
-                    &[(0, mob.main_hand.clone())],
+                    ident.id,
+                    &[(0, hand.main_hand.clone())],
                 ),
             ));
         }
-        if let Some(mob) = &target.mob
-            && mob.mob_kind == crate::entity::MobKind::Creeper
-            && (mob.creeper_powered || mob.creeper_swell_dir == 1)
+        if let Some(creeper) = creeper_opt
+            && (creeper.powered || creeper.swell_dir == 1)
         {
             let mut metadata = Vec::new();
-            if mob.creeper_powered {
+            if creeper.powered {
                 metadata.push((
                     crate::protocol::entity_data::DATA_CREEPER_IS_POWERED,
                     crate::protocol::entity_data::EntityDataValue::Boolean(true),
                 ));
             }
-            if mob.creeper_swell_dir == 1 {
+            if creeper.swell_dir == 1 {
                 metadata.push((
                     crate::protocol::entity_data::DATA_CREEPER_SWELL_DIR,
                     crate::protocol::entity_data::EntityDataValue::VarInt(1),
                 ));
             }
             if let Ok(body) =
-                crate::protocol::entity_data::encode_set_entity_data(target.id, &metadata)
+                crate::protocol::entity_data::encode_set_entity_data(ident.id, &metadata)
             {
                 pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
             }
         }
+        let id = ident.id;
+        let yaw = tf.yaw;
+        drop(q);
+        if is_player {
+            let slots = self.player_equipment(id);
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                crate::protocol::entity_data::encode_set_equipment(id, &slots),
+            ));
+        }
         pkts.push(OutboundPacket::new(
             ids::PLAY_CB_ROTATE_HEAD,
-            encode_rotate_head(target.id, target.transform.yaw),
+            encode_rotate_head(id, yaw),
         ));
         wrap_in_bundles(pkts)
     }
@@ -1838,22 +1846,22 @@ impl ServerLevel {
     /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
     /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
-        let mut dirty_ids: Vec<(EntityId, String)> = Vec::new();
-        for entity in self.entities.values_mut() {
-            if entity.dirty_transform {
-                entity.dirty_transform = false;
-                dirty_ids.push((entity.id, entity.dimension.clone()));
+        let mut dirty: Vec<(EntityId, String, Transform)> = Vec::new();
+        for (ident, tf) in self
+            .entities
+            .query_mut::<(&EntityIdentity, &mut Transform)>()
+        {
+            if tf.dirty {
+                tf.dirty = false;
+                dirty.push((ident.id, ident.dimension.clone(), *tf));
             }
         }
 
-        for (entity_id, dim_id) in dirty_ids {
-            let Some(entity) = self.entities.get(&entity_id) else {
-                continue;
-            };
+        for (entity_id, dim_id, tf) in dirty {
             let update = self
                 .dimensions
                 .get_mut(&dim_id)
-                .and_then(|dim| dim.runtime.tracker.encode_transform_update(entity));
+                .and_then(|dim| dim.runtime.tracker.encode_transform_update(entity_id, tf));
             if let Some((observers, pkts)) = update {
                 self.net.send_slice_to_many(observers, &pkts);
             }
@@ -1863,6 +1871,7 @@ impl ServerLevel {
         for dim_id in &dim_ids {
             self.sync_dimension_tracker(dim_id);
         }
+        self.entities.debug_assert_invariants();
     }
 }
 

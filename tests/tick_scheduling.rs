@@ -175,7 +175,7 @@ async fn entities_tick_before_block_entities_in_same_tick() {
     let item_id = level
         .spawn_item_entity_in(DIM_OVERWORLD, stack, Vec3::new(2.5, -48.9, 2.5), 0)
         .expect("spawned item entity");
-    level.entities.get_mut(&item_id).unwrap().velocity = Vec3::new(0.0, -0.5, 0.0);
+    level.set_entity_velocity(item_id, Vec3::new(0.0, -0.5, 0.0));
 
     // Single tick: entity falls onto plate in Phase 6 -> pressure plate activates in Phase 7.
     level.tick().await;
@@ -324,14 +324,7 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
         level.tick().await;
     }
     assert!(!level.is_dimension_empty_paused(DIM_OVERWORLD));
-    let fuse_before_pause = level
-        .entities
-        .get(&tnt_id)
-        .unwrap()
-        .primed_tnt
-        .as_ref()
-        .unwrap()
-        .fuse_ticks;
+    let fuse_before_pause = level.primed_tnt_fuse(tnt_id).unwrap();
     assert_eq!(
         fuse_before_pause,
         500 - (EMPTY_DIMENSION_PAUSE_TICKS - 1) as u16
@@ -342,14 +335,7 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
         level.tick().await;
     }
     assert!(level.is_dimension_empty_paused(DIM_OVERWORLD));
-    let fuse_during_pause = level
-        .entities
-        .get(&tnt_id)
-        .unwrap()
-        .primed_tnt
-        .as_ref()
-        .unwrap()
-        .fuse_ticks;
+    let fuse_during_pause = level.primed_tnt_fuse(tnt_id).unwrap();
     assert_eq!(
         fuse_during_pause, fuse_before_pause,
         "TNT fuse must stop ticking once empty_ticks >= 300"
@@ -368,14 +354,7 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
     level.tick().await;
 
     assert!(!level.is_dimension_empty_paused(DIM_OVERWORLD));
-    let fuse_after_wake = level
-        .entities
-        .get(&tnt_id)
-        .unwrap()
-        .primed_tnt
-        .as_ref()
-        .unwrap()
-        .fuse_ticks;
+    let fuse_after_wake = level.primed_tnt_fuse(tnt_id).unwrap();
     assert_eq!(
         fuse_after_wake,
         fuse_before_pause - 1,
@@ -414,10 +393,7 @@ async fn tick_rate_freeze_pauses_world_but_keeps_player_actions_responsive() {
     // World time stayed frozen, yet player movement was processed!
     assert_eq!(level.current_tick, tick_before);
     assert_eq!(level.day_time, day_before);
-    assert_eq!(
-        level.entities.get(&1).unwrap().transform.position,
-        target_pos
-    );
+    assert_eq!(level.entity_position(1).unwrap(), target_pos);
 
     // Sprint 5 ticks while frozen: world advances exactly 5 ticks then freezes again.
     level.tick_rate.start_sprint(5);

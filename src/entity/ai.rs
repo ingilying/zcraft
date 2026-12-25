@@ -4,9 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::core::{BlockPos, Direction, GameRegistries, MobCategory, Vec3};
-
-use super::{EntityId, ItemStack};
+use crate::core::{BlockPos, Direction, MobCategory, Vec3};
 
 /// Supported multi-dimension passive, neutral, tameable, and hostile mob species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -445,187 +443,6 @@ pub struct DoorVisit {
     pub approach: Vec3,
 }
 
-/// Per-mob AI state stored on `Entity`.
-#[derive(Debug, Clone)]
-pub struct MobData {
-    pub mob_kind: MobKind,
-    /// Runtime goal ownership; rebuilt from current conditions after loading.
-    pub goal_selector: GoalSelector,
-    pub target_entity: Option<EntityId>,
-    /// Main hand equipment determines the skeleton's bow or melee goal.
-    pub main_hand: ItemStack,
-    /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
-    pub hurt_by_target: Option<EntityId>,
-    pub hurt_by_ticks: u16,
-    /// UUID of the persisted target, resolved to a live `target_entity` after loading.
-    pub target_uuid: Option<uuid::Uuid>,
-    pub path: Vec<BlockPos>,
-    pub path_index: usize,
-    pub repath_cooldown: u16,
-    /// Runtime progress check for Paper's 100-tick stuck detection.
-    pub stuck_check_pos: Option<Vec3>,
-    pub stuck_check_ticks: u16,
-    pub timeout_node: Option<BlockPos>,
-    pub timeout_ticks: u16,
-    /// Doors opened while following a path; closed after the mob passes through.
-    pub opened_doors: Vec<DoorVisit>,
-    pub attack_cooldown: u16,
-    /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
-    pub no_action_ticks: u32,
-    /// Persistent mobs (bred, named, or tamed) never naturally despawn.
-    pub persistence_required: bool,
-    /// Creeper swell fuse (`0..=30` ticks; detonates at `30`).
-    pub creeper_fuse: u8,
-    /// Creeper swell direction (`-1` idle, `1` swelling) synced via `DATA_SWELL_DIR = 16`.
-    pub creeper_swell_dir: i32,
-    /// Charged creepers have twice the explosion radius.
-    pub creeper_powered: bool,
-    /// Whether this ageable mob is a baby (`DATA_BABY_ID = 16`).
-    pub is_baby: bool,
-    /// Whether this sheep has been sheared.
-    pub sheared: bool,
-    /// Remaining ticks of anger/panic state.
-    pub angry_ticks: u16,
-    /// Remaining ticks of love/breeding state.
-    pub love_ticks: u16,
-    /// Remaining ticks of panic fleeing after taking damage.
-    pub panic_ticks: u16,
-    /// Bow/fireball charge ticks for Skeleton / Blaze.
-    pub ranged_cooldown: u16,
-    /// Consecutive visible ticks and bow-use ticks for Skeleton's ranged goal.
-    pub bow_see_ticks: i16,
-    pub bow_draw_ticks: u8,
-    pub bow_strafe_ticks: u8,
-    pub bow_strafe_clockwise: bool,
-    pub bow_strafe_backwards: bool,
-    pub attack_goal_ticks: u16,
-    pub aggressive: bool,
-    /// Guardian beam charge; resets when the target is lost or leaves sight.
-    pub guardian_beam_ticks: u16,
-    /// Remaining ticks of burning (e.g. undead in daylight).
-    pub fire_ticks: u16,
-    /// Villager profession ID (`0` = none, `1` = armorer, ..., `5` = farmer, etc.).
-    pub villager_profession: i32,
-    /// Villager trade tier (`1..=5`), XP, and per-offer use counters for locking/restocking.
-    pub villager_level: i32,
-    pub villager_xp: i32,
-    pub trade_uses: Vec<i32>,
-    /// Owner UUID for tamed pets (Wolf / Cat).
-    pub owner_uuid: Option<uuid::Uuid>,
-    /// Whether a tamed pet is currently sitting.
-    pub sitting: bool,
-    /// Entity ID of the player holding this mob on a lead.
-    pub leashed_to: Option<EntityId>,
-    /// Cooldown until next random stroll pick.
-    pub stroll_cooldown: u16,
-}
-
-impl MobData {
-    pub fn new(mob_kind: MobKind) -> Self {
-        let main_hand = match mob_kind {
-            MobKind::Skeleton => ItemStack::from_name("minecraft:bow", 1),
-            MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
-            _ => None,
-        }
-        .unwrap_or_default();
-        Self {
-            mob_kind,
-            goal_selector: GoalSelector::default(),
-            target_entity: None,
-            main_hand,
-            hurt_by_target: None,
-            hurt_by_ticks: 0,
-            target_uuid: None,
-            path: Vec::new(),
-            path_index: 0,
-            repath_cooldown: 0,
-            stuck_check_pos: None,
-            stuck_check_ticks: 0,
-            timeout_node: None,
-            timeout_ticks: 0,
-            opened_doors: Vec::new(),
-            attack_cooldown: 0,
-            no_action_ticks: 0,
-            persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
-            creeper_fuse: 0,
-            creeper_swell_dir: -1,
-            creeper_powered: false,
-            is_baby: false,
-            sheared: false,
-            angry_ticks: 0,
-            love_ticks: 0,
-            panic_ticks: 0,
-            ranged_cooldown: 0,
-            bow_see_ticks: 0,
-            bow_draw_ticks: 0,
-            bow_strafe_ticks: 0,
-            bow_strafe_clockwise: false,
-            bow_strafe_backwards: false,
-            attack_goal_ticks: 0,
-            aggressive: false,
-            guardian_beam_ticks: 0,
-            fire_ticks: 0,
-            villager_profession: 0,
-            villager_level: 1,
-            villager_xp: 0,
-            trade_uses: Vec::new(),
-            owner_uuid: None,
-            sitting: false,
-            leashed_to: None,
-            stroll_cooldown: 40,
-        }
-    }
-
-    pub fn holds_bow(&self) -> bool {
-        !self.main_hand.is_empty()
-            && GameRegistries::global().item_id("minecraft:bow") == Some(self.main_hand.item_id)
-    }
-
-    pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
-        let anchor = *self.stuck_check_pos.get_or_insert(pos);
-        self.stuck_check_ticks = self.stuck_check_ticks.saturating_add(1);
-        if self.timeout_node == Some(waypoint) {
-            self.timeout_ticks = self.timeout_ticks.saturating_add(1);
-        } else {
-            self.timeout_node = Some(waypoint);
-            self.timeout_ticks = 0;
-        }
-        let distance = pos.distance_squared(Vec3::new(
-            f64::from(waypoint.x) + 0.5,
-            f64::from(waypoint.y),
-            f64::from(waypoint.z) + 0.5,
-        ));
-        let timeout_limit = if speed > 0.0 {
-            distance.sqrt() / speed * 20.0 * 3.0
-        } else {
-            f64::INFINITY
-        };
-        let timed_out = f64::from(self.timeout_ticks) > timeout_limit;
-        let stalled = self.stuck_check_ticks > 100
-            && pos.distance_squared(anchor) < (speed.min(1.0).powi(2) * 25.0).powi(2);
-        if self.stuck_check_ticks > 100 {
-            self.stuck_check_ticks = 0;
-            self.stuck_check_pos = Some(pos);
-        }
-        if stalled || timed_out {
-            self.path.clear();
-            self.path_index = 0;
-            self.repath_cooldown = 0;
-            self.timeout_node = None;
-            self.timeout_ticks = 0;
-            return true;
-        }
-        false
-    }
-
-    pub fn reset_navigation_progress(&mut self) {
-        self.stuck_check_pos = None;
-        self.stuck_check_ticks = 0;
-        self.timeout_node = None;
-        self.timeout_ticks = 0;
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Node {
     pos: BlockPos,
@@ -792,28 +609,28 @@ mod tests {
 
     #[test]
     fn navigation_stuck_clears_a_stalled_path() {
-        let mut mob = MobData::new(MobKind::Zombie);
+        let mut nav = crate::entity::MobNavigation::default();
         let waypoint = BlockPos::new(4, 64, 0);
-        mob.path = vec![waypoint];
+        nav.path = vec![waypoint];
         let pos = Vec3::new(0.5, 64.0, 0.5);
         for _ in 0..100 {
-            assert!(!mob.navigation_stuck(pos, 0.23, waypoint));
+            assert!(!nav.navigation_stuck(pos, 0.23, waypoint));
         }
-        assert!(mob.navigation_stuck(pos, 0.23, waypoint));
-        assert!(mob.path.is_empty());
-        assert_eq!(mob.repath_cooldown, 0);
+        assert!(nav.navigation_stuck(pos, 0.23, waypoint));
+        assert!(nav.path.is_empty());
+        assert_eq!(nav.repath_cooldown, 0);
     }
 
     #[test]
     fn navigation_progress_prevents_false_stuck_detection() {
-        let mut mob = MobData::new(MobKind::Zombie);
+        let mut nav = crate::entity::MobNavigation::default();
         let waypoint = BlockPos::new(30, 64, 0);
-        mob.path = vec![waypoint];
+        nav.path = vec![waypoint];
         for tick in 0..=100 {
             let pos = Vec3::new(0.5 + f64::from(tick) * 0.03, 64.0, 0.5);
-            assert!(!mob.navigation_stuck(pos, 0.23, waypoint));
+            assert!(!nav.navigation_stuck(pos, 0.23, waypoint));
         }
-        assert_eq!(mob.path, vec![waypoint]);
+        assert_eq!(nav.path, vec![waypoint]);
     }
 
     #[test]

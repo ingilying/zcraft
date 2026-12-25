@@ -9,7 +9,10 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::core::Vec3;
-use crate::entity::{Entity, EntityId, GameMode, ItemStack, PLAYER_INVENTORY_SLOTS};
+use crate::entity::{
+    EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, PLAYER_INVENTORY_SLOTS,
+    PlayerBundle, PlayerState, Transform,
+};
 use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_gzip_named_root};
 
 use super::ServerLevel;
@@ -84,18 +87,21 @@ impl ServerLevel {
 
     /// Writes the player's state to `playerdata/<uuid>.dat`.
     pub(super) fn save_player(&self, entity_id: EntityId) {
-        let Some(entity) = self.entities.get(&entity_id) else {
+        let mut q = self.entities.query_one::<(
+            &EntityIdentity,
+            &Transform,
+            Option<&LivingStats>,
+            &PlayerState,
+        )>(entity_id);
+        let Ok((ident, tf, living_opt, player)) = q.get() else {
             return;
         };
-        let Some(player) = entity.player.as_ref() else {
-            return;
-        };
-        let Some(path) = self.player_data_path(entity.uuid) else {
+        let Some(path) = self.player_data_path(ident.uuid) else {
             return;
         };
 
         let mut tag = NbtCompound::new();
-        let (hi, lo) = entity.uuid.as_u64_pair();
+        let (hi, lo) = ident.uuid.as_u64_pair();
         tag.insert(
             "UUID",
             NbtTag::IntArray(vec![
@@ -105,7 +111,7 @@ impl ServerLevel {
                 lo as i32,
             ]),
         );
-        let p = entity.transform.position;
+        let p = tf.position;
         tag.insert(
             "Pos",
             NbtTag::List(vec![
@@ -116,13 +122,10 @@ impl ServerLevel {
         );
         tag.insert(
             "Rotation",
-            NbtTag::List(vec![
-                NbtTag::Float(entity.transform.yaw),
-                NbtTag::Float(entity.transform.pitch),
-            ]),
+            NbtTag::List(vec![NbtTag::Float(tf.yaw), NbtTag::Float(tf.pitch)]),
         );
-        tag.insert("Dimension", NbtTag::String(entity.dimension.clone()));
-        if let Some(living) = &entity.living {
+        tag.insert("Dimension", NbtTag::String(ident.dimension.clone()));
+        if let Some(living) = living_opt {
             tag.insert("Health", NbtTag::Float(living.health));
             tag.insert("foodLevel", NbtTag::Int(living.food));
             tag.insert("foodSaturationLevel", NbtTag::Float(living.saturation));
@@ -214,9 +217,9 @@ impl ServerLevel {
         }
     }
 
-    /// Applies `playerdata/<uuid>.dat` to a freshly joined player, if it exists.
-    pub(super) fn load_player(&self, entity: &mut Entity) {
-        let Some(path) = self.player_data_path(entity.uuid) else {
+    /// Applies `playerdata/<uuid>.dat` to a freshly constructed player bundle, if it exists.
+    pub(super) fn load_player(&self, bundle: &mut PlayerBundle) {
+        let Some(path) = self.player_data_path(bundle.identity.uuid) else {
             return;
         };
         let Ok(bytes) = std::fs::read(&path) else {
@@ -229,7 +232,7 @@ impl ServerLevel {
         };
 
         // Position only when the saved dimension matches; otherwise keep the spawn dimension
-        if root.get_string("Dimension") == Some(entity.dimension.as_str())
+        if root.get_string("Dimension") == Some(bundle.identity.dimension.as_str())
             && let Some(pos) = root.get_list("Pos").filter(|l| l.len() == 3)
         {
             let coords: Vec<f64> = pos
@@ -240,38 +243,35 @@ impl ServerLevel {
                     _ => 0.0,
                 })
                 .collect();
-            entity.transform.position = Vec3::new(coords[0], coords[1], coords[2]);
+            bundle.transform.position = Vec3::new(coords[0], coords[1], coords[2]);
             if let Some(rotation) = root.get_list("Rotation").filter(|l| l.len() == 2) {
-                entity.transform.yaw = nbt_float(&rotation[0]);
-                entity.transform.pitch = nbt_float(&rotation[1]);
+                bundle.transform.yaw = nbt_float(&rotation[0]);
+                bundle.transform.pitch = nbt_float(&rotation[1]);
             }
         }
 
-        if let Some(living) = entity.living.as_mut() {
-            if let Some(NbtTag::Float(health)) = root.get("Health") {
-                living.health = health.clamp(0.0, living.max_health);
-                living.dead = living.health <= 0.0;
-            }
-            living.food = root.get_int("foodLevel").unwrap_or(living.food);
-            if let Some(NbtTag::Float(saturation)) = root.get("foodSaturationLevel") {
-                living.saturation = *saturation;
-            }
-            if let Some(NbtTag::Float(exhaustion)) = root.get("foodExhaustionLevel") {
-                living.exhaustion = *exhaustion;
-            }
-            living.fall_distance = root
-                .get("FallDistance")
-                .map(|t| match t {
-                    NbtTag::Double(v) => *v,
-                    NbtTag::Float(v) => f64::from(*v),
-                    _ => 0.0,
-                })
-                .unwrap_or(0.0);
+        let living = &mut bundle.living;
+        if let Some(NbtTag::Float(health)) = root.get("Health") {
+            living.health = health.clamp(0.0, living.max_health);
+            living.dead = living.health <= 0.0;
         }
+        living.food = root.get_int("foodLevel").unwrap_or(living.food);
+        if let Some(NbtTag::Float(saturation)) = root.get("foodSaturationLevel") {
+            living.saturation = *saturation;
+        }
+        if let Some(NbtTag::Float(exhaustion)) = root.get("foodExhaustionLevel") {
+            living.exhaustion = *exhaustion;
+        }
+        living.fall_distance = root
+            .get("FallDistance")
+            .map(|t| match t {
+                NbtTag::Double(v) => *v,
+                NbtTag::Float(v) => f64::from(*v),
+                _ => 0.0,
+            })
+            .unwrap_or(0.0);
 
-        let Some(player) = entity.player.as_mut() else {
-            return;
-        };
+        let player = &mut *bundle.player;
         if let Some(mode) = root.get_int("playerGameType") {
             player.game_mode = match mode {
                 1 => GameMode::Creative,
@@ -380,16 +380,16 @@ impl ServerLevel {
                 }
             }
         }
-        player.current_chunk = entity.transform.position.block_pos().chunk_pos();
+        player.current_chunk = bundle.transform.position.block_pos().chunk_pos();
     }
 
     /// Saves every online player (called on shutdown).
     pub(in crate::server) fn save_all_players(&self) {
         let ids: Vec<EntityId> = self
             .entities
-            .values()
-            .filter(|e| e.player.is_some())
-            .map(|e| e.id)
+            .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+            .iter()
+            .map(|ident| ident.id)
             .collect();
         for id in ids {
             self.save_player(id);
@@ -440,20 +440,19 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         level.handle_player_join(1, uuid, "tester".to_owned(), Vec::new(), 4, tx);
         {
-            let entity = level.entities.get_mut(&1).unwrap();
-            entity.transform.position = Vec3::new(12.5, -40.0, -7.5);
-            entity.transform.yaw = 90.0;
-            if let Some(living) = entity.living.as_mut() {
-                living.health = 7.0;
-                living.food = 11;
-            }
-            if let Some(player) = entity.player.as_mut() {
-                player.game_mode = GameMode::Survival;
-                player.inventory.selected_hotbar = 3;
-                player
-                    .inventory
-                    .set(9, ItemStack::from_name("minecraft:diamond", 5).unwrap());
-            }
+            let (tf, living, player) = level
+                .entities
+                .query_one_mut::<(&mut Transform, &mut LivingStats, &mut PlayerState)>(1)
+                .unwrap();
+            tf.position = Vec3::new(12.5, -40.0, -7.5);
+            tf.yaw = 90.0;
+            living.health = 7.0;
+            living.food = 11;
+            player.game_mode = GameMode::Survival;
+            player.inventory.selected_hotbar = 3;
+            player
+                .inventory
+                .set(9, ItemStack::from_name("minecraft:diamond", 5).unwrap());
         }
         level.save_player(1);
         assert!(dir.join("playerdata").join(format!("{uuid}.dat")).exists());
@@ -473,12 +472,13 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         level.handle_player_join(1, uuid, "tester".to_owned(), Vec::new(), 4, tx);
 
-        let entity = &level.entities[&1];
-        assert_eq!(entity.transform.position, Vec3::new(12.5, -40.0, -7.5));
-        assert_eq!(entity.transform.yaw, 90.0);
-        assert_eq!(entity.living.as_ref().unwrap().health, 7.0);
-        assert_eq!(entity.living.as_ref().unwrap().food, 11);
-        let player = entity.player.as_ref().unwrap();
+        let tf = level.entities.transform(1).unwrap();
+        assert_eq!(tf.position, Vec3::new(12.5, -40.0, -7.5));
+        assert_eq!(tf.yaw, 90.0);
+        let living = level.entities.living(1).unwrap();
+        assert_eq!(living.health, 7.0);
+        assert_eq!(living.food, 11);
+        let player = level.entities.player(1).unwrap();
         assert_eq!(player.game_mode, GameMode::Survival);
         assert_eq!(player.inventory.selected_hotbar, 3);
         assert_eq!(player.inventory.get(9).count, 5);

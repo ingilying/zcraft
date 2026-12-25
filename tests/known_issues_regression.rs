@@ -63,13 +63,8 @@ async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
     // Move player away and switch to Spectator first.
     level.handle_player_move(1, Vec3::new(0.5, -48.0, 0.5), None, None, true);
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Spectator;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Spectator)
+        .unwrap();
 
     // Spawn diamond 2 blocks above the ground right over the spectator.
     let diamonds = ItemStack::from_name("minecraft:diamond", 3).unwrap();
@@ -82,31 +77,25 @@ async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
     }
 
     // Spectator must NOT pick up the item, and gravity must have landed it on the floor (y = -48.0).
-    let item = level
-        .entities
-        .get(&item_id)
+    let item_tf = level
+        .entity_transform(item_id)
         .expect("spectator should not pick up item");
     assert!(
-        (item.transform.position.y - (-48.0)).abs() < 1e-3,
+        (item_tf.position.y - (-48.0)).abs() < 1e-3,
         "item should land on floor at y=-48.0, got {}",
-        item.transform.position.y
+        item_tf.position.y
     );
-    assert!(item.transform.on_ground);
+    assert!(item_tf.on_ground);
 
     // Switch to Survival and stand 1.2 blocks away horizontally (within inflated AABB 0.3 + 1.0 + 0.125 = 1.425).
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
     level.handle_player_move(1, Vec3::new(1.7, -48.0, 0.5), None, None, true);
     level.tick().await;
 
     assert!(
-        !level.entities.contains_key(&item_id),
+        !level.has_entity(item_id),
         "survival player within inflated AABB should pick up landed item"
     );
 }
@@ -129,14 +118,14 @@ async fn bug04_nether_player_persistence_and_accept_teleport_guard() {
     level.tick().await;
 
     // Place player in Nether with custom position and pending teleport guard.
-    {
-        let e = level.entities.get_mut(&1).unwrap();
-        e.dimension = DIM_THE_NETHER.to_owned();
-        e.transform.position = Vec3::new(42.5, 70.0, -18.5);
-        e.transform.yaw = 135.0;
-        e.player.as_mut().unwrap().game_mode = GameMode::Survival;
-        e.player.as_mut().unwrap().pending_teleport_id = Some(99);
-    }
+    level.set_entity_dimension(1, DIM_THE_NETHER);
+    level.set_entity_transform(1, Vec3::new(42.5, 70.0, -18.5), Some(135.0), None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.pending_teleport_id = Some(99);
+        })
+        .unwrap();
 
     // Stale PlayerMove while pending_teleport_id is Some(99) must be ignored!
     handle.send(LevelAction::PlayerMove {
@@ -148,7 +137,7 @@ async fn bug04_nether_player_persistence_and_accept_teleport_guard() {
     });
     level.tick().await;
     assert_eq!(
-        level.entities[&1].transform.position,
+        level.entity_position(1).unwrap(),
         Vec3::new(42.5, 70.0, -18.5),
         "stale PlayerMove before AcceptTeleportation must not overwrite position"
     );
@@ -167,7 +156,7 @@ async fn bug04_nether_player_persistence_and_accept_teleport_guard() {
     });
     level.tick().await;
     assert_eq!(
-        level.entities[&1].transform.position,
+        level.entity_position(1).unwrap(),
         Vec3::new(45.5, 70.0, -18.5)
     );
 
@@ -191,18 +180,18 @@ async fn bug05_mining_recalcs_after_landing_and_completes_delayed_destroy() {
     level.tick().await;
 
     // Survival mode with iron pickaxe.
-    {
-        let e = level.entities.get_mut(&1).unwrap();
-        let p = e.player.as_mut().unwrap();
-        p.game_mode = GameMode::Survival;
-        p.inventory.set(
-            36,
-            ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap(),
-        );
-        p.inventory.selected_hotbar = 0;
-        // Start mid-air (0.2x penalty on tick 0)!
-        e.transform.on_ground = false;
-    }
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap(),
+            );
+            p.inventory.selected_hotbar = 0;
+        })
+        .unwrap();
+    // Start mid-air (0.2x penalty on tick 0)!
+    level.set_entity_on_ground(1, false);
 
     let pos = BlockPos::new(1, -48, 0);
     let stone = GameRegistries::global()
@@ -219,7 +208,7 @@ async fn bug05_mining_recalcs_after_landing_and_completes_delayed_destroy() {
     level.tick().await;
 
     // Land on the ground immediately on the next tick.
-    level.entities.get_mut(&1).unwrap().transform.on_ground = true;
+    level.set_entity_on_ground(1, true);
 
     // Iron pickaxe on stone: speed=6, hardness=1.5, divisor=30 => delta = 6/45 = 0.1333/tick (~8 ticks).
     // Tick 4 times -> progress ~0.56 (< 0.7), then send STOP_DESTROY_BLOCK early (tests delayed_destroy!).
@@ -293,16 +282,16 @@ async fn bug06_2x2_deep_water_pool_refills_and_empty_bucket_use_item_scoops() {
     // Test empty bucket scooping via UseItem fluid raycast.
     let (_uuid, _rx) = join_player(&handle, 1, "Scooper");
     level.tick().await;
-    {
-        let e = level.entities.get_mut(&1).unwrap();
-        // Stand next to (4, -46, 4) looking down at it: eye at (4.5, -44.38, 4.5), pitch = 90 (straight down).
-        e.transform.position = Vec3::new(4.5, -46.0, 4.5);
-        let p = e.player.as_mut().unwrap();
-        p.game_mode = GameMode::Survival;
-        p.inventory
-            .set(36, ItemStack::from_name("minecraft:bucket", 1).unwrap());
-        p.inventory.selected_hotbar = 0;
-    }
+    // Stand next to (4, -46, 4) looking down at it: eye at (4.5, -44.38, 4.5), pitch = 90 (straight down).
+    level.set_entity_position(1, Vec3::new(4.5, -46.0, 4.5));
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bucket", 1).unwrap());
+            p.inventory.selected_hotbar = 0;
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerUseItem {
         entity_id: 1,
         hand: 0,
@@ -312,12 +301,9 @@ async fn bug06_2x2_deep_water_pool_refills_and_empty_bucket_use_item_scoops() {
     });
     level.tick().await;
 
-    let held = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .get(36);
+    let held = level
+        .with_player(1, |p| p.inventory.get(36).clone())
+        .unwrap();
     assert_eq!(
         regs.items
             .get_key_by_id(held.item_id)
@@ -340,7 +326,7 @@ async fn bug07_hostile_mobs_stroll_and_creeper_cancels_swell_in_creative() {
     let (_uuid, _rx) = join_player(&handle, 1, "CreativePlayer");
     level.tick().await;
     assert_eq!(
-        level.entities[&1].player.as_ref().unwrap().game_mode,
+        level.with_player(1, |p| p.game_mode).unwrap(),
         GameMode::Creative
     );
 
@@ -351,35 +337,23 @@ async fn bug07_hostile_mobs_stroll_and_creeper_cancels_swell_in_creative() {
         .unwrap();
 
     // Put creeper mid-swell (as if player just switched to Creative).
-    {
-        let cmob = level
-            .entities
-            .get_mut(&creeper_id)
-            .unwrap()
-            .mob
-            .as_mut()
-            .unwrap();
-        cmob.creeper_swell_dir = 1;
-        cmob.creeper_fuse = 15;
-    }
+    assert!(level.set_mob_creeper_swell(creeper_id, 1, 15));
 
     for _ in 0..80 {
         level.tick().await;
     }
 
-    let zombie_pos = level.entities[&zombie_id].transform.position;
+    let zombie_pos = level.entity_position(zombie_id).unwrap();
     assert!(
         zombie_pos.distance_squared(start_pos) > 0.25,
         "zombie should stroll instead of freezing in Creative mode (start={start_pos:?}, end={zombie_pos:?})"
     );
 
-    let creeper = level
-        .entities
-        .get(&creeper_id)
+    let (fuse, swell_dir, _) = level
+        .mob_creeper_state(creeper_id)
         .expect("creeper should not detonate on Creative player");
-    let cmob = creeper.mob.as_ref().unwrap();
-    assert_eq!(cmob.creeper_swell_dir, -1);
-    assert_eq!(cmob.creeper_fuse, 0);
+    assert_eq!(swell_dir, -1);
+    assert_eq!(fuse, 0);
 }
 
 #[tokio::test]

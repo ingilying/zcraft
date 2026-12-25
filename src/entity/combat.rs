@@ -89,7 +89,7 @@ pub fn protection_epf_for(stacks: &[&ItemStack], is_fall: bool) -> u8 {
         if stack.is_empty() {
             continue;
         }
-        for (ench_id, level) in &stack.components.enchantments {
+        for (ench_id, level) in &stack.components().enchantments {
             if let Some(name) = tables.enchantment_name(u32::from(*ench_id)) {
                 let weight = if name == "minecraft:protection" {
                     1

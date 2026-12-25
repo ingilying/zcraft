@@ -1,0 +1,682 @@
+//! Core `hecs` ECS components for ZCraft entities.
+//!
+//! Organized into orthogonal layers matching `docs/HECS_MIGRATION_PLAN.md`:
+//! - Layer 1: Mandatory identity/spatial/activation components present on every entity.
+//! - Layer 2: Cross-cutting capability components shared across entity families.
+//! - Layer 3: Non-living entity components.
+//! - Layer 4: Species-specific mob state components.
+
+use std::ops::{Deref, DerefMut};
+
+use uuid::Uuid;
+
+use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
+
+use super::ai::{DoorVisit, GoalSelector};
+use super::{
+    EntityId, EntityKind, ExperienceOrbData, FallingBlockData, GameMode, Inventory, ItemEntityData,
+    ItemStack, LivingStats, MobKind, PlayerData, PrimedTntData, ProjectileData, Transform,
+    VehicleData,
+};
+
+/// Layer 1 mandatory identity component present on every entity in [`crate::entity::EntityStore`].
+#[derive(Debug, Clone)]
+pub struct EntityIdentity {
+    pub id: EntityId,
+    pub uuid: Uuid,
+    pub entity_type_id: u32,
+    pub kind: EntityKind,
+    pub dimension: String,
+}
+
+/// Layer 1 linear velocity component.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Velocity(pub Vec3);
+
+impl Velocity {
+    pub const ZERO: Self = Self(Vec3::ZERO);
+}
+
+impl Deref for Velocity {
+    type Target = Vec3;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Velocity {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Layer 1 axis-aligned bounding box dimensions (`half_width` in X/Z, full `height` in Y).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Collider {
+    pub half_width: f64,
+    pub height: f64,
+}
+
+impl Collider {
+    pub const fn new(half_width: f64, height: f64) -> Self {
+        Self { half_width, height }
+    }
+
+    /// Computes this entity's world-space AABB at `pos`.
+    #[inline]
+    pub fn bounding_box(self, pos: Vec3) -> Aabb {
+        Aabb::new(
+            pos.x - self.half_width,
+            pos.y,
+            pos.z - self.half_width,
+            pos.x + self.half_width,
+            pos.y + self.height,
+            pos.z + self.half_width,
+        )
+    }
+}
+
+/// Layer 1 Paper Entity Activation Range (EAR) state.
+///
+/// Stored as fixed component fields (never Marker add/remove) to prevent archetype migrations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivationState {
+    pub active: bool,
+    pub active_until_tick: u64,
+    pub dirty: bool,
+}
+
+impl Default for ActivationState {
+    fn default() -> Self {
+        Self {
+            active: true,
+            active_until_tick: 0,
+            dirty: true,
+        }
+    }
+}
+
+/// Standard Layer 1 mandatory bundle attached to every spawned entity.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct CoreBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+}
+
+/// Heap-boxed player state component so player archetypes hold only an 8-byte pointer
+/// instead of inlining ~20 KB of inventory/menu/ender-chest data.
+#[derive(Debug, Clone)]
+pub struct PlayerState(pub Box<PlayerData>);
+
+impl PlayerState {
+    pub fn new(data: PlayerData) -> Self {
+        Self(Box::new(data))
+    }
+}
+
+impl Deref for PlayerState {
+    type Target = PlayerData;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for PlayerState {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Native bundle for online player entities.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct PlayerBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub living: LivingStats,
+    pub player: PlayerState,
+}
+
+impl PlayerBundle {
+    /// Creates a new player bundle with standard Minecraft bounding dimensions (`0.6 x 1.8 x 0.6`).
+    pub fn new(
+        id: EntityId,
+        uuid: Uuid,
+        name: String,
+        properties: Vec<ProfileProperty>,
+        dimension: String,
+        spawn_pos: Vec3,
+        view_distance: i32,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        Self {
+            identity: EntityIdentity {
+                id,
+                uuid,
+                entity_type_id: regs.player_entity_type_id(),
+                kind: EntityKind::Player,
+                dimension,
+            },
+            transform: Transform::new(spawn_pos, 0.0, 0.0, true),
+            velocity: Velocity::ZERO,
+            collider: Collider::new(0.3, 1.8),
+            activation: ActivationState::default(),
+            living: LivingStats::default(),
+            player: PlayerState::new(PlayerData {
+                name,
+                properties,
+                game_mode: GameMode::Creative,
+                inventory: Inventory::with_default_hotbar(),
+                current_chunk: spawn_pos.block_pos().chunk_pos(),
+                view_distance,
+                portal_cooldown: 0,
+                sneaking: false,
+                sprinting: false,
+                flying: false,
+                skin_parts: 0,
+                main_hand: 1,
+                next_container_id: 1,
+                open_menu: None,
+                mining: None,
+                ticks_since_last_attack: 0,
+                using_item: None,
+                effects: Vec::new(),
+                xp_level: 0,
+                xp_progress: 0.0,
+                total_xp: 0,
+                xp_seed: 0,
+                regen_timer: 0,
+                starve_timer: 0,
+                shield_cooldown_ticks: 0,
+                respawn_point: None,
+                sleeping_pos: None,
+                sleep_ticks: 0,
+                fall_flying: false,
+                fall_flying_ticks: 0,
+                fishing_bobber_id: None,
+                ender_items: std::array::from_fn(|_| ItemStack::empty()),
+                riding_vehicle_id: None,
+                pending_teleport_id: None,
+            }),
+        }
+    }
+}
+
+/// Native Layer 3 bundle for dropped `ItemEntity` instances.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct ItemBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub item: ItemEntityData,
+}
+
+impl ItemBundle {
+    /// Creates a dropped `ItemEntity` bundle (`0.25 x 0.25 x 0.25`) with `pickup_delay_ticks`.
+    pub fn new(
+        id: EntityId,
+        uuid: Uuid,
+        dimension: String,
+        stack: ItemStack,
+        position: Vec3,
+        pickup_delay_ticks: u16,
+    ) -> Self {
+        let regs = GameRegistries::global();
+        Self {
+            identity: EntityIdentity {
+                id,
+                uuid,
+                entity_type_id: regs.item_entity_type_id(),
+                kind: EntityKind::Item,
+                dimension,
+            },
+            transform: Transform::new(position, 0.0, 0.0, true),
+            velocity: Velocity::ZERO,
+            collider: Collider::new(0.125, 0.25),
+            activation: ActivationState::default(),
+            item: ItemEntityData {
+                stack,
+                pickup_delay_ticks,
+                age_ticks: 0,
+            },
+        }
+    }
+}
+
+/// Native Layer 3 bundle for `ExperienceOrb` entities.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct ExperienceOrbBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub xp_orb: ExperienceOrbData,
+}
+
+/// Native Layer 3 bundle for gravity-affected `FallingBlock` entities.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct FallingBlockBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub falling_block: FallingBlockData,
+}
+
+/// Native Layer 3 bundle for `PrimedTnt` entities.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct PrimedTntBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub primed_tnt: PrimedTntData,
+}
+
+/// Native Layer 3 bundle for arrows, fireballs, thrown items, ender eyes, and bobbers.
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct ProjectileBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub projectile: ProjectileData,
+}
+
+/// Native Layer 3 bundle for rideable vehicles (boat, minecart, horse).
+#[derive(hecs::Bundle, Debug, Clone)]
+pub struct VehicleBundle {
+    pub identity: EntityIdentity,
+    pub transform: Transform,
+    pub velocity: Velocity,
+    pub collider: Collider,
+    pub activation: ActivationState,
+    pub vehicle: VehicleData,
+}
+
+/// Whether an entity obstructs block placement (`Entity.blocksBuilding` in Paper/Vanilla).
+#[inline]
+pub fn entity_blocks_building(
+    kind: EntityKind,
+    living: Option<&LivingStats>,
+    player: Option<&PlayerState>,
+) -> bool {
+    if living.is_some_and(|l| l.dead) {
+        return false;
+    }
+    match kind {
+        EntityKind::Player => player.is_none_or(|p| p.game_mode != GameMode::Spectator),
+        EntityKind::Mob
+        | EntityKind::Vehicle
+        | EntityKind::FallingBlock
+        | EntityKind::PrimedTnt => true,
+        EntityKind::Item | EntityKind::ExperienceOrb | EntityKind::Projectile => false,
+    }
+}
+
+/// Layer 2 core mob AI state present on every mob entity.
+#[derive(Debug, Clone)]
+pub struct MobCore {
+    pub mob_kind: MobKind,
+    /// Runtime goal ownership; rebuilt from current conditions after loading.
+    pub goal_selector: GoalSelector,
+    pub attack_cooldown: u16,
+    /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
+    pub no_action_ticks: u32,
+    /// Persistent mobs (bred, named, or tamed) never naturally despawn.
+    pub persistence_required: bool,
+    pub attack_goal_ticks: u16,
+    pub aggressive: bool,
+    /// Remaining ticks of burning (e.g. undead in daylight).
+    pub fire_ticks: u16,
+    /// Cooldown until next random stroll pick.
+    pub stroll_cooldown: u16,
+}
+
+impl MobCore {
+    pub fn new(mob_kind: MobKind) -> Self {
+        Self {
+            mob_kind,
+            goal_selector: GoalSelector::default(),
+            attack_cooldown: 0,
+            no_action_ticks: 0,
+            persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
+            attack_goal_ticks: 0,
+            aggressive: false,
+            fire_ticks: 0,
+            stroll_cooldown: 40,
+        }
+    }
+}
+
+/// Layer 2 pathfinding & stuck-detection state present on every mob entity.
+#[derive(Debug, Clone, Default)]
+pub struct MobNavigation {
+    pub path: Vec<BlockPos>,
+    pub path_index: usize,
+    pub repath_cooldown: u16,
+    /// Runtime progress check for Paper's 100-tick stuck detection.
+    pub stuck_check_pos: Option<Vec3>,
+    pub stuck_check_ticks: u16,
+    pub timeout_node: Option<BlockPos>,
+    pub timeout_ticks: u16,
+    /// Doors opened while following a path; closed after the mob passes through.
+    pub opened_doors: Vec<DoorVisit>,
+}
+
+impl MobNavigation {
+    pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
+        let anchor = *self.stuck_check_pos.get_or_insert(pos);
+        self.stuck_check_ticks = self.stuck_check_ticks.saturating_add(1);
+        if self.timeout_node == Some(waypoint) {
+            self.timeout_ticks = self.timeout_ticks.saturating_add(1);
+        } else {
+            self.timeout_node = Some(waypoint);
+            self.timeout_ticks = 0;
+        }
+        let distance = pos.distance_squared(Vec3::new(
+            f64::from(waypoint.x) + 0.5,
+            f64::from(waypoint.y),
+            f64::from(waypoint.z) + 0.5,
+        ));
+        let timeout_limit = if speed > 0.0 {
+            distance.sqrt() / speed * 20.0 * 3.0
+        } else {
+            f64::INFINITY
+        };
+        let timed_out = f64::from(self.timeout_ticks) > timeout_limit;
+        let stalled = self.stuck_check_ticks > 100
+            && pos.distance_squared(anchor) < (speed.min(1.0).powi(2) * 25.0).powi(2);
+        if self.stuck_check_ticks > 100 {
+            self.stuck_check_ticks = 0;
+            self.stuck_check_pos = Some(pos);
+        }
+        if stalled || timed_out {
+            self.path.clear();
+            self.path_index = 0;
+            self.repath_cooldown = 0;
+            self.timeout_node = None;
+            self.timeout_ticks = 0;
+            return true;
+        }
+        false
+    }
+
+    pub fn reset_navigation_progress(&mut self) {
+        self.stuck_check_pos = None;
+        self.stuck_check_ticks = 0;
+        self.timeout_node = None;
+        self.timeout_ticks = 0;
+    }
+}
+
+/// Layer 2 combat target, retaliation memory, and anger timer present on every mob entity.
+#[derive(Debug, Clone, Default)]
+pub struct MobCombatTarget {
+    pub target_entity: Option<EntityId>,
+    /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
+    pub hurt_by_target: Option<EntityId>,
+    pub hurt_by_ticks: u16,
+    /// UUID of the persisted target, resolved to a live `target_entity` after loading.
+    pub target_uuid: Option<Uuid>,
+    /// Remaining ticks of anger state (Enderman, ZombifiedPiglin, Wolf).
+    pub angry_ticks: u16,
+}
+
+/// Layer 2 hand equipment component mounted on equipment-bearing mobs (Skeleton, WitherSkeleton, etc.).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HandEquipment {
+    pub main_hand: ItemStack,
+    pub off_hand: ItemStack,
+}
+
+impl HandEquipment {
+    pub fn holds_bow(&self) -> bool {
+        !self.main_hand.is_empty()
+            && GameRegistries::global().item_id("minecraft:bow") == Some(self.main_hand.item_id)
+    }
+}
+
+/// Layer 2 breeding, baby, and panic state mounted on ageable/passive mobs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ageable {
+    pub is_baby: bool,
+    pub love_ticks: u16,
+    pub panic_ticks: u16,
+}
+
+/// Layer 2 taming state mounted on tameable mobs (`Wolf`, `Cat`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tameable {
+    pub owner_uuid: Option<Uuid>,
+    pub sitting: bool,
+}
+
+/// Layer 2 lead attachment state mounted on leashable mobs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leashable {
+    pub leashed_to: Option<EntityId>,
+}
+
+/// Layer 4 species-specific state mounted only on `Creeper`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreeperState {
+    pub fuse: u8,
+    pub swell_dir: i32,
+    pub powered: bool,
+}
+
+impl Default for CreeperState {
+    fn default() -> Self {
+        Self {
+            fuse: 0,
+            swell_dir: -1,
+            powered: false,
+        }
+    }
+}
+
+/// Layer 4 species-specific state mounted only on `Sheep`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SheepState {
+    pub sheared: bool,
+}
+
+/// Layer 4 ranged attack state mounted on ranged mobs (`Skeleton`, `Blaze`, `Ghast`, `Witch`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkeletonRangedState {
+    pub ranged_cooldown: u16,
+    pub bow_see_ticks: i16,
+    pub bow_draw_ticks: u8,
+    pub bow_strafe_ticks: u8,
+    pub bow_strafe_clockwise: bool,
+    pub bow_strafe_backwards: bool,
+}
+
+/// Layer 4 laser beam charge state mounted only on `Guardian`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuardianState {
+    pub beam_ticks: u16,
+}
+
+/// Layer 4 trade profession/level/XP/uses state mounted on `Villager` and `ZombieVillager`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VillagerState {
+    pub profession: i32,
+    pub level: i32,
+    pub xp: i32,
+    pub trade_uses: Vec<i32>,
+}
+
+impl Default for VillagerState {
+    fn default() -> Self {
+        Self {
+            profession: 0,
+            level: 1,
+            xp: 0,
+            trade_uses: Vec::new(),
+        }
+    }
+}
+
+/// Whether `kind` mounts [`Ageable`].
+#[inline]
+pub const fn mob_has_ageable(kind: MobKind) -> bool {
+    matches!(
+        kind,
+        MobKind::Pig
+            | MobKind::Cow
+            | MobKind::Sheep
+            | MobKind::Chicken
+            | MobKind::Villager
+            | MobKind::ZombieVillager
+            | MobKind::Wolf
+            | MobKind::Cat
+            | MobKind::Zombie
+            | MobKind::Drowned
+    )
+}
+
+/// Whether `kind` mounts [`Tameable`].
+#[inline]
+pub const fn mob_has_tameable(kind: MobKind) -> bool {
+    matches!(kind, MobKind::Wolf | MobKind::Cat)
+}
+
+/// Whether `kind` mounts [`Leashable`].
+#[inline]
+pub const fn mob_has_leashable(kind: MobKind) -> bool {
+    matches!(
+        kind,
+        MobKind::Pig
+            | MobKind::Cow
+            | MobKind::Sheep
+            | MobKind::Chicken
+            | MobKind::Wolf
+            | MobKind::Cat
+            | MobKind::IronGolem
+    )
+}
+
+/// Whether `kind` mounts [`HandEquipment`] by default.
+#[inline]
+pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
+    matches!(kind, MobKind::Skeleton | MobKind::WitherSkeleton)
+}
+
+/// Whether `kind` mounts [`SkeletonRangedState`].
+#[inline]
+pub const fn mob_has_ranged(kind: MobKind) -> bool {
+    matches!(
+        kind,
+        MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch
+    )
+}
+
+/// Whether `kind` mounts [`VillagerState`].
+#[inline]
+pub const fn mob_has_villager_state(kind: MobKind) -> bool {
+    matches!(kind, MobKind::Villager | MobKind::ZombieVillager)
+}
+
+/// Composes a native ECS mob entity into `builder` with only the orthogonal capability
+/// and species-specific components required by `mob_kind`.
+///
+/// Returns the MC 26.3 registry `entity_type_id` resolved for `mob_kind`.
+pub fn build_mob_entity(
+    builder: &mut hecs::EntityBuilder,
+    id: EntityId,
+    uuid: Uuid,
+    dimension: String,
+    mob_kind: MobKind,
+    pos: Vec3,
+) -> u32 {
+    let regs = GameRegistries::global();
+    let entity_type_id = Identifier::parse(mob_kind.entity_type_name())
+        .ok()
+        .and_then(|ident| regs.entity_types.id_of(&ident))
+        .unwrap_or(0);
+    let (half_width, height) = mob_kind.dimensions();
+    let max_health = mob_kind.max_health();
+
+    builder.add_bundle(CoreBundle {
+        identity: EntityIdentity {
+            id,
+            uuid,
+            entity_type_id,
+            kind: EntityKind::Mob,
+            dimension,
+        },
+        transform: Transform::new(pos, 0.0, 0.0, true),
+        velocity: Velocity::ZERO,
+        collider: Collider::new(half_width, height),
+        activation: ActivationState::default(),
+    });
+    builder.add(LivingStats {
+        health: max_health,
+        max_health,
+        ..Default::default()
+    });
+    builder.add(MobCore::new(mob_kind));
+    builder.add(MobNavigation::default());
+    builder.add(MobCombatTarget::default());
+
+    if mob_has_default_hand_equipment(mob_kind) {
+        let main_hand = match mob_kind {
+            MobKind::Skeleton => ItemStack::from_name("minecraft:bow", 1),
+            MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
+            _ => None,
+        }
+        .unwrap_or_default();
+        builder.add(HandEquipment {
+            main_hand,
+            off_hand: ItemStack::empty(),
+        });
+    }
+    if mob_has_ageable(mob_kind) {
+        builder.add(Ageable::default());
+    }
+    if mob_has_tameable(mob_kind) {
+        builder.add(Tameable::default());
+    }
+    if mob_has_leashable(mob_kind) {
+        builder.add(Leashable::default());
+    }
+    match mob_kind {
+        MobKind::Creeper => {
+            builder.add(CreeperState::default());
+        }
+        MobKind::Sheep => {
+            builder.add(SheepState::default());
+        }
+        MobKind::Guardian => {
+            builder.add(GuardianState::default());
+        }
+        _ => {}
+    }
+    if mob_has_ranged(mob_kind) {
+        builder.add(SkeletonRangedState::default());
+    }
+    if mob_has_villager_state(mob_kind) {
+        builder.add(VillagerState::default());
+    }
+
+    entity_type_id
+}

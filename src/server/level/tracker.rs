@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::core::{ChunkPos, GameRegistries, Identifier, Vec3};
-use crate::entity::{Entity, EntityId, EntityKind};
+use crate::entity::{EntityId, EntityIdentity, EntityKind, EntityStore, Transform};
 use crate::protocol::packets::{
     VecDeltaCodec, encode_entity_position_sync, encode_move_entity_pos, encode_move_entity_pos_rot,
     encode_move_entity_rot, encode_rotate_head, ids, pack_angle_byte,
@@ -32,8 +32,8 @@ fn ender_dragon_type_id() -> Option<u32> {
 }
 
 #[inline]
-fn tracking_range_chunks_for(entity: &Entity) -> i32 {
-    if Some(entity.entity_type_id) == ender_dragon_type_id() {
+fn tracking_range_chunks_for(entity_type_id: u32) -> i32 {
+    if Some(entity_type_id) == ender_dragon_type_id() {
         DRAGON_TRACKING_RANGE_CHUNKS
     } else {
         DEFAULT_TRACKING_RANGE_CHUNKS
@@ -69,14 +69,14 @@ pub struct TrackedEntity {
 }
 
 impl TrackedEntity {
-    fn new(entity: &Entity, tracking_range_chunks: i32) -> Self {
-        let pos = entity.transform.position;
+    fn new(ident: &EntityIdentity, transform: Transform, tracking_range_chunks: i32) -> Self {
+        let pos = transform.position;
         let range_blocks = f64::from(tracking_range_chunks.max(1) * 16);
-        let yaw = pack_angle_byte(entity.transform.yaw);
-        let pitch = pack_angle_byte(entity.transform.pitch);
+        let yaw = pack_angle_byte(transform.yaw);
+        let pitch = pack_angle_byte(transform.pitch);
         Self {
-            id: entity.id,
-            is_player: entity.kind == EntityKind::Player,
+            id: ident.id,
+            is_player: ident.kind == EntityKind::Player,
             chunk: pos.block_pos().chunk_pos(),
             position: pos,
             last_vis_pos: pos,
@@ -87,7 +87,7 @@ impl TrackedEntity {
             synced_yaw: yaw,
             synced_pitch: pitch,
             synced_head_yaw: yaw,
-            synced_on_ground: entity.transform.on_ground,
+            synced_on_ground: transform.on_ground,
             ticks_since_full_sync: 0,
         }
     }
@@ -170,11 +170,7 @@ impl SpatialEntityTracker {
     /// Reconciles tracker buckets and observer sets with `entities` in `dim_id`.
     ///
     /// Only entities that are new, removed, or moved are re-evaluated against local chunk buckets.
-    pub fn sync_dimension(
-        &mut self,
-        entities: &HashMap<EntityId, Entity>,
-        dim_id: &str,
-    ) -> TrackerSyncDiff {
+    pub fn sync_dimension(&mut self, entities: &EntityStore, dim_id: &str) -> TrackerSyncDiff {
         let mut diff = TrackerSyncDiff::default();
 
         // 1. Detect entities removed from this dimension
@@ -182,13 +178,13 @@ impl SpatialEntityTracker {
             .tracked
             .keys()
             .copied()
-            .filter(|id| entities.get(id).is_none_or(|e| e.dimension != dim_id))
+            .filter(|&id| entities.identity(id).is_none_or(|e| e.dimension != dim_id))
             .collect();
         for id in removed_ids {
             let former_observers = self.remove_entity(id);
             for obs in former_observers {
                 if entities
-                    .get(&obs)
+                    .identity(obs)
                     .is_some_and(|e| e.dimension == dim_id && e.kind == EntityKind::Player)
                 {
                     diff.left.push((obs, id));
@@ -200,50 +196,50 @@ impl SpatialEntityTracker {
         let mut dirty_entities: Vec<EntityId> = Vec::new();
         let mut dirty_players: Vec<EntityId> = Vec::new();
 
-        for entity in entities.values() {
-            if entity.dimension != dim_id {
+        for (ident, transform) in entities.query::<(&EntityIdentity, &Transform)>().iter() {
+            if ident.dimension != dim_id {
                 continue;
             }
-            let pos = entity.transform.position;
+            let pos = transform.position;
             let chunk = pos.block_pos().chunk_pos();
-            let is_player = entity.kind == EntityKind::Player;
+            let is_player = ident.kind == EntityKind::Player;
 
-            if let Some(entry) = self.tracked.get_mut(&entity.id) {
+            if let Some(entry) = self.tracked.get_mut(&ident.id) {
                 if entry.position != pos {
                     let old_chunk = entry.chunk;
                     entry.position = pos;
                     let chunk_changed = old_chunk != chunk;
                     if chunk_changed {
-                        remove_from_bucket(&mut self.by_chunk, old_chunk, entity.id);
-                        self.by_chunk.entry(chunk).or_default().push(entity.id);
+                        remove_from_bucket(&mut self.by_chunk, old_chunk, ident.id);
+                        self.by_chunk.entry(chunk).or_default().push(ident.id);
                         if is_player {
-                            remove_from_bucket(&mut self.player_chunks, old_chunk, entity.id);
-                            self.player_chunks.entry(chunk).or_default().push(entity.id);
+                            remove_from_bucket(&mut self.player_chunks, old_chunk, ident.id);
+                            self.player_chunks.entry(chunk).or_default().push(ident.id);
                         }
                         entry.chunk = chunk;
                     }
                     // Only re-evaluate visibility buckets on chunk crossing or >= 1.0 block displacement
                     if chunk_changed || entry.last_vis_pos.distance_squared(pos) >= 1.0 {
                         entry.last_vis_pos = pos;
-                        dirty_entities.push(entity.id);
+                        dirty_entities.push(ident.id);
                         if is_player {
-                            dirty_players.push(entity.id);
+                            dirty_players.push(ident.id);
                         }
                     }
                 }
             } else {
-                let range_chunks = tracking_range_chunks_for(entity);
+                let range_chunks = tracking_range_chunks_for(ident.entity_type_id);
                 if range_chunks > self.max_tracking_range_chunks {
                     self.max_tracking_range_chunks = range_chunks;
                 }
-                let entry = TrackedEntity::new(entity, range_chunks);
-                self.by_chunk.entry(chunk).or_default().push(entity.id);
+                let entry = TrackedEntity::new(ident, *transform, range_chunks);
+                self.by_chunk.entry(chunk).or_default().push(ident.id);
                 if is_player {
-                    self.player_chunks.entry(chunk).or_default().push(entity.id);
-                    dirty_players.push(entity.id);
+                    self.player_chunks.entry(chunk).or_default().push(ident.id);
+                    dirty_players.push(ident.id);
                 }
-                self.tracked.insert(entity.id, entry);
-                dirty_entities.push(entity.id);
+                self.tracked.insert(ident.id, entry);
+                dirty_entities.push(ident.id);
             }
         }
 
@@ -379,32 +375,33 @@ impl SpatialEntityTracker {
         diff
     }
 
-    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty `entity` and returns
+    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty entity and returns
     /// `(observers, packets)` for zero-copy delivery.
     pub fn encode_transform_update(
         &mut self,
-        entity: &Entity,
+        entity_id: EntityId,
+        transform: Transform,
     ) -> Option<(Vec<EntityId>, Vec<OutboundPacket>)> {
-        let tracked = self.tracked.get_mut(&entity.id)?;
+        let tracked = self.tracked.get_mut(&entity_id)?;
         tracked.ticks_since_full_sync = tracked.ticks_since_full_sync.saturating_add(1);
 
         if tracked.observers.is_empty() {
             // Keep baseline synchronized even with 0 observers so future entrants are accurate.
-            tracked.synced_base = entity.transform.position;
-            let yaw_b = pack_angle_byte(entity.transform.yaw);
-            let pitch_b = pack_angle_byte(entity.transform.pitch);
+            tracked.synced_base = transform.position;
+            let yaw_b = pack_angle_byte(transform.yaw);
+            let pitch_b = pack_angle_byte(transform.pitch);
             tracked.synced_yaw = yaw_b;
             tracked.synced_pitch = pitch_b;
             tracked.synced_head_yaw = yaw_b;
-            tracked.synced_on_ground = entity.transform.on_ground;
+            tracked.synced_on_ground = transform.on_ground;
             tracked.ticks_since_full_sync = 0;
             return None;
         }
 
-        let pos = entity.transform.position;
-        let yaw = entity.transform.yaw;
-        let pitch = entity.transform.pitch;
-        let on_ground = entity.transform.on_ground;
+        let pos = transform.position;
+        let yaw = transform.yaw;
+        let pitch = transform.pitch;
+        let on_ground = transform.on_ground;
         let yaw_b = pack_angle_byte(yaw);
         let pitch_b = pack_angle_byte(pitch);
 
@@ -416,7 +413,7 @@ impl SpatialEntityTracker {
         if force_full {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_ENTITY_POSITION_SYNC,
-                encode_entity_position_sync(entity.id, pos, yaw, pitch, on_ground),
+                encode_entity_position_sync(entity_id, pos, yaw, pitch, on_ground),
             ));
             tracked.synced_base = pos;
             tracked.synced_yaw = yaw_b;
@@ -431,7 +428,7 @@ impl SpatialEntityTracker {
             if pos_changed && rot_changed {
                 pkts.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_POS_ROT,
-                    encode_move_entity_pos_rot(entity.id, dx, dy, dz, yaw, pitch, on_ground),
+                    encode_move_entity_pos_rot(entity_id, dx, dy, dz, yaw, pitch, on_ground),
                 ));
                 tracked.synced_base = VecDeltaCodec::apply_delta(tracked.synced_base, dx, dy, dz);
                 tracked.synced_yaw = yaw_b;
@@ -440,14 +437,14 @@ impl SpatialEntityTracker {
             } else if pos_changed {
                 pkts.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_POS,
-                    encode_move_entity_pos(entity.id, dx, dy, dz, on_ground),
+                    encode_move_entity_pos(entity_id, dx, dy, dz, on_ground),
                 ));
                 tracked.synced_base = VecDeltaCodec::apply_delta(tracked.synced_base, dx, dy, dz);
                 tracked.synced_on_ground = on_ground;
             } else if rot_changed || ground_changed {
                 pkts.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_ROT,
-                    encode_move_entity_rot(entity.id, yaw, pitch, on_ground),
+                    encode_move_entity_rot(entity_id, yaw, pitch, on_ground),
                 ));
                 tracked.synced_yaw = yaw_b;
                 tracked.synced_pitch = pitch_b;
@@ -458,7 +455,7 @@ impl SpatialEntityTracker {
         if yaw_b != tracked.synced_head_yaw || force_full {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_ROTATE_HEAD,
-                encode_rotate_head(entity.id, yaw),
+                encode_rotate_head(entity_id, yaw),
             ));
             tracked.synced_head_yaw = yaw_b;
         }
@@ -488,24 +485,38 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::entity::{MobKind, PlayerBundle, build_mob_entity};
 
-    fn player_at(id: EntityId, x: f64, z: f64) -> Entity {
-        Entity::new_player(
+    fn spawn_player_at(entities: &mut EntityStore, id: EntityId, x: f64, z: f64) {
+        let uuid = Uuid::new_v4();
+        entities.spawn_bundle(
             id,
-            Uuid::new_v4(),
-            format!("P{id}"),
-            Vec::new(),
-            Vec3::new(x, 64.0, z),
-            8,
-        )
+            uuid,
+            PlayerBundle::new(
+                id,
+                uuid,
+                format!("P{id}"),
+                Vec::new(),
+                "minecraft:overworld".to_owned(),
+                Vec3::new(x, 64.0, z),
+                8,
+            ),
+        );
+    }
+
+    fn spawn_mob_at(entities: &mut EntityStore, id: EntityId, kind: MobKind, pos: Vec3) {
+        let uuid = Uuid::new_v4();
+        entities.with_spawn_builder(id, uuid, |b| {
+            build_mob_entity(b, id, uuid, "minecraft:overworld".to_owned(), kind, pos);
+        });
     }
 
     #[test]
     fn tracker_emits_enter_and_leave_across_64_block_boundary() {
         let mut tracker = SpatialEntityTracker::new();
-        let mut entities = HashMap::new();
-        entities.insert(1, player_at(1, 0.0, 0.0));
-        entities.insert(2, player_at(2, 100.0, 0.0));
+        let mut entities = EntityStore::new();
+        spawn_player_at(&mut entities, 1, 0.0, 0.0);
+        spawn_player_at(&mut entities, 2, 100.0, 0.0);
 
         // 100 blocks apart -> no observers
         let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
@@ -513,14 +524,14 @@ mod tests {
         assert!(diff.left.is_empty());
 
         // Move player 2 within 50 blocks -> mutual visibility
-        entities.get_mut(&2).unwrap().transform.position = Vec3::new(50.0, 64.0, 0.0);
+        entities.set_position(2, Vec3::new(50.0, 64.0, 0.0));
         let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
         assert!(diff.entered.contains(&(1, 2)));
         assert!(diff.entered.contains(&(2, 1)));
         assert!(diff.left.is_empty());
 
         // Move player 2 back beyond 64 blocks -> mutual removal
-        entities.get_mut(&2).unwrap().transform.position = Vec3::new(80.0, 64.0, 0.0);
+        entities.set_position(2, Vec3::new(80.0, 64.0, 0.0));
         let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
         assert!(diff.entered.is_empty());
         assert!(diff.left.contains(&(1, 2)));
@@ -530,31 +541,31 @@ mod tests {
     #[test]
     fn delta_encoding_chooses_compact_packets_and_falls_back_above_8_blocks() {
         let mut tracker = SpatialEntityTracker::new();
-        let mut entities = HashMap::new();
-        entities.insert(1, player_at(1, 0.0, 0.0));
-        entities.insert(2, player_at(2, 10.0, 0.0));
+        let mut entities = EntityStore::new();
+        spawn_player_at(&mut entities, 1, 0.0, 0.0);
+        spawn_player_at(&mut entities, 2, 10.0, 0.0);
         tracker.sync_dimension(&entities, "minecraft:overworld");
 
         // Small step -> MoveEntityPos (54)
-        entities.get_mut(&2).unwrap().transform.position = Vec3::new(11.5, 64.0, 0.0);
+        entities.set_position(2, Vec3::new(11.5, 64.0, 0.0));
         let (obs, pkts) = tracker
-            .encode_transform_update(entities.get(&2).unwrap())
+            .encode_transform_update(2, entities.transform(2).unwrap())
             .unwrap();
         assert_eq!(obs, vec![1]);
         assert_eq!(pkts[0].id, ids::PLAY_CB_MOVE_ENTITY_POS);
 
         // Rotation only -> MoveEntityRot (57) + RotateHead (85)
-        entities.get_mut(&2).unwrap().transform.yaw = 90.0;
+        entities.query_one_mut::<&mut Transform>(2).unwrap().yaw = 90.0;
         let (_, pkts) = tracker
-            .encode_transform_update(entities.get(&2).unwrap())
+            .encode_transform_update(2, entities.transform(2).unwrap())
             .unwrap();
         assert_eq!(pkts[0].id, ids::PLAY_CB_MOVE_ENTITY_ROT);
         assert_eq!(pkts[1].id, ids::PLAY_CB_ROTATE_HEAD);
 
         // Teleport > 8 blocks -> EntityPositionSync (35)
-        entities.get_mut(&2).unwrap().transform.position = Vec3::new(30.0, 64.0, 0.0);
+        entities.set_position(2, Vec3::new(30.0, 64.0, 0.0));
         let (_, pkts) = tracker
-            .encode_transform_update(entities.get(&2).unwrap())
+            .encode_transform_update(2, entities.transform(2).unwrap())
             .unwrap();
         assert_eq!(pkts[0].id, ids::PLAY_CB_ENTITY_POSITION_SYNC);
     }
@@ -574,23 +585,24 @@ mod tests {
     #[test]
     fn ender_dragon_uses_10_chunk_tracking_range() {
         let mut tracker = SpatialEntityTracker::new();
-        let mut entities = HashMap::new();
-        entities.insert(1, player_at(1, 0.0, 0.0));
+        let mut entities = EntityStore::new();
+        spawn_player_at(&mut entities, 1, 0.0, 0.0);
         // 120 blocks away (> 64-block default, < 160-block dragon range)
-        let mut dragon = Entity::new_mob(
+        spawn_mob_at(
+            &mut entities,
             2,
-            crate::entity::MobKind::Zombie,
+            MobKind::Zombie,
             Vec3::new(120.0, 80.0, 0.0),
         );
-        dragon.entity_type_id = ender_dragon_type_id().expect("ender_dragon type id");
-        entities.insert(2, dragon);
-        entities.insert(
+        entities
+            .query_one_mut::<&mut EntityIdentity>(2)
+            .unwrap()
+            .entity_type_id = ender_dragon_type_id().expect("ender_dragon type id");
+        spawn_mob_at(
+            &mut entities,
             3,
-            Entity::new_mob(
-                3,
-                crate::entity::MobKind::Zombie,
-                Vec3::new(120.0, 64.0, 0.0),
-            ),
+            MobKind::Zombie,
+            Vec3::new(120.0, 64.0, 0.0),
         );
 
         let diff = tracker.sync_dimension(&entities, "minecraft:overworld");

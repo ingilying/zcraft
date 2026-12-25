@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::{BlockPos, Direction, GameRegistries};
+use crate::entity::{ActivationState, EntityIdentity, EntityKind, Transform, Velocity};
 use crate::world::{
     DIM_OVERWORLD, MAX_SCHEDULED_TICKS_PER_TICK, TickKind, TickPriority, evaluate_redstone_power,
 };
@@ -284,21 +285,21 @@ impl ServerLevel {
     /// Applies gentle flowing-water push velocity to dropped items and mobs immersed in water.
     pub(in crate::server::level) fn tick_fluid_push(&mut self) {
         let regs = GameRegistries::global();
-        let candidates: Vec<(i32, String, BlockPos)> = self
-            .entities
-            .values()
-            .filter(|e| {
-                e.active
-                    && matches!(
-                        e.kind,
-                        crate::entity::EntityKind::Item | crate::entity::EntityKind::Mob
-                    )
-            })
-            .map(|e| (e.id, e.dimension.clone(), e.transform.position.block_pos()))
-            .collect();
+        let dimensions = &self.dimensions;
+        let fallback_chunks = &self.chunks;
 
-        for (eid, dim, bp) in candidates {
-            let st = self.get_world_block_sync(&dim, bp);
+        for (ident, tf, vel, act) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &mut Transform,
+            &mut Velocity,
+            &ActivationState,
+        )>() {
+            if !act.active || !matches!(ident.kind, EntityKind::Item | EntityKind::Mob) {
+                continue;
+            }
+            let dim = &ident.dimension;
+            let bp = tf.position.block_pos();
+            let st = super::block_sync_in(dimensions, fallback_chunks, dim, bp);
             if regs.block_name_from_state(st).as_deref() != Some("minecraft:water") {
                 continue;
             }
@@ -312,7 +313,7 @@ impl ServerLevel {
                 (Direction::West, -1.0, 0.0),
                 (Direction::East, 1.0, 0.0),
             ] {
-                let ns = self.get_world_block_sync(&dim, bp.relative(dir));
+                let ns = super::block_sync_in(dimensions, fallback_chunks, dim, bp.relative(dir));
                 if regs.block_name_from_state(ns).as_deref() == Some("minecraft:water") {
                     let nl = fluid_level_of(ns);
                     let ne = if nl >= 8 { 0 } else { nl };
@@ -322,15 +323,13 @@ impl ServerLevel {
                     }
                 }
             }
-            if (push_x != 0.0 || push_z != 0.0)
-                && let Some(e) = self.entities.get_mut(&eid)
-            {
+            if push_x != 0.0 || push_z != 0.0 {
                 let len = (push_x * push_x + push_z * push_z).sqrt();
-                e.velocity.x += (push_x / len) * 0.014;
-                e.velocity.z += (push_z / len) * 0.014;
-                e.transform.position.x += (push_x / len) * 0.05;
-                e.transform.position.z += (push_z / len) * 0.05;
-                e.dirty_transform = true;
+                vel.0.x += (push_x / len) * 0.014;
+                vel.0.z += (push_z / len) * 0.014;
+                tf.position.x += (push_x / len) * 0.05;
+                tf.position.z += (push_z / len) * 0.05;
+                tf.dirty = true;
             }
         }
     }
@@ -658,8 +657,9 @@ impl ServerLevel {
         if name.ends_with("_pressure_plate") {
             let still_pressed = self
                 .entities
-                .values()
-                .any(|e| e.dimension == dim && e.transform.position.block_pos() == pos);
+                .query::<(&EntityIdentity, &Transform)>()
+                .iter()
+                .any(|(ident, tf)| ident.dimension == dim && tf.position.block_pos() == pos);
             if still_pressed {
                 self.schedule_dim_tick(dim, pos, TickKind::Block, 20, TickPriority::High);
             } else {

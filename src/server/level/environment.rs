@@ -10,7 +10,10 @@
 
 use crate::api::DamageKind;
 use crate::core::{BlockPos, GameRegistries};
-use crate::entity::{EntityId, GameMode};
+use crate::entity::{
+    ActivationState, Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
+    Transform,
+};
 use crate::protocol::entity_data::{
     DATA_AIR_SUPPLY_ID, DATA_SHARED_FLAGS, DATA_TICKS_FROZEN, EntityDataValue,
     encode_set_entity_data, shared_flags,
@@ -30,16 +33,19 @@ impl ServerLevel {
     pub(super) fn tick_environment(&mut self) {
         let targets: Vec<(EntityId, String)> = self
             .entities
-            .values()
-            .filter(|e| {
-                e.living.is_some_and(|l| !l.dead)
-                    && (e.player.is_some() || e.active)
-                    && !e
-                        .player
-                        .as_ref()
-                        .is_some_and(|p| p.game_mode == GameMode::Spectator)
+            .query::<(
+                &EntityIdentity,
+                &ActivationState,
+                &LivingStats,
+                Option<&PlayerState>,
+            )>()
+            .iter()
+            .filter(|(_, act, living, player)| {
+                !living.dead
+                    && (player.is_some() || act.active)
+                    && !player.is_some_and(|p| p.game_mode == GameMode::Spectator)
             })
-            .map(|e| (e.id, e.dimension.clone()))
+            .map(|(ident, _, _, _)| (ident.id, ident.dimension.clone()))
             .collect();
 
         let regs = GameRegistries::global();
@@ -65,7 +71,10 @@ impl ServerLevel {
                 has_frost_walker,
                 has_leather_armor,
             ) = {
-                let Some(e) = self.entities.get(&eid) else {
+                let mut q = self
+                    .entities
+                    .query_one::<(&Transform, &Collider, Option<&PlayerState>)>(eid);
+                let Ok((tf, col, player_opt)) = q.get() else {
                     continue;
                 };
                 let (
@@ -76,7 +85,7 @@ impl ServerLevel {
                     respiration,
                     frost_walker,
                     leather,
-                ) = if let Some(p) = e.player.as_ref() {
+                ) = if let Some(p) = player_opt {
                     let wb = crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
                         || crate::entity::has_effect(&p.effects, "minecraft:conduit_power");
                     let helmet = p.inventory.get(5);
@@ -109,9 +118,9 @@ impl ServerLevel {
                     (false, false, false, false, 0, false, false)
                 };
                 (
-                    e.transform.position,
-                    e.half_width,
-                    e.height,
+                    tf.position,
+                    col.half_width,
+                    col.height,
                     is_creative,
                     sneaking,
                     sprinting,
@@ -124,22 +133,21 @@ impl ServerLevel {
 
             // 1. Void damage (applies to Creative too, per vanilla).
             if pos.y < f64::from(min_y - 64) {
-                let trigger =
-                    if let Some(l) = self.entities.get_mut(&eid).and_then(|e| e.living.as_mut()) {
-                        l.void_timer = l.void_timer.saturating_add(1);
-                        if l.void_timer >= 10 {
-                            l.void_timer = 0;
-                            true
-                        } else {
-                            false
-                        }
+                let trigger = if let Some(l) = self.entities.living_mut(eid) {
+                    l.void_timer = l.void_timer.saturating_add(1);
+                    if l.void_timer >= 10 {
+                        l.void_timer = 0;
+                        true
                     } else {
                         false
-                    };
+                    }
+                } else {
+                    false
+                };
                 if trigger {
                     damages.push((eid, DamageKind::OutOfWorld, 4.0));
                 }
-            } else if let Some(l) = self.entities.get_mut(&eid).and_then(|e| e.living.as_mut()) {
+            } else if let Some(l) = self.entities.living_mut(eid) {
                 l.void_timer = 0;
             }
 
@@ -220,7 +228,7 @@ impl ServerLevel {
             let mut entries: Vec<(u8, EntityDataValue)> = Vec::new();
             let current_tick = self.current_tick;
 
-            if let Some(living) = self.entities.get_mut(&eid).and_then(|e| e.living.as_mut()) {
+            if let Some(living) = self.entities.living_mut(eid) {
                 // 2. Underwater drowning
                 let prev_air = living.air_supply;
                 if eye_submerged && !has_water_breathing {

@@ -13,7 +13,7 @@ use crate::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
 use crate::entity::menu::{
     DragState, OpenMenuKind, SlotPolicy, click_menu_slots, move_item_stack_to,
 };
-use crate::entity::{EntityId, GameMode, ItemStack};
+use crate::entity::{EntityId, EntityIdentity, EntityKind, GameMode, ItemStack, Transform};
 use crate::protocol::packets::{encode_container_set_data, ids};
 use crate::world::block_entity::BlockEntity;
 use crate::world::noise::coord_hash;
@@ -36,8 +36,7 @@ impl ServerLevel {
             ..
         }) = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.as_mut())
             .map(|m| {
                 container_id = Some(m.container_id);
@@ -71,8 +70,7 @@ impl ServerLevel {
     ) {
         let beacon_pos = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.as_mut())
             .and_then(|m| match &mut m.kind {
                 OpenMenuKind::Beacon {
@@ -143,12 +141,7 @@ impl ServerLevel {
                     if drag.status != 0 {
                         drag.reset();
                     } else {
-                        let xp_level = self
-                            .entities
-                            .get(&entity_id)
-                            .and_then(|e| e.player.as_ref())
-                            .map(|p| p.xp_level)
-                            .unwrap_or(0);
+                        let xp_level = self.with_player(entity_id, |p| p.xp_level).unwrap_or(0);
                         let can_afford = is_creative || (cost <= 39 && xp_level >= i32::from(cost));
                         if can_afford {
                             let mut taken = false;
@@ -212,20 +205,17 @@ impl ServerLevel {
                                     slots[1].split(1);
                                 }
                                 if !is_creative && cost > 0 {
-                                    let xp_pkt = if let Some(p) = self
-                                        .entities
-                                        .get_mut(&entity_id)
-                                        .and_then(|e| e.player.as_mut())
-                                    {
-                                        p.xp_level = (p.xp_level - i32::from(cost)).max(0);
-                                        Some(crate::protocol::packets::encode_set_experience(
-                                            p.xp_progress,
-                                            p.xp_level,
-                                            p.total_xp,
-                                        ))
-                                    } else {
-                                        None
-                                    };
+                                    let xp_pkt =
+                                        if let Some(p) = self.entities.player_mut(entity_id) {
+                                            p.xp_level = (p.xp_level - i32::from(cost)).max(0);
+                                            Some(crate::protocol::packets::encode_set_experience(
+                                                p.xp_progress,
+                                                p.xp_level,
+                                                p.total_xp,
+                                            ))
+                                        } else {
+                                            None
+                                        };
                                     if let Some(body) = xp_pkt {
                                         self.send_to(
                                             entity_id,
@@ -265,8 +255,7 @@ impl ServerLevel {
                 slots[2] = out;
                 if let Some(m) = self
                     .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                    .player_mut(entity_id)
                     .and_then(|p| p.open_menu.as_mut())
                 {
                     m.drag = drag;
@@ -282,11 +271,7 @@ impl ServerLevel {
                         *rc = new_cost;
                     }
                 }
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
                 }
                 self.write_player_slots(entity_id, &slots[3..39], carried);
@@ -347,11 +332,7 @@ impl ServerLevel {
                     },
                 )
                 .await;
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                     }
@@ -460,11 +441,7 @@ impl ServerLevel {
                     offhand_changed = outcome.offhand_changed;
                 }
                 slots[1] = compute_stonecutter_data(&slots[0], selected, &gameplay_data);
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                         if let OpenMenuKind::Stonecutter { slots: ms, .. } = &mut m.kind {
@@ -578,11 +555,7 @@ impl ServerLevel {
                     offhand_changed = outcome.offhand_changed;
                 }
                 slots[3] = compute_smithing_data(&slots[0], &slots[1], &slots[2], &gameplay_data);
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                         if let OpenMenuKind::Smithing { slots: ms, .. } = &mut m.kind {
@@ -679,11 +652,7 @@ impl ServerLevel {
                     offhand_changed = outcome.offhand_changed;
                 }
                 slots[2] = compute_grindstone_result(&slots[0], &slots[1]);
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                         if let OpenMenuKind::Grindstone { slots: ms, .. } = &mut m.kind {
@@ -717,11 +686,7 @@ impl ServerLevel {
                 );
                 dropped = outcome.dropped;
                 offhand_changed = outcome.offhand_changed;
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                     }
@@ -747,11 +712,7 @@ impl ServerLevel {
                 );
                 dropped = outcome.dropped;
                 offhand_changed = outcome.offhand_changed;
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     if let Some(m) = p.open_menu.as_mut() {
                         m.drag = drag;
                         if let OpenMenuKind::Beacon { payment, .. } = &mut m.kind {
@@ -866,13 +827,14 @@ impl ServerLevel {
             );
             let targets: Vec<EntityId> = self
                 .entities
-                .values()
-                .filter(|e| {
-                    e.player.is_some()
-                        && e.dimension == dim
-                        && e.transform.position.distance_squared(origin) <= range_sq
+                .query::<(&EntityIdentity, &Transform)>()
+                .iter()
+                .filter(|(ident, tf)| {
+                    ident.kind == EntityKind::Player
+                        && ident.dimension == dim
+                        && tf.position.distance_squared(origin) <= range_sq
                 })
-                .map(|e| e.id)
+                .map(|(ident, _)| ident.id)
                 .collect();
             let duration = (9 + layers * 2) * 20;
             let tables = crate::core::GameplayTables::global();
@@ -996,10 +958,7 @@ impl ServerLevel {
             return true;
         }
         let slot = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| {
+            .with_player(entity_id, |p| {
                 if hand == 1 {
                     crate::entity::OFFHAND_SLOT
                 } else {
@@ -1008,10 +967,7 @@ impl ServerLevel {
             })
             .unwrap_or(0);
         let held_name = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| p.inventory.get(slot).item_id)
+            .with_player(entity_id, |p| p.inventory.get(slot).item_id)
             .and_then(|id| GameRegistries::global().items.get_key_by_id(id))
             .map(ToString::to_string)
             .unwrap_or_default();
@@ -1039,10 +995,7 @@ impl ServerLevel {
             if let Some(new_st) = table.state_id("minecraft:composter", &props) {
                 self.set_world_block_in(dim, pos, new_st).await;
             }
-            if let Some(p) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
+            if let Some(p) = self.entities.player_mut(entity_id)
                 && p.game_mode == GameMode::Survival
             {
                 let mut s = p.inventory.get(slot).clone();
@@ -1067,7 +1020,7 @@ pub fn compute_anvil_result(
     }
     let mut out = left.clone();
     let mut cost: i32 =
-        left.components.repair_cost.unwrap_or(0) + right.components.repair_cost.unwrap_or(0);
+        left.components().repair_cost.unwrap_or(0) + right.components().repair_cost.unwrap_or(0);
     let mut changed = false;
 
     if !right.is_empty() {
@@ -1075,10 +1028,11 @@ pub fn compute_anvil_result(
         let right_is_book = is_item_named(right, "minecraft:enchanted_book");
         if right_is_book || right.item_id == left.item_id {
             // Merge enchantments (from either enchantments or stored_enchantments)
-            let incoming = if right_is_book && !right.components.stored_enchantments.is_empty() {
-                &right.components.stored_enchantments
+            let right_comp = right.components();
+            let incoming = if right_is_book && !right_comp.stored_enchantments.is_empty() {
+                &right_comp.stored_enchantments
             } else {
-                &right.components.enchantments
+                &right_comp.enchantments
             };
             let tables = crate::core::GameplayTables::global();
             let vanilla = crate::world::VanillaRegistries::global();
@@ -1091,12 +1045,8 @@ pub fn compute_anvil_result(
             };
             for &(eid, rlvl) in incoming {
                 let (max_level, anvil_cost) = enchant_info(eid);
-                if let Some(existing) = out
-                    .components
-                    .enchantments
-                    .iter_mut()
-                    .find(|(id, _)| *id == eid)
-                {
+                let out_enchs = &mut out.components_mut().enchantments;
+                if let Some(existing) = out_enchs.iter_mut().find(|(id, _)| *id == eid) {
                     if existing.1 == rlvl {
                         existing.1 = (existing.1 + 1).min(max_level);
                     } else {
@@ -1105,21 +1055,21 @@ pub fn compute_anvil_result(
                     cost += anvil_cost.max(1) * i32::from(existing.1);
                     changed = true;
                 } else {
-                    out.components.enchantments.push((eid, rlvl));
+                    out_enchs.push((eid, rlvl));
                     cost += anvil_cost.max(1) * i32::from(rlvl);
                     changed = true;
                 }
             }
             // Repair durability if same item
             if right.item_id == left.item_id
-                && let Some(max_dmg) = left.components.max_damage.or_else(|| left.max_damage())
+                && let Some(max_dmg) = left.components().max_damage.or_else(|| left.max_damage())
                 && max_dmg > 0
             {
-                let l_dmg = left.components.damage.unwrap_or(0);
-                let r_rem = max_dmg - right.components.damage.unwrap_or(0);
+                let l_dmg = left.components().damage.unwrap_or(0);
+                let r_rem = max_dmg - right.components().damage.unwrap_or(0);
                 if l_dmg > 0 {
                     let repaired = (l_dmg - r_rem - max_dmg / 8).max(0);
-                    out.components.damage = Some(repaired);
+                    out.components_mut().damage = Some(repaired);
                     cost += 2;
                     changed = true;
                 }
@@ -1128,8 +1078,8 @@ pub fn compute_anvil_result(
     }
 
     let trimmed = rename_text.trim();
-    if !trimmed.is_empty() && out.components.custom_name.as_deref() != Some(trimmed) {
-        out.components.custom_name = Some(trimmed.to_owned());
+    if !trimmed.is_empty() && out.components().custom_name.as_deref() != Some(trimmed) {
+        out.components_mut().custom_name = Some(trimmed.to_owned());
         cost += 1;
         changed = true;
     }
@@ -1137,8 +1087,8 @@ pub fn compute_anvil_result(
     if !changed {
         return (ItemStack::empty(), 0);
     }
-    let next_prior = out.components.repair_cost.unwrap_or(0).saturating_mul(2) + 1;
-    out.components.repair_cost = Some(next_prior);
+    let next_prior = out.components().repair_cost.unwrap_or(0).saturating_mul(2) + 1;
+    out.components_mut().repair_cost = Some(next_prior);
     (out, cost.clamp(1, 40) as i16)
 }
 
@@ -1321,7 +1271,7 @@ pub fn compute_smithing_result_with(
             return ItemStack::empty();
         };
         let mut out = base.clone();
-        let mut custom = out.components.custom_data.clone().unwrap_or_default();
+        let mut custom = out.components().custom_data.clone().unwrap_or_default();
         custom.insert(
             "trim_pattern",
             crate::nbt::NbtTag::String(pattern.id.clone()),
@@ -1330,7 +1280,7 @@ pub fn compute_smithing_result_with(
             "trim_material",
             crate::nbt::NbtTag::String(material.id.clone()),
         );
-        out.components.custom_data = Some(custom);
+        out.components_mut().custom_data = Some(custom);
         return out;
     }
     ItemStack::empty()
@@ -1346,14 +1296,14 @@ pub fn compute_grindstone_result(top: &ItemStack, bottom: &ItemStack) -> ItemSta
             return ItemStack::empty();
         }
         let mut combined = top.clone();
-        if let Some(max_dmg) = top.components.max_damage.or_else(|| top.max_damage())
+        if let Some(max_dmg) = top.components().max_damage.or_else(|| top.max_damage())
             && max_dmg > 0
         {
-            let rem1 = max_dmg - top.components.damage.unwrap_or(0);
-            let rem2 = max_dmg - bottom.components.damage.unwrap_or(0);
+            let rem1 = max_dmg - top.components().damage.unwrap_or(0);
+            let rem2 = max_dmg - bottom.components().damage.unwrap_or(0);
             let bonus = max_dmg / 20;
             let total_rem = (rem1 + rem2 + bonus).min(max_dmg);
-            combined.components.damage = Some((max_dmg - total_rem).max(0));
+            combined.components_mut().damage = Some((max_dmg - total_rem).max(0));
         }
         combined
     } else if !top.is_empty() {
@@ -1362,13 +1312,16 @@ pub fn compute_grindstone_result(top: &ItemStack, bottom: &ItemStack) -> ItemSta
         bottom.clone()
     };
     // Preserve curse enchantments (binding_curse, vanishing_curse) per vanilla.
-    let tables = crate::core::GameplayTables::global();
-    out.components.enchantments.retain(|&(eid, _)| {
-        tables
-            .enchantment_name(u32::from(eid))
-            .is_some_and(|n| n.contains("curse"))
-    });
-    out.components.repair_cost = None;
+    if out.has_components() {
+        let tables = crate::core::GameplayTables::global();
+        let comp = out.components_mut();
+        comp.enchantments.retain(|&(eid, _)| {
+            tables
+                .enchantment_name(u32::from(eid))
+                .is_some_and(|n| n.contains("curse"))
+        });
+        comp.repair_cost = None;
+    }
     out
 }
 
@@ -1377,7 +1330,7 @@ fn grindstone_xp(stack: &ItemStack) -> i32 {
         return 0;
     }
     stack
-        .components
+        .components()
         .enchantments
         .iter()
         .map(|(_, lvl)| i32::from(*lvl) * 2)

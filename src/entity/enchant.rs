@@ -215,10 +215,11 @@ fn select_enchantments<'a>(
 /// Generates enchantments for `stack` at the given XP `cost` and enchanting seed.
 pub fn enchant_item(stack: &ItemStack, cost: i16, seed: i32, button: i32) -> Vec<(u16, u8)> {
     let out = enchant_item_stack(stack, cost, seed, button);
-    let mut list = if out.components.stored_enchantments.is_empty() {
-        out.components.enchantments
+    let comp = out.components();
+    let mut list = if comp.stored_enchantments.is_empty() {
+        comp.enchantments.clone()
     } else {
-        out.components.stored_enchantments
+        comp.stored_enchantments.clone()
     };
     list.sort_by_key(|(id, _)| *id);
     list
@@ -280,12 +281,15 @@ pub fn enchant_item_stack_with(
     }
     list.sort_by_key(|(id, _)| *id);
     if is_book && let Some(mut book) = ItemStack::from_name("minecraft:enchanted_book", out.count) {
-        book.components = out.components.clone();
-        book.components.stored_enchantments = list;
-        book.components.enchantments.clear();
+        book.clone_components_from(&out);
+        let bc = book.components_mut();
+        bc.stored_enchantments = list;
+        bc.enchantments.clear();
         return book;
     }
-    out.components.enchantments = list;
+    if !list.is_empty() {
+        out.components_mut().enchantments = list;
+    }
     out
 }
 
@@ -299,24 +303,21 @@ mod tests {
         let a = enchant_item_stack(&pick, 30, 12345, 2);
         let b = enchant_item_stack(&pick, 30, 12345, 2);
         assert_eq!(a, b);
-        assert!(!a.components.enchantments.is_empty());
+        assert!(!a.components().enchantments.is_empty());
         let reg = VanillaRegistries::global();
         let tables = GameplayTables::global();
         let tags = TagRegistry::global();
-        for &(id, level) in &a.components.enchantments {
+        for &(id, level) in &a.components().enchantments {
             let name = tables.enchantment_name(u32::from(id)).unwrap();
             let def = reg.enchantment(name).unwrap();
             assert!(def.is_primary_item("minecraft:diamond_pickaxe", tags));
             assert!(level <= def.max_level);
         }
-        for i in 0..a.components.enchantments.len() {
-            for j in i + 1..a.components.enchantments.len() {
-                let ni = tables
-                    .enchantment_name(u32::from(a.components.enchantments[i].0))
-                    .unwrap();
-                let nj = tables
-                    .enchantment_name(u32::from(a.components.enchantments[j].0))
-                    .unwrap();
+        let enchs = &a.components().enchantments;
+        for i in 0..enchs.len() {
+            for j in i + 1..enchs.len() {
+                let ni = tables.enchantment_name(u32::from(enchs[i].0)).unwrap();
+                let nj = tables.enchantment_name(u32::from(enchs[j].0)).unwrap();
                 assert!(enchantments_compatible(
                     reg,
                     tags,
@@ -339,7 +340,7 @@ mod tests {
                 .as_deref(),
             Some("minecraft:enchanted_book")
         );
-        assert!(!out.components.stored_enchantments.is_empty());
-        assert!(out.components.enchantments.is_empty());
+        assert!(!out.components().stored_enchantments.is_empty());
+        assert!(out.components().enchantments.is_empty());
     }
 }

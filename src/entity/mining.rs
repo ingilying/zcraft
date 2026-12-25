@@ -116,7 +116,7 @@ pub fn enchantment_level(tool: &ItemStack, name: &str) -> Option<u8> {
         return None;
     }
     let id = GameplayTables::global().enchantment_id(name)? as u16;
-    tool.components
+    tool.components()
         .enchantments
         .iter()
         .find(|(ench_id, _)| *ench_id == id)

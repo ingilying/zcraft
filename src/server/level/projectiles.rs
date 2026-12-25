@@ -2,9 +2,12 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::core::{Aabb, BlockPos, GameplayTables, Vec3};
+use uuid::Uuid;
+
+use crate::core::{Aabb, BlockPos, GameRegistries, GameplayTables, Identifier, Vec3};
 use crate::entity::{
-    Entity, EntityId, EntityKind, ProjectileKind, launch_velocity, segment_aabb_intersect,
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, ProjectileBundle,
+    ProjectileData, ProjectileKind, Transform, Velocity, launch_velocity, segment_aabb_intersect,
 };
 use crate::protocol::packets::{
     encode_add_entity_full, encode_remove_entities, encode_set_entity_motion, ids,
@@ -22,29 +25,58 @@ impl ServerLevel {
         damage: f32,
         potion_name: Option<String>,
     ) -> Option<EntityId> {
-        let shooter = shooter_id.and_then(|id| self.entities.get(&id));
-        let (dim, pos, yaw, pitch) = if let Some(e) = shooter {
-            (
-                e.dimension.clone(),
-                Vec3::new(
-                    e.transform.position.x,
-                    e.transform.position.y + 1.5,
-                    e.transform.position.z,
-                ),
-                e.transform.yaw,
-                e.transform.pitch,
-            )
+        let (dim, pos, yaw, pitch) = if let Some((dim, pos, yaw, pitch)) =
+            shooter_id.and_then(|id| {
+                self.entities
+                    .query_one::<(&EntityIdentity, &Transform)>(id)
+                    .get()
+                    .ok()
+                    .map(|(ident, tf)| {
+                        (
+                            ident.dimension.clone(),
+                            Vec3::new(tf.position.x, tf.position.y + 1.5, tf.position.z),
+                            tf.yaw,
+                            tf.pitch,
+                        )
+                    })
+            }) {
+            (dim, pos, yaw, pitch)
         } else {
             ("minecraft:overworld".to_owned(), Vec3::ZERO, 0.0, 0.0)
         };
         let velocity = launch_velocity(yaw, pitch, speed);
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mut entity =
-            Entity::new_projectile(id, kind, shooter_id, pos, velocity, damage, potion_name);
-        entity.dimension = dim.clone();
-        self.entities.insert(id, entity);
-        let uuid = self.entities[&id].uuid;
-        let type_id = self.entities[&id].entity_type_id as i32;
+        let uuid = Uuid::new_v4();
+        let entity_type_id = Identifier::parse(kind.entity_type_name())
+            .ok()
+            .and_then(|ident| GameRegistries::global().entity_types.id_of(&ident))
+            .unwrap_or(0);
+        let type_id = entity_type_id as i32;
+        self.entities.spawn_bundle(
+            id,
+            uuid,
+            ProjectileBundle {
+                identity: EntityIdentity {
+                    id,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::Projectile,
+                    dimension: dim,
+                },
+                transform: Transform::new(pos, yaw, pitch, false),
+                velocity: Velocity(velocity),
+                collider: Collider::new(0.25, 0.5),
+                activation: ActivationState::default(),
+                projectile: ProjectileData {
+                    kind,
+                    shooter_id,
+                    damage,
+                    age: 0,
+                    potion_name,
+                    ender_eye: None,
+                },
+            },
+        );
         self.broadcast(OutboundPacket::new(
             ids::PLAY_CB_ADD_ENTITY,
             encode_add_entity_full(
@@ -76,12 +108,37 @@ impl ServerLevel {
         velocity: Vec3,
     ) -> Option<EntityId> {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mut entity =
-            Entity::new_projectile(id, kind, Some(shooter_id), origin, velocity, 4.0, None);
-        entity.dimension = dim_id.to_owned();
-        let uuid = entity.uuid;
-        let type_id = entity.entity_type_id as i32;
-        self.entities.insert(id, entity);
+        let uuid = Uuid::new_v4();
+        let entity_type_id = Identifier::parse(kind.entity_type_name())
+            .ok()
+            .and_then(|ident| GameRegistries::global().entity_types.id_of(&ident))
+            .unwrap_or(0);
+        let type_id = entity_type_id as i32;
+        self.entities.spawn_bundle(
+            id,
+            uuid,
+            ProjectileBundle {
+                identity: EntityIdentity {
+                    id,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::Projectile,
+                    dimension: dim_id.to_owned(),
+                },
+                transform: Transform::new(origin, 0.0, 0.0, false),
+                velocity: Velocity(velocity),
+                collider: Collider::new(0.25, 0.5),
+                activation: ActivationState::default(),
+                projectile: ProjectileData {
+                    kind,
+                    shooter_id: Some(shooter_id),
+                    damage: 4.0,
+                    age: 0,
+                    potion_name: None,
+                    ender_eye: None,
+                },
+            },
+        );
         self.broadcast_in_dimension(
             dim_id,
             OutboundPacket::new(
@@ -111,25 +168,46 @@ impl ServerLevel {
     ) {
         let dim = self.entity_dimension(entity_id).to_owned();
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mut entity = Entity::new_projectile(
-            id,
-            ProjectileKind::EnderEye,
-            Some(entity_id),
-            origin,
-            Vec3::ZERO,
-            0.0,
-            None,
-        );
-        entity.dimension = dim.clone();
+        let uuid = Uuid::new_v4();
+        let entity_type_id = Identifier::parse(ProjectileKind::EnderEye.entity_type_name())
+            .ok()
+            .and_then(|ident| GameRegistries::global().entity_types.id_of(&ident))
+            .unwrap_or(0);
         let target = Vec3::new(
             f64::from(target.x),
             f64::from(target.y),
             f64::from(target.z),
         );
-        entity.projectile.as_mut().unwrap().ender_eye = Some(
-            crate::entity::projectile::EnderEyeFlight::new(origin, target, survival_roll, item),
+        self.entities.spawn_bundle(
+            id,
+            uuid,
+            ProjectileBundle {
+                identity: EntityIdentity {
+                    id,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::Projectile,
+                    dimension: dim.clone(),
+                },
+                transform: Transform::new(origin, 0.0, 0.0, false),
+                velocity: Velocity::ZERO,
+                collider: Collider::new(0.25, 0.5),
+                activation: ActivationState::default(),
+                projectile: ProjectileData {
+                    kind: ProjectileKind::EnderEye,
+                    shooter_id: Some(entity_id),
+                    damage: 0.0,
+                    age: 0,
+                    potion_name: None,
+                    ender_eye: Some(crate::entity::projectile::EnderEyeFlight::new(
+                        origin,
+                        target,
+                        survival_roll,
+                        item,
+                    )),
+                },
+            },
         );
-        self.entities.insert(id, entity);
         self.play_ender_eye_sound(&dim, origin, "minecraft:entity.ender_eye.launch", 0.4);
     }
 
@@ -156,23 +234,34 @@ impl ServerLevel {
     }
 
     fn tick_ender_eye(&mut self, id: EntityId) {
-        let entity = self.entities.get_mut(&id).unwrap();
-        let data = entity.projectile.as_mut().unwrap();
-        let Some(flight) = data.ender_eye.as_ref() else {
-            return;
+        let (dim, position, drop) = {
+            let Some((ident, tf, vel, data)) = self.entities.query_one_mut::<(
+                &EntityIdentity,
+                &mut Transform,
+                &mut Velocity,
+                &mut ProjectileData,
+            )>(id) else {
+                return;
+            };
+            let Some(flight) = data.ender_eye.as_ref() else {
+                return;
+            };
+            let pos = tf.position;
+            let velocity = vel.0;
+            let position = Vec3::new(pos.x + velocity.x, pos.y + velocity.y, pos.z + velocity.z);
+            vel.0 = flight.next_velocity(position, velocity);
+            data.age += 1;
+            if data.age <= 80 {
+                tf.set_transform(position, None, None, false);
+                return;
+            }
+            (
+                ident.dimension.clone(),
+                position,
+                flight.survives.then(|| flight.item.clone()),
+            )
         };
-        let pos = entity.transform.position;
-        let velocity = entity.velocity;
-        let position = Vec3::new(pos.x + velocity.x, pos.y + velocity.y, pos.z + velocity.z);
-        entity.velocity = flight.next_velocity(position, velocity);
-        data.age += 1;
-        if data.age <= 80 {
-            entity.set_transform(position, None, None, false);
-            return;
-        }
-        let dim = entity.dimension.clone();
-        let drop = flight.survives.then(|| flight.item.clone());
-        self.entities.remove(&id);
+        self.entities.despawn(id);
         self.play_ender_eye_sound(&dim, position, "minecraft:entity.ender_eye.death", 1.0);
         if let Some(stack) = drop {
             self.spawn_item_entity_in(&dim, stack, position, 10);
@@ -193,25 +282,27 @@ impl ServerLevel {
     pub async fn tick_projectiles(&mut self) {
         let ids: Vec<EntityId> = self
             .entities
-            .values()
-            .filter(|e| e.kind == EntityKind::Projectile)
-            .map(|e| e.id)
+            .query::<hecs::With<&EntityIdentity, &ProjectileData>>()
+            .iter()
+            .map(|ident| ident.id)
             .collect();
         let mut removed = Vec::new();
         for id in ids {
-            let Some(entity) = self.entities.get(&id) else {
-                continue;
-            };
-            let Some(data) = entity.projectile.clone() else {
+            let Some((data, dim, old_pos, old_vel)) = self
+                .entities
+                .query_one::<(&EntityIdentity, &Transform, &Velocity, &ProjectileData)>(id)
+                .get()
+                .ok()
+                .map(|(ident, tf, vel, data)| {
+                    (data.clone(), ident.dimension.clone(), tf.position, vel.0)
+                })
+            else {
                 continue;
             };
             if data.kind == ProjectileKind::EnderEye {
                 self.tick_ender_eye(id);
                 continue;
             }
-            let dim = entity.dimension.clone();
-            let old_pos = entity.transform.position;
-            let old_vel = entity.velocity;
             let gravity = data.kind.gravity();
             let new_vel = Vec3::new(old_vel.x, old_vel.y - gravity, old_vel.z);
             let new_pos = Vec3::new(
@@ -232,7 +323,7 @@ impl ServerLevel {
                 && GameplayTables::global().block_destroy_speed(block_state) > 0.0;
             if hit_block {
                 removed.push(id);
-                self.projectile_impact(id, &data, new_pos, entity.dimension.clone(), None)
+                self.projectile_impact(id, &data, new_pos, dim.clone(), None)
                     .await;
                 continue;
             }
@@ -240,19 +331,26 @@ impl ServerLevel {
             // Entity collision (closest hit along the segment).
             let mut hit_entity = None;
             let mut best_t = 2.0f64;
-            for other in self.entities.values() {
-                if other.id == id
-                    || other.dimension != dim
-                    || other.living.is_none()
-                    || data.shooter_id == Some(other.id)
+            for (other_ident, other_tf, other_col) in self
+                .entities
+                .query::<hecs::With<(&EntityIdentity, &Transform, &Collider), &LivingStats>>()
+                .iter()
+            {
+                if other_ident.id == id
+                    || other_ident.dimension != dim
+                    || data.shooter_id == Some(other_ident.id)
                 {
                     continue;
                 }
-                if let Some(t) = segment_aabb_intersect(old_pos, new_pos, other.bounding_box(), 0.3)
-                    && t < best_t
+                if let Some(t) = segment_aabb_intersect(
+                    old_pos,
+                    new_pos,
+                    other_col.bounding_box(other_tf.position),
+                    0.3,
+                ) && t < best_t
                 {
                     best_t = t;
-                    hit_entity = Some(other.id);
+                    hit_entity = Some(other_ident.id);
                 }
             }
             // Also check End Crystals (2x2x2) and Ender Dragon (16x8x16) in `minecraft:the_end`.
@@ -318,13 +416,14 @@ impl ServerLevel {
                 continue;
             }
 
-            if let Some(entity) = self.entities.get_mut(&id) {
-                entity.velocity = new_vel;
-                entity.transform.position = new_pos;
-                if let Some(p) = entity.projectile.as_mut() {
-                    p.age += 1;
-                }
-                if entity.projectile.as_ref().is_some_and(|p| p.age > 400) {
+            if let Some((tf, velocity, p)) =
+                self.entities
+                    .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(id)
+            {
+                velocity.0 = new_vel;
+                tf.position = new_pos;
+                p.age += 1;
+                if p.age > 400 {
                     removed.push(id);
                 }
             }
@@ -347,9 +446,10 @@ impl ServerLevel {
             }
         }
         if !removed.is_empty() {
-            for id in &removed {
-                self.entities.remove(id);
+            for &id in &removed {
+                self.entities.queue_despawn(id);
             }
+            self.entities.flush_commands();
             self.broadcast(OutboundPacket::new(
                 ids::PLAY_CB_REMOVE_ENTITIES,
                 encode_remove_entities(&removed),
@@ -378,11 +478,7 @@ impl ServerLevel {
             }
             ProjectileKind::SmallFireball => {
                 if let Some(target) = target {
-                    if let Some(living) = self
-                        .entities
-                        .get_mut(&target)
-                        .and_then(|e| e.living.as_mut())
-                    {
+                    if let Some(living) = self.entities.living_mut(target) {
                         living.fire_ticks = living.fire_ticks.max(100);
                     }
                     self.hurt(target, data.shooter_id, crate::api::DamageKind::InFire, 5.0);
@@ -425,8 +521,8 @@ impl ServerLevel {
                 if let Some(shooter_id) = data.shooter_id
                     && let Some((yaw, pitch)) = self
                         .entities
-                        .get(&shooter_id)
-                        .map(|s| (s.transform.yaw, s.transform.pitch))
+                        .transform(shooter_id)
+                        .map(|tf| (tf.yaw, tf.pitch))
                 {
                     let teleport_pos = Vec3::new(position.x, position.y, position.z);
                     let tp_id = self.next_teleport_id();
@@ -446,9 +542,6 @@ impl ServerLevel {
                             crate::protocol::packets::ClientboundPlayerPositionPacket::encode(&pkt),
                         ),
                     );
-                    if let Some(shooter) = self.entities.get(&shooter_id) {
-                        let _ = &shooter.dimension;
-                    }
                     self.hurt(shooter_id, None, crate::api::DamageKind::Fall, 5.0);
                 }
             }
@@ -470,13 +563,12 @@ impl ServerLevel {
                 };
                 let nearby: Vec<EntityId> = self
                     .entities
-                    .values()
-                    .filter(|e| {
-                        e.dimension == dim
-                            && e.living.is_some()
-                            && e.transform.position.distance_squared(position) <= 16.0
+                    .query::<hecs::With<(&EntityIdentity, &Transform), &LivingStats>>()
+                    .iter()
+                    .filter(|(ident, tf)| {
+                        ident.dimension == dim && tf.position.distance_squared(position) <= 16.0
                     })
-                    .map(|e| e.id)
+                    .map(|(ident, _)| ident.id)
                     .collect();
                 for target in nearby {
                     for (name, duration, amplifier) in &potion_effects {

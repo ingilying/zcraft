@@ -3,7 +3,7 @@
 
 use crate::core::{BlockPos, BlockStateTable, GameRegistries, GameplayTables};
 use crate::entity::menu::OpenMenuKind;
-use crate::entity::{EntityId, ItemStack};
+use crate::entity::{EntityId, EntityIdentity, ItemStack, PlayerState};
 use crate::protocol::packets::{encode_container_set_data, encode_container_set_slot, ids};
 use crate::world::block_entity::BlockEntity;
 
@@ -16,11 +16,8 @@ impl ServerLevel {
         pos: BlockPos,
     ) {
         let Some(container_id) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.as_ref())
-            .map(|m| m.container_id)
+            .with_player(entity_id, |p| p.open_menu.as_ref().map(|m| m.container_id))
+            .flatten()
         else {
             return;
         };
@@ -73,10 +70,10 @@ impl ServerLevel {
             };
             let recipe_kind = self
                 .entities
-                .values()
-                .filter(|e| e.dimension == dim)
-                .filter_map(|e| e.player.as_ref()?.open_menu.as_ref())
-                .find_map(|m| match &m.kind {
+                .query::<(&EntityIdentity, &PlayerState)>()
+                .iter()
+                .filter(|(ident, _)| ident.dimension == dim)
+                .find_map(|(_, p)| match &p.open_menu.as_ref()?.kind {
                     OpenMenuKind::Furnace {
                         pos: p,
                         recipe_kind,
@@ -214,8 +211,7 @@ impl ServerLevel {
                     for (slot, stack) in [(0i16, &items[0]), (1, &items[1]), (2, &items[2])] {
                         let state_id = self
                             .entities
-                            .get_mut(&viewer_id)
-                            .and_then(|e| e.player.as_mut())
+                            .player_mut(viewer_id)
                             .and_then(|p| p.open_menu.as_mut())
                             .map(|m| m.next_state_id())
                             .unwrap_or(1);

@@ -4,7 +4,10 @@ use uuid::Uuid;
 
 use crate::api::DamageKind;
 use crate::core::{GameRegistries, GameplayTables, Identifier, Vec3};
-use crate::entity::{EntityId, GameMode, ItemStack, MobKind, ProjectileKind};
+use crate::entity::{
+    CreeperState, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCore, MobKind,
+    PlayerState, ProjectileKind, Transform,
+};
 use crate::protocol::entity_data::{
     DATA_CREEPER_IS_POWERED, EntityDataValue, encode_set_entity_data,
 };
@@ -82,11 +85,11 @@ impl ServerLevel {
 
         if self.level_data.raining {
             // Rain extinguishes burning living entities in the Overworld.
-            for entity in self.entities.values_mut() {
-                if entity.dimension == DIM_OVERWORLD
-                    && let Some(living) = entity.living.as_mut()
-                    && living.fire_ticks > 0
-                {
+            for (ident, living) in self
+                .entities
+                .query_mut::<(&EntityIdentity, &mut LivingStats)>()
+            {
+                if ident.dimension == DIM_OVERWORLD && living.fire_ticks > 0 {
                     living.fire_ticks = 0;
                 }
             }
@@ -96,12 +99,13 @@ impl ServerLevel {
             && self.level_data.thundering
             && coord_hash(self.current_tick as i64, 97, 53, 11).is_multiple_of(10000)
         {
-            if let Some(pos) = self
+            let target_pos = self
                 .entities
-                .values()
-                .find(|e| e.player.is_some() && e.dimension == DIM_OVERWORLD)
-                .map(|e| e.transform.position)
-            {
+                .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
+                .iter()
+                .find(|(ident, _)| ident.dimension == DIM_OVERWORLD)
+                .map(|(_, tf)| tf.position);
+            if let Some(pos) = target_pos {
                 let offset_x =
                     ((coord_hash(self.current_tick as i64, 1, 2, 3) % 32) as i32 - 16) as f64;
                 let offset_z =
@@ -156,26 +160,19 @@ impl ServerLevel {
 
         let nearby: Vec<(EntityId, Option<MobKind>, Vec3)> = self
             .entities
-            .values()
-            .filter(|e| {
-                e.dimension == dim
-                    && e.living.is_some()
-                    && e.transform.position.distance_squared(pos) <= 25.0
+            .query::<hecs::With<(&EntityIdentity, &Transform, Option<&MobCore>), &LivingStats>>()
+            .iter()
+            .filter(|(ident, tf, _)| {
+                ident.dimension == dim && tf.position.distance_squared(pos) <= 25.0
             })
-            .map(|e| {
-                (
-                    e.id,
-                    e.mob.as_ref().map(|m| m.mob_kind),
-                    e.transform.position,
-                )
-            })
+            .map(|(ident, tf, core)| (ident.id, core.map(|m| m.mob_kind), tf.position))
             .collect();
 
         for (tid, mob_kind, tpos) in nearby {
             match mob_kind {
                 Some(MobKind::Creeper) => {
-                    if let Some(mob) = self.entities.get_mut(&tid).and_then(|e| e.mob.as_mut()) {
-                        mob.creeper_powered = true;
+                    if let Some(creeper) = self.entities.query_one_mut::<&mut CreeperState>(tid) {
+                        creeper.powered = true;
                     }
                     if let Ok(body) = encode_set_entity_data(
                         tid,
@@ -189,7 +186,7 @@ impl ServerLevel {
                 }
                 Some(MobKind::Pig) => {
                     // Lightning converts Pig -> Zombified Piglin.
-                    self.entities.remove(&tid);
+                    self.entities.despawn(tid);
                     self.broadcast_in_dimension(
                         dim,
                         OutboundPacket::new(
@@ -201,7 +198,7 @@ impl ServerLevel {
                 }
                 Some(MobKind::Villager) => {
                     // Lightning converts Villager -> Witch.
-                    self.entities.remove(&tid);
+                    self.entities.despawn(tid);
                     self.broadcast_in_dimension(
                         dim,
                         OutboundPacket::new(
@@ -221,22 +218,19 @@ impl ServerLevel {
     /// Handles casting or reeling a `minecraft:fishing_rod`.
     pub(super) fn handle_fishing_rod_use(&mut self, entity_id: EntityId, slot: usize) {
         let existing = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.fishing_bobber_id);
+            .with_player(entity_id, |p| p.fishing_bobber_id)
+            .flatten();
 
         if let Some(bobber_id) = existing {
             // Reel in bobber
             let bobber_info = self
                 .entities
-                .remove(&bobber_id)
-                .map(|b| (b.dimension, b.transform.position));
-            if let Some(p) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+                .query_one::<(&EntityIdentity, &Transform)>(bobber_id)
+                .get()
+                .ok()
+                .map(|(ident, tf)| (ident.dimension.clone(), tf.position));
+            self.entities.despawn(bobber_id);
+            if let Some(p) = self.entities.player_mut(entity_id) {
                 p.fishing_bobber_id = None;
             }
             if let Some((dim, bpos)) = bobber_info {
@@ -262,10 +256,7 @@ impl ServerLevel {
                 };
                 if in_water {
                     let (luck_lvl, lure_lvl) = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| {
+                        .with_player(entity_id, |p| {
                             let rod = p.inventory.get(slot);
                             (
                                 crate::entity::mining::enchantment_level(
@@ -294,10 +285,8 @@ impl ServerLevel {
                     }
                     self.spawn_experience_orbs(&dim, player_pos, 3);
                     let is_survival = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .is_some_and(|p| p.game_mode == GameMode::Survival);
+                        .with_player(entity_id, |p| p.game_mode == GameMode::Survival)
+                        .unwrap_or(false);
                     if is_survival {
                         self.damage_inventory_slot(entity_id, Some(slot), 1);
                     }
@@ -315,11 +304,7 @@ impl ServerLevel {
                 0.0,
                 None,
             );
-            if let Some(p) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(p) = self.entities.player_mut(entity_id) {
                 p.fishing_bobber_id = Some(before_id);
             }
         }

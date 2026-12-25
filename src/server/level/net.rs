@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use tokio::sync::mpsc;
 
 use crate::core::{ChunkPos, Vec3};
-use crate::entity::{Entity, EntityId};
+use crate::entity::{EntityId, EntityIdentity, EntityStore, PlayerState, Transform};
 
 use super::OutboundPacket;
 
@@ -233,7 +233,7 @@ impl PacketBroadcaster {
 
     pub fn broadcast_within_range(
         &self,
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         origin: Vec3,
         excluded: EntityId,
         range_sq: f64,
@@ -246,8 +246,8 @@ impl PacketBroadcaster {
                 if id == excluded {
                     continue;
                 }
-                if let Some(other) = entities.get(&id)
-                    && other.transform.position.distance_squared(origin) <= range_sq
+                if let Some(pos) = entities.position(id)
+                    && pos.distance_squared(origin) <= range_sq
                 {
                     state.buffers.entry(id).or_default().push(pkt.clone());
                 }
@@ -258,8 +258,8 @@ impl PacketBroadcaster {
             if id == excluded {
                 continue;
             }
-            if let Some(other) = entities.get(&id)
-                && other.transform.position.distance_squared(origin) <= range_sq
+            if let Some(pos) = entities.position(id)
+                && pos.distance_squared(origin) <= range_sq
             {
                 let _ = tx.send(pkt.clone());
             }
@@ -268,7 +268,7 @@ impl PacketBroadcaster {
 
     pub fn broadcast_in_dimension(
         &self,
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         dim_id: &str,
         pkt: OutboundPacket,
     ) {
@@ -276,14 +276,14 @@ impl PacketBroadcaster {
             && state.batching
         {
             for &id in self.connections.keys() {
-                if entities.get(&id).is_some_and(|e| e.dimension == dim_id) {
+                if entities.identity(id).is_some_and(|i| i.dimension == dim_id) {
                     state.buffers.entry(id).or_default().push(pkt.clone());
                 }
             }
             return;
         }
         for (&id, tx) in &self.connections {
-            if entities.get(&id).is_some_and(|e| e.dimension == dim_id) {
+            if entities.identity(id).is_some_and(|i| i.dimension == dim_id) {
                 let _ = tx.send(pkt.clone());
             }
         }
@@ -291,45 +291,37 @@ impl PacketBroadcaster {
 
     pub fn broadcast_chunk_in_dimension(
         &self,
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         dim_id: &str,
         pos: ChunkPos,
         pkt: OutboundPacket,
     ) {
+        let is_in_chunk_view = |id: EntityId| -> bool {
+            let mut q = entities.query_one::<(&EntityIdentity, Option<&PlayerState>)>(id);
+            let Ok((ident, player)) = q.get() else {
+                return false;
+            };
+            if ident.dimension != dim_id {
+                return false;
+            }
+            player.is_none_or(|p| {
+                let radius = p.view_distance + 1;
+                (p.current_chunk.x - pos.x).abs() <= radius
+                    && (p.current_chunk.z - pos.z).abs() <= radius
+            })
+        };
         if let Ok(mut state) = self.batch.lock()
             && state.batching
         {
             for &id in self.connections.keys() {
-                let Some(entity) = entities.get(&id) else {
-                    continue;
-                };
-                if entity.dimension != dim_id {
-                    continue;
-                }
-                let in_view = entity.player.as_ref().is_none_or(|p| {
-                    let radius = p.view_distance + 1;
-                    (p.current_chunk.x - pos.x).abs() <= radius
-                        && (p.current_chunk.z - pos.z).abs() <= radius
-                });
-                if in_view {
+                if is_in_chunk_view(id) {
                     state.buffers.entry(id).or_default().push(pkt.clone());
                 }
             }
             return;
         }
         for (&id, tx) in &self.connections {
-            let Some(entity) = entities.get(&id) else {
-                continue;
-            };
-            if entity.dimension != dim_id {
-                continue;
-            }
-            let in_view = entity.player.as_ref().is_none_or(|p| {
-                let radius = p.view_distance + 1;
-                (p.current_chunk.x - pos.x).abs() <= radius
-                    && (p.current_chunk.z - pos.z).abs() <= radius
-            });
-            if in_view {
+            if is_in_chunk_view(id) {
                 let _ = tx.send(pkt.clone());
             }
         }
@@ -337,13 +329,19 @@ impl PacketBroadcaster {
 
     pub fn broadcast_within_range_in_dimension(
         &self,
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         dim_id: &str,
         origin: Vec3,
         excluded: EntityId,
         range_sq: f64,
         pkt: OutboundPacket,
     ) {
+        let matches = |id: EntityId| -> bool {
+            let mut q = entities.query_one::<(&EntityIdentity, &Transform)>(id);
+            q.get().is_ok_and(|(ident, tf)| {
+                ident.dimension == dim_id && tf.position.distance_squared(origin) <= range_sq
+            })
+        };
         if let Ok(mut state) = self.batch.lock()
             && state.batching
         {
@@ -351,10 +349,7 @@ impl PacketBroadcaster {
                 if id == excluded {
                     continue;
                 }
-                if let Some(other) = entities.get(&id)
-                    && other.dimension == dim_id
-                    && other.transform.position.distance_squared(origin) <= range_sq
-                {
+                if matches(id) {
                     state.buffers.entry(id).or_default().push(pkt.clone());
                 }
             }
@@ -364,10 +359,7 @@ impl PacketBroadcaster {
             if id == excluded {
                 continue;
             }
-            if let Some(other) = entities.get(&id)
-                && other.dimension == dim_id
-                && other.transform.position.distance_squared(origin) <= range_sq
-            {
+            if matches(id) {
                 let _ = tx.send(pkt.clone());
             }
         }

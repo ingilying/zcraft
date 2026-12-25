@@ -74,10 +74,8 @@ impl ServerLevel {
         button_id: i32,
     ) {
         let Some(menu) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.clone())
+            .with_player(entity_id, |p| p.open_menu.clone())
+            .flatten()
         else {
             return;
         };
@@ -86,10 +84,7 @@ impl ServerLevel {
         }
         if matches!(menu.kind, OpenMenuKind::Stonecutter { .. }) {
             let data = self.gameplay_data.clone();
-            if let Some(p) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
+            if let Some(p) = self.entities.player_mut(entity_id)
                 && let Some(OpenMenu {
                     kind:
                         OpenMenuKind::Stonecutter {
@@ -155,16 +150,12 @@ impl ServerLevel {
             crate::world::VanillaRegistries::global(),
             tags,
         );
-        if enchanted.components.enchantments.is_empty()
-            && enchanted.components.stored_enchantments.is_empty()
+        if enchanted.components().enchantments.is_empty()
+            && enchanted.components().stored_enchantments.is_empty()
         {
             return;
         }
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         let is_creative = player.game_mode == crate::entity::GameMode::Creative;
@@ -189,10 +180,7 @@ impl ServerLevel {
         let new_costs = self
             .enchanting_costs(&self.player_dimension(entity_id), pos, new_seed)
             .await;
-        if let Some(p) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+        if let Some(p) = self.entities.player_mut(entity_id)
             && let Some(OpenMenu {
                 kind:
                     OpenMenuKind::Enchanting {
@@ -213,10 +201,7 @@ impl ServerLevel {
         let seed_now = new_seed;
         self.send_enchanting_data(entity_id, container_id, new_costs, seed_now);
         let (progress, level, total) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| (p.xp_progress, p.xp_level, p.total_xp))
+            .with_player(entity_id, |p| (p.xp_progress, p.xp_level, p.total_xp))
             .unwrap_or((0.0, 0, 0));
         self.send_to(
             entity_id,
@@ -239,10 +224,8 @@ impl ServerLevel {
         _use_max_items: bool,
     ) {
         let menu = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.clone());
+            .with_player(entity_id, |p| p.open_menu.clone())
+            .flatten();
         let grid_size = if container_id == 0 {
             2usize
         } else {
@@ -266,14 +249,11 @@ impl ServerLevel {
         }
 
         // Snapshot player inventory (slots 9..44) as an item-id name pool.
-        let Some(player) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
+        let Some(original) =
+            self.with_player(entity_id, |player| player.inventory.slots()[9..45].to_vec())
         else {
             return;
         };
-        let original: Vec<ItemStack> = player.inventory.slots()[9..45].to_vec();
         let regs = GameRegistries::global();
         let try_fill = |pattern: &[(usize, crate::world::Ingredient)],
                         clone: &[ItemStack]|
@@ -372,11 +352,7 @@ impl ServerLevel {
             }
             let result = self.crafting_result(&grid_vec, 3);
             let mut pool = new_pool;
-            if let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(player) = self.entities.player_mut(entity_id) {
                 let mut old_grid: Vec<ItemStack> = Vec::new();
                 if let Some(OpenMenu {
                     kind: OpenMenuKind::CraftingTable { grid, .. },
@@ -418,11 +394,7 @@ impl ServerLevel {
         } else {
             // Player 2x2 grid lives in inventory slots 1..=4.
             let mut pool = new_pool;
-            if let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(player) = self.entities.player_mut(entity_id) {
                 let old_grid: Vec<ItemStack> = (1..=4)
                     .map(|slot| player.inventory.get(slot).clone())
                     .collect();

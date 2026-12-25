@@ -1,6 +1,9 @@
 //! Player metadata, pose, equipment and ability synchronization (Phase 5 Steps 3-4).
 
-use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
+use crate::entity::{
+    Ageable, EntityId, EntityIdentity, GameMode, ItemStack, Leashable, LivingStats, MobCore,
+    OFFHAND_SLOT, PlayerState, SheepState, Tameable, Transform, Velocity,
+};
 use crate::protocol::entity_data::{
     DATA_MAIN_HAND, DATA_POSE, DATA_SHARED_FLAGS, DATA_SKIN_PARTS, EntityDataValue,
     encode_set_entity_data, encode_set_equipment, player_pose,
@@ -13,16 +16,22 @@ impl ServerLevel {
     /// Sends any non-default persisted player state (game mode, abilities, position, health, XP,
     /// active effects) after initial join packets when restored from `playerdata/<uuid>.dat`.
     pub(super) fn sync_restored_player_state(&mut self, entity_id: EntityId) {
-        let Some(entity) = self.entities.get(&entity_id) else {
+        let Some((mode, living, xp, effects)) = self
+            .entities
+            .query_one::<(Option<&LivingStats>, &PlayerState)>(entity_id)
+            .get()
+            .ok()
+            .map(|(living, player)| {
+                (
+                    player.game_mode,
+                    living.copied(),
+                    (player.xp_progress, player.xp_level, player.total_xp),
+                    player.effects.clone(),
+                )
+            })
+        else {
             return;
         };
-        let Some(player) = entity.player.as_ref() else {
-            return;
-        };
-        let mode = player.game_mode;
-        let living = entity.living;
-        let xp = (player.xp_progress, player.xp_level, player.total_xp);
-        let effects = player.effects.clone();
 
         if mode != GameMode::Creative {
             self.send_to(
@@ -79,29 +88,27 @@ impl ServerLevel {
     }
 
     pub(super) fn player_equipment(&self, entity_id: EntityId) -> Vec<(u8, ItemStack)> {
-        let Some(player) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-        else {
-            return Vec::new();
-        };
-        let inv = &player.inventory;
-        vec![
-            (0, inv.held_item().clone()),
-            (1, inv.get(OFFHAND_SLOT).clone()),
-            (2, inv.get(8).clone()), // feet
-            (3, inv.get(7).clone()), // legs
-            (4, inv.get(6).clone()), // chest
-            (5, inv.get(5).clone()), // head
-        ]
+        self.with_player(entity_id, |player| {
+            let inv = &player.inventory;
+            vec![
+                (0, inv.held_item().clone()),
+                (1, inv.get(OFFHAND_SLOT).clone()),
+                (2, inv.get(8).clone()), // feet
+                (3, inv.get(7).clone()), // legs
+                (4, inv.get(6).clone()), // chest
+                (5, inv.get(5).clone()), // head
+            ]
+        })
+        .unwrap_or_default()
     }
 
     pub(super) fn broadcast_player_equipment(&mut self, entity_id: EntityId) {
         let Some((dim, pos)) = self
             .entities
-            .get(&entity_id)
-            .map(|e| (e.dimension.clone(), e.transform.position))
+            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
         else {
             return;
         };
@@ -133,8 +140,10 @@ impl ServerLevel {
     ) {
         let Some((dim, pos)) = self
             .entities
-            .get(&entity_id)
-            .map(|e| (e.dimension.clone(), e.transform.position))
+            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
         else {
             return;
         };
@@ -152,9 +161,11 @@ impl ServerLevel {
     }
 
     fn player_pose_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {
-        let entity = self.entities.get(&entity_id)?;
-        let player = entity.player.as_ref()?;
-        let on_fire = entity.living.is_some_and(|l| l.fire_ticks > 0);
+        let mut q = self
+            .entities
+            .query_one::<(Option<&LivingStats>, &PlayerState)>(entity_id);
+        let (living, player) = q.get().ok()?;
+        let on_fire = living.is_some_and(|l| l.fire_ticks > 0);
         let pose = if player.sleeping_pos.is_some() {
             crate::protocol::entity_data::POSE_SLEEPING
         } else if player.fall_flying {
@@ -185,15 +196,15 @@ impl ServerLevel {
         view_distance: Option<i32>,
     ) {
         let view_update = {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
-                return;
-            };
-            let Some(player) = entity.player.as_mut() else {
+            let Some((ident, player)) = self
+                .entities
+                .query_one_mut::<(&EntityIdentity, &mut PlayerState)>(entity_id)
+            else {
                 return;
             };
             player.skin_parts = skin_parts;
             player.main_hand = main_hand;
-            let dim = entity.dimension.clone();
+            let dim = ident.dimension.clone();
             let cur_chunk = player.current_chunk;
             view_distance.and_then(|new_vd| {
                 let clamped = new_vd.clamp(0, 16);
@@ -225,11 +236,7 @@ impl ServerLevel {
     }
 
     pub(super) fn handle_player_input(&mut self, entity_id: EntityId, flags: u8) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         let sneaking = flags & 0x20 != 0;
@@ -237,11 +244,7 @@ impl ServerLevel {
         if sneaking && player.riding_vehicle_id.is_some() {
             self.dismount_vehicle(entity_id);
         }
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         if player.sneaking == sneaking && player.sprinting == sprinting {
@@ -262,13 +265,13 @@ impl ServerLevel {
     ) {
         let mut wake_up = false;
         {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
+            let Some((tf, player)) = self
+                .entities
+                .query_one_mut::<(&Transform, &mut PlayerState)>(entity_id)
+            else {
                 return;
             };
-            let on_ground = entity.transform.on_ground;
-            let Some(player) = entity.player.as_mut() else {
-                return;
-            };
+            let on_ground = tf.on_ground;
             match action {
                 0 => {
                     // STOP_SLEEPING
@@ -291,11 +294,11 @@ impl ServerLevel {
                                 .is_some_and(|k| k.to_string() == "minecraft:elytra");
                         if is_elytra {
                             let max_dmg = chest
-                                .components
+                                .components()
                                 .max_damage
                                 .or_else(|| chest.max_damage())
                                 .unwrap_or(432);
-                            let cur_dmg = chest.components.damage.unwrap_or(0);
+                            let cur_dmg = chest.components().damage.unwrap_or(0);
                             if cur_dmg < max_dmg - 1 {
                                 player.fall_flying = true;
                                 player.fall_flying_ticks = 0;
@@ -327,17 +330,15 @@ impl ServerLevel {
     }
 
     pub(super) fn handle_player_punch(&mut self, entity_id: EntityId) {
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.ticks_since_last_attack = 0;
         }
         let Some((dim, pos)) = self
             .entities
-            .get(&entity_id)
-            .map(|e| (e.dimension.clone(), e.transform.position))
+            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
         else {
             return;
         };
@@ -355,10 +356,10 @@ impl ServerLevel {
     }
 
     pub(super) fn handle_player_abilities(&mut self, entity_id: EntityId, flags: u8) {
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
-            return;
-        };
-        let Some(player) = entity.player.as_mut() else {
+        let Some((living, player)) = self
+            .entities
+            .query_one_mut::<(Option<&mut LivingStats>, &mut PlayerState)>(entity_id)
+        else {
             return;
         };
         let can_fly = matches!(player.game_mode, GameMode::Creative | GameMode::Spectator);
@@ -368,7 +369,7 @@ impl ServerLevel {
             player.flying = false;
         }
         if player.flying
-            && let Some(living) = entity.living.as_mut()
+            && let Some(living) = living
         {
             living.fall_distance = 0.0;
         }
@@ -384,33 +385,28 @@ impl ServerLevel {
         y_rot: f32,
         x_rot: f32,
     ) {
-        let Some((slot, stack, dim, pos, sneaking, is_survival, yaw, pitch)) =
-            self.entities.get(&entity_id).and_then(|entity| {
-                let player = entity.player.as_ref()?;
+        let Some((slot, stack, dim, pos, sneaking, is_survival, yaw, pitch)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform, &PlayerState)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf, player)| {
                 let slot = if hand == 1 {
                     OFFHAND_SLOT
                 } else {
                     player.inventory.selected_slot_index()
                 };
                 let stack = player.inventory.get(slot).clone();
-                Some((
+                (
                     slot,
                     stack,
-                    entity.dimension.clone(),
-                    entity.transform.position,
+                    ident.dimension.clone(),
+                    tf.position,
                     player.sneaking,
                     player.game_mode == GameMode::Survival,
-                    if y_rot.is_finite() {
-                        y_rot
-                    } else {
-                        entity.transform.yaw
-                    },
-                    if x_rot.is_finite() {
-                        x_rot
-                    } else {
-                        entity.transform.pitch
-                    },
-                ))
+                    if y_rot.is_finite() { y_rot } else { tf.yaw },
+                    if x_rot.is_finite() { x_rot } else { tf.pitch },
+                )
             })
         else {
             return;
@@ -426,13 +422,14 @@ impl ServerLevel {
 
         if name == "minecraft:ender_eye" {
             let can_use = matches!(hand, 0 | 1)
-                && self.entities.get(&entity_id).is_some_and(|entity| {
-                    entity.living.as_ref().is_some_and(|living| !living.dead)
-                        && entity
-                            .player
-                            .as_ref()
-                            .is_some_and(|player| player.game_mode != GameMode::Spectator)
-                });
+                && self
+                    .entities
+                    .query_one::<(&LivingStats, &PlayerState)>(entity_id)
+                    .get()
+                    .ok()
+                    .is_some_and(|(living, player)| {
+                        !living.dead && player.game_mode != GameMode::Spectator
+                    });
             if can_use && dim == crate::world::DIM_OVERWORLD {
                 let reach = if is_survival { 4.5 } else { 5.0 };
                 let direction = crate::entity::launch_velocity(yaw, pitch, 1.0);
@@ -487,12 +484,7 @@ impl ServerLevel {
                         item,
                         rand::random::<u32>() % 5,
                     );
-                    if is_survival
-                        && let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|entity| entity.player.as_mut())
-                    {
+                    if is_survival && let Some(player) = self.entities.player_mut(entity_id) {
                         player.inventory.set(slot, remaining);
                         self.sync_inventory(entity_id);
                         self.broadcast_player_equipment(entity_id);
@@ -617,32 +609,28 @@ impl ServerLevel {
             self.handle_fishing_rod_use(entity_id, slot);
             return;
         }
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let Some((tf, velocity, player)) =
+            self.entities
+                .query_one_mut::<(&Transform, &mut Velocity, &mut PlayerState)>(entity_id)
+        else {
             return;
         };
-        let Some(player) = entity.player.as_mut() else {
-            return;
-        };
+        let cur_yaw = tf.yaw;
+        let cur_pitch = tf.pitch;
         // Loaded crossbow fires immediately on right-click and clears charged state.
         if name == "minecraft:crossbow"
             && stack
-                .components
+                .components()
                 .custom_data
                 .as_ref()
                 .and_then(|c| c.get_byte("charged"))
                 .is_some_and(|b| b != 0)
         {
             let mut updated = stack.clone();
-            if let Some(c) = updated.components.custom_data.as_mut() {
+            if let Some(c) = updated.components_mut().custom_data.as_mut() {
                 c.insert("charged", crate::nbt::NbtTag::Byte(0));
             }
-            if let Some(p) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
-                p.inventory.set(slot, updated);
-            }
+            player.inventory.set(slot, updated);
             self.sync_inventory(entity_id);
             self.spawn_projectile(
                 Some(entity_id),
@@ -654,15 +642,15 @@ impl ServerLevel {
             return;
         }
         if name == "minecraft:firework_rocket" && player.fall_flying {
-            let yaw_rad = f64::from(entity.transform.yaw).to_radians();
-            let pitch_rad = f64::from(entity.transform.pitch).to_radians();
+            let yaw_rad = f64::from(cur_yaw).to_radians();
+            let pitch_rad = f64::from(cur_pitch).to_radians();
             let look = crate::core::Vec3::new(
                 -yaw_rad.sin() * pitch_rad.cos(),
                 -pitch_rad.sin(),
                 yaw_rad.cos() * pitch_rad.cos(),
             );
             let boost = crate::core::Vec3::new(look.x * 1.5, look.y * 1.5, look.z * 1.5);
-            entity.velocity = boost;
+            velocity.0 = boost;
             if player.game_mode == GameMode::Survival {
                 let mut new_stack = stack.clone();
                 new_stack.split(1);
@@ -687,7 +675,7 @@ impl ServerLevel {
             _ => None,
         };
         if let Some(kind) = throwable {
-            let potion = stack.components.potion_id.clone();
+            let potion = stack.components().potion_id.clone();
             let survival = player.game_mode == crate::entity::GameMode::Survival;
             if survival {
                 let mut new_stack = stack.clone();
@@ -745,8 +733,7 @@ impl ServerLevel {
     pub(super) fn handle_release_use(&mut self, entity_id: EntityId) {
         let using = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.using_item.take());
         if using.is_none() {
             return;
@@ -774,24 +761,17 @@ impl ServerLevel {
                 self.fire_bow_arrow(entity_id, charge, using.hand);
             } else if name == "minecraft:crossbow" && using.ticks >= 5 {
                 // Mark crossbow as loaded so next right-click fires it immediately.
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-                {
+                if let Some(p) = self.entities.player_mut(entity_id) {
                     let mut xbow = p.inventory.get(using.slot).clone();
-                    let mut custom = xbow.components.custom_data.clone().unwrap_or_default();
+                    let mut custom = xbow.components().custom_data.clone().unwrap_or_default();
                     custom.insert("charged", crate::nbt::NbtTag::Byte(1));
-                    xbow.components.custom_data = Some(custom);
+                    xbow.components_mut().custom_data = Some(custom);
                     p.inventory.set(using.slot, xbow);
                 }
                 self.sync_inventory(entity_id);
             } else if name == "minecraft:trident" && using.ticks >= 10 {
                 let has_loyalty = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .map(|p| {
+                    .with_player(entity_id, |p| {
                         crate::entity::mining::enchantment_level(
                             p.inventory.get(using.slot),
                             "minecraft:loyalty",
@@ -809,10 +789,7 @@ impl ServerLevel {
                 );
                 // Without loyalty, survival players consume the thrown trident.
                 if !has_loyalty
-                    && let Some(p) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
+                    && let Some(p) = self.entities.player_mut(entity_id)
                     && p.game_mode == GameMode::Survival
                 {
                     let mut st = p.inventory.get(using.slot).clone();
@@ -826,14 +803,7 @@ impl ServerLevel {
 
     pub(super) fn fire_bow_arrow(&mut self, entity_id: EntityId, charge: f32, hand: i32) {
         let charge = charge.clamp(0.0, 1.0);
-        let (bow_slot, bow_stack, is_survival) = {
-            let Some(player) = self
-                .entities
-                .get(&entity_id)
-                .and_then(|e| e.player.as_ref())
-            else {
-                return;
-            };
+        let Some((bow_slot, bow_stack, is_survival)) = self.with_player(entity_id, |player| {
             let slot = if hand == 1 {
                 OFFHAND_SLOT
             } else {
@@ -844,6 +814,8 @@ impl ServerLevel {
                 player.inventory.get(slot).clone(),
                 player.game_mode == GameMode::Survival,
             )
+        }) else {
+            return;
         };
         let power_lvl =
             crate::entity::mining::enchantment_level(&bow_stack, "minecraft:power").unwrap_or(0);
@@ -852,10 +824,7 @@ impl ServerLevel {
         if is_survival {
             let arrow_id = crate::core::GameRegistries::global().item_id("minecraft:arrow");
             if let Some(aid) = arrow_id
-                && let Some(player) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                && let Some(player) = self.entities.player_mut(entity_id)
             {
                 let found_slot = (0..crate::entity::PLAYER_INVENTORY_SLOTS)
                     .find(|&idx| player.inventory.get(idx).item_id == aid);
@@ -894,12 +863,6 @@ impl ServerLevel {
     pub(super) fn tick_player_survival(&mut self) {
         use crate::entity::ActiveEffect;
         use crate::entity::hunger;
-        let ids: Vec<EntityId> = self
-            .entities
-            .values()
-            .filter(|e| e.player.is_some())
-            .map(|e| e.id)
-            .collect();
         let mut health_packets: Vec<(EntityId, Vec<u8>)> = Vec::new();
         let mut expired_effects: Vec<(EntityId, u32)> = Vec::new();
         let mut pose_updates: Vec<EntityId> = Vec::new();
@@ -913,15 +876,15 @@ impl ServerLevel {
         let mut overworld_sleeping_ready = 0usize;
         let mut sleeping_ids: Vec<EntityId> = Vec::new();
 
-        for id in ids {
-            let Some(entity) = self.entities.get_mut(&id) else {
-                continue;
-            };
-            let is_overworld = entity.dimension == crate::world::DIM_OVERWORLD;
-            let on_ground = entity.transform.on_ground;
-            let Some(player) = entity.player.as_mut() else {
-                continue;
-            };
+        for (ident, tf, living, player) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &mut LivingStats,
+            &mut PlayerState,
+        )>() {
+            let id = ident.id;
+            let is_overworld = ident.dimension == crate::world::DIM_OVERWORLD;
+            let on_ground = tf.on_ground;
             player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);
             player.shield_cooldown_ticks = player.shield_cooldown_ticks.saturating_sub(1);
 
@@ -950,9 +913,7 @@ impl ServerLevel {
                     {
                         elytra_damage_ids.push(id);
                     }
-                    if let Some(living) = entity.living.as_mut() {
-                        living.fall_distance = 0.0;
-                    }
+                    living.fall_distance = 0.0;
                 }
             }
 
@@ -1015,7 +976,6 @@ impl ServerLevel {
                             }
                             continue;
                         }
-                        let living = entity.living.get_or_insert_with(Default::default);
                         if props.nutrition > 0 {
                             hunger::eat_food(living, props.nutrition, props.saturation);
                         }
@@ -1052,7 +1012,7 @@ impl ServerLevel {
                         health_packets.push((id, health_pkt));
                         // Potion effect application hook.
                         if name.contains("potion") {
-                            potion_uses.push((id, stack.components.potion_id.clone()));
+                            potion_uses.push((id, stack.components().potion_id.clone()));
                         }
                     } else {
                         player.using_item = Some(using);
@@ -1060,9 +1020,6 @@ impl ServerLevel {
                 }
             }
 
-            let Some(living) = entity.living.as_mut() else {
-                continue;
-            };
             let mut health_changed = false;
             while living.exhaustion >= hunger::EXHAUSTION_THRESHOLD {
                 hunger::add_exhaustion(living, 0.0);
@@ -1105,10 +1062,7 @@ impl ServerLevel {
             match name.as_str() {
                 "minecraft:regeneration" => {
                     let (health, food, sat) = {
-                        let Some(entity) = self.entities.get_mut(&id) else {
-                            continue;
-                        };
-                        let Some(living) = entity.living.as_mut() else {
+                        let Some(living) = self.entities.living_mut(id) else {
                             continue;
                         };
                         living.health = (living.health + 1.0).min(living.max_health);
@@ -1124,10 +1078,7 @@ impl ServerLevel {
                 }
                 "minecraft:poison" => {
                     let (health, food, sat) = {
-                        let Some(entity) = self.entities.get_mut(&id) else {
-                            continue;
-                        };
-                        let Some(living) = entity.living.as_mut() else {
+                        let Some(living) = self.entities.living_mut(id) else {
                             continue;
                         };
                         if living.health > 1.0 {
@@ -1146,8 +1097,7 @@ impl ServerLevel {
                 }
                 "minecraft:wither" => wither_targets.push((id, amplifier)),
                 "minecraft:hunger" => {
-                    if let Some(living) = self.entities.get_mut(&id).and_then(|e| e.living.as_mut())
-                    {
+                    if let Some(living) = self.entities.living_mut(id) {
                         crate::entity::hunger::add_exhaustion(living, 0.5);
                     }
                 }
@@ -1228,23 +1178,21 @@ impl ServerLevel {
         for id in elytra_damage_ids {
             self.damage_inventory_slot(id, Some(6), 1);
             let broken_or_low = self
-                .entities
-                .get(&id)
-                .and_then(|e| e.player.as_ref())
-                .is_none_or(|p| {
+                .with_player(id, |p| {
                     let chest = p.inventory.get(6);
                     if chest.is_empty() {
                         return true;
                     }
                     let max_dmg = chest
-                        .components
+                        .components()
                         .max_damage
                         .or_else(|| chest.max_damage())
                         .unwrap_or(432);
-                    chest.components.damage.unwrap_or(0) >= max_dmg - 1
-                });
+                    chest.components().damage.unwrap_or(0) >= max_dmg - 1
+                })
+                .unwrap_or(true);
             if broken_or_low {
-                if let Some(p) = self.entities.get_mut(&id).and_then(|e| e.player.as_mut()) {
+                if let Some(p) = self.entities.player_mut(id) {
                     p.fall_flying = false;
                     p.fall_flying_ticks = 0;
                 }
@@ -1274,7 +1222,7 @@ impl ServerLevel {
                 ),
             );
             for sid in sleeping_ids {
-                if let Some(p) = self.entities.get_mut(&sid).and_then(|e| e.player.as_mut()) {
+                if let Some(p) = self.entities.player_mut(sid) {
                     p.sleeping_pos = None;
                     p.sleep_ticks = 0;
                 }
@@ -1312,31 +1260,19 @@ impl ServerLevel {
         use crate::entity::{EntityKind, ItemStack, MobKind};
 
         // 0a. Right-clicking a rideable vehicle mounts it.
-        if self
-            .entities
-            .get(&target_id)
-            .is_some_and(|e| e.kind == EntityKind::Vehicle)
-        {
+        if self.entities.kind(target_id) == Some(EntityKind::Vehicle) {
             self.mount_vehicle(entity_id, target_id);
             return;
         }
 
         // 0b. Right-clicking a Villager opens MerchantMenu trading GUI.
-        if self
-            .entities
-            .get(&target_id)
-            .and_then(|e| e.mob.as_ref())
-            .is_some_and(|m| m.mob_kind == MobKind::Villager)
-        {
+        if self.mob_kind(target_id) == Some(MobKind::Villager) {
             self.open_villager_merchant(entity_id, target_id).await;
             return;
         }
 
         let held_info = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| {
+            .with_player(entity_id, |p| {
                 let slot = if hand == 1 {
                     OFFHAND_SLOT
                 } else {
@@ -1344,7 +1280,8 @@ impl ServerLevel {
                 };
                 let stack = p.inventory.get(slot);
                 (!stack.is_empty()).then_some((slot, stack.item_id))
-            });
+            })
+            .flatten();
         let Some((held_slot, item_id)) = held_info else {
             return;
         };
@@ -1354,32 +1291,37 @@ impl ServerLevel {
         };
         let item_name_owned = item_ident.to_string();
         let item_name = item_name_owned.as_str();
-        let Some((target_dim, target_pos, mob_kind, is_baby, sheared)) =
-            self.entities.get(&target_id).and_then(|e| {
-                let m = e.mob.as_ref()?;
-                Some((
-                    e.dimension.clone(),
-                    e.transform.position,
-                    m.mob_kind,
-                    m.is_baby,
-                    m.sheared,
-                ))
+        let Some((target_dim, target_pos, mob_kind, is_baby, sheared)) = self
+            .entities
+            .query_one::<(
+                &EntityIdentity,
+                &Transform,
+                &MobCore,
+                Option<&Ageable>,
+                Option<&SheepState>,
+            )>(target_id)
+            .get()
+            .ok()
+            .map(|(ident, tf, core, age, sheep)| {
+                (
+                    ident.dimension.clone(),
+                    tf.position,
+                    core.mob_kind,
+                    age.is_some_and(|a| a.is_baby),
+                    sheep.is_some_and(|s| s.sheared),
+                )
             })
         else {
             return;
         };
 
         // 0c. Tamed Wolf/Cat sitting toggle (empty hand or non-taming item by owner).
-        let player_uuid = self.entities.get(&entity_id).map(|e| e.uuid);
+        let player_uuid = self.entities.uuid(entity_id);
         if let Some(puuid) = player_uuid
-            && let Some(mob) = self
-                .entities
-                .get_mut(&target_id)
-                .and_then(|e| e.mob.as_mut())
-            && matches!(mob.mob_kind, MobKind::Wolf | MobKind::Cat)
-            && mob.owner_uuid == Some(puuid)
+            && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(target_id)
+            && tame.owner_uuid == Some(puuid)
         {
-            mob.sitting = !mob.sitting;
+            tame.sitting = !tame.sitting;
             return;
         }
 
@@ -1399,13 +1341,12 @@ impl ServerLevel {
         {
             self.consume_held_item(entity_id, held_slot);
             if let Some(puuid) = player_uuid
-                && let Some(mob) = self
+                && let Some((core, tame)) = self
                     .entities
-                    .get_mut(&target_id)
-                    .and_then(|e| e.mob.as_mut())
+                    .query_one_mut::<(&mut MobCore, &mut Tameable)>(target_id)
             {
-                mob.owner_uuid = Some(puuid);
-                mob.persistence_required = true;
+                tame.owner_uuid = Some(puuid);
+                core.persistence_required = true;
             }
             return;
         }
@@ -1413,18 +1354,26 @@ impl ServerLevel {
         // 1c. Attaching/detaching Lead on a passive or tameable mob.
         if item_name == "minecraft:lead" {
             let mut consume = false;
-            if let Some(mob) = self
+            if let Some((core, leash)) = self
                 .entities
-                .get_mut(&target_id)
-                .and_then(|e| e.mob.as_mut())
+                .query_one_mut::<(&mut MobCore, &mut Leashable)>(target_id)
             {
-                if mob.leashed_to == Some(entity_id) {
-                    mob.leashed_to = None;
+                if leash.leashed_to == Some(entity_id) {
+                    leash.leashed_to = None;
                 } else {
-                    mob.leashed_to = Some(entity_id);
-                    mob.persistence_required = true;
+                    leash.leashed_to = Some(entity_id);
+                    core.persistence_required = true;
                     consume = true;
                 }
+            } else if let Some(core) = self.entities.query_one_mut::<&mut MobCore>(target_id) {
+                core.persistence_required = true;
+                self.entities.insert_one(
+                    target_id,
+                    Leashable {
+                        leashed_to: Some(entity_id),
+                    },
+                );
+                consume = true;
             }
             if consume {
                 self.consume_held_item(entity_id, held_slot);
@@ -1434,12 +1383,8 @@ impl ServerLevel {
 
         // 2. Shearing a sheep -> drops white_wool
         if mob_kind == MobKind::Sheep && !is_baby && !sheared && item_name == "minecraft:shears" {
-            if let Some(m) = self
-                .entities
-                .get_mut(&target_id)
-                .and_then(|e| e.mob.as_mut())
-            {
-                m.sheared = true;
+            if let Some(sheep) = self.entities.query_one_mut::<&mut SheepState>(target_id) {
+                sheep.sheared = true;
             }
             if let Some(wool_id) = regs.item_id("minecraft:white_wool") {
                 self.spawn_item_entity_in(&target_dim, ItemStack::new(wool_id, 2), target_pos, 10);
@@ -1450,37 +1395,33 @@ impl ServerLevel {
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         if !is_baby && mob_kind.tempt_item_names().contains(&item_name) {
             self.consume_held_item(entity_id, held_slot);
-            if let Some(m) = self
+            if let Some((core, age)) = self
                 .entities
-                .get_mut(&target_id)
-                .and_then(|e| e.mob.as_mut())
+                .query_one_mut::<(&mut MobCore, &mut Ageable)>(target_id)
             {
-                m.love_ticks = 600;
-                m.persistence_required = true;
+                age.love_ticks = 600;
+                core.persistence_required = true;
             }
             // Check for another nearby adult of same kind in love
             let partner_id = self
                 .entities
-                .values()
-                .find(|e| {
-                    e.id != target_id
-                        && e.dimension == target_dim
-                        && e.transform.position.distance_squared(target_pos) <= 64.0
-                        && e.mob.as_ref().is_some_and(|m| {
-                            m.mob_kind == mob_kind && !m.is_baby && m.love_ticks > 0
-                        })
+                .query::<(&EntityIdentity, &Transform, &MobCore, &Ageable)>()
+                .iter()
+                .find(|(ident, tf, core, age)| {
+                    ident.id != target_id
+                        && ident.dimension == target_dim
+                        && tf.position.distance_squared(target_pos) <= 64.0
+                        && core.mob_kind == mob_kind
+                        && !age.is_baby
+                        && age.love_ticks > 0
                 })
-                .map(|e| e.id);
+                .map(|(ident, _, _, _)| ident.id);
             if let Some(pid) = partner_id {
-                if let Some(m) = self.entities.get_mut(&pid).and_then(|e| e.mob.as_mut()) {
-                    m.love_ticks = 0;
+                if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(pid) {
+                    age.love_ticks = 0;
                 }
-                if let Some(m) = self
-                    .entities
-                    .get_mut(&target_id)
-                    .and_then(|e| e.mob.as_mut())
-                {
-                    m.love_ticks = 0;
+                if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id) {
+                    age.love_ticks = 0;
                 }
                 self.spawn_baby_mob(&target_dim, mob_kind, target_pos);
                 self.spawn_experience_orbs(&target_dim, target_pos, 3);
@@ -1489,10 +1430,7 @@ impl ServerLevel {
     }
 
     fn consume_held_item(&mut self, entity_id: EntityId, slot: usize) {
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+        if let Some(player) = self.entities.player_mut(entity_id)
             && player.game_mode != crate::entity::GameMode::Creative
         {
             let mut stack = player.inventory.get(slot).clone();
@@ -1511,11 +1449,7 @@ impl ServerLevel {
 
 impl ServerLevel {
     pub(super) fn handle_swap_hands(&mut self, entity_id: EntityId) {
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             let main = player.inventory.selected_slot_index();
             let a = player.inventory.get(main).clone();
             let b = player.inventory.get(OFFHAND_SLOT).clone();

@@ -15,7 +15,9 @@ use crate::entity::menu::{
     ClickOutcome, OpenMenu, OpenMenuKind, click_menu_slots, consume_crafting_grid,
     move_item_stack_to,
 };
-use crate::entity::{EntityId, GameMode, ItemStack};
+use crate::entity::{
+    EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, PlayerState, Transform,
+};
 use crate::protocol::packets::{
     encode_container_close, encode_container_set_content, encode_container_set_slot,
     encode_open_screen, encode_set_cursor_item, ids,
@@ -147,10 +149,8 @@ impl ServerLevel {
         }
         // Close any previously open menu cleanly before opening the new one (Paper openMenu).
         let had_previous = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.open_menu.is_some());
+            .with_player(entity_id, |p| p.open_menu.is_some())
+            .unwrap_or(false);
         if had_previous {
             self.close_open_menu_inner(entity_id, false).await;
         }
@@ -159,11 +159,7 @@ impl ServerLevel {
         let menu_type_id = menu.menu_type_id();
         let title = menu.title();
         let is_chest = matches!(menu.kind, OpenMenuKind::Chest { .. });
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.open_menu = Some(menu);
         }
         if let Ok(body) = encode_open_screen(container_id, menu_type_id, title) {
@@ -177,30 +173,33 @@ impl ServerLevel {
             let count = self.chest_viewer_count(&dim, pos).await;
             self.broadcast_chest_event(&dim, pos, count).await;
         }
-        if let Some(player) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            && let Some(menu) = &player.open_menu
-        {
-            match &menu.kind {
-                OpenMenuKind::Furnace { pos: fp, .. } => {
-                    let fp = *fp;
-                    self.send_furnace_data(entity_id, fp).await;
+        let post_open = self
+            .with_player(entity_id, |player| {
+                match player.open_menu.as_ref().map(|m| &m.kind) {
+                    Some(OpenMenuKind::Furnace { pos: fp, .. }) => Some((Some(*fp), None)),
+                    Some(OpenMenuKind::Enchanting { costs, seed, .. }) => {
+                        Some((None, Some((*costs, *seed))))
+                    }
+                    _ => None,
                 }
-                OpenMenuKind::Enchanting { costs, seed, .. } => {
-                    let costs = *costs;
-                    let seed = *seed;
-                    self.send_enchanting_data(entity_id, container_id, costs, seed);
-                }
-                _ => {}
+            })
+            .flatten();
+        if let Some((furnace_pos, ench_data)) = post_open {
+            if let Some(fp) = furnace_pos {
+                self.send_furnace_data(entity_id, fp).await;
+            }
+            if let Some((costs, seed)) = ench_data {
+                self.send_enchanting_data(entity_id, container_id, costs, seed);
             }
         }
     }
 
     async fn menu_slots(&self, entity_id: EntityId) -> Option<(i32, Vec<ItemStack>, ItemStack)> {
-        let player = self.entities.get(&entity_id)?.player.as_ref()?;
-        let menu = player.open_menu.as_ref()?;
+        let (menu, ender_items) = self
+            .with_player(entity_id, |p| {
+                p.open_menu.clone().map(|m| (m, p.ender_items.clone()))
+            })
+            .flatten()?;
         let dim = self.player_dimension(entity_id);
         let container_id = menu.container_id;
         let (player_slots, carried) = self.player_inventory_slots(entity_id);
@@ -297,7 +296,7 @@ impl ServerLevel {
                 slots
             }
             OpenMenuKind::EnderChest { .. } => {
-                let mut slots = player.ender_items.to_vec();
+                let mut slots = ender_items.to_vec();
                 slots.extend(player_slots);
                 slots
             }
@@ -321,8 +320,7 @@ impl ServerLevel {
         };
         let state_id = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.as_mut())
             .map(|m| m.next_state_id())
             .unwrap_or(1);
@@ -335,43 +333,42 @@ impl ServerLevel {
 
     /// Checks whether the player's currently open menu is still valid (Paper `stillValid`).
     pub(in crate::server::level) async fn is_menu_still_valid(&self, entity_id: EntityId) -> bool {
-        let Some(entity) = self.entities.get(&entity_id) else {
-            return false;
-        };
-        if entity
-            .living
-            .as_ref()
-            .is_some_and(|l| l.dead || l.health <= 0.0)
-        {
-            return false;
-        }
-        let Some(player) = entity.player.as_ref() else {
-            return false;
-        };
-        if player.game_mode == GameMode::Spectator {
-            return false;
-        }
-        let Some(menu) = player.open_menu.as_ref() else {
-            return false;
-        };
-        let ppos = entity.transform.position;
-        let dim = &entity.dimension;
-
-        if let OpenMenuKind::Merchant { villager_id, .. } = menu.kind {
-            let Some(villager) = self.entities.get(&villager_id) else {
+        let (ppos, dim, menu_kind) = {
+            let mut q = self.entities.query_one::<(
+                &EntityIdentity,
+                &Transform,
+                Option<&LivingStats>,
+                &PlayerState,
+            )>(entity_id);
+            let Ok((ident, tf, living, player)) = q.get() else {
                 return false;
             };
-            if villager.dimension != *dim
-                || villager
-                    .living
-                    .as_ref()
-                    .is_some_and(|l| l.dead || l.health <= 0.0)
-            {
+            if living.is_some_and(|l| l.dead || l.health <= 0.0) {
                 return false;
             }
-            return ppos.distance_squared(villager.transform.position) <= MENU_STILL_VALID_DIST_SQ;
+            if player.game_mode == GameMode::Spectator {
+                return false;
+            }
+            let Some(menu) = player.open_menu.as_ref() else {
+                return false;
+            };
+            (tf.position, ident.dimension.clone(), menu.kind.clone())
+        };
+
+        if let OpenMenuKind::Merchant { villager_id, .. } = menu_kind {
+            let mut vq = self
+                .entities
+                .query_one::<(&EntityIdentity, &Transform, Option<&LivingStats>)>(villager_id);
+            let Ok((v_ident, v_tf, v_living)) = vq.get() else {
+                return false;
+            };
+            if v_ident.dimension != dim || v_living.is_some_and(|l| l.dead || l.health <= 0.0) {
+                return false;
+            }
+            return ppos.distance_squared(v_tf.position) <= MENU_STILL_VALID_DIST_SQ;
         }
 
+        let menu = OpenMenu::new(0, menu_kind);
         let Some(pos) = menu.block_pos() else {
             return true;
         };
@@ -383,7 +380,7 @@ impl ServerLevel {
         if ppos.distance_squared(center) > MENU_STILL_VALID_DIST_SQ {
             return false;
         }
-        let state = self.get_world_block_in(dim, pos).await;
+        let state = self.get_world_block_in(&dim, pos).await;
         let Some(block_name) = GameRegistries::global().block_name_from_state(state) else {
             return false;
         };
@@ -425,9 +422,10 @@ impl ServerLevel {
     pub(in crate::server::level) async fn tick_open_menus(&mut self) {
         let open_players: Vec<EntityId> = self
             .entities
-            .values()
-            .filter(|e| e.player.as_ref().is_some_and(|p| p.open_menu.is_some()))
-            .map(|e| e.id)
+            .query::<(&EntityIdentity, &PlayerState)>()
+            .iter()
+            .filter(|(_, p)| p.open_menu.is_some())
+            .map(|(ident, _)| ident.id)
             .collect();
         for pid in open_players {
             if !self.is_menu_still_valid(pid).await {
@@ -446,10 +444,7 @@ impl ServerLevel {
         state_desynced: bool,
     ) -> bool {
         let Some((menu_snapshot, creative, mut offhand)) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| {
+            .with_player(entity_id, |p| {
                 let m = p.open_menu.clone()?;
                 Some((
                     m,
@@ -457,6 +452,7 @@ impl ServerLevel {
                     p.inventory.get(crate::entity::OFFHAND_SLOT).clone(),
                 ))
             })
+            .flatten()
         else {
             return false;
         };
@@ -781,8 +777,7 @@ impl ServerLevel {
                     };
                     if let Some(OpenMenuKind::Enchanting { costs: c, .. }) = self
                         .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
+                        .player_mut(entity_id)
                         .and_then(|p| p.open_menu.as_mut())
                         .map(|m| &mut m.kind)
                     {
@@ -842,8 +837,7 @@ impl ServerLevel {
     fn store_menu_drag(&mut self, entity_id: EntityId, drag: crate::entity::menu::DragState) {
         if let Some(menu) = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.as_mut())
         {
             menu.drag = drag;
@@ -862,11 +856,7 @@ impl ServerLevel {
         dim: &str,
     ) {
         self.store_menu_drag(entity_id, drag);
-        if let Some(p) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(p) = self.entities.player_mut(entity_id) {
             p.inventory.set(crate::entity::OFFHAND_SLOT, offhand);
         }
 
@@ -876,10 +866,7 @@ impl ServerLevel {
                 for (i, cell) in grid.iter_mut().enumerate() {
                     *cell = slots[1 + i].clone();
                 }
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                if let Some(p) = self.entities.player_mut(entity_id)
                     && let Some(OpenMenu {
                         kind:
                             OpenMenuKind::CraftingTable {
@@ -956,10 +943,7 @@ impl ServerLevel {
             }
             OpenMenuKind::Enchanting { .. } => {
                 let items = [slots[0].clone(), slots[1].clone()];
-                if let Some(p) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
+                if let Some(p) = self.entities.player_mut(entity_id)
                     && let Some(OpenMenu {
                         kind: OpenMenuKind::Enchanting { lapis_and_item, .. },
                         ..
@@ -997,8 +981,7 @@ impl ServerLevel {
                 if let Some(stack) = slots.get(idx) {
                     let state_id = self
                         .entities
-                        .get_mut(&actor_id)
-                        .and_then(|e| e.player.as_mut())
+                        .player_mut(actor_id)
                         .and_then(|p| p.open_menu.as_mut())
                         .map(|m| m.next_state_id())
                         .unwrap_or(1);
@@ -1038,8 +1021,7 @@ impl ServerLevel {
                 if let Some(stack) = slots.get(idx) {
                     let state_id = self
                         .entities
-                        .get_mut(&viewer_id)
-                        .and_then(|e| e.player.as_mut())
+                        .player_mut(viewer_id)
                         .and_then(|p| p.open_menu.as_mut())
                         .map(|m| m.next_state_id())
                         .unwrap_or(1);
@@ -1065,11 +1047,12 @@ impl ServerLevel {
             return;
         }
         let matches = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.as_ref())
-            .is_some_and(|m| m.container_id == container_id);
+            .with_player(entity_id, |p| {
+                p.open_menu
+                    .as_ref()
+                    .is_some_and(|m| m.container_id == container_id)
+            })
+            .unwrap_or(false);
         if matches {
             self.close_open_menu_inner(entity_id, false).await;
         }
@@ -1079,10 +1062,8 @@ impl ServerLevel {
     /// Matches Paper `ServerPlayer.closeContainer()`.
     pub(in crate::server::level) async fn force_close_container(&mut self, entity_id: EntityId) {
         let has_open_menu = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.open_menu.is_some());
+            .with_player(entity_id, |p| p.open_menu.is_some())
+            .unwrap_or(false);
         if has_open_menu {
             self.close_open_menu_inner(entity_id, true).await;
         } else {
@@ -1092,11 +1073,7 @@ impl ServerLevel {
 
     fn close_player_inventory(&mut self, entity_id: EntityId) {
         let mut leftovers = Vec::new();
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.inventory.drag.reset();
             let carried = std::mem::take(&mut player.inventory.carried);
             if !carried.is_empty() {
@@ -1134,8 +1111,7 @@ impl ServerLevel {
     async fn close_open_menu_inner(&mut self, entity_id: EntityId, send_close_packet: bool) {
         let Some(menu) = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.take())
         else {
             return;
@@ -1181,11 +1157,7 @@ impl ServerLevel {
         menu: OpenMenu,
     ) {
         let mut to_return = Vec::new();
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.inventory.drag.reset();
             // Always return carried cursor item first (Paper AbstractContainerMenu.removed / SPIGOT-4556).
             let carried = std::mem::take(&mut player.inventory.carried);
@@ -1239,18 +1211,12 @@ impl ServerLevel {
 
         let mut leftovers = Vec::new();
         let is_dead = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.living.as_ref())
+            .entity_living(entity_id)
             .is_some_and(|l| l.dead || l.health <= 0.0);
 
         if is_dead {
             leftovers = to_return;
-        } else if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        } else if let Some(player) = self.entities.player_mut(entity_id) {
             for stack in to_return {
                 let rem = player.inventory.add_item(stack);
                 if !rem.is_empty() {

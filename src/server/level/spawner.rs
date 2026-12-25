@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
-use crate::entity::{EntityId, EntityKind, GameMode, MobKind};
+use crate::entity::{
+    EntityId, EntityIdentity, GameMode, LivingStats, MobCore, MobKind, PlayerState, Transform,
+};
 use crate::protocol::packets::{encode_remove_entities, ids};
 use crate::world::noise::Xoroshiro128PlusPlus;
 use crate::world::{
@@ -40,15 +42,16 @@ impl ServerLevel {
     /// Enforces vanilla despawn sphere (`> 128` immediate, `32..=128` random after 600 ticks).
     pub fn tick_despawn_sphere(&mut self) {
         let mut players_by_dim: HashMap<String, Vec<Vec3>> = HashMap::new();
-        for e in self.entities.values() {
-            if let Some(p) = &e.player
-                && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-                && e.living.is_some_and(|l| !l.dead)
-            {
+        for (ident, tf, living, p) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
+            .iter()
+        {
+            if matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) && !living.dead {
                 players_by_dim
-                    .entry(e.dimension.clone())
+                    .entry(ident.dimension.clone())
                     .or_default()
-                    .push(e.transform.position);
+                    .push(tf.position);
             }
         }
 
@@ -56,22 +59,19 @@ impl ServerLevel {
             Xoroshiro128PlusPlus::from_seed(self.level_data.seed ^ (self.current_tick as i64));
         let mut to_despawn: Vec<(String, EntityId)> = Vec::new();
 
-        for entity in self.entities.values_mut() {
-            if entity.kind != EntityKind::Mob {
-                continue;
-            }
-            let Some(mob) = entity.mob.as_mut() else {
-                continue;
-            };
+        for (ident, tf, mob) in self
+            .entities
+            .query_mut::<(&EntityIdentity, &Transform, &mut MobCore)>()
+        {
             if mob.persistence_required {
                 continue;
             }
-            let Some(players) = players_by_dim.get(&entity.dimension) else {
+            let Some(players) = players_by_dim.get(&ident.dimension) else {
                 continue;
             };
             let min_dist_sq = players
                 .iter()
-                .map(|p| p.distance_squared(entity.transform.position))
+                .map(|p| p.distance_squared(tf.position))
                 .fold(f64::INFINITY, f64::min);
 
             if min_dist_sq <= 32.0 * 32.0 {
@@ -90,12 +90,12 @@ impl ServerLevel {
                 decision,
                 DespawnDecision::DespawnImmediate | DespawnDecision::DespawnRandom
             ) {
-                to_despawn.push((entity.dimension.clone(), entity.id));
+                to_despawn.push((ident.dimension.clone(), ident.id));
             }
         }
 
         for (dim, id) in to_despawn {
-            self.entities.remove(&id);
+            self.entities.despawn(id);
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
@@ -106,12 +106,16 @@ impl ServerLevel {
     /// Runs one natural spawning pass for `category` across every dimension with players.
     pub async fn run_natural_spawn_pass(&mut self, category: MobCategory) {
         let mut players_by_dim: HashMap<String, Vec<Vec3>> = HashMap::new();
-        for e in self.entities.values() {
-            if e.player.is_some() && e.living.is_some_and(|l| !l.dead) {
+        for (ident, tf, living) in self
+            .entities
+            .query::<hecs::With<(&EntityIdentity, &Transform, &LivingStats), &PlayerState>>()
+            .iter()
+        {
+            if !living.dead {
                 players_by_dim
-                    .entry(e.dimension.clone())
+                    .entry(ident.dimension.clone())
                     .or_default()
-                    .push(e.transform.position);
+                    .push(tf.position);
             }
         }
 
@@ -145,13 +149,9 @@ impl ServerLevel {
             let cap = category.cap_for_chunks(eligible.len()).max(1);
             let current_count = self
                 .entities
-                .values()
-                .filter(|e| {
-                    e.dimension == dim_id
-                        && e.mob
-                            .as_ref()
-                            .is_some_and(|m| m.mob_kind.category() == category)
-                })
+                .query::<(&EntityIdentity, &MobCore)>()
+                .iter()
+                .filter(|(ident, m)| ident.dimension == dim_id && m.mob_kind.category() == category)
                 .count();
             if current_count >= cap {
                 continue;

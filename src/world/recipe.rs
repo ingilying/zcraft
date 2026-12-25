@@ -1008,7 +1008,7 @@ impl RecipeRegistry {
         })?;
         let mut out = ItemStack::from_name(&recipe.output_item, recipe.output_count)?;
         if let Some(potion) = &recipe.output_potion {
-            out.components.potion_id = Some(potion.clone());
+            out.components_mut().potion_id = Some(potion.clone());
         }
         Some(out)
     }
@@ -1031,7 +1031,7 @@ impl RecipeRegistry {
             r.template.matches(&t, tags) && r.base.matches(&b, tags) && r.addition.matches(&a, tags)
         })?;
         let mut out = ItemStack::from_name(&recipe.result_item, recipe.result_count)?;
-        out.components = base.components.clone();
+        out.clone_components_from(base);
         Some(out)
     }
 
@@ -1094,7 +1094,9 @@ impl RecipeRegistry {
                     && let Some(mut out) =
                         ItemStack::from_name(&recipe.result_item, recipe.result_count)
                 {
-                    out.components.potion_id = center.components.potion_id.clone();
+                    if let Some(potion) = center.components().potion_id.clone() {
+                        out.components_mut().potion_id = Some(potion);
+                    }
                     return Some(out);
                 }
             }
@@ -1133,7 +1135,7 @@ impl RecipeRegistry {
                                 .decorated_pot_pattern(&key)
                                 .map(|p| p.asset_id.clone())
                         };
-                        let mut custom = out.components.custom_data.clone().unwrap_or_default();
+                        let mut custom = out.components().custom_data.clone().unwrap_or_default();
                         let decorations: Vec<crate::nbt::NbtTag> = [back, left, right, front]
                             .into_iter()
                             .map(|item| {
@@ -1143,7 +1145,7 @@ impl RecipeRegistry {
                             })
                             .collect();
                         custom.insert("pot_decorations", crate::nbt::NbtTag::List(decorations));
-                        out.components.custom_data = Some(custom);
+                        out.components_mut().custom_data = Some(custom);
                         return Some(out);
                     }
                 }
@@ -1196,7 +1198,7 @@ impl RecipeRegistry {
                 recipe.result_count
             };
             if let Some(mut out) = ItemStack::from_name(&result_name, count) {
-                out.components = input.components.clone();
+                out.clone_components_from(input);
                 return Some(out);
             }
         }
@@ -1235,12 +1237,12 @@ impl RecipeRegistry {
             if dyes.is_empty() {
                 continue;
             }
-            let Some(rgb) = mix_dye_colors(target.components.dyed_color, &dyes) else {
+            let Some(rgb) = mix_dye_colors(target.components().dyed_color, &dyes) else {
                 continue;
             };
             if let Some(mut out) = ItemStack::from_name(&recipe.result_item, recipe.result_count) {
-                out.components = target.components.clone();
-                out.components.dyed_color = Some(rgb);
+                out.clone_components_from(target);
+                out.components_mut().dyed_color = Some(rgb);
                 return Some(out);
             }
         }
@@ -1251,7 +1253,7 @@ impl RecipeRegistry {
             for recipe in &self.banner_duplicate {
                 if recipe.banner.matches(&name, tags) {
                     let mut out = ItemStack::from_name(&recipe.result_item, recipe.result_count)?;
-                    out.components = non_empty[1].components.clone();
+                    out.clone_components_from(non_empty[1]);
                     return Some(out);
                 }
             }
@@ -1295,8 +1297,8 @@ fn match_special_recipe(
             let second = non_empty[1];
             let max1 = first.max_damage()?;
             let max2 = second.max_damage()?;
-            let dmg1 = first.components.damage?;
-            let dmg2 = second.components.damage?;
+            let dmg1 = first.components().damage?;
+            let dmg2 = second.components().damage?;
             if dmg1 <= 0 && dmg2 <= 0 {
                 return None;
             }
@@ -1305,16 +1307,16 @@ fn match_special_recipe(
             let remaining2 = max2 - dmg2;
             let remaining = remaining1 + remaining2 + durability * 5 / 100;
             let mut out = ItemStack::new(first.item_id, 1);
-            out.components.max_damage = Some(durability);
-            out.components.damage = Some((durability - remaining).max(0));
+            out.components_mut().max_damage = Some(durability);
+            out.components_mut().damage = Some((durability - remaining).max(0));
             // Preserve only curse enchantments from both inputs.
             let tables = crate::core::GameplayTables::global();
             let mut merged: Vec<(u16, u8)> = Vec::new();
             for &(eid, lvl) in first
-                .components
+                .components()
                 .enchantments
                 .iter()
-                .chain(second.components.enchantments.iter())
+                .chain(second.components().enchantments.iter())
             {
                 let is_curse = tables
                     .enchantment_name(u32::from(eid))
@@ -1329,7 +1331,9 @@ fn match_special_recipe(
                 }
             }
             merged.sort_by_key(|(id, _)| *id);
-            out.components.enchantments = merged;
+            if !merged.is_empty() {
+                out.components_mut().enchantments = merged;
+            }
             Some(out)
         }
         SpecialRecipeKind::FireworkRocket {
@@ -1433,7 +1437,7 @@ fn match_special_recipe(
                 return None;
             }
             let mut out = ItemStack::from_name(result_item, 1)?;
-            out.components = target_stack.components.clone();
+            out.clone_components_from(target_stack);
             Some(out)
         }
         SpecialRecipeKind::BookCloning {
@@ -1485,7 +1489,7 @@ fn match_special_recipe(
             }
             let result_name = result_item.clone().unwrap_or(center_name);
             let mut out = ItemStack::from_name(&result_name, 1)?;
-            out.components = center.components.clone();
+            out.clone_components_from(center);
             Some(out)
         }
         SpecialRecipeKind::ShieldDecoration {
@@ -1516,7 +1520,7 @@ fn match_special_recipe(
                 return None;
             }
             let mut out = ItemStack::from_name(result_item, 1)?;
-            out.components = target_stack.components.clone();
+            out.clone_components_from(target_stack);
             Some(out)
         }
     }
@@ -1539,12 +1543,12 @@ fn potion_of(stack: &ItemStack) -> Option<&str> {
         "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"
     ) {
         stack
-            .components
+            .components()
             .potion_id
             .as_deref()
             .or(Some("minecraft:water"))
     } else {
-        stack.components.potion_id.as_deref()
+        stack.components().potion_id.as_deref()
     }
 }
 
@@ -2064,9 +2068,9 @@ mod tests {
 
         // Special recipe: combine two damaged diamond pickaxes.
         let mut pick1 = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
-        pick1.components.damage = Some(1000);
+        pick1.components_mut().damage = Some(1000);
         let mut pick2 = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
-        pick2.components.damage = Some(1000);
+        pick2.components_mut().damage = Some(1000);
         let repaired = recipes
             .match_crafting_stacks(
                 2,
@@ -2083,17 +2087,17 @@ mod tests {
                 .as_deref(),
             Some("minecraft:diamond_pickaxe")
         );
-        assert!(repaired.components.damage.unwrap() < 1000);
+        assert!(repaired.components().damage.unwrap() < 1000);
 
         // 4. Brewing: water + nether_wart -> awkward; awkward + gunpowder -> splash awkward
         let mut water = ItemStack::from_name("minecraft:potion", 1).unwrap();
-        water.components.potion_id = Some("minecraft:water".to_owned());
+        water.components_mut().potion_id = Some("minecraft:water".to_owned());
         let wart = ItemStack::from_name("minecraft:nether_wart", 1).unwrap();
         let awkward = recipes
             .match_brewing(&water, &wart, &tags)
             .expect("water + nether_wart");
         assert_eq!(
-            awkward.components.potion_id.as_deref(),
+            awkward.components().potion_id.as_deref(),
             Some("minecraft:awkward")
         );
         let gunpowder = ItemStack::from_name("minecraft:gunpowder", 1).unwrap();
@@ -2105,7 +2109,7 @@ mod tests {
             Some("minecraft:splash_potion")
         );
         assert_eq!(
-            splash.components.potion_id.as_deref(),
+            splash.components().potion_id.as_deref(),
             Some("minecraft:awkward")
         );
 
@@ -2126,7 +2130,7 @@ mod tests {
         let efficiency_id = crate::core::GameplayTables::global()
             .enchantment_id("minecraft:efficiency")
             .unwrap() as u16;
-        pick.components.enchantments.push((efficiency_id, 4));
+        pick.components_mut().enchantments.push((efficiency_id, 4));
         let template =
             ItemStack::from_name("minecraft:netherite_upgrade_smithing_template", 1).unwrap();
         let ingot = ItemStack::from_name("minecraft:netherite_ingot", 1).unwrap();
@@ -2138,8 +2142,8 @@ mod tests {
             Some("minecraft:netherite_pickaxe")
         );
         assert_eq!(
-            upgraded.components.enchantments,
-            pick.components.enchantments
+            upgraded.components().enchantments,
+            pick.components().enchantments
         );
 
         // 7. Smithing trim: sentry pattern + amethyst material
@@ -2154,7 +2158,7 @@ mod tests {
 
         // 8. Component crafting: shulker transmute, dye, imbue, decorated pot
         let mut shulker = ItemStack::from_name("minecraft:purple_shulker_box", 1).unwrap();
-        shulker.components.custom_name = Some("Storage".to_owned());
+        shulker.components_mut().custom_name = Some("Storage".to_owned());
         let white_dye = ItemStack::from_name("minecraft:white_dye", 1).unwrap();
         let transmuted = recipes
             .match_crafting_stacks(
@@ -2169,7 +2173,7 @@ mod tests {
             Some("minecraft:white_shulker_box")
         );
         assert_eq!(
-            transmuted.components.custom_name.as_deref(),
+            transmuted.components().custom_name.as_deref(),
             Some("Storage")
         );
 
@@ -2183,10 +2187,10 @@ mod tests {
                 &tags,
             )
             .expect("leather dye");
-        assert_eq!(dyed.components.dyed_color, Some(11546150));
+        assert_eq!(dyed.components().dyed_color, Some(11546150));
 
         let mut lingering = ItemStack::from_name("minecraft:lingering_potion", 1).unwrap();
-        lingering.components.potion_id = Some("minecraft:swiftness".to_owned());
+        lingering.components_mut().potion_id = Some("minecraft:swiftness".to_owned());
         let arrow = ItemStack::from_name("minecraft:arrow", 1).unwrap();
         let mut grid = Vec::new();
         for i in 0..9 {
@@ -2205,7 +2209,7 @@ mod tests {
         );
         assert_eq!(tipped.count, 8);
         assert_eq!(
-            tipped.components.potion_id.as_deref(),
+            tipped.components().potion_id.as_deref(),
             Some("minecraft:swiftness")
         );
 

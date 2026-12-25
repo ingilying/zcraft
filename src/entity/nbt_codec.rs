@@ -1,0 +1,458 @@
+//! Compositional `hecs` entity NBT codec (`entity_to_nbt` / `entity_from_nbt`).
+//!
+//! Each ECS component serializes and deserializes its own NBT keys independently, avoiding
+//! monolithic entity structs and keeping persistence extensible as new mob/vehicle components
+//! are added.
+
+use uuid::Uuid;
+
+use crate::core::{BlockPos, Vec3};
+use crate::nbt::{NbtCompound, NbtTag};
+
+use super::{
+    Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment, ItemBundle,
+    ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
+    SheepState, Tameable, Transform, Velocity, build_mob_entity,
+};
+
+/// Serializes an entity in `hecs::World` to vanilla-style entity NBT (`id`, `Pos`, `Motion`,
+/// `Rotation`, `UUID`, plus component-specific keys such as `Health`, `Item`, `powered`,
+/// `HandItems`, and ZCraft AI fields).
+///
+/// Players and transient entities (projectiles, falling blocks, primed TNT, XP orbs, vehicles)
+/// return an empty [`NbtCompound`] because they are not saved in chunk entity lists.
+pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
+    let mut tag = NbtCompound::new();
+    let Some(ident) = entity.get::<&EntityIdentity>() else {
+        return tag;
+    };
+    let type_name = match ident.kind {
+        EntityKind::Mob => entity
+            .get::<&MobCore>()
+            .map(|m| m.mob_kind.entity_type_name()),
+        EntityKind::Item => Some("minecraft:item"),
+        EntityKind::Player
+        | EntityKind::Projectile
+        | EntityKind::FallingBlock
+        | EntityKind::PrimedTnt
+        | EntityKind::ExperienceOrb
+        | EntityKind::Vehicle => None,
+    };
+    let Some(type_name) = type_name else {
+        return tag;
+    };
+
+    tag.insert("id", NbtTag::String(type_name.to_owned()));
+    tag.insert("UUID", NbtTag::IntArray(uuid_to_int_array(ident.uuid)));
+
+    if let Some(tf) = entity.get::<&Transform>() {
+        let p = tf.position;
+        tag.insert(
+            "Pos",
+            NbtTag::List(vec![
+                NbtTag::Double(p.x),
+                NbtTag::Double(p.y),
+                NbtTag::Double(p.z),
+            ]),
+        );
+        tag.insert(
+            "Rotation",
+            NbtTag::List(vec![NbtTag::Float(tf.yaw), NbtTag::Float(tf.pitch)]),
+        );
+    }
+    if let Some(vel) = entity.get::<&Velocity>() {
+        let v = vel.0;
+        tag.insert(
+            "Motion",
+            NbtTag::List(vec![
+                NbtTag::Double(v.x),
+                NbtTag::Double(v.y),
+                NbtTag::Double(v.z),
+            ]),
+        );
+    }
+    if let Some(living) = entity.get::<&LivingStats>() {
+        tag.insert("Health", NbtTag::Float(living.health));
+    }
+    if let Some(item) = entity.get::<&ItemEntityData>() {
+        tag.insert("Item", NbtTag::Compound(item.stack.to_nbt()));
+        tag.insert(
+            "PickupDelay",
+            NbtTag::Short(item.pickup_delay_ticks.min(i16::MAX as u16) as i16),
+        );
+        tag.insert(
+            "Age",
+            NbtTag::Short(item.age_ticks.min(i16::MAX as u32) as i16),
+        );
+    }
+    if let Some(creeper) = entity.get::<&CreeperState>() {
+        tag.insert("powered", NbtTag::Byte(i8::from(creeper.powered)));
+    }
+    if let Some(hand) = entity.get::<&HandEquipment>() {
+        tag.insert(
+            "HandItems",
+            NbtTag::List(vec![
+                NbtTag::Compound(hand.main_hand.to_nbt()),
+                NbtTag::Compound(hand.off_hand.to_nbt()),
+            ]),
+        );
+    }
+    if let Some(sheep) = entity.get::<&SheepState>()
+        && sheep.sheared
+    {
+        tag.insert("Sheared", NbtTag::Byte(1));
+    }
+    if let Some(age) = entity.get::<&Ageable>()
+        && age.is_baby
+    {
+        tag.insert("IsBaby", NbtTag::Byte(1));
+    }
+    if let Some(tame) = entity.get::<&Tameable>() {
+        if let Some(owner) = tame.owner_uuid {
+            tag.insert("Owner", NbtTag::IntArray(uuid_to_int_array(owner)));
+        }
+        if tame.sitting {
+            tag.insert("Sitting", NbtTag::Byte(1));
+        }
+    }
+    if let Some(nav) = entity.get::<&MobNavigation>() {
+        if !nav.path.is_empty() {
+            let path: Vec<NbtTag> = nav
+                .path
+                .iter()
+                .map(|p| NbtTag::IntArray(vec![p.x, p.y, p.z]))
+                .collect();
+            tag.insert("ZCraftPath", NbtTag::List(path));
+            tag.insert("ZCraftPathIndex", NbtTag::Int(nav.path_index as i32));
+        }
+        tag.insert(
+            "ZCraftRepathCooldown",
+            NbtTag::Short(nav.repath_cooldown.min(i16::MAX as u16) as i16),
+        );
+    }
+    if let Some(core) = entity.get::<&MobCore>() {
+        tag.insert(
+            "ZCraftAttackCooldown",
+            NbtTag::Short(core.attack_cooldown.min(i16::MAX as u16) as i16),
+        );
+        if core.persistence_required {
+            tag.insert("PersistenceRequired", NbtTag::Byte(1));
+        }
+    }
+    if let Some(combat) = entity.get::<&MobCombatTarget>()
+        && let Some(uuid) = combat.target_uuid
+    {
+        tag.insert("ZCraftTarget", NbtTag::IntArray(uuid_to_int_array(uuid)));
+    }
+    tag
+}
+
+/// Restores a persisted entity into `out` from vanilla-style entity NBT, returning the entity's
+/// persistent [`Uuid`] on success or `None` for unknown/player types.
+pub fn entity_from_nbt(
+    id: EntityId,
+    dimension: &str,
+    tag: &NbtCompound,
+    out: &mut hecs::EntityBuilder,
+) -> Option<Uuid> {
+    let type_name = tag.get_string("id")?;
+    let pos = tag
+        .get_list("Pos")
+        .filter(|l| l.len() == 3)
+        .map(|l| Vec3::new(nbt_double(&l[0]), nbt_double(&l[1]), nbt_double(&l[2])))?;
+    let (yaw, pitch) = tag
+        .get_list("Rotation")
+        .filter(|l| l.len() == 2)
+        .map(|l| (nbt_float(&l[0]), nbt_float(&l[1])))
+        .unwrap_or((0.0, 0.0));
+    let velocity = tag
+        .get_list("Motion")
+        .filter(|l| l.len() == 3)
+        .map(|l| Vec3::new(nbt_double(&l[0]), nbt_double(&l[1]), nbt_double(&l[2])))
+        .unwrap_or(Vec3::ZERO);
+    let uuid = match tag.get("UUID") {
+        Some(NbtTag::IntArray(values)) => uuid_from_int_array(values).unwrap_or_else(Uuid::new_v4),
+        _ => Uuid::new_v4(),
+    };
+
+    out.clear();
+
+    if type_name == "minecraft:item" {
+        let stack = ItemStack::from_nbt(tag.get_compound("Item")?)?;
+        let pickup_delay = tag.get_short("PickupDelay").unwrap_or(0).max(0) as u16;
+        let age_ticks = u32::from(tag.get_short("Age").unwrap_or(0).max(0) as u16);
+        let mut bundle = ItemBundle::new(id, uuid, dimension.to_owned(), stack, pos, pickup_delay);
+        bundle.transform.yaw = yaw;
+        bundle.transform.pitch = pitch;
+        bundle.transform.on_ground = true;
+        bundle.velocity = Velocity(velocity);
+        bundle.item.age_ticks = age_ticks;
+        out.add_bundle(bundle);
+        return Some(uuid);
+    }
+
+    let mob_kind = MobKind::from_name(type_name)?;
+    build_mob_entity(out, id, uuid, dimension.to_owned(), mob_kind, pos);
+
+    if let Some(tf) = out.get_mut::<&mut Transform>() {
+        tf.yaw = yaw;
+        tf.pitch = pitch;
+        tf.on_ground = true;
+    }
+    if let Some(vel) = out.get_mut::<&mut Velocity>() {
+        vel.0 = velocity;
+    }
+    if let Some(NbtTag::Float(h)) = tag.get("Health")
+        && let Some(living) = out.get_mut::<&mut LivingStats>()
+    {
+        living.health = h.max(0.0).min(living.max_health);
+    }
+    if let Some(creeper) = out.get_mut::<&mut CreeperState>() {
+        creeper.powered = tag.get_byte("powered").unwrap_or(0) != 0;
+    }
+    if let Some(NbtTag::List(hands)) = tag.get("HandItems") {
+        let main_hand = hands
+            .first()
+            .and_then(|t| match t {
+                NbtTag::Compound(c) => ItemStack::from_nbt(c),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let off_hand = hands
+            .get(1)
+            .and_then(|t| match t {
+                NbtTag::Compound(c) => ItemStack::from_nbt(c),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(hand) = out.get_mut::<&mut HandEquipment>() {
+            hand.main_hand = main_hand;
+            hand.off_hand = off_hand;
+        } else if !main_hand.is_empty() || !off_hand.is_empty() {
+            out.add(HandEquipment {
+                main_hand,
+                off_hand,
+            });
+        }
+    }
+    if let Some(sheep) = out.get_mut::<&mut SheepState>()
+        && let Some(sheared) = tag.get_byte("Sheared")
+    {
+        sheep.sheared = sheared != 0;
+    }
+    if let Some(age) = out.get_mut::<&mut Ageable>()
+        && let Some(is_baby) = tag.get_byte("IsBaby")
+    {
+        age.is_baby = is_baby != 0;
+    }
+    if let Some(tame) = out.get_mut::<&mut Tameable>() {
+        if let Some(NbtTag::IntArray(values)) = tag.get("Owner") {
+            tame.owner_uuid = uuid_from_int_array(values);
+        }
+        if let Some(sitting) = tag.get_byte("Sitting") {
+            tame.sitting = sitting != 0;
+        }
+    }
+    if let Some(nav) = out.get_mut::<&mut MobNavigation>() {
+        if let Some(NbtTag::List(path)) = tag.get("ZCraftPath") {
+            nav.path = path
+                .iter()
+                .filter_map(|entry| match entry {
+                    NbtTag::IntArray(v) if v.len() == 3 => Some(BlockPos::new(v[0], v[1], v[2])),
+                    _ => None,
+                })
+                .collect();
+            nav.path_index = tag.get_int("ZCraftPathIndex").unwrap_or(0).max(0) as usize;
+        }
+        nav.repath_cooldown = tag.get_short("ZCraftRepathCooldown").unwrap_or(0).max(0) as u16;
+    }
+    if let Some(core) = out.get_mut::<&mut MobCore>() {
+        core.attack_cooldown = tag.get_short("ZCraftAttackCooldown").unwrap_or(0).max(0) as u16;
+        if let Some(persist) = tag.get_byte("PersistenceRequired") {
+            core.persistence_required = persist != 0;
+        }
+    }
+    if let Some(combat) = out.get_mut::<&mut MobCombatTarget>()
+        && let Some(NbtTag::IntArray(values)) = tag.get("ZCraftTarget")
+    {
+        combat.target_uuid = uuid_from_int_array(values);
+    }
+
+    Some(uuid)
+}
+
+/// Vanilla `UUIDUtil.uuidToIntArray` layout.
+pub(crate) fn uuid_to_int_array(uuid: Uuid) -> Vec<i32> {
+    let (hi, lo) = uuid.as_u64_pair();
+    vec![(hi >> 32) as i32, hi as i32, (lo >> 32) as i32, lo as i32]
+}
+
+pub(crate) fn uuid_from_int_array(values: &[i32]) -> Option<Uuid> {
+    if values.len() != 4 {
+        return None;
+    }
+    let hi = ((values[0] as u32 as u64) << 32) | (values[1] as u32 as u64);
+    let lo = ((values[2] as u32 as u64) << 32) | (values[3] as u32 as u64);
+    Some(Uuid::from_u64_pair(hi, lo))
+}
+
+fn nbt_double(tag: &NbtTag) -> f64 {
+    match tag {
+        NbtTag::Double(v) => *v,
+        NbtTag::Float(v) => f64::from(*v),
+        _ => 0.0,
+    }
+}
+
+fn nbt_float(tag: &NbtTag) -> f32 {
+    match tag {
+        NbtTag::Float(v) => *v,
+        NbtTag::Double(v) => *v as f32,
+        _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::EntityStore;
+    use crate::world::DIM_OVERWORLD;
+
+    #[test]
+    fn skeleton_main_hand_roundtrips_and_controls_bow_goal() {
+        let mut store = EntityStore::new();
+        let skel_uuid = Uuid::new_v4();
+        store.with_spawn_builder(7, skel_uuid, |b| {
+            build_mob_entity(
+                b,
+                7,
+                skel_uuid,
+                DIM_OVERWORLD.to_owned(),
+                MobKind::Skeleton,
+                Vec3::new(1.5, -48.0, 2.5),
+            );
+        });
+        assert!(store.get_comp::<HandEquipment>(7).unwrap().holds_bow());
+        let sword = ItemStack::from_name("minecraft:stone_sword", 1).unwrap();
+        store
+            .query_one_mut::<&mut HandEquipment>(7)
+            .unwrap()
+            .main_hand = sword.clone();
+        let tag = entity_to_nbt(store.entity_ref(7).unwrap());
+
+        let mut builder = hecs::EntityBuilder::new();
+        let restored_uuid =
+            entity_from_nbt(8, DIM_OVERWORLD, &tag, &mut builder).expect("skeleton must restore");
+        store.spawn_builder(8, restored_uuid, &mut builder);
+
+        let hand = store.get_comp::<HandEquipment>(8).unwrap();
+        assert_eq!(hand.main_hand, sword);
+        assert!(!hand.holds_bow());
+    }
+
+    #[test]
+    fn entity_nbt_roundtrips_position_ai_creeper_and_item_components() {
+        let mut store = EntityStore::new();
+        let pig_uuid = Uuid::new_v4();
+        let target_uuid = Some(Uuid::new_v4());
+        store.with_spawn_builder(1, pig_uuid, |b| {
+            build_mob_entity(
+                b,
+                1,
+                pig_uuid,
+                DIM_OVERWORLD.to_owned(),
+                MobKind::Pig,
+                Vec3::new(1.5, -48.0, 2.5),
+            );
+        });
+        store.query_one_mut::<&mut Transform>(1).unwrap().yaw = 90.0;
+        store.set_velocity(1, Vec3::new(0.1, 0.0, -0.2));
+        store.living_mut(1).unwrap().health = 6.0;
+        let expected_path = vec![BlockPos::new(1, -48, 3), BlockPos::new(1, -48, 4)];
+        {
+            let (core, nav, combat) = store
+                .query_one_mut::<(&mut MobCore, &mut MobNavigation, &mut MobCombatTarget)>(1)
+                .unwrap();
+            nav.path = expected_path.clone();
+            nav.path_index = 1;
+            nav.repath_cooldown = 7;
+            core.attack_cooldown = 3;
+            combat.target_uuid = target_uuid;
+        }
+        let pig_nbt = entity_to_nbt(store.entity_ref(1).unwrap());
+
+        let mut builder = hecs::EntityBuilder::new();
+        let restored_pig_uuid =
+            entity_from_nbt(10, DIM_OVERWORLD, &pig_nbt, &mut builder).expect("pig must restore");
+        store.spawn_builder(10, restored_pig_uuid, &mut builder);
+
+        assert_eq!(restored_pig_uuid, pig_uuid);
+        assert_eq!(store.position(10), Some(Vec3::new(1.5, -48.0, 2.5)));
+        assert_eq!(store.transform(10).unwrap().yaw, 90.0);
+        assert_eq!(store.velocity(10), Some(Vec3::new(0.1, 0.0, -0.2)));
+        assert_eq!(store.living(10).unwrap().health, 6.0);
+        assert_eq!(
+            store.get_comp::<MobCore>(10).unwrap().mob_kind,
+            MobKind::Pig
+        );
+        assert_eq!(store.get_comp::<MobCore>(10).unwrap().attack_cooldown, 3);
+        {
+            let nav = store.get_comp::<MobNavigation>(10).unwrap();
+            assert_eq!(nav.path, expected_path);
+            assert_eq!(nav.path_index, 1);
+            assert_eq!(nav.repath_cooldown, 7);
+            let combat = store.get_comp::<MobCombatTarget>(10).unwrap();
+            assert_eq!(combat.target_uuid, target_uuid);
+            assert_eq!(combat.target_entity, None);
+        }
+
+        // Powered creeper roundtrip
+        let creeper_uuid = Uuid::new_v4();
+        store.with_spawn_builder(3, creeper_uuid, |b| {
+            build_mob_entity(
+                b,
+                3,
+                creeper_uuid,
+                DIM_OVERWORLD.to_owned(),
+                MobKind::Creeper,
+                Vec3::new(5.5, -48.0, 6.5),
+            );
+        });
+        store.query_one_mut::<&mut CreeperState>(3).unwrap().powered = true;
+        let creeper_nbt = entity_to_nbt(store.entity_ref(3).unwrap());
+        let restored_creeper_uuid =
+            entity_from_nbt(30, DIM_OVERWORLD, &creeper_nbt, &mut builder).unwrap();
+        store.spawn_builder(30, restored_creeper_uuid, &mut builder);
+        assert!(store.get_comp::<CreeperState>(30).unwrap().powered);
+
+        // Dropped item with components roundtrip
+        let mut sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
+        sword.components_mut().damage = Some(7);
+        sword.components_mut().custom_name = Some("Excalibur".to_owned());
+        let item_uuid = Uuid::new_v4();
+        store.spawn_bundle(
+            2,
+            item_uuid,
+            ItemBundle::new(
+                2,
+                item_uuid,
+                DIM_OVERWORLD.to_owned(),
+                sword,
+                Vec3::new(3.5, -48.0, 4.5),
+                10,
+            ),
+        );
+        let item_nbt = entity_to_nbt(store.entity_ref(2).unwrap());
+        let restored_item_uuid =
+            entity_from_nbt(20, DIM_OVERWORLD, &item_nbt, &mut builder).expect("item must restore");
+        store.spawn_builder(20, restored_item_uuid, &mut builder);
+        let data = store.get_comp::<ItemEntityData>(20).unwrap();
+        assert_eq!(data.stack.count, 1);
+        assert_eq!(data.stack.components().damage, Some(7));
+        assert_eq!(
+            data.stack.components().custom_name.as_deref(),
+            Some("Excalibur")
+        );
+        assert_eq!(data.pickup_delay_ticks, 10);
+    }
+}

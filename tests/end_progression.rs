@@ -104,17 +104,19 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     let _second = join(&handle, 2);
     level.tick().await;
     for player_id in [1, 2] {
-        let entity = level.entities.get_mut(&player_id).unwrap();
-        entity.set_transform(Vec3::new(15.5, -48.0, 13.5), None, None, true);
-        let player = entity.player.as_mut().unwrap();
-        player.game_mode = GameMode::Survival;
-        player
-            .inventory
-            .set(36, ItemStack::from_name("minecraft:ender_eye", 2).unwrap());
-        player.inventory.set(
-            OFFHAND_SLOT,
-            ItemStack::from_name("minecraft:ender_eye", 2).unwrap(),
-        );
+        level.set_entity_transform(player_id, Vec3::new(15.5, -48.0, 13.5), None, None, true);
+        level
+            .with_player_mut(player_id, |player| {
+                player.game_mode = GameMode::Survival;
+                player
+                    .inventory
+                    .set(36, ItemStack::from_name("minecraft:ender_eye", 2).unwrap());
+                player.inventory.set(
+                    OFFHAND_SLOT,
+                    ItemStack::from_name("minecraft:ender_eye", 2).unwrap(),
+                );
+            })
+            .unwrap();
     }
     for (pos, facing) in frame_ring(INTERIOR) {
         level
@@ -133,48 +135,24 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     click(&handle, 1, 0, corner, 1);
     click(&handle, 1, 0, LAST.offset(1, 0, 0), 2);
     level.tick().await;
-    assert_eq!(
-        level.entities[&1]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .get(36)
-            .count,
-        2
-    );
+    assert_eq!(level.with_player(1, |p| p.inventory.get(36).count), Some(2));
 
     click(&handle, 1, 1, LAST, 3);
     click(&handle, 2, 0, LAST, 4);
     click(&handle, 1, 1, LAST, 3);
     level.tick().await;
-    let p1 = level.entities[&1].player.as_ref().unwrap();
     assert_eq!(
-        (
+        level.with_player(1, |p1| (
             p1.inventory.get(OFFHAND_SLOT).count,
             p1.inventory.get(36).count
-        ),
-        (1, 2)
+        )),
+        Some((1, 2))
     );
-    assert_eq!(
-        level.entities[&2]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .get(36)
-            .count,
-        2
-    );
+    assert_eq!(level.with_player(2, |p| p.inventory.get(36).count), Some(2));
     assert_eq!(level.get_world_block(corner).await, stone);
-    assert!(
-        level
-            .entities
-            .values()
-            .any(|entity| entity.item.as_ref().is_some_and(
-                |item| item.stack == ItemStack::from_name("minecraft:oak_planks", 1).unwrap()
-            ))
-    );
+    assert!(level.any_item_entity(|item| {
+        item.stack == ItemStack::from_name("minecraft:oak_planks", 1).unwrap()
+    }));
 
     level.register_dimension(DimensionWorld {
         id: DIM_THE_END.to_owned(),
@@ -220,31 +198,19 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
         )
         .await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .respawn_point = Some((DIM_OVERWORLD.to_owned(), bed, 90.0));
+        .with_player_mut(1, |p| {
+            p.respawn_point = Some((DIM_OVERWORLD.to_owned(), bed, 90.0));
+        })
+        .unwrap();
 
     // Combat positioning is a fixture. Damage and the victory transition go through player attacks.
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .living
-        .as_mut()
-        .unwrap()
-        .invulnerable_ticks = 200;
+        .with_living_mut(1, |l| l.invulnerable_ticks = 200)
+        .unwrap();
     let crystals = level.dragon_fight.crystals.clone();
     for crystal in crystals {
         let player_position = Vec3::new(crystal.pos.x + 5.0, crystal.pos.y, crystal.pos.z);
-        level
-            .entities
-            .get_mut(&1)
-            .unwrap()
-            .set_transform(player_position, None, None, true);
+        level.set_entity_transform(1, player_position, None, None, true);
         handle.send(LevelAction::PlayerAttack {
             attacker_id: 1,
             target_id: crystal.entity_id,
@@ -262,22 +228,19 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     }
     let dragon = level.dragon_fight.dragon_entity_id.unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(
-            36,
-            ItemStack::from_name("minecraft:diamond_sword", 1).unwrap(),
-        );
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:diamond_sword", 1).unwrap(),
+            );
+        })
+        .unwrap();
     for _ in 0..40 {
         let pos = level.dragon_fight.pos;
-        let entity = level.entities.get_mut(&1).unwrap();
-        entity.set_transform(Vec3::new(pos.x + 3.5, pos.y, pos.z), None, None, true);
-        entity.player.as_mut().unwrap().ticks_since_last_attack = 20;
+        level.set_entity_transform(1, Vec3::new(pos.x + 3.5, pos.y, pos.z), None, None, true);
+        level
+            .with_player_mut(1, |p| p.ticks_since_last_attack = 20)
+            .unwrap();
         handle.send(LevelAction::PlayerAttack {
             attacker_id: 1,
             target_id: dragon + 1,
@@ -288,11 +251,10 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
         }
     }
     assert!(level.level_data.dragon_killed);
-    let player = level.entities.get_mut(&1).unwrap();
-    assert_eq!(player.player.as_ref().unwrap().total_xp, 12_000);
-    assert!(!player.living.as_ref().unwrap().dead);
-    player.set_transform(Vec3::new(1.5, 63.0, 1.5), None, None, true);
-    player.player.as_mut().unwrap().portal_cooldown = 0;
+    assert_eq!(level.with_player(1, |p| p.total_xp), Some(12_000));
+    assert!(!level.entity_living(1).unwrap().dead);
+    level.set_entity_transform(1, Vec3::new(1.5, 63.0, 1.5), None, None, true);
+    level.with_player_mut(1, |p| p.portal_cooldown = 0).unwrap();
     let exit = Vec3::new(1.55, 63.0, 1.5);
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
@@ -303,19 +265,19 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(1), DIM_OVERWORLD);
-    assert_eq!(
-        level.entities[&1].transform.position,
-        Vec3::new(9.5, -48.0, 8.5)
-    );
+    assert_eq!(level.entity_position(1), Some(Vec3::new(9.5, -48.0, 8.5)));
 
     assert!(
         level
             .transfer_player_dimension(2, DIM_THE_END, Some(exit))
             .await
     );
-    let player = level.entities.get_mut(&2).unwrap().player.as_mut().unwrap();
-    player.respawn_point = Some((DIM_OVERWORLD.to_owned(), bed.offset(1, 0, 0), 0.0));
-    player.portal_cooldown = 0;
+    level
+        .with_player_mut(2, |player| {
+            player.respawn_point = Some((DIM_OVERWORLD.to_owned(), bed.offset(1, 0, 0), 0.0));
+            player.portal_cooldown = 0;
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerMove {
         entity_id: 2,
         position: exit,
@@ -325,10 +287,7 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(2), DIM_OVERWORLD);
-    assert_eq!(
-        level.entities[&2].transform.position,
-        level.overworld_spawn_pos()
-    );
+    assert_eq!(level.entity_position(2), Some(level.overworld_spawn_pos()));
 
     let metadata_path = path.join("level.dat");
     level.save_level_data();
@@ -404,13 +363,15 @@ async fn using_an_eye_spawns_the_guiding_entity_and_resolves_both_expiry_paths()
     ))));
     let _packets = join(&handle, 1);
     level.tick().await;
-    let entity = level.entities.get_mut(&1).unwrap();
-    let player = entity.player.as_mut().unwrap();
-    player.game_mode = GameMode::Survival;
-    player
-        .inventory
-        .set(36, ItemStack::from_name("minecraft:ender_eye", 3).unwrap());
-    entity.set_transform(Vec3::new(8.5, -48.0, 0.5), None, None, true);
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            player
+                .inventory
+                .set(36, ItemStack::from_name("minecraft:ender_eye", 3).unwrap());
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 0.5), None, None, true);
     let use_eye = |sequence| {
         handle.send(LevelAction::PlayerUseItem {
             entity_id: 1,
@@ -422,71 +383,43 @@ async fn using_an_eye_spawns_the_guiding_entity_and_resolves_both_expiry_paths()
     };
     use_eye(1);
     level.tick().await;
-    assert_eq!(
-        level.entities[&1]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .get(36)
-            .count,
-        3
-    );
-    assert_eq!(level.entities.len(), 1);
+    assert_eq!(level.with_player(1, |p| p.inventory.get(36).count), Some(3));
+    assert_eq!(level.entity_count(), 1);
 
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(0.5, -48.0, 0.5), None, None, true);
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 0.5), None, None, true);
     use_eye(2);
     use_eye(3);
     level.tick().await;
-    assert_eq!(
-        level.entities[&1]
-            .player
-            .as_ref()
-            .unwrap()
-            .inventory
-            .get(36)
-            .count,
-        1
-    );
+    assert_eq!(level.with_player(1, |p| p.inventory.get(36).count), Some(1));
     let mut eyes: Vec<_> = level
-        .entities
-        .values_mut()
-        .filter(|entity| {
-            entity
-                .projectile
-                .as_ref()
-                .is_some_and(|data| data.ender_eye.is_some())
+        .find_entities_by_kind(zcraft::entity::EntityKind::Projectile)
+        .into_iter()
+        .filter(|&id| {
+            level
+                .with_projectile(id, |data| data.ender_eye.is_some())
+                .unwrap_or(false)
         })
         .collect();
     assert_eq!(eyes.len(), 2);
-    eyes.sort_unstable_by_key(|eye| eye.id);
-    for (i, entity) in eyes.into_iter().enumerate() {
-        assert!(entity.velocity.x < 0.0 && entity.velocity.z < 0.0);
-        let projectile = entity.projectile.as_mut().unwrap();
-        projectile.age = 80;
-        projectile.ender_eye.as_mut().unwrap().survives = i == 0;
+    eyes.sort_unstable();
+    for (i, eye_id) in eyes.into_iter().enumerate() {
+        let vel = level.entity_velocity(eye_id).unwrap();
+        assert!(vel.x < 0.0 && vel.z < 0.0);
+        level
+            .with_projectile_mut(eye_id, |projectile| {
+                projectile.age = 80;
+                projectile.ender_eye.as_mut().unwrap().survives = i == 0;
+            })
+            .unwrap();
     }
     level.tick().await;
     assert_eq!(
-        level
-            .entities
-            .values()
-            .filter(|entity| entity.item.as_ref().is_some_and(
-                |item| item.stack == ItemStack::from_name("minecraft:ender_eye", 1).unwrap()
-            ))
-            .count(),
+        level.count_item_entities(|item| {
+            item.stack == ItemStack::from_name("minecraft:ender_eye", 1).unwrap()
+        }),
         1
     );
-    assert!(
-        level
-            .entities
-            .values()
-            .all(|entity| entity.projectile.is_none())
-    );
+    assert!(!level.has_entity_of_kind(zcraft::entity::EntityKind::Projectile));
 }
 
 #[tokio::test]
@@ -513,12 +446,15 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
     });
     let _packets = join(&handle, 1);
     level.tick().await;
-    let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-    player.game_mode = GameMode::Survival;
-    player.inventory.set(
-        36,
-        ItemStack::from_name("minecraft:flint_and_steel", 1).unwrap(),
-    );
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:flint_and_steel", 1).unwrap(),
+            );
+        })
+        .unwrap();
     let obsidian = GameRegistries::global()
         .block_state_id("minecraft:obsidian")
         .unwrap();
@@ -543,7 +479,7 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(1), DIM_THE_NETHER);
-    let landed = level.entities[&1].transform.position;
+    let landed = level.entity_position(1).unwrap();
     let hub = landed.block_pos();
     assert_eq!(
         level
@@ -564,14 +500,7 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
             .await
     ));
 
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .portal_cooldown = 0;
+    level.with_player_mut(1, |p| p.portal_cooldown = 0).unwrap();
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
         position: Vec3::new(landed.x + 0.05, landed.y, landed.z),
@@ -581,7 +510,7 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(1), DIM_OVERWORLD);
-    let returned = level.entities[&1].transform.position.block_pos();
+    let returned = level.entity_position(1).unwrap().block_pos();
     assert_eq!(returned.y, -48);
     assert_eq!(returned.z, 0);
     assert!((1..=2).contains(&returned.x));
@@ -611,14 +540,16 @@ async fn pouring_a_water_bucket_onto_a_lava_source_makes_mineable_obsidian() {
         .set_world_block(lava, regs.block_state_id("minecraft:lava").unwrap())
         .await;
     level.set_world_block(lava.offset(-1, 1, 0), stone).await;
-    let entity = level.entities.get_mut(&1).unwrap();
-    entity.set_transform(Vec3::new(0.5, -48.0, 2.5), None, None, true);
-    let player = entity.player.as_mut().unwrap();
-    player.game_mode = GameMode::Survival;
-    player.inventory.set(
-        36,
-        ItemStack::from_name("minecraft:water_bucket", 1).unwrap(),
-    );
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 2.5), None, None, true);
+    level
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            player.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:water_bucket", 1).unwrap(),
+            );
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -637,17 +568,13 @@ async fn pouring_a_water_bucket_onto_a_lava_source_makes_mineable_obsidian() {
     assert_eq!(level.get_world_block(lava).await, obsidian);
 
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(
-            36,
-            ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
-        );
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap(),
+            );
+        })
+        .unwrap();
     handle.send(LevelAction::PlayerBreakBlock {
         entity_id: 1,
         action: ServerboundPlayerAction::START_DESTROY_BLOCK,
@@ -665,9 +592,7 @@ async fn pouring_a_water_bucket_onto_a_lava_source_makes_mineable_obsidian() {
     });
     level.tick().await;
     assert_ne!(level.get_world_block(lava).await, obsidian);
-    assert!(level.entities.values().any(|e| {
-        e.item.as_ref().is_some_and(|item| {
-            item.stack == ItemStack::from_name("minecraft:obsidian", 1).unwrap()
-        })
+    assert!(level.any_item_entity(|item| {
+        item.stack == ItemStack::from_name("minecraft:obsidian", 1).unwrap()
     }));
 }

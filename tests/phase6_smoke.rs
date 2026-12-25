@@ -74,19 +74,10 @@ async fn zombie_chases_player_beyond_eight_blocks() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
     let player_pos = Vec3::new(12.5, -48.0, 8.5);
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(player_pos, None, None, true);
+    level.set_entity_transform(1, player_pos, None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -97,7 +88,7 @@ async fn zombie_chases_player_beyond_eight_blocks() {
     for _ in 0..25 {
         level.tick().await;
     }
-    let end = level.entities[&zombie].transform.position;
+    let end = level.entity_position(zombie).unwrap();
     assert!(
         end.distance_squared(player_pos) < start.distance_squared(player_pos),
         "zombie did not chase across the old eight-block boundary: {end:?}"
@@ -109,19 +100,9 @@ async fn mob_repaths_when_waypoint_becomes_blocked() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level.entities.get_mut(&1).unwrap().set_transform(
-        Vec3::new(12.5, -48.0, 8.5),
-        None,
-        None,
-        true,
-    );
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(12.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -131,18 +112,17 @@ async fn mob_repaths_when_waypoint_becomes_blocked() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let waypoint = level.entities[&zombie].mob.as_ref().unwrap().path[0];
+    let waypoint = level.mob_path(zombie).unwrap()[0];
     let stone = GameRegistries::global()
         .block_state_id("minecraft:stone")
         .unwrap();
     level.set_world_block(waypoint, stone).await;
     level.tick().await;
-    let mob = level.entities[&zombie].mob.as_ref().unwrap();
     assert!(
-        mob.path.is_empty(),
+        level.mob_path(zombie).unwrap().is_empty(),
         "blocked waypoint must invalidate the path"
     );
-    assert_eq!(mob.repath_cooldown, 0);
+    assert_eq!(level.mob_repath_cooldown(zombie), Some(0));
 }
 
 #[tokio::test]
@@ -150,18 +130,9 @@ async fn zombie_routes_around_glass_collision() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -177,7 +148,7 @@ async fn zombie_routes_around_glass_collision() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    let path = level.mob_path(zombie).unwrap();
     assert!(!path.is_empty());
     assert!(
         !path.contains(&obstacle),
@@ -190,18 +161,9 @@ async fn zombie_uses_slab_top_as_a_walkable_surface() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(5.5, -47.5, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(5.5, -47.5, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -217,7 +179,7 @@ async fn zombie_uses_slab_top_as_a_walkable_surface() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    let path = level.mob_path(zombie).unwrap();
     assert!(
         path.contains(&BlockPos::new(5, -47, 8)),
         "slab-top target was unreachable: {path:?}"
@@ -230,18 +192,9 @@ async fn spider_can_path_up_a_wall() {
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level.day_time = 18_000;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(3.5, -45.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(3.5, -45.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -257,7 +210,7 @@ async fn spider_can_path_up_a_wall() {
         .spawn_mob(MobKind::Spider, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&spider].mob.as_ref().unwrap().path;
+    let path = level.mob_path(spider).unwrap();
     assert!(
         path.iter().any(|p| p.y > -48),
         "spider did not find a climb: {path:?}"
@@ -265,7 +218,7 @@ async fn spider_can_path_up_a_wall() {
     for _ in 0..20 {
         level.tick().await;
     }
-    assert!(level.entities[&spider].transform.position.y > -47.5);
+    assert!(level.entity_position(spider).unwrap().y > -47.5);
 }
 
 #[tokio::test]
@@ -283,40 +236,22 @@ async fn spider_targets_golem_in_dark_and_retaliates_in_daylight() {
     let golem = level
         .spawn_mob(MobKind::IronGolem, Vec3::new(11.5, -48.0, 8.5))
         .unwrap();
-    level.entities.get_mut(&golem).unwrap().active = false;
+    level.set_entity_active(golem, false);
     level.day_time = 6_000;
     level.tick().await;
-    assert_eq!(
-        level.entities[&spider].mob.as_ref().unwrap().target_entity,
-        None
-    );
+    assert_eq!(level.mob_target(spider), Some(None));
     level.day_time = 18_000;
     level.tick().await;
-    assert_eq!(
-        level.entities[&spider].mob.as_ref().unwrap().target_entity,
-        Some(golem)
-    );
+    assert_eq!(level.mob_target(spider), Some(Some(golem)));
 
     level.day_time = 6_000;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     assert!(level.hurt(spider, Some(1), DamageKind::Melee, 1.0));
     level.tick().await;
-    assert_eq!(
-        level.entities[&spider].mob.as_ref().unwrap().target_entity,
-        Some(1)
-    );
+    assert_eq!(level.mob_target(spider), Some(Some(1)));
 }
 
 #[tokio::test]
@@ -324,18 +259,9 @@ async fn zombie_prefers_detour_over_magma_floor() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -349,7 +275,7 @@ async fn zombie_prefers_detour_over_magma_floor() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    let path = level.mob_path(zombie).unwrap();
     assert!(!path.is_empty());
     assert!(
         !path.contains(&BlockPos::new(3, -48, 8)),
@@ -362,18 +288,9 @@ async fn zombie_does_not_enter_rail_from_off_rail() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -388,7 +305,7 @@ async fn zombie_does_not_enter_rail_from_off_rail() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    let path = level.mob_path(zombie).unwrap();
     assert!(!path.is_empty());
     assert!(
         !path.contains(&rail_pos),
@@ -401,18 +318,9 @@ async fn piglin_paths_through_and_opens_wooden_door() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -442,7 +350,7 @@ async fn piglin_paths_through_and_opens_wooden_door() {
         .spawn_mob(MobKind::Piglin, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&piglin].mob.as_ref().unwrap().path;
+    let path = level.mob_path(piglin).unwrap();
     assert!(
         path.contains(&door),
         "piglin did not route through wooden door: {path:?}"
@@ -470,7 +378,7 @@ async fn piglin_paths_through_and_opens_wooden_door() {
         "piglin did not close both door halves after passing"
     );
     assert!(
-        level.entities[&piglin].transform.position.x > 3.2,
+        level.entity_position(piglin).unwrap().x > 3.2,
         "piglin opened the door but did not cross it"
     );
 }
@@ -480,18 +388,9 @@ async fn zombie_finds_a_three_block_drop() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -507,7 +406,7 @@ async fn zombie_finds_a_three_block_drop() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -45.0, 8.5))
         .unwrap();
     level.tick().await;
-    let path = &level.entities[&zombie].mob.as_ref().unwrap().path;
+    let path = level.mob_path(zombie).unwrap();
     assert!(
         path.iter().any(|p| p.y == -48),
         "zombie could not descend: {path:?}"
@@ -520,18 +419,9 @@ async fn zombie_takes_fall_damage_after_a_four_block_path_drop() {
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level.day_time = 18_000;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(6.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -546,36 +436,21 @@ async fn zombie_takes_fall_damage_after_a_four_block_path_drop() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -44.0, 8.5))
         .unwrap();
-    let initial_health = level.entities[&zombie].living.unwrap().health;
+    let initial_health = level.entity_health(zombie).unwrap();
     level.tick().await;
-    assert!(
-        level.entities[&zombie]
-            .mob
-            .as_ref()
-            .unwrap()
-            .path
-            .iter()
-            .any(|p| p.y == -48)
-    );
+    assert!(level.mob_path(zombie).unwrap().iter().any(|p| p.y == -48));
     for _ in 0..20 {
         level.tick().await;
     }
-    assert!(level.entities[&zombie].transform.position.y <= -48.0);
-    assert_eq!(
-        level.entities[&zombie].living.unwrap().health,
-        initial_health - 1.0
-    );
+    assert!(level.entity_position(zombie).unwrap().y <= -48.0);
+    assert_eq!(level.entity_health(zombie).unwrap(), initial_health - 1.0);
 }
 
 #[tokio::test]
 async fn panic_preempts_temptation_and_stroll() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Farmer").await;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -585,41 +460,22 @@ async fn panic_preempts_temptation_and_stroll() {
         .spawn_mob(MobKind::Cow, Vec3::new(2.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    assert!(
-        level.entities[&cow]
-            .mob
-            .as_ref()
-            .unwrap()
-            .goal_selector
-            .is_running(MobGoal::RandomStroll)
-    );
+    assert!(level.mob_is_goal_running(cow, MobGoal::RandomStroll));
 
     let wheat = ItemStack::from_name("minecraft:wheat", 1).unwrap();
-    let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-    let slot = player.inventory.selected_slot_index();
-    player.inventory.set(slot, wheat);
-    level.tick().await;
-    assert!(
-        level.entities[&cow]
-            .mob
-            .as_ref()
-            .unwrap()
-            .goal_selector
-            .is_running(MobGoal::TemptAndBreed)
-    );
-
     level
-        .entities
-        .get_mut(&cow)
-        .unwrap()
-        .mob
-        .as_mut()
-        .unwrap()
-        .panic_ticks = 80;
+        .with_player_mut(1, |player| {
+            let slot = player.inventory.selected_slot_index();
+            player.inventory.set(slot, wheat);
+        })
+        .unwrap();
     level.tick().await;
-    let selector = &level.entities[&cow].mob.as_ref().unwrap().goal_selector;
-    assert!(selector.is_running(MobGoal::Panic));
-    assert!(!selector.is_running(MobGoal::TemptAndBreed));
+    assert!(level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
+
+    level.set_mob_panic_ticks(cow, 80);
+    level.tick().await;
+    assert!(level.mob_is_goal_running(cow, MobGoal::Panic));
+    assert!(!level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
 }
 
 #[tokio::test]
@@ -639,7 +495,7 @@ async fn iron_golem_attacks_nearby_zombie() {
         .spawn_mob(MobKind::Zombie, Vec3::new(9.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    assert!(level.entities[&zombie].living.unwrap().health < 20.0);
+    assert!(level.entity_health(zombie).unwrap() < 20.0);
 }
 
 #[tokio::test]
@@ -655,7 +511,7 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
     let golem = level
         .spawn_mob(MobKind::IronGolem, Vec3::new(7.5, -48.0, 8.5))
         .unwrap();
-    level.entities.get_mut(&golem).unwrap().active = false;
+    level.set_entity_active(golem, false);
     let villager = level
         .spawn_mob(MobKind::Villager, Vec3::new(10.5, -48.0, 8.5))
         .unwrap();
@@ -663,14 +519,11 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    assert_eq!(
-        level.entities[&zombie].mob.as_ref().unwrap().target_entity,
-        Some(villager)
-    );
+    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
     for _ in 0..4 {
         level.tick().await;
     }
-    assert!(level.entities[&zombie].mob.as_ref().unwrap().aggressive);
+    assert_eq!(level.mob_is_aggressive(zombie), Some(true));
 }
 
 #[tokio::test]
@@ -685,9 +538,10 @@ async fn hurt_zombie_retaliates_and_alerts_nearby_zombies() {
         .await
         .unwrap();
     for (id, x) in [(1, 12.5), (2, 5.5)] {
-        let entity = level.entities.get_mut(&id).unwrap();
-        entity.player.as_mut().unwrap().game_mode = GameMode::Survival;
-        entity.set_transform(Vec3::new(x, -48.0, 8.5), None, None, true);
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(id, Vec3::new(x, -48.0, 8.5), None, None, true);
     }
     let victim = level
         .spawn_mob(MobKind::Zombie, Vec3::new(6.5, -48.0, 8.5))
@@ -699,27 +553,11 @@ async fn hurt_zombie_retaliates_and_alerts_nearby_zombies() {
         .spawn_mob(MobKind::Skeleton, Vec3::new(8.5, -48.0, 8.5))
         .unwrap();
     assert!(level.hurt(victim, Some(1), DamageKind::Melee, 1.0));
-    assert_eq!(
-        level.entities[&ally].mob.as_ref().unwrap().hurt_by_target,
-        Some(1)
-    );
-    assert_eq!(
-        level.entities[&skeleton]
-            .mob
-            .as_ref()
-            .unwrap()
-            .hurt_by_target,
-        None
-    );
+    assert_eq!(level.mob_hurt_by_target(ally), Some(Some(1)));
+    assert_eq!(level.mob_hurt_by_target(skeleton), Some(None));
     level.tick().await;
-    assert_eq!(
-        level.entities[&victim].mob.as_ref().unwrap().target_entity,
-        Some(1)
-    );
-    assert_eq!(
-        level.entities[&ally].mob.as_ref().unwrap().target_entity,
-        Some(1)
-    );
+    assert_eq!(level.mob_target(victim), Some(Some(1)));
+    assert_eq!(level.mob_target(ally), Some(Some(1)));
 }
 
 #[tokio::test]
@@ -740,45 +578,22 @@ async fn zombie_kill_infects_villager_only_at_eligible_difficulty() {
         let villager = level
             .spawn_mob(MobKind::Villager, Vec3::new(7.5, -48.0, 8.5))
             .unwrap();
-        {
-            let mob = level
-                .entities
-                .get_mut(&villager)
-                .unwrap()
-                .mob
-                .as_mut()
-                .unwrap();
-            mob.villager_profession = 5;
-            mob.villager_level = 3;
-            mob.villager_xp = 72;
-            mob.trade_uses = vec![2, 4];
-            mob.is_baby = true;
-        }
+        level.set_mob_villager_info(villager, 5, 3, 72, vec![2, 4]);
+        level.set_mob_baby(villager, true);
         assert!(level.hurt(villager, Some(zombie), DamageKind::Melee, 100.0));
-        assert!(!level.entities.contains_key(&villager));
-        let converted: Vec<_> = level
-            .entities
-            .values()
-            .filter(|entity| {
-                entity
-                    .mob
-                    .as_ref()
-                    .is_some_and(|mob| mob.mob_kind == MobKind::ZombieVillager)
-            })
-            .collect();
+        assert!(!level.has_entity(villager));
+        let converted = level.find_mobs_by_kind(MobKind::ZombieVillager);
         if difficulty == 3 {
             assert_eq!(converted.len(), 1);
-            let mob = converted[0].mob.as_ref().unwrap();
-            assert_eq!(
-                (mob.villager_profession, mob.villager_level, mob.villager_xp),
-                (5, 3, 72)
-            );
-            assert_eq!(mob.trade_uses, vec![2, 4]);
-            assert!(mob.is_baby);
+            let zv = converted[0];
+            let (prof, vlevel, vxp, uses) = level.mob_villager_info(zv).unwrap();
+            assert_eq!((prof, vlevel, vxp), (5, 3, 72));
+            assert_eq!(uses, vec![2, 4]);
+            assert_eq!(level.mob_is_baby(zv), Some(true));
             assert_eq!(
                 GameRegistries::global()
                     .entity_types
-                    .get_key_by_id(converted[0].entity_type_id)
+                    .get_key_by_id(level.entity_type_id(zv).unwrap())
                     .unwrap()
                     .to_string(),
                 "minecraft:zombie_villager"
@@ -803,38 +618,19 @@ async fn skeleton_targets_golem_and_uses_hard_difficulty_bow_interval() {
     let golem = level
         .spawn_mob(MobKind::IronGolem, Vec3::new(2.5, -48.0, 8.5))
         .unwrap();
-    level.entities.get_mut(&golem).unwrap().active = false;
+    level.set_entity_active(golem, false);
     let skeleton = level
         .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    assert_eq!(
-        level.entities[&skeleton]
-            .mob
-            .as_ref()
-            .unwrap()
-            .target_entity,
-        Some(golem)
-    );
+    assert_eq!(level.mob_target(skeleton), Some(Some(golem)));
     for _ in 0..19 {
         level.tick().await;
     }
-    assert_eq!(
-        level.entities[&skeleton]
-            .mob
-            .as_ref()
-            .unwrap()
-            .ranged_cooldown,
-        20
-    );
-    assert!(level.entities[&skeleton].mob.as_ref().unwrap().aggressive);
-    assert_ne!(level.entities[&skeleton].transform.position.z, 8.5);
-    assert!(
-        level
-            .entities
-            .values()
-            .any(|entity| entity.kind == EntityKind::Projectile)
-    );
+    assert_eq!(level.mob_ranged_cooldown(skeleton), Some(20));
+    assert_eq!(level.mob_is_aggressive(skeleton), Some(true));
+    assert_ne!(level.entity_position(skeleton).unwrap().z, 8.5);
+    assert!(level.has_entity_of_kind(EntityKind::Projectile));
 }
 
 #[tokio::test]
@@ -848,18 +644,9 @@ async fn skeleton_switches_between_melee_and_bow_when_equipped() {
         .await
         .unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     let skeleton = level
         .spawn_mob(MobKind::Skeleton, Vec3::new(7.5, -48.0, 8.5))
         .unwrap();
@@ -868,32 +655,18 @@ async fn skeleton_switches_between_melee_and_bow_when_equipped() {
         ItemStack::from_name("minecraft:stone_sword", 1).unwrap()
     ));
     level.tick().await;
-    let mob = level.entities[&skeleton].mob.as_ref().unwrap();
-    assert!(mob.goal_selector.is_running(MobGoal::MeleeChase));
-    assert!(!mob.goal_selector.is_running(MobGoal::RangedBow));
-    assert!(level.entities[&1].living.unwrap().health < 20.0);
-    assert!(
-        !level
-            .entities
-            .values()
-            .any(|entity| entity.kind == EntityKind::Projectile)
-    );
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::MeleeChase));
+    assert!(!level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    assert!(level.entity_health(1).unwrap() < 20.0);
+    assert!(!level.has_entity_of_kind(EntityKind::Projectile));
     assert!(level.set_mob_main_hand(skeleton, ItemStack::from_name("minecraft:bow", 1).unwrap()));
     level.tick().await;
-    let mob = level.entities[&skeleton].mob.as_ref().unwrap();
-    assert!(mob.goal_selector.is_running(MobGoal::RangedBow));
-    assert!(!mob.goal_selector.is_running(MobGoal::MeleeChase));
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    assert!(!level.mob_is_goal_running(skeleton, MobGoal::MeleeChase));
     for _ in 0..19 {
         level.tick().await;
     }
-    assert!(
-        level.entities[&skeleton]
-            .mob
-            .as_ref()
-            .unwrap()
-            .ranged_cooldown
-            > 0
-    );
+    assert!(level.mob_ranged_cooldown(skeleton).unwrap() > 0);
     assert!(
         drain(&mut rx)
             .iter()
@@ -916,19 +689,12 @@ async fn wither_skeleton_targets_piglin_with_paper_melee_damage() {
     let piglin = level
         .spawn_mob(MobKind::Piglin, Vec3::new(7.5, -48.0, 8.5))
         .unwrap();
-    level.entities.get_mut(&piglin).unwrap().active = false;
+    level.set_entity_active(piglin, false);
     let skeleton = level
         .spawn_mob(MobKind::WitherSkeleton, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
-    assert_eq!(
-        level.entities[&skeleton]
-            .mob
-            .as_ref()
-            .unwrap()
-            .target_entity,
-        Some(piglin)
-    );
+    assert_eq!(level.mob_target(skeleton), Some(Some(piglin)));
     assert_eq!(MobKind::WitherSkeleton.attack_damage(), 4.0);
 }
 
@@ -937,18 +703,9 @@ async fn drowned_ignores_dry_player_in_daylight_but_targets_at_night() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(5.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(5.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -959,16 +716,10 @@ async fn drowned_ignores_dry_player_in_daylight_but_targets_at_night() {
         .unwrap();
     level.day_time = 6_000;
     level.tick().await;
-    assert_eq!(
-        level.entities[&drowned].mob.as_ref().unwrap().target_entity,
-        None
-    );
+    assert_eq!(level.mob_target(drowned), Some(None));
     level.day_time = 18_000;
     level.tick().await;
-    assert_eq!(
-        level.entities[&drowned].mob.as_ref().unwrap().target_entity,
-        Some(1)
-    );
+    assert_eq!(level.mob_target(drowned), Some(Some(1)));
 }
 
 #[tokio::test]
@@ -976,18 +727,9 @@ async fn witch_throws_potion_instead_of_arrow() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -997,11 +739,9 @@ async fn witch_throws_potion_instead_of_arrow() {
         .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 0.5))
         .unwrap();
     level.tick().await;
-    assert!(level.entities.values().any(|e| {
-        e.projectile.as_ref().is_some_and(|p| {
-            p.kind == ProjectileKind::SplashPotion
-                && p.potion_name.as_deref() == Some("minecraft:poison")
-        })
+    assert!(level.any_projectile(|p| {
+        p.kind == ProjectileKind::SplashPotion
+            && p.potion_name.as_deref() == Some("minecraft:poison")
     }));
 }
 
@@ -1009,13 +749,9 @@ async fn witch_throws_potion_instead_of_arrow() {
 async fn tamed_wolf_follows_owner() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Owner").await;
-    let owner_uuid = level.entities[&1].uuid;
+    let owner_uuid = level.entity_uuid(1).unwrap();
     let owner_pos = Vec3::new(14.5, -48.0, 8.5);
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(owner_pos, None, None, true);
+    level.set_entity_transform(1, owner_pos, None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -1023,21 +759,14 @@ async fn tamed_wolf_follows_owner() {
         .unwrap();
     let start = Vec3::new(2.5, -48.0, 8.5);
     let wolf = level.spawn_mob(MobKind::Wolf, start).unwrap();
-    level
-        .entities
-        .get_mut(&wolf)
-        .unwrap()
-        .mob
-        .as_mut()
-        .unwrap()
-        .owner_uuid = Some(owner_uuid);
+    level.set_mob_owner_uuid(wolf, Some(owner_uuid));
     for _ in 0..20 {
         level.tick().await;
     }
     assert!(
-        level.entities[&wolf]
-            .transform
-            .position
+        level
+            .entity_position(wolf)
+            .unwrap()
             .distance_squared(owner_pos)
             < start.distance_squared(owner_pos)
     );
@@ -1048,18 +777,9 @@ async fn guardian_beam_charges_then_damages_player() {
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -1071,17 +791,10 @@ async fn guardian_beam_charges_then_damages_player() {
     for _ in 0..79 {
         level.tick().await;
     }
-    assert_eq!(level.entities[&1].living.unwrap().health, 20.0);
-    assert_eq!(
-        level.entities[&guardian]
-            .mob
-            .as_ref()
-            .unwrap()
-            .guardian_beam_ticks,
-        79
-    );
+    assert_eq!(level.entity_health(1), Some(20.0));
+    assert_eq!(level.mob_guardian_beam_ticks(guardian), Some(79));
     level.tick().await;
-    assert!(level.entities[&1].living.unwrap().health < 20.0);
+    assert!(level.entity_health(1).unwrap() < 20.0);
 }
 
 #[tokio::test]
@@ -1089,18 +802,9 @@ async fn creeper_swells_and_detonates_with_explode_and_section_blocks_update() {
     let (mut level, handle) = make_level();
     let mut rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -1118,7 +822,7 @@ async fn creeper_swells_and_detonates_with_explode_and_section_blocks_update() {
     }
 
     assert!(
-        !level.entities.contains_key(&creeper_id),
+        !level.has_entity(creeper_id),
         "creeper must despawn on detonation"
     );
     let packets = drain(&mut rx);
@@ -1140,7 +844,7 @@ async fn creeper_swells_and_detonates_with_explode_and_section_blocks_update() {
     let crater_block = level.get_world_block(BlockPos::new(9, -49, 8)).await;
     assert_eq!(crater_block, 0, "creeper blast should carve crater");
     // Survival player took explosion damage
-    let hp = level.entities[&1].living.unwrap().health;
+    let hp = level.entity_health(1).unwrap();
     assert!(hp < 20.0, "expected explosion damage, hp={hp}");
 }
 
@@ -1149,18 +853,9 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
     let (mut level, handle) = make_level();
     let _rx = join(&mut level, &handle, 1, "Target").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -1175,66 +870,29 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
     for y in -48..=-46 {
         level.set_world_block(BlockPos::new(9, y, 8), stone).await;
     }
-    {
-        let mob = level
-            .entities
-            .get_mut(&creeper)
-            .unwrap()
-            .mob
-            .as_mut()
-            .unwrap();
-        mob.creeper_swell_dir = 1;
-        mob.creeper_fuse = 15;
-    }
+    level.set_mob_creeper_swell(creeper, 1, 15);
     level.tick().await;
-    let mob = level.entities[&creeper].mob.as_ref().unwrap();
-    assert_eq!(mob.creeper_swell_dir, -1);
-    assert_eq!(mob.creeper_fuse, 14);
+    let (fuse, swell_dir, _) = level.mob_creeper_state(creeper).unwrap();
+    assert_eq!(swell_dir, -1);
+    assert_eq!(fuse, 14);
 
     for y in -48..=-46 {
         level.set_world_block(BlockPos::new(9, y, 8), 0).await;
     }
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(5.5, -48.0, 8.5), None, None, true);
-    let before = level.entities[&creeper].transform.position;
-    {
-        let mob = level
-            .entities
-            .get_mut(&creeper)
-            .unwrap()
-            .mob
-            .as_mut()
-            .unwrap();
-        mob.creeper_swell_dir = 1;
-        mob.creeper_fuse = 15;
-    }
+    level.set_entity_transform(1, Vec3::new(5.5, -48.0, 8.5), None, None, true);
+    let before = level.entity_position(creeper).unwrap();
+    level.set_mob_creeper_swell(creeper, 1, 15);
     level.tick().await;
-    assert_eq!(level.entities[&creeper].transform.position, before);
-    assert_eq!(
-        level.entities[&creeper].mob.as_ref().unwrap().creeper_fuse,
-        16
-    );
+    assert_eq!(level.entity_position(creeper).unwrap(), before);
+    assert_eq!(level.mob_creeper_state(creeper).unwrap().0, 16);
 
-    level.entities.remove(&creeper);
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level.remove_entity(creeper);
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     let charged = level
         .spawn_mob(MobKind::Creeper, Vec3::new(9.5, -48.0, 8.5))
         .unwrap();
     level.strike_lightning(zcraft::world::DIM_OVERWORLD, Vec3::new(9.5, -48.0, 8.5));
-    assert!(
-        level.entities[&charged]
-            .mob
-            .as_ref()
-            .unwrap()
-            .creeper_powered
-    );
+    assert!(level.mob_creeper_state(charged).unwrap().2);
     let mut late_rx = join(&mut level, &handle, 2, "Observer").await;
     assert!(drain(&mut late_rx).iter().any(|packet| {
         packet.id == ids::PLAY_CB_SET_ENTITY_DATA
@@ -1248,17 +906,14 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
                 },
             )
     }));
-    assert!(
-        zcraft::entity::Entity::from_nbt(999, &level.entities[&charged].to_nbt())
-            .unwrap()
-            .mob
-            .unwrap()
-            .creeper_powered
-    );
+    let charged_nbt = level.entity_to_nbt(charged).unwrap();
+    assert!(level.spawn_entity_from_nbt(999, &charged_nbt));
+    assert!(level.mob_creeper_state(999).unwrap().2);
+    level.remove_entity(999);
     for _ in 0..32 {
         level.tick().await;
     }
-    assert!(!level.entities.contains_key(&charged));
+    assert!(!level.has_entity(charged));
     assert_eq!(level.get_world_block(BlockPos::new(13, -49, 8)).await, 0);
 }
 
@@ -1268,18 +923,9 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
     let _rx = join(&mut level, &handle, 1, "Steve").await;
     level.day_time = 6000; // noon
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(2.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(2.5, -48.0, 8.5), None, None, true);
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
@@ -1296,19 +942,11 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
     // Paper's bow goal draws for 20 visible ticks before firing.
     level.tick().await;
     level.tick().await;
-    assert!(
-        !level
-            .entities
-            .values()
-            .any(|e| e.kind == EntityKind::Projectile)
-    );
+    assert!(!level.has_entity_of_kind(EntityKind::Projectile));
     for _ in 0..18 {
         level.tick().await;
     }
-    let has_arrow = level
-        .entities
-        .values()
-        .any(|e| e.kind == EntityKind::Projectile);
+    let has_arrow = level.has_entity_of_kind(EntityKind::Projectile);
     assert!(
         has_arrow,
         "skeleton should shoot an arrow at survival player"
@@ -1318,13 +956,13 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
         level.tick().await;
     }
 
-    let player_hp = level.entities[&1].living.unwrap().health;
+    let player_hp = level.entity_health(1).unwrap();
     assert!(
         player_hp < 20.0,
         "skeleton arrow should hit survival player, hp={player_hp}"
     );
 
-    let zombie_hp = level.entities[&zombie].living.unwrap().health;
+    let zombie_hp = level.entity_health(zombie).unwrap();
     assert!(
         zombie_hp < 20.0,
         "zombie in open daytime sky should take fire damage, hp={zombie_hp}"
@@ -1340,18 +978,15 @@ async fn piglin_gold_armor_neutrality_and_bartering() {
     let gold_ingot = regs.item_id("minecraft:gold_ingot").unwrap();
     let ender_pearl = regs.item_id("minecraft:ender_pearl").unwrap();
 
-    {
-        let player = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        player.game_mode = GameMode::Survival;
-        player.inventory.set(8, ItemStack::new(gold_boots, 1)); // boots slot
-        let main = player.inventory.selected_slot_index();
-        player.inventory.set(main, ItemStack::new(gold_ingot, 2));
-    }
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        .with_player_mut(1, |player| {
+            player.game_mode = GameMode::Survival;
+            player.inventory.set(8, ItemStack::new(gold_boots, 1)); // boots slot
+            let main = player.inventory.selected_slot_index();
+            player.inventory.set(main, ItemStack::new(gold_ingot, 2));
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
 
     let piglin = level
         .spawn_mob(MobKind::Piglin, Vec3::new(9.5, -48.0, 8.5))
@@ -1361,7 +996,7 @@ async fn piglin_gold_armor_neutrality_and_bartering() {
     for _ in 0..25 {
         level.tick().await;
     }
-    assert_eq!(level.entities[&1].living.unwrap().health, 20.0);
+    assert_eq!(level.entity_health(1), Some(20.0));
 
     // Right-click Piglin with gold ingot -> drops ender_pearl
     handle.send(LevelAction::PlayerInteract {
@@ -1371,11 +1006,7 @@ async fn piglin_gold_armor_neutrality_and_bartering() {
     });
     level.tick().await;
 
-    let dropped_pearl = level.entities.values().any(|e| {
-        e.item
-            .as_ref()
-            .is_some_and(|i| i.stack.item_id == ender_pearl)
-    });
+    let dropped_pearl = level.any_item_entity(|i| i.stack.item_id == ender_pearl);
     assert!(dropped_pearl, "piglin barter should drop an ender pearl");
 }
 
@@ -1384,18 +1015,9 @@ async fn despawn_sphere_immediately_removes_distant_non_persistent_mobs() {
     let (mut level, handle) = make_level();
     let mut rx = join(&mut level, &handle, 1, "Steve").await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(0.5, -48.0, 0.5), None, None, true);
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 0.5), None, None, true);
 
     let far_zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(200.5, -48.0, 0.5))
@@ -1408,11 +1030,11 @@ async fn despawn_sphere_immediately_removes_distant_non_persistent_mobs() {
     level.tick().await;
 
     assert!(
-        !level.entities.contains_key(&far_zombie),
+        !level.has_entity(far_zombie),
         "mob > 128 blocks away must despawn immediately"
     );
     assert!(
-        level.entities.contains_key(&near_zombie),
+        level.has_entity(near_zombie),
         "mob within 32 blocks must stay alive"
     );
     let pkts = drain(&mut rx);
@@ -1441,12 +1063,8 @@ async fn end_dragon_fight_crystals_boss_bar_and_exit_portal_activation() {
     });
 
     let mut rx = join(&mut level, &handle, 1, "DragonSlayer").await;
-    level.entities.get_mut(&1).unwrap().dimension = DIM_THE_END.to_owned();
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(END_SPAWN_POS, None, None, true);
+    level.set_entity_dimension(1, DIM_THE_END);
+    level.set_entity_transform(1, END_SPAWN_POS, None, None, true);
     drain(&mut rx);
 
     // Tick once -> dragon + 10 end crystals spawn and BossEvent(Add) is sent
@@ -1487,7 +1105,7 @@ async fn end_dragon_fight_crystals_boss_bar_and_exit_portal_activation() {
             .await,
         regs.block_state_id("minecraft:dragon_egg").unwrap()
     );
-    assert!(level.entities[&1].player.as_ref().unwrap().total_xp >= 12_000);
+    assert!(level.with_player(1, |p| p.total_xp).unwrap() >= 12_000);
 }
 
 #[tokio::test]

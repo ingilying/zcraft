@@ -11,7 +11,10 @@ use std::collections::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::core::{BlockPos, ChunkPos, GameplayTables, Vec3};
-use crate::entity::{Entity, EntityId, EntityKind, MobKind};
+use crate::entity::{
+    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, MobCore, MobKind,
+    ProjectileData, Transform, Velocity,
+};
 use crate::world::{BlockLightTable, ChunkHandle, ChunkManager, TickChunkCache};
 
 /// Maximum Chebyshev chunk distance between two active chunks that merges them into one region
@@ -34,15 +37,18 @@ impl RegionPartitioner {
     /// where any two chunks within Chebyshev distance `<= merge_distance` share a region.
     pub fn partition(
         active_chunks: &[ChunkPos],
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         dim_id: &str,
         merge_distance: i32,
     ) -> Vec<TickRegion> {
         let mut unique_chunks: Vec<ChunkPos> = active_chunks.to_vec();
         // Also include chunks currently occupied by active entities in this dimension.
-        for e in entities.values() {
-            if e.dimension == dim_id && e.active {
-                unique_chunks.push(e.transform.position.block_pos().chunk_pos());
+        for (ident, tf, act) in entities
+            .query::<(&EntityIdentity, &Transform, &ActivationState)>()
+            .iter()
+        {
+            if ident.dimension == dim_id && act.active {
+                unique_chunks.push(tf.position.block_pos().chunk_pos());
             }
         }
         unique_chunks.sort_by_key(|c| (c.x, c.z));
@@ -133,13 +139,16 @@ impl RegionPartitioner {
             chunk_to_region.insert(pos, region_idx);
         }
 
-        for e in entities.values() {
-            if e.dimension != dim_id || !e.active {
+        for (ident, tf, act) in entities
+            .query::<(&EntityIdentity, &Transform, &ActivationState)>()
+            .iter()
+        {
+            if ident.dimension != dim_id || !act.active {
                 continue;
             }
-            let cpos = e.transform.position.block_pos().chunk_pos();
+            let cpos = tf.position.block_pos().chunk_pos();
             if let Some(&ridx) = chunk_to_region.get(&cpos) {
-                regions[ridx].entities.push(e.id);
+                regions[ridx].entities.push(ident.id);
             }
         }
 
@@ -189,7 +198,7 @@ impl RegionScheduler {
     /// Builds disjoint `RegionWorkItem`s from `regions`, `entities`, and `chunks`.
     pub fn prepare(
         regions: &[TickRegion],
-        entities: &HashMap<EntityId, Entity>,
+        entities: &EntityStore,
         chunks: &ChunkManager,
     ) -> Vec<RegionWorkItem> {
         let loaded = chunks.snapshot_loaded_handles();
@@ -199,22 +208,29 @@ impl RegionScheduler {
                 let mut snaps = Vec::with_capacity(region.entities.len());
                 let mut player_positions = Vec::new();
                 for &eid in &region.entities {
-                    let Some(e) = entities.get(&eid) else {
+                    let mut q = entities.query_one::<(
+                        &EntityIdentity,
+                        &Transform,
+                        &Velocity,
+                        Option<&MobCore>,
+                        Option<&ProjectileData>,
+                    )>(eid);
+                    let Ok((ident, tf, vel, mob_core, projectile)) = q.get() else {
                         continue;
                     };
-                    if e.kind == EntityKind::Player {
-                        player_positions.push(e.transform.position);
+                    if ident.kind == EntityKind::Player {
+                        player_positions.push(tf.position);
                     }
                     snaps.push(RegionEntitySnapshot {
-                        id: e.id,
-                        kind: e.kind,
-                        mob_kind: e.mob.as_ref().map(|m| m.mob_kind),
-                        position: e.transform.position,
-                        velocity: e.velocity,
-                        yaw: e.transform.yaw,
-                        pitch: e.transform.pitch,
-                        on_ground: e.transform.on_ground,
-                        projectile_gravity: e.projectile.as_ref().map(|p| p.kind.gravity()),
+                        id: ident.id,
+                        kind: ident.kind,
+                        mob_kind: mob_core.map(|m| m.mob_kind),
+                        position: tf.position,
+                        velocity: vel.0,
+                        yaw: tf.yaw,
+                        pitch: tf.pitch,
+                        on_ground: tf.on_ground,
+                        projectile_gravity: projectile.map(|p| p.kind.gravity()),
                     });
                 }
 
@@ -366,22 +382,23 @@ impl RegionScheduler {
 
     /// Barrier commit: applies all `deltas` onto `entities` in deterministic `region_id` order
     /// and returns all projectile block hits `(entity_id, hit_pos)` for caller cleanup/effects.
-    pub fn commit(
-        deltas: &[RegionTickDelta],
-        entities: &mut HashMap<EntityId, Entity>,
-    ) -> Vec<(EntityId, Vec3)> {
+    pub fn commit(deltas: &[RegionTickDelta], entities: &mut EntityStore) -> Vec<(EntityId, Vec3)> {
         let mut block_hits = Vec::new();
         for delta in deltas {
             for &(eid, new_pos, new_vel, on_ground) in &delta.transform_updates {
-                if let Some(ent) = entities.get_mut(&eid) {
-                    ent.velocity = new_vel;
-                    ent.set_transform(new_pos, None, None, on_ground);
+                if let Some((tf, vel)) =
+                    entities.query_one_mut::<(&mut Transform, &mut Velocity)>(eid)
+                {
+                    vel.0 = new_vel;
+                    tf.set_transform(new_pos, None, None, on_ground);
                 }
             }
             for &(eid, hit_pos) in &delta.projectile_block_hits {
-                if let Some(ent) = entities.get_mut(&eid) {
-                    ent.velocity = Vec3::ZERO;
-                    ent.set_transform(hit_pos, None, None, true);
+                if let Some((tf, vel)) =
+                    entities.query_one_mut::<(&mut Transform, &mut Velocity)>(eid)
+                {
+                    vel.0 = Vec3::ZERO;
+                    tf.set_transform(hit_pos, None, None, true);
                 }
                 block_hits.push((eid, hit_pos));
             }
@@ -412,7 +429,7 @@ mod tests {
             Vec3::new(500.5, -48.0, 500.5),
         ];
 
-        let mut entities = HashMap::new();
+        let mut entities = EntityStore::new();
         let mut active_chunks = Vec::new();
         let mut next_id = 1;
         for (idx, &center) in centers.iter().enumerate() {
@@ -422,13 +439,16 @@ mod tests {
 
             let pid = next_id;
             next_id += 1;
-            entities.insert(
+            let puuid = Uuid::new_v4();
+            entities.spawn_bundle(
                 pid,
-                Entity::new_player(
+                puuid,
+                crate::entity::PlayerBundle::new(
                     pid,
-                    Uuid::new_v4(),
+                    puuid,
                     format!("P{idx}"),
                     Vec::new(),
+                    DIM_OVERWORLD.to_owned(),
                     center,
                     4,
                 ),
@@ -437,8 +457,18 @@ mod tests {
             for m in 0..10 {
                 let mid = next_id;
                 next_id += 1;
+                let muuid = Uuid::new_v4();
                 let mob_pos = Vec3::new(center.x + 5.0 + f64::from(m) * 0.5, center.y, center.z);
-                entities.insert(mid, Entity::new_mob(mid, MobKind::Zombie, mob_pos));
+                entities.with_spawn_builder(mid, muuid, |b| {
+                    crate::entity::build_mob_entity(
+                        b,
+                        mid,
+                        muuid,
+                        DIM_OVERWORLD.to_owned(),
+                        MobKind::Zombie,
+                        mob_pos,
+                    );
+                });
             }
         }
 

@@ -17,7 +17,7 @@ mod workstations;
 use crate::api::CraftItemEvent;
 use crate::core::{BlockPos, BlockStateTable, GameRegistries};
 use crate::entity::menu::OpenMenuKind;
-use crate::entity::{EntityId, ItemStack};
+use crate::entity::{EntityId, EntityIdentity, ItemStack, PlayerState};
 use crate::protocol::packets::{encode_block_event, ids};
 use crate::world::block_entity::BlockEntity;
 
@@ -50,24 +50,18 @@ impl ServerLevel {
 
     pub(super) fn player_dimension(&self, entity_id: EntityId) -> String {
         self.entities
-            .get(&entity_id)
-            .map(|e| e.dimension.clone())
+            .dimension(entity_id)
             .unwrap_or_else(|| "minecraft:overworld".to_owned())
     }
 
     pub(super) fn player_pos(&self, entity_id: EntityId) -> crate::core::Vec3 {
         self.entities
-            .get(&entity_id)
-            .map(|e| e.transform.position)
+            .position(entity_id)
             .unwrap_or(crate::server::level::SPAWN_POS)
     }
 
     fn alloc_container_id(&mut self, entity_id: EntityId) -> i32 {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return 0;
         };
         let id = i32::from(player.next_container_id.max(1));
@@ -76,24 +70,16 @@ impl ServerLevel {
     }
 
     fn player_inventory_slots(&self, entity_id: EntityId) -> (Vec<ItemStack>, ItemStack) {
-        let Some(player) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-        else {
-            return (vec![ItemStack::empty(); 36], ItemStack::empty());
-        };
-        let slots = player.inventory.slots();
-        let player_slots = slots[9..45].to_vec();
-        (player_slots, player.inventory.carried.clone())
+        self.with_player(entity_id, |player| {
+            let slots = player.inventory.slots();
+            let player_slots = slots[9..45].to_vec();
+            (player_slots, player.inventory.carried.clone())
+        })
+        .unwrap_or_else(|| (vec![ItemStack::empty(); 36], ItemStack::empty()))
     }
 
     fn write_player_slots(&mut self, entity_id: EntityId, slots: &[ItemStack], carried: ItemStack) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         for (i, stack) in slots.iter().take(36).enumerate() {
@@ -115,27 +101,18 @@ impl ServerLevel {
     }
 
     pub(super) fn recompute_player_crafting(&mut self, entity_id: EntityId) {
-        let Some(grid) = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| {
-                vec![
-                    p.inventory.get(1).clone(),
-                    p.inventory.get(2).clone(),
-                    p.inventory.get(3).clone(),
-                    p.inventory.get(4).clone(),
-                ]
-            })
-        else {
+        let Some(grid) = self.with_player(entity_id, |p| {
+            vec![
+                p.inventory.get(1).clone(),
+                p.inventory.get(2).clone(),
+                p.inventory.get(3).clone(),
+                p.inventory.get(4).clone(),
+            ]
+        }) else {
             return;
         };
         let result = self.crafting_result(&grid, 2);
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.inventory.set(0, result);
         }
     }
@@ -152,14 +129,15 @@ impl ServerLevel {
 
     async fn viewer_container_ids(&self, dim: &str, pos: BlockPos) -> Vec<(EntityId, i32)> {
         let mut out = Vec::new();
-        for (&id, entity) in &self.entities {
-            let Some(player) = entity.player.as_ref() else {
-                continue;
-            };
+        for (ident, player) in self
+            .entities
+            .query::<(&EntityIdentity, &PlayerState)>()
+            .iter()
+        {
             let Some(menu) = player.open_menu.as_ref() else {
                 continue;
             };
-            if entity.dimension != dim {
+            if ident.dimension != dim {
                 continue;
             }
             if let OpenMenuKind::Chest {
@@ -169,10 +147,10 @@ impl ServerLevel {
             {
                 let matches = *chest_pos == pos || *double_partner == Some(pos);
                 if matches {
-                    out.push((id, menu.container_id));
+                    out.push((ident.id, menu.container_id));
                 }
             } else if menu.block_pos() == Some(pos) {
-                out.push((id, menu.container_id));
+                out.push((ident.id, menu.container_id));
             }
         }
         out
@@ -180,14 +158,15 @@ impl ServerLevel {
 
     async fn chest_viewer_count(&self, dim: &str, pos: BlockPos) -> u8 {
         let mut count = 0u8;
-        for (&id, entity) in &self.entities {
-            let Some(player) = entity.player.as_ref() else {
-                continue;
-            };
+        for (ident, player) in self
+            .entities
+            .query::<(&EntityIdentity, &PlayerState)>()
+            .iter()
+        {
             let Some(menu) = player.open_menu.as_ref() else {
                 continue;
             };
-            if entity.dimension != dim {
+            if ident.dimension != dim {
                 continue;
             }
             if let OpenMenuKind::Chest {
@@ -198,7 +177,6 @@ impl ServerLevel {
             {
                 count = count.saturating_add(1);
             }
-            let _ = id;
         }
         count
     }

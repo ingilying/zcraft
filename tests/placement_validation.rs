@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use zcraft::core::{BlockPos, Direction, GameRegistries, Vec3};
-use zcraft::entity::{Entity, GameMode, ItemStack};
+use zcraft::entity::{GameMode, ItemStack};
 use zcraft::protocol::packets::ids;
 use zcraft::server::level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
 use zcraft::server::tick::TickMetrics;
@@ -48,29 +48,23 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<OutboundPacket>) -> Vec<OutboundPacket
 }
 
 fn give_held(level: &mut ServerLevel, entity_id: i32, item_name: &str, count: u8, gm: GameMode) {
-    let p = level
-        .entities
-        .get_mut(&entity_id)
-        .unwrap()
-        .player
-        .as_mut()
+    level
+        .with_player_mut(entity_id, |p| {
+            p.game_mode = gm;
+            let slot = p.inventory.selected_slot_index();
+            p.inventory
+                .set(slot, ItemStack::from_name(item_name, count).unwrap());
+        })
         .unwrap();
-    p.game_mode = gm;
-    let slot = p.inventory.selected_slot_index();
-    p.inventory
-        .set(slot, ItemStack::from_name(item_name, count).unwrap());
 }
 
 fn held_count(level: &ServerLevel, entity_id: i32) -> u8 {
-    let p = level
-        .entities
-        .get(&entity_id)
+    level
+        .with_player(entity_id, |p| {
+            let slot = p.inventory.selected_slot_index();
+            p.inventory.get(slot).count
+        })
         .unwrap()
-        .player
-        .as_ref()
-        .unwrap();
-    let slot = p.inventory.selected_slot_index();
-    p.inventory.get(slot).count
 }
 
 #[tokio::test]
@@ -125,11 +119,7 @@ async fn entity_collision_blocks_solid_placement_but_allows_non_colliding_and_it
     drain(&mut rx);
 
     // Move player to (2.5, -48.0, 2.5) so their bounding box covers (2, -48, 2) and (2, -47, 2).
-    level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .set_transform(Vec3::new(2.5, -48.0, 2.5), None, None, true);
+    level.set_entity_transform(1, Vec3::new(2.5, -48.0, 2.5), None, None, true);
     let floor = BlockPos::new(2, -49, 2);
     let feet = BlockPos::new(2, -48, 2);
     let stone = GameRegistries::global()
@@ -179,13 +169,13 @@ async fn entity_collision_blocks_solid_placement_but_allows_non_colliding_and_it
     // 3. Dropped ItemEntity in target block does NOT block solid placement.
     let item_pos = BlockPos::new(5, -48, 5);
     level.set_world_block(BlockPos::new(5, -49, 5), stone).await;
-    let item_entity = Entity::new_item(
-        99,
-        ItemStack::from_name("minecraft:dirt", 1).unwrap(),
-        Vec3::new(5.5, -48.0, 5.5),
-        40,
-    );
-    level.entities.insert(99, item_entity);
+    level
+        .spawn_item_entity(
+            ItemStack::from_name("minecraft:dirt", 1).unwrap(),
+            Vec3::new(5.5, -48.0, 5.5),
+            40,
+        )
+        .unwrap();
 
     give_held(&mut level, 1, "minecraft:stone", 5, GameMode::Survival);
     tx.send(LevelAction::PlayerPlaceBlock {

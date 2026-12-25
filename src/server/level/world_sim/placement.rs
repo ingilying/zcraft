@@ -7,7 +7,10 @@
 
 use crate::api::BlockPlaceEvent;
 use crate::core::{BlockPos, Direction, GameRegistries};
-use crate::entity::{EntityId, GameMode};
+use crate::entity::{
+    Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState, Transform,
+    entity_blocks_building,
+};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 
 use super::super::{OutboundPacket, ServerLevel};
@@ -47,19 +50,21 @@ impl ServerLevel {
                 )
             })
             .unwrap_or((-64, 320));
-        let (sneaking, game_mode, is_dead) = self
-            .entities
-            .get(&entity_id)
-            .map(|e| {
-                let dead = e.living.as_ref().is_some_and(|l| l.dead);
-                let (sneak, gm) = e
-                    .player
-                    .as_ref()
-                    .map(|p| (p.sneaking, p.game_mode))
-                    .unwrap_or((false, GameMode::Survival));
-                (sneak, gm, dead)
-            })
-            .unwrap_or((false, GameMode::Survival, false));
+        let (sneaking, game_mode, is_dead) = {
+            let mut q = self
+                .entities
+                .query_one::<(Option<&LivingStats>, Option<&PlayerState>)>(entity_id);
+            q.get()
+                .ok()
+                .map(|(living, player)| {
+                    let dead = living.is_some_and(|l| l.dead);
+                    let (sneak, gm) = player
+                        .map(|p| (p.sneaking, p.game_mode))
+                        .unwrap_or((false, GameMode::Survival));
+                    (sneak, gm, dead)
+                })
+                .unwrap_or((false, GameMode::Survival, false))
+        };
         if is_dead || !is_in_world_bounds(pos, min_y, max_y) {
             self.reject_block_placement(
                 entity_id, hand, &dim, pos, None, None, min_y, max_y, sequence,
@@ -159,14 +164,10 @@ impl ServerLevel {
                     } else {
                         let yaw = self
                             .entities
-                            .get(&entity_id)
-                            .map(|e| e.transform.yaw)
+                            .transform(entity_id)
+                            .map(|tf| tf.yaw)
                             .unwrap_or(0.0);
-                        if let Some(p) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        if let Some(p) = self.entities.player_mut(entity_id) {
                             p.respawn_point = Some((dim.clone(), pos, yaw));
                         }
                         if let Ok(body) =
@@ -181,11 +182,7 @@ impl ServerLevel {
                         let can_sleep =
                             (12541..=23458).contains(&tod) || self.level_data.thundering;
                         if can_sleep {
-                            if let Some(p) = self
-                                .entities
-                                .get_mut(&entity_id)
-                                .and_then(|e| e.player.as_mut())
-                            {
+                            if let Some(p) = self.entities.player_mut(entity_id) {
                                 p.sleeping_pos = Some(pos);
                                 p.sleep_ticks = 0;
                             }
@@ -230,23 +227,16 @@ impl ServerLevel {
                         .find(|(k, _)| k == "charges")
                         .and_then(|(_, v)| v.parse::<u32>().ok())
                         .unwrap_or(0);
-                    let held_slot = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| {
-                            if hand == 1 {
-                                crate::entity::OFFHAND_SLOT
-                            } else {
-                                p.inventory.selected_slot_index()
-                            }
-                        });
+                    let held_slot = self.with_player(entity_id, |p| {
+                        if hand == 1 {
+                            crate::entity::OFFHAND_SLOT
+                        } else {
+                            p.inventory.selected_slot_index()
+                        }
+                    });
                     let holding_glowstone = held_slot
                         .and_then(|slot| {
-                            self.entities
-                                .get(&entity_id)
-                                .and_then(|e| e.player.as_ref())
-                                .map(|p| p.inventory.get(slot).item_id)
+                            self.with_player(entity_id, |p| p.inventory.get(slot).item_id)
                         })
                         .and_then(|id| GameRegistries::global().items.get_key_by_id(id))
                         .is_some_and(|k| k.to_string() == "minecraft:glowstone");
@@ -259,10 +249,7 @@ impl ServerLevel {
                             self.set_world_block_in(&dim, pos, new_state).await;
                         }
                         if let Some(slot) = held_slot
-                            && let Some(p) = self
-                                .entities
-                                .get_mut(&entity_id)
-                                .and_then(|e| e.player.as_mut())
+                            && let Some(p) = self.entities.player_mut(entity_id)
                             && p.game_mode == GameMode::Survival
                         {
                             let mut s = p.inventory.get(slot).clone();
@@ -283,14 +270,10 @@ impl ServerLevel {
                         } else {
                             let yaw = self
                                 .entities
-                                .get(&entity_id)
-                                .map(|e| e.transform.yaw)
+                                .transform(entity_id)
+                                .map(|tf| tf.yaw)
                                 .unwrap_or(0.0);
-                            if let Some(p) = self
-                                .entities
-                                .get_mut(&entity_id)
-                                .and_then(|e| e.player.as_mut())
-                            {
+                            if let Some(p) = self.entities.player_mut(entity_id) {
                                 p.respawn_point = Some((dim.clone(), pos, yaw));
                             }
                             if let Ok(body) = crate::protocol::packets::encode_system_chat(
@@ -408,10 +391,7 @@ impl ServerLevel {
             return;
         }
         let held_stack = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .map(|p| {
+            .with_player(entity_id, |p| {
                 if hand == 1 {
                     p.inventory.get(crate::entity::OFFHAND_SLOT).clone()
                 } else {
@@ -566,8 +546,8 @@ impl ServerLevel {
             .is_some_and(|n| n == "minecraft:water");
         let player_yaw = self
             .entities
-            .get(&entity_id)
-            .map(|e| e.transform.yaw)
+            .transform(entity_id)
+            .map(|tf| tf.yaw)
             .unwrap_or(0.0);
         let mut neighbors = Vec::new();
         if block_name.contains("stairs") {
@@ -836,17 +816,15 @@ impl ServerLevel {
             }
             if block_name.ends_with("shulker_box")
                 && let Some(custom) = self
-                    .entities
-                    .get(&entity_id)
-                    .and_then(|e| e.player.as_ref())
-                    .and_then(|p| {
+                    .with_player(entity_id, |p| {
                         let idx = if hand == 1 {
                             crate::entity::OFFHAND_SLOT
                         } else {
                             p.inventory.selected_slot_index()
                         };
-                        p.inventory.get(idx).components.custom_data.clone()
+                        p.inventory.get(idx).components().custom_data.clone()
                     })
+                    .flatten()
                 && let Some(list) = custom.get_list("zcraft_container")
             {
                 let mut items = std::collections::BTreeMap::new();
@@ -879,16 +857,9 @@ impl ServerLevel {
             }
             // Consume one item in survival (returning an empty bucket when pouring fluids).
             let survival = self
-                .entities
-                .get(&entity_id)
-                .and_then(|e| e.player.as_ref())
-                .is_some_and(|p| p.game_mode == GameMode::Survival);
-            if survival
-                && let Some(player) = self
-                    .entities
-                    .get_mut(&entity_id)
-                    .and_then(|e| e.player.as_mut())
-            {
+                .with_player(entity_id, |p| p.game_mode == GameMode::Survival)
+                .unwrap_or(false);
+            if survival && let Some(player) = self.entities.player_mut(entity_id) {
                 let idx = if hand == 1 {
                     crate::entity::OFFHAND_SLOT
                 } else {
@@ -944,11 +915,27 @@ impl ServerLevel {
         else {
             return true;
         };
-        for entity in self.entities.values() {
-            if entity.dimension != dim || !entity.blocks_building() {
+        for (ident, tf, col, living, player) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                Option<&LivingStats>,
+                Option<&PlayerState>,
+            )>()
+            .iter()
+        {
+            if ident.dimension != dim {
                 continue;
             }
-            if crate::world::placement::aabbs_intersect_strict(block_aabb, entity.bounding_box()) {
+            if !entity_blocks_building(ident.kind, living, player) {
+                continue;
+            }
+            if crate::world::placement::aabbs_intersect_strict(
+                block_aabb,
+                col.bounding_box(tf.position),
+            ) {
                 return false;
             }
         }
@@ -1006,11 +993,7 @@ impl ServerLevel {
                 ),
             );
         }
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             let idx = if hand == 1 {
                 crate::entity::OFFHAND_SLOT
             } else {

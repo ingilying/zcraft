@@ -2,10 +2,15 @@
 
 use std::sync::atomic::Ordering;
 
+use uuid::Uuid;
+
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
-use crate::core::{Aabb, Vec3};
+use crate::core::{Aabb, GameRegistries, Vec3};
 use crate::entity::physics::{ITEM_GRAVITY, VERTICAL_DRAG, resolve_aabb_movement};
-use crate::entity::{Entity, EntityId, EntityKind, GameMode, ItemStack};
+use crate::entity::{
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, GameMode, ItemBundle,
+    ItemEntityData, ItemStack, LivingStats, PlayerState, Transform, Velocity,
+};
 use crate::protocol::packets::{
     encode_container_set_content, encode_container_set_slot, encode_remove_entities,
     encode_take_item_entity, ids,
@@ -16,11 +21,7 @@ use super::{ITEM_DESPAWN_AGE, OutboundPacket, PLAYER_DROP_PICKUP_DELAY, ServerLe
 
 impl ServerLevel {
     pub(super) fn sync_inventory(&mut self, entity_id: EntityId) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         let state_id = player.inventory.next_state_id();
@@ -37,11 +38,7 @@ impl ServerLevel {
     }
 
     pub(super) fn handle_select_slot(&mut self, entity_id: EntityId, slot: u8) {
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.inventory.selected_hotbar = slot.min(8);
             player.ticks_since_last_attack = 0;
             player.using_item = None;
@@ -65,19 +62,19 @@ impl ServerLevel {
         slot: i16,
         stack: ItemStack,
     ) {
-        let Some(entity) = self.entities.get_mut(&entity_id) else {
+        let Some((ident, tf, player)) =
+            self.entities
+                .query_one_mut::<(&EntityIdentity, &Transform, &mut PlayerState)>(entity_id)
+        else {
             return;
         };
-        let pos = entity.transform.position;
-        let Some(player) = entity.player.as_mut() else {
-            return;
-        };
+        let pos = tf.position;
+        let dim = ident.dimension.clone();
         if player.game_mode != GameMode::Creative {
             return;
         }
         if slot == -1 {
             if !stack.is_empty() {
-                let dim = entity.dimension.clone();
                 self.spawn_item_entity_in(&dim, stack, pos, PLAYER_DROP_PICKUP_DELAY);
             }
             return;
@@ -106,16 +103,13 @@ impl ServerLevel {
         mode: u8,
     ) {
         let (is_spectator_or_dead, inv_state_id, menu_state_id) = {
-            let Some(entity) = self.entities.get(&entity_id) else {
+            let mut q = self
+                .entities
+                .query_one::<(Option<&LivingStats>, &PlayerState)>(entity_id);
+            let Ok((living, player)) = q.get() else {
                 return;
             };
-            let dead = entity
-                .living
-                .as_ref()
-                .is_some_and(|l| l.dead || l.health <= 0.0);
-            let Some(player) = entity.player.as_ref() else {
-                return;
-            };
+            let dead = living.is_some_and(|l| l.dead || l.health <= 0.0);
             (
                 dead || player.game_mode == GameMode::Spectator,
                 player.inventory.state_id_value(),
@@ -158,16 +152,14 @@ impl ServerLevel {
         self.recompute_player_crafting(entity_id);
         let pos = self
             .entities
-            .get(&entity_id)
-            .map(|e| e.transform.position)
+            .position(entity_id)
             .unwrap_or(crate::core::Vec3::ZERO);
 
         if slot == 0 {
             // Reset any active drag before handling result slot (Paper L498-499).
             let had_drag = self
                 .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
+                .player_mut(entity_id)
                 .map(|p| {
                     let active = p.inventory.drag.status != 0;
                     if active {
@@ -180,19 +172,12 @@ impl ServerLevel {
                 if mode == crate::entity::click_type::QUICK_MOVE {
                     for _ in 0..64 {
                         let result = self
-                            .entities
-                            .get(&entity_id)
-                            .and_then(|e| e.player.as_ref())
-                            .map(|p| p.inventory.get(0).clone())
+                            .with_player(entity_id, |p| p.inventory.get(0).clone())
                             .unwrap_or_default();
                         if result.is_empty() || !self.craft_event_allowed(entity_id, &result) {
                             break;
                         }
-                        let added = if let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        let added = if let Some(player) = self.entities.player_mut(entity_id) {
                             let mut trial = player.inventory.clone();
                             let rem = trial.add_item(result);
                             if rem.is_empty() {
@@ -213,17 +198,10 @@ impl ServerLevel {
                 } else if mode == crate::entity::click_type::PICKUP && (button == 0 || button == 1)
                 {
                     let result = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| p.inventory.get(0).clone())
+                        .with_player(entity_id, |p| p.inventory.get(0).clone())
                         .unwrap_or_default();
                     if !result.is_empty() && self.craft_event_allowed(entity_id, &result) {
-                        if let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        if let Some(player) = self.entities.player_mut(entity_id) {
                             let can_take = player.inventory.carried.is_empty()
                                 || (player.inventory.carried.can_stack_with(&result)
                                     && player.inventory.carried.count + result.count
@@ -241,10 +219,7 @@ impl ServerLevel {
                     }
                 } else if mode == crate::entity::click_type::SWAP && (button <= 8 || button == 40) {
                     let result = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| p.inventory.get(0).clone())
+                        .with_player(entity_id, |p| p.inventory.get(0).clone())
                         .unwrap_or_default();
                     let target_idx = if button == 40 {
                         crate::entity::OFFHAND_SLOT
@@ -252,19 +227,13 @@ impl ServerLevel {
                         crate::entity::HOTBAR_START + usize::from(button)
                     };
                     let target_empty = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .is_some_and(|p| p.inventory.get(target_idx).is_empty());
+                        .with_player(entity_id, |p| p.inventory.get(target_idx).is_empty())
+                        .unwrap_or(false);
                     if !result.is_empty()
                         && target_empty
                         && self.craft_event_allowed(entity_id, &result)
                     {
-                        if let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        if let Some(player) = self.entities.player_mut(entity_id) {
                             player.inventory.set(target_idx, result);
                             consume_player_2x2_grid(&mut player.inventory);
                         }
@@ -272,20 +241,15 @@ impl ServerLevel {
                     }
                 } else if mode == crate::entity::click_type::THROW {
                     let (result, carried_empty) = self
-                        .entities
-                        .get(&entity_id)
-                        .and_then(|e| e.player.as_ref())
-                        .map(|p| (p.inventory.get(0).clone(), p.inventory.carried.is_empty()))
+                        .with_player(entity_id, |p| {
+                            (p.inventory.get(0).clone(), p.inventory.carried.is_empty())
+                        })
                         .unwrap_or_default();
                     if carried_empty
                         && !result.is_empty()
                         && self.craft_event_allowed(entity_id, &result)
                     {
-                        if let Some(player) = self
-                            .entities
-                            .get_mut(&entity_id)
-                            .and_then(|e| e.player.as_mut())
-                        {
+                        if let Some(player) = self.entities.player_mut(entity_id) {
                             consume_player_2x2_grid(&mut player.inventory);
                         }
                         self.recompute_player_crafting(entity_id);
@@ -296,11 +260,7 @@ impl ServerLevel {
             }
         } else {
             let mut dropped = ItemStack::empty();
-            if let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(player) = self.entities.player_mut(entity_id) {
                 let creative = player.game_mode == GameMode::Creative;
                 dropped = player
                     .inventory
@@ -321,13 +281,13 @@ impl ServerLevel {
 
     pub(super) fn handle_drop_item(&mut self, entity_id: EntityId, all: bool) {
         let (pos, dropped, slot_idx) = {
-            let Some(entity) = self.entities.get_mut(&entity_id) else {
+            let Some((tf, player)) = self
+                .entities
+                .query_one_mut::<(&Transform, &mut PlayerState)>(entity_id)
+            else {
                 return;
             };
-            let pos = entity.transform.position;
-            let Some(player) = entity.player.as_mut() else {
-                return;
-            };
+            let pos = tf.position;
             let slot_idx = player.inventory.selected_slot_index();
             let dropped = player.inventory.drop_selected(all);
             (pos, dropped, slot_idx)
@@ -345,11 +305,7 @@ impl ServerLevel {
         self.events.dispatch(&mut ev);
 
         if ev.cancelled {
-            if let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            if let Some(player) = self.entities.player_mut(entity_id) {
                 player.inventory.add_item(ev.stack);
                 let state_id = player.inventory.next_state_id();
                 let updated = player.inventory.get(slot_idx).clone();
@@ -362,11 +318,7 @@ impl ServerLevel {
             return;
         }
 
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             let state_id = player.inventory.next_state_id();
             let updated = player.inventory.get(slot_idx).clone();
             let pkt = OutboundPacket::new(
@@ -403,9 +355,30 @@ impl ServerLevel {
             return None;
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let mut item_entity = Entity::new_item(id, stack, position, pickup_delay_ticks);
-        item_entity.dimension = dim_id.to_owned();
-        self.entities.insert(id, item_entity);
+        let uuid = Uuid::new_v4();
+        let entity_type_id = GameRegistries::global().item_entity_type_id();
+        self.entities.spawn_bundle(
+            id,
+            uuid,
+            ItemBundle {
+                identity: EntityIdentity {
+                    id,
+                    uuid,
+                    entity_type_id,
+                    kind: EntityKind::Item,
+                    dimension: dim_id.to_owned(),
+                },
+                transform: Transform::new(position, 0.0, 0.0, true),
+                velocity: Velocity::ZERO,
+                collider: Collider::new(0.125, 0.25),
+                activation: ActivationState::default(),
+                item: ItemEntityData {
+                    stack,
+                    pickup_delay_ticks,
+                    age_ticks: 0,
+                },
+            },
+        );
         // Sync via SpatialEntityTracker so observers receive exactly one AddEntity + SetEntityData
         // bundle and won't get a duplicate AddEntity at tick-end flush.
         self.sync_dimension_tracker(dim_id);
@@ -414,23 +387,26 @@ impl ServerLevel {
 
     /// Advances dropped item physics & timers, despawns expired items, and performs vanilla AABB pickup.
     pub(super) fn tick_item_entities(&mut self) {
-        let mut to_remove: Vec<(String, EntityId)> = Vec::new();
+        let mut removed_broadcasts: Vec<(String, EntityId)> = Vec::new();
         let mut pickup_candidates = Vec::new();
 
         // Collect living, non-spectator players with their vanilla pickup bounding box
         // (player AABB inflated by (1.0, 0.5, 1.0)).
         let players: Vec<(EntityId, String, Aabb)> = self
             .entities
-            .values()
-            .filter(|e| {
-                e.kind == EntityKind::Player
-                    && e.player
-                        .as_ref()
-                        .is_some_and(|p| p.game_mode != GameMode::Spectator)
-                    && e.living.as_ref().is_none_or(|l| l.health > 0.0)
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                Option<&LivingStats>,
+                &PlayerState,
+            )>()
+            .iter()
+            .filter(|(_, _, _, living, p)| {
+                p.game_mode != GameMode::Spectator && living.is_none_or(|l| l.health > 0.0)
             })
-            .map(|e| {
-                let b = e.bounding_box();
+            .map(|(ident, tf, col, _, _)| {
+                let b = col.bounding_box(tf.position);
                 let pickup_box = Aabb::new(
                     b.min_x - 1.0,
                     b.min_y - 0.5,
@@ -439,104 +415,113 @@ impl ServerLevel {
                     b.max_y + 0.5,
                     b.max_z + 1.0,
                 );
-                (e.id, e.dimension.clone(), pickup_box)
+                (ident.id, ident.dimension.clone(), pickup_box)
             })
-            .collect();
-
-        let active_items: Vec<EntityId> = self
-            .entities
-            .values()
-            .filter(|e| e.active && e.item.is_some())
-            .map(|e| e.id)
             .collect();
 
         let light_table = BlockLightTable::global();
 
-        for item_id in active_items {
-            let Some((dim, old_pos, old_vel, old_on_ground, aabb)) =
-                self.entities.get(&item_id).map(|e| {
-                    (
-                        e.dimension.clone(),
-                        e.transform.position,
-                        e.velocity,
-                        e.transform.on_ground,
-                        e.bounding_box(),
-                    )
-                })
-            else {
-                continue;
-            };
+        {
+            let dimensions = &self.dimensions;
+            let fallback_chunks = &self.chunks;
+            let (world, cmd, pending_despawns) = self.entities.split_mut();
 
-            // Step vanilla ItemEntity physics: gravity -> AABB collision -> air/ground drag.
-            let mut vel = old_vel;
-            vel.y -= ITEM_GRAVITY;
-            let res = resolve_aabb_movement(aabb, vel, |bp| {
-                light_table.is_solid(self.get_world_block_sync(&dim, bp))
-            });
-            let new_pos = Vec3::new(
-                old_pos.x + res.delta.x,
-                old_pos.y + res.delta.y,
-                old_pos.z + res.delta.z,
-            );
-            if res.vertical_collision {
-                vel.y = 0.0;
-            }
-            if (res.delta.x - vel.x).abs() > 1e-9 {
-                vel.x = 0.0;
-            }
-            if (res.delta.z - vel.z).abs() > 1e-9 {
-                vel.z = 0.0;
-            }
-            let horiz_drag = if res.on_ground { 0.588 } else { 0.98 };
-            vel.x *= horiz_drag;
-            vel.z *= horiz_drag;
-            vel.y *= VERTICAL_DRAG;
-            if vel.x.abs() < 1e-4 {
-                vel.x = 0.0;
-            }
-            if vel.y.abs() < 1e-4 {
-                vel.y = 0.0;
-            }
-            if vel.z.abs() < 1e-4 {
-                vel.z = 0.0;
-            }
+            for (handle, (ident, tf, velocity, col, act, item_data)) in world.query_mut::<(
+                hecs::Entity,
+                (
+                    &EntityIdentity,
+                    &mut Transform,
+                    &mut Velocity,
+                    &Collider,
+                    &ActivationState,
+                    &mut ItemEntityData,
+                ),
+            )>() {
+                if !act.active {
+                    continue;
+                }
+                let dim = &ident.dimension;
+                let old_pos = tf.position;
+                let old_on_ground = tf.on_ground;
+                let aabb = col.bounding_box(old_pos);
 
-            let min_y = self
-                .dimensions
-                .get(&dim)
-                .map(|d| d.dimension_type.min_y)
-                .unwrap_or(-64);
+                // Step vanilla ItemEntity physics: gravity -> AABB collision -> air/ground drag.
+                let mut vel = velocity.0;
+                vel.y -= ITEM_GRAVITY;
+                let res = resolve_aabb_movement(aabb, vel, |bp| {
+                    light_table.is_solid(super::world_sim::block_sync_in(
+                        dimensions,
+                        fallback_chunks,
+                        dim,
+                        bp,
+                    ))
+                });
+                let new_pos = Vec3::new(
+                    old_pos.x + res.delta.x,
+                    old_pos.y + res.delta.y,
+                    old_pos.z + res.delta.z,
+                );
+                if res.vertical_collision {
+                    vel.y = 0.0;
+                }
+                if (res.delta.x - vel.x).abs() > 1e-9 {
+                    vel.x = 0.0;
+                }
+                if (res.delta.z - vel.z).abs() > 1e-9 {
+                    vel.z = 0.0;
+                }
+                let horiz_drag = if res.on_ground { 0.588 } else { 0.98 };
+                vel.x *= horiz_drag;
+                vel.z *= horiz_drag;
+                vel.y *= VERTICAL_DRAG;
+                if vel.x.abs() < 1e-4 {
+                    vel.x = 0.0;
+                }
+                if vel.y.abs() < 1e-4 {
+                    vel.y = 0.0;
+                }
+                if vel.z.abs() < 1e-4 {
+                    vel.z = 0.0;
+                }
 
-            let Some(entity) = self.entities.get_mut(&item_id) else {
-                continue;
-            };
-            if new_pos.distance_squared(old_pos) > 1e-10 || res.on_ground != old_on_ground {
-                entity.transform.position = new_pos;
-                entity.transform.on_ground = res.on_ground;
-                entity.dirty_transform = true;
-            }
-            entity.velocity = vel;
-            let item_aabb = entity.bounding_box();
+                let min_y = dimensions
+                    .get(dim)
+                    .map(|d| d.dimension_type.min_y)
+                    .unwrap_or(-64);
 
-            let Some(item_data) = &mut entity.item else {
-                continue;
-            };
-            item_data.age_ticks += 1;
-            if item_data.age_ticks >= ITEM_DESPAWN_AGE || new_pos.y < f64::from(min_y - 64) {
-                to_remove.push((dim, item_id));
-                continue;
-            }
-            if item_data.pickup_delay_ticks > 0 {
-                item_data.pickup_delay_ticks -= 1;
-                continue;
-            }
-            if let Some(&(collector_id, _, _)) = players
-                .iter()
-                .find(|(_, d, p_box)| d == &dim && p_box.intersects(&item_aabb))
-            {
-                pickup_candidates.push((item_id, dim, collector_id, item_data.stack.clone()));
+                if new_pos.distance_squared(old_pos) > 1e-10 || res.on_ground != old_on_ground {
+                    tf.position = new_pos;
+                    tf.on_ground = res.on_ground;
+                    tf.dirty = true;
+                }
+                velocity.0 = vel;
+                let item_aabb = col.bounding_box(tf.position);
+
+                item_data.age_ticks += 1;
+                if item_data.age_ticks >= ITEM_DESPAWN_AGE || new_pos.y < f64::from(min_y - 64) {
+                    cmd.despawn(handle);
+                    pending_despawns.push(ident.id);
+                    removed_broadcasts.push((dim.clone(), ident.id));
+                    continue;
+                }
+                if item_data.pickup_delay_ticks > 0 {
+                    item_data.pickup_delay_ticks -= 1;
+                    continue;
+                }
+                if let Some(&(collector_id, _, _)) = players
+                    .iter()
+                    .find(|(_, d, p_box)| d == dim && p_box.intersects(&item_aabb))
+                {
+                    pickup_candidates.push((
+                        ident.id,
+                        dim.clone(),
+                        collector_id,
+                        item_data.stack.clone(),
+                    ));
+                }
             }
         }
+        self.entities.flush_commands();
 
         for (item_id, item_dim, collector_id, stack) in pickup_candidates {
             let mut ev = EntityPickupItemEvent {
@@ -551,11 +536,7 @@ impl ServerLevel {
             }
 
             let original_count = ev.stack.count;
-            let leftover = if let Some(player) = self
-                .entities
-                .get_mut(&collector_id)
-                .and_then(|e| e.player.as_mut())
-            {
+            let leftover = if let Some(player) = self.entities.player_mut(collector_id) {
                 let rem = player.inventory.add_item(ev.stack);
                 let state_id = player.inventory.next_state_id();
                 let sync_pkt = OutboundPacket::new(
@@ -585,18 +566,17 @@ impl ServerLevel {
             }
 
             if leftover.is_empty() {
-                to_remove.push((item_dim, item_id));
-            } else if let Some(item_data) = self
-                .entities
-                .get_mut(&item_id)
-                .and_then(|e| e.item.as_mut())
+                self.entities.queue_despawn(item_id);
+                removed_broadcasts.push((item_dim, item_id));
+            } else if let Some(item_data) =
+                self.entities.query_one_mut::<&mut ItemEntityData>(item_id)
             {
                 item_data.stack = leftover;
             }
         }
+        self.entities.flush_commands();
 
-        for (dim, id) in to_remove {
-            self.entities.remove(&id);
+        for (dim, id) in removed_broadcasts {
             self.broadcast_in_dimension(
                 &dim,
                 OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
@@ -607,11 +587,7 @@ impl ServerLevel {
     /// Sends a single slot update for the player's offhand slot (`container_id = 0, slot = 45`)
     /// when swapped from inside an external menu (Paper `sendOffHandSlotChange`).
     pub(super) fn send_offhand_slot(&mut self, entity_id: EntityId) {
-        let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        else {
+        let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
         let state_id = player.inventory.next_state_id();

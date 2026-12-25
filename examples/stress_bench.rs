@@ -40,6 +40,8 @@ async fn main() {
     bench_concurrent_tcp_joins(100, 1).await;
     bench_phase7_500_players_5000_entities(500, 5000, 100).await;
     bench_phase7_region_and_dimension_scaling().await;
+    bench_hecs_mixed_entities(5_000, 200).await;
+    bench_hecs_mixed_entities(10_000, 200).await;
     bench_phase7_500_tcp_bots_broadcast(500, 0).await;
 }
 
@@ -157,16 +159,15 @@ async fn bench_server_level_tick_mspt(num_players: usize, num_zombies: usize, ti
     // Switch players to Survival and spread them slightly around spawn
     for i in 0..num_players {
         let eid = (i + 1) as i32;
-        if let Some(e) = level.entities.get_mut(&eid) {
-            if let Some(p) = e.player.as_mut() {
-                p.game_mode = GameMode::Survival;
-            }
-            e.transform.position = Vec3::new(
+        level.with_player_mut(eid, |p| p.game_mode = GameMode::Survival);
+        level.set_entity_position(
+            eid,
+            Vec3::new(
                 SPAWN_POS.x + ((i % 10) as f64) * 1.5,
                 SPAWN_POS.y,
                 SPAWN_POS.z + ((i / 10) as f64) * 1.5,
-            );
-        }
+            ),
+        );
     }
 
     for z in 0..num_zombies {
@@ -272,18 +273,13 @@ async fn bench_entity_activation_range(
         }
         level.tick().await;
         for i in 0..num_players {
-            if let Some(e) = level.entities.get_mut(&((i + 1) as i32))
-                && let Some(p) = e.player.as_mut()
-            {
-                p.game_mode = GameMode::Survival;
-            }
+            let eid = (i + 1) as i32;
+            level.with_player_mut(eid, |p| p.game_mode = GameMode::Survival);
             // Cluster players around the origin so only nearby entities activate
-            level
-                .entities
-                .get_mut(&((i + 1) as i32))
-                .unwrap()
-                .transform
-                .position = Vec3::new(((i % 8) as f64) * 2.0, SPAWN_POS.y, ((i / 8) as f64) * 2.0);
+            level.set_entity_position(
+                eid,
+                Vec3::new(((i % 8) as f64) * 2.0, SPAWN_POS.y, ((i / 8) as f64) * 2.0),
+            );
         }
 
         // Entities must live in loaded chunks (idle sweeps drop entities in unloaded chunks),
@@ -316,8 +312,8 @@ async fn bench_entity_activation_range(
             }
         }
 
-        let active = level.entities.values().filter(|e| e.active).count();
-        let inactive = level.entities.len() - active;
+        let active = level.active_entity_count();
+        let inactive = level.entity_count() - active;
         durations.sort();
         let avg_ms =
             durations.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / ticks as f64;
@@ -499,12 +495,9 @@ async fn bench_phase7_500_players_5000_entities(
         let base_z = f64::from((cluster / 5) * 160 + (local / 5) * 3) + 0.5;
         let pos = Vec3::new(base_x, SPAWN_POS.y, base_z);
         player_origins.push(pos);
-        if let Some(e) = level.entities.get_mut(&((i + 1) as i32)) {
-            e.transform.position = pos;
-            if let Some(p) = e.player.as_mut() {
-                p.current_chunk = pos.block_pos().chunk_pos();
-            }
-        }
+        let eid = (i + 1) as i32;
+        level.set_entity_position(eid, pos);
+        level.with_player_mut(eid, |p| p.current_chunk = pos.block_pos().chunk_pos());
     }
 
     // Spawn 5,000 entities (2,500 mobs + 2,500 dropped items) distributed across the 20 clusters
@@ -586,38 +579,44 @@ async fn bench_phase7_region_and_dimension_scaling() {
         Vec3::new(0.5, -48.0, 512.5),
         Vec3::new(512.5, -48.0, 512.5),
     ];
-    let mut entities = std::collections::HashMap::new();
+    let mut entities = zcraft::entity::EntityStore::new();
     let mut active_chunks = Vec::new();
     let mut eid = 1;
     for (idx, &center) in centers.iter().enumerate() {
         let cpos = center.block_pos().chunk_pos();
         chunks.get_or_load_chunk(cpos).await.unwrap();
         active_chunks.push(cpos);
-        entities.insert(
+        let puuid = Uuid::new_v4();
+        entities.spawn_bundle(
             eid,
-            zcraft::entity::Entity::new_player(
+            puuid,
+            zcraft::entity::PlayerBundle::new(
                 eid,
-                Uuid::new_v4(),
+                puuid,
                 format!("RegP{idx}"),
                 Vec::new(),
+                DIM_OVERWORLD.to_owned(),
                 center,
                 4,
             ),
         );
         eid += 1;
         for m in 0..500 {
-            entities.insert(
-                eid,
-                zcraft::entity::Entity::new_mob(
+            let muuid = Uuid::new_v4();
+            entities.with_spawn_builder(eid, muuid, |b| {
+                zcraft::entity::build_mob_entity(
+                    b,
                     eid,
+                    muuid,
+                    DIM_OVERWORLD.to_owned(),
                     MobKind::Zombie,
                     Vec3::new(
                         center.x + 4.0 + f64::from(m % 10),
                         center.y,
                         center.z + f64::from((m / 10) % 10),
                     ),
-                ),
-            );
+                );
+            });
             eid += 1;
         }
     }
@@ -686,6 +685,116 @@ async fn bench_phase7_region_and_dimension_scaling() {
          3-Dimension Parallel Actors (250ms window): overworld={ow_ticks} ticks, nether={nether_ticks} ticks, end={end_ticks} ticks\n",
         regions.len(),
         ser_ms / par_ms.max(0.001)
+    );
+}
+
+/// Stage 6 hecs ECS mixed-entity benchmark (players + diverse mobs + dropped items + XP orbs + projectiles).
+async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let (shutdown_tx, _) = watch::channel(false);
+    let (mut level, handle) = ServerLevel::new(
+        chunks,
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(100_000)),
+        shutdown_tx,
+    );
+    level.natural_spawning_enabled = false;
+
+    let area: Vec<ChunkPos> = (-12..12)
+        .flat_map(|cx| (-12..12).map(move |cz| ChunkPos::new(cx, cz)))
+        .collect();
+    level.chunks.preload_chunks_parallel(&area).await;
+
+    let num_players = 50usize;
+    let mut receivers = Vec::with_capacity(num_players);
+    for i in 0..num_players {
+        let (tx, rx) = mpsc::unbounded_channel();
+        receivers.push(rx);
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: (i + 1) as i32,
+            uuid: Uuid::new_v4(),
+            name: format!("EcsBot{i}"),
+            properties: vec![],
+            view_distance: 2,
+            tx,
+        });
+    }
+    level.tick().await;
+    for i in 0..num_players {
+        let eid = (i + 1) as i32;
+        let x = ((i % 10) as f64) * 24.0 - 108.0;
+        let z = ((i / 10) as f64) * 32.0 - 64.0;
+        let pos = Vec3::new(x, SPAWN_POS.y, z);
+        level.set_entity_position(eid, pos);
+        level.with_player_mut(eid, |p| p.current_chunk = pos.block_pos().chunk_pos());
+    }
+
+    let remaining = total_entities.saturating_sub(num_players);
+    let num_mobs = remaining * 35 / 100;
+    let num_items = remaining * 35 / 100;
+    let num_orbs = remaining * 20 / 100;
+    let num_projectiles = remaining - num_mobs - num_items - num_orbs;
+
+    let spread = |i: usize| -> Vec3 {
+        let x = ((i * 53) % 360) as f64 - 180.0;
+        let z = ((i * 97) % 360) as f64 - 180.0;
+        Vec3::new(x, SPAWN_POS.y, z)
+    };
+    let species = [
+        MobKind::Zombie,
+        MobKind::Skeleton,
+        MobKind::Creeper,
+        MobKind::Pig,
+        MobKind::Villager,
+    ];
+    for m in 0..num_mobs {
+        let _ = level.spawn_mob(species[m % species.len()], spread(m));
+    }
+    let stack = zcraft::entity::ItemStack::from_name("minecraft:iron_ingot", 1).unwrap();
+    for it in 0..num_items {
+        let _ = level.spawn_item_entity(stack.clone(), spread(it + num_mobs), 20);
+    }
+    for o in 0..num_orbs {
+        let _ = level.spawn_experience_orbs(DIM_OVERWORLD, spread(o + num_mobs + num_items), 3);
+    }
+    for p in 0..num_projectiles {
+        let pos = spread(p + num_mobs + num_items + num_orbs);
+        let _ = level.spawn_projectile_in(
+            DIM_OVERWORLD,
+            1,
+            zcraft::entity::ProjectileKind::Arrow,
+            Vec3::new(pos.x, pos.y + 8.0, pos.z),
+            Vec3::new(0.2, 0.1, 0.2),
+        );
+    }
+
+    level.tick().await;
+    for rx in &mut receivers {
+        while rx.try_recv().is_ok() {}
+    }
+
+    let live_count = level.entity_count();
+    let mut durations = Vec::with_capacity(ticks);
+    for _ in 0..ticks {
+        let t0 = Instant::now();
+        level.tick().await;
+        durations.push(t0.elapsed());
+        for rx in &mut receivers {
+            while rx.try_recv().is_ok() {}
+        }
+    }
+    durations.sort();
+    let avg_ms = durations.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / ticks as f64;
+    let p95_ms = durations[(ticks * 95) / 100].as_secs_f64() * 1000.0;
+    let p99_ms = durations[(ticks * 99) / 100].as_secs_f64() * 1000.0;
+    let max_ms = durations.last().unwrap().as_secs_f64() * 1000.0;
+    let rss_mib = current_rss_mib();
+
+    println!(
+        "[6b] hecs ECS Mixed Workload ({live_count} entities: {num_players} players + {num_mobs} mobs + {num_items} items + {num_orbs} XP orbs + {num_projectiles} projectiles, {ticks} ticks):\n    \
+         MSPT avg={avg_ms:.2} ms | p95={p95_ms:.2} ms | p99={p99_ms:.2} ms | max={max_ms:.2} ms | Process RSS: {rss_mib:.1} MiB\n"
     );
 }
 

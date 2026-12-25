@@ -15,7 +15,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::core::{Identifier, Vec3};
-use crate::entity::{Entity, EntityId};
+use crate::entity::{
+    EntityId, EntityIdentity, PlayerState, TransferredEntity, Transform, Velocity,
+};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty, encode_game_event,
     encode_player_info_add, encode_player_info_remove, encode_remove_entities,
@@ -45,7 +47,7 @@ pub struct DimensionSummary {
 /// Outbound cross-dimension entity transfer request emitted by a `DimensionActor`.
 #[derive(Debug)]
 pub struct CrossDimensionTransfer {
-    pub entity: Box<Entity>,
+    pub entity: TransferredEntity,
     pub target_dimension: String,
     pub target_pos: Vec3,
     pub connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
@@ -96,8 +98,9 @@ pub enum DimensionMessage {
     Action(LevelAction),
     /// Atomically transfers ownership of an entity (and optional player channel) into this dimension.
     TransferIn {
-        entity: Box<Entity>,
+        entity: TransferredEntity,
         arrival: PortalArrival,
+        override_yaw: Option<f32>,
         connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
         send_respawn_protocol: bool,
     },
@@ -426,8 +429,9 @@ impl DimensionActor {
                 self.level.pending_actions.push(action);
             }
             DimensionMessage::TransferIn {
-                mut entity,
+                entity,
                 arrival,
+                override_yaw,
                 connection,
                 send_respawn_protocol,
             } => {
@@ -448,24 +452,34 @@ impl DimensionActor {
                 };
                 let dest_chunk = dest_pos.block_pos().chunk_pos();
 
-                entity.dimension = self.dim_id.clone();
-                if send_respawn_protocol {
-                    entity.velocity = Vec3::ZERO;
-                }
-                entity.set_transform(dest_pos, None, None, false);
-                entity.dirty_transform = false;
-                let player_meta = entity.player.as_mut().map(|p| {
-                    p.current_chunk = dest_chunk;
-                    p.portal_cooldown = PORTAL_COOLDOWN_TICKS;
-                    (p.game_mode, p.view_distance)
-                });
-                let yaw = entity.transform.yaw;
-                let pitch = entity.transform.pitch;
-
                 if let Some(tx) = connection {
                     self.level.net.insert(id, tx);
                 }
-                self.level.entities.insert(id, *entity);
+                self.level.entities.spawn_transferred(entity);
+                let (player_meta, yaw, pitch) = self
+                    .level
+                    .entities
+                    .query_one_mut::<(
+                        &mut EntityIdentity,
+                        &mut Transform,
+                        &mut Velocity,
+                        Option<&mut PlayerState>,
+                    )>(id)
+                    .map(|(ident, tf, vel, player)| {
+                        ident.dimension = self.dim_id.clone();
+                        if send_respawn_protocol {
+                            vel.0 = Vec3::ZERO;
+                        }
+                        tf.set_transform(dest_pos, override_yaw, None, false);
+                        tf.dirty = false;
+                        let meta = player.map(|p| {
+                            p.current_chunk = dest_chunk;
+                            p.portal_cooldown = PORTAL_COOLDOWN_TICKS;
+                            (p.game_mode, p.view_distance)
+                        });
+                        (meta, tf.yaw, tf.pitch)
+                    })
+                    .unwrap_or((None, 0.0, 0.0));
                 self.level.sync_dimension_entity_partitions();
 
                 if send_respawn_protocol
@@ -583,45 +597,50 @@ impl DimensionActor {
                 target_pos,
                 reply,
             } => {
-                let transfer = self.level.entities.remove(&entity_id).map(|entity| {
-                    let observers = self
-                        .level
-                        .dimensions
-                        .get_mut(&self.dim_id)
-                        .map(|d| {
-                            d.runtime.chunk_loader.remove_player(entity_id);
-                            d.runtime.tracker.remove_entity(entity_id)
-                        })
-                        .unwrap_or_default();
-                    if !observers.is_empty() {
-                        self.level.net.send_to_many(
-                            observers,
-                            OutboundPacket::new(
-                                ids::PLAY_CB_REMOVE_ENTITIES,
-                                encode_remove_entities(&[entity_id]),
-                            ),
-                        );
-                    }
-                    let connection = self.level.net.remove(entity_id);
-                    // Despawn old-dimension entities on the departing client
-                    if let Some(tx) = &connection {
-                        let old_ids: Vec<EntityId> = self.level.entities.keys().copied().collect();
-                        if !old_ids.is_empty() {
-                            let _ = tx.send(OutboundPacket::new(
-                                ids::PLAY_CB_REMOVE_ENTITIES,
-                                encode_remove_entities(&old_ids),
-                            ));
+                let transfer = self
+                    .level
+                    .entities
+                    .take_for_transfer(entity_id)
+                    .map(|entity| {
+                        let observers = self
+                            .level
+                            .dimensions
+                            .get_mut(&self.dim_id)
+                            .map(|d| {
+                                d.runtime.chunk_loader.remove_player(entity_id);
+                                d.runtime.tracker.remove_entity(entity_id)
+                            })
+                            .unwrap_or_default();
+                        if !observers.is_empty() {
+                            self.level.net.send_to_many(
+                                observers,
+                                OutboundPacket::new(
+                                    ids::PLAY_CB_REMOVE_ENTITIES,
+                                    encode_remove_entities(&[entity_id]),
+                                ),
+                            );
                         }
-                    }
-                    self.level.sync_dimension_entity_partitions();
-                    CrossDimensionTransfer {
-                        entity: Box::new(entity),
-                        target_dimension: target_dimension.clone(),
-                        target_pos: target_pos
-                            .unwrap_or_else(|| default_spawn_for(&target_dimension)),
-                        connection,
-                    }
-                });
+                        let connection = self.level.net.remove(entity_id);
+                        // Despawn old-dimension entities on the departing client
+                        if let Some(tx) = &connection {
+                            let old_ids: Vec<EntityId> =
+                                self.level.entities.keys().copied().collect();
+                            if !old_ids.is_empty() {
+                                let _ = tx.send(OutboundPacket::new(
+                                    ids::PLAY_CB_REMOVE_ENTITIES,
+                                    encode_remove_entities(&old_ids),
+                                ));
+                            }
+                        }
+                        self.level.sync_dimension_entity_partitions();
+                        CrossDimensionTransfer {
+                            entity,
+                            target_dimension: target_dimension.clone(),
+                            target_pos: target_pos
+                                .unwrap_or_else(|| default_spawn_for(&target_dimension)),
+                            connection,
+                        }
+                    });
                 let _ = reply.send(transfer);
             }
             DimensionMessage::BroadcastPacket(pkt) => {
@@ -639,8 +658,8 @@ impl DimensionActor {
                 let player_count = self
                     .level
                     .entities
-                    .values()
-                    .filter(|e| e.player.is_some())
+                    .query::<hecs::With<&crate::entity::EntityIdentity, &crate::entity::PlayerState>>()
+                    .iter()
                     .count();
                 let _ = reply.send(DimensionSummary {
                     id: self.dim_id.clone(),
@@ -660,9 +679,9 @@ impl DimensionActor {
                 let player_ids: Vec<EntityId> = self
                     .level
                     .entities
-                    .values()
-                    .filter(|e| e.player.is_some())
-                    .map(|e| e.id)
+                    .query::<hecs::With<&crate::entity::EntityIdentity, &crate::entity::PlayerState>>()
+                    .iter()
+                    .map(|ident| ident.id)
                     .collect();
                 for pid in player_ids {
                     self.level.send_commands_packet(pid);
@@ -771,21 +790,22 @@ impl ServerCoordinator {
         self.entity_routes.get(&entity_id).map(String::as_str)
     }
 
-    /// Routes an entity into its initial dimension and records its route.
+    /// Routes a transferable ECS entity into its initial dimension and records its route.
     pub fn insert_entity(
         &mut self,
         dim_id: &str,
-        entity: Entity,
+        entity: TransferredEntity,
         connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
     ) -> bool {
         let Some(handle) = self.dimensions.get(dim_id) else {
             return false;
         };
         let entity_id = entity.id;
-        let pos = entity.transform.position;
+        let pos = entity.position;
         if handle.send(DimensionMessage::TransferIn {
-            entity: Box::new(entity),
+            entity,
             arrival: PortalArrival::Direct(Some(pos)),
+            override_yaw: None,
             connection,
             send_respawn_protocol: false,
         }) {
@@ -839,22 +859,18 @@ impl ServerCoordinator {
         let Some(mut to_handle) = self.dimensions.get(&target_dim).cloned() else {
             return false;
         };
-        let Some(mut transfer) = from_handle.transfer_out(entity_id, &target_dim, None).await
-        else {
+        let Some(transfer) = from_handle.transfer_out(entity_id, &target_dim, None).await else {
             return false;
         };
+        let mut override_yaw = None;
         if matches!(arrival, PortalArrival::EndExit)
-            && let Some((dim, pos, yaw)) = transfer
-                .entity
-                .player
-                .as_ref()
-                .and_then(|p| p.respawn_point.as_ref())
+            && let Some((dim, pos, yaw)) = transfer.entity.respawn_point.as_ref()
             && let Some(handle) = self.dimensions.get(dim)
             && let Some(stand) = end_exit_spawn(&handle.chunks, dim, *pos).await
         {
             target_dim.clone_from(dim);
             to_handle = handle.clone();
-            transfer.entity.transform.yaw = *yaw;
+            override_yaw = Some(*yaw);
             arrival = PortalArrival::Direct(Some(stand));
         }
         if let Some(router) = &self.router {
@@ -866,6 +882,7 @@ impl ServerCoordinator {
         if to_handle.send(DimensionMessage::TransferIn {
             entity: transfer.entity,
             arrival,
+            override_yaw,
             connection: transfer.connection,
             send_respawn_protocol,
         }) {
@@ -1069,8 +1086,15 @@ mod tests {
         );
 
         let (tx, _rx) = mpsc::unbounded_channel();
-        let player =
-            Entity::new_player(1, Uuid::new_v4(), "Steve".into(), Vec::new(), SPAWN_POS, 4);
+        let player = TransferredEntity::from_player(crate::entity::PlayerBundle::new(
+            1,
+            Uuid::new_v4(),
+            "Steve".into(),
+            Vec::new(),
+            DIM_OVERWORLD.to_owned(),
+            SPAWN_POS,
+            4,
+        ));
         assert!(coord.insert_entity(DIM_OVERWORLD, player, Some(tx)));
 
         let ow_before = ow.summary().await.unwrap();

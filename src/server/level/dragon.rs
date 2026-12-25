@@ -7,7 +7,10 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
-use crate::entity::{DragonPhase, EndCrystalState, EntityId, GameMode};
+use crate::entity::{
+    DragonPhase, EndCrystalState, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
+    Transform,
+};
 use crate::protocol::entity_data::{DATA_DRAGON_PHASE, EntityDataValue, encode_set_entity_data};
 use crate::protocol::packets::{
     encode_add_entity, encode_boss_event_add, encode_boss_event_progress, encode_boss_event_remove,
@@ -97,13 +100,10 @@ impl ServerLevel {
     pub(super) async fn tick_dragon_fight(&mut self) {
         let end_players: Vec<(EntityId, Vec3)> = self
             .entities
-            .values()
-            .filter(|e| {
-                e.dimension == DIM_THE_END
-                    && e.player.is_some()
-                    && e.living.is_some_and(|l| !l.dead)
-            })
-            .map(|e| (e.id, e.transform.position))
+            .query::<hecs::With<(&EntityIdentity, &Transform, &LivingStats), &PlayerState>>()
+            .iter()
+            .filter(|(ident, _, living)| ident.dimension == DIM_THE_END && !living.dead)
+            .map(|(ident, tf, _)| (ident.id, tf.position))
             .collect();
 
         let end_player_set: HashSet<EntityId> = end_players.iter().map(|(id, _)| *id).collect();
@@ -155,13 +155,11 @@ impl ServerLevel {
 
         let nearest = end_players
             .iter()
-            .filter(|(id, _)| {
-                self.entities
-                    .get(id)
-                    .and_then(|e| e.player.as_ref())
-                    .is_some_and(|p| {
-                        matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-                    })
+            .filter(|&&(id, _)| {
+                self.with_player(id, |p| {
+                    matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                })
+                .unwrap_or(false)
             })
             .map(|(_, pos)| *pos)
             .next();
@@ -372,9 +370,10 @@ impl ServerLevel {
         // Grant victory XP to all players in `minecraft:the_end`
         let winners: Vec<EntityId> = self
             .entities
-            .values()
-            .filter(|e| e.dimension == DIM_THE_END && e.player.is_some())
-            .map(|e| e.id)
+            .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+            .iter()
+            .filter(|ident| ident.dimension == DIM_THE_END)
+            .map(|ident| ident.id)
             .collect();
         for pid in winners {
             self.add_xp(pid, 12_000);

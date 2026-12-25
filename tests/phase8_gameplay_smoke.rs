@@ -52,13 +52,8 @@ async fn step1_environment_drowning_lava_void_and_magma() {
     level.tick().await;
     // Set player to Survival
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
 
     // 1. Lava ignites player and water extinguishes them
     let lava = GameRegistries::global()
@@ -69,9 +64,9 @@ async fn step1_environment_drowning_lava_void_and_magma() {
         .unwrap();
     let p_pos = BlockPos::new(5, -48, 5);
     level.set_world_block(p_pos, lava).await;
-    level.entities.get_mut(&1).unwrap().transform.position = Vec3::new(5.5, -48.0, 5.5);
+    level.set_entity_position(1, Vec3::new(5.5, -48.0, 5.5));
     level.tick().await;
-    let l = level.entities.get(&1).unwrap().living.unwrap();
+    let l = level.entity_living(1).unwrap();
     assert!(l.fire_ticks > 0, "lava must ignite player");
     assert!(l.health < 20.0, "lava must damage player");
 
@@ -79,7 +74,7 @@ async fn step1_environment_drowning_lava_void_and_magma() {
     level.set_world_block(p_pos, water).await;
     level.set_world_block(p_pos.offset(0, 1, 0), water).await;
     level.tick().await;
-    let l2 = level.entities.get(&1).unwrap().living.unwrap();
+    let l2 = level.entity_living(1).unwrap();
     assert_eq!(l2.fire_ticks, 0, "water must extinguish fire");
     assert!(l2.air_supply < 300, "submerged eye must drain air_supply");
 
@@ -90,32 +85,34 @@ async fn step1_environment_drowning_lava_void_and_magma() {
     level.set_world_block(BlockPos::new(8, -49, 8), magma).await;
     level.set_world_block(BlockPos::new(8, -48, 8), 0).await;
     level.set_world_block(BlockPos::new(8, -47, 8), 0).await;
-    {
-        let e = level.entities.get_mut(&1).unwrap();
-        e.transform.position = Vec3::new(8.5, -48.0, 8.5);
-        e.living.as_mut().unwrap().health = 20.0;
-        e.living.as_mut().unwrap().invulnerable_ticks = 0;
-        e.player.as_mut().unwrap().sneaking = true;
-    }
+    level.set_entity_position(1, Vec3::new(8.5, -48.0, 8.5));
+    level
+        .with_living_mut(1, |l| {
+            l.health = 20.0;
+            l.invulnerable_ticks = 0;
+        })
+        .unwrap();
+    level.with_player_mut(1, |p| p.sneaking = true).unwrap();
     level.tick().await;
     assert_eq!(
-        level.entities.get(&1).unwrap().living.unwrap().health,
+        level.entity_health(1).unwrap(),
         20.0,
         "sneaking on magma must not deal hot_floor damage"
     );
 
     // 3. Void damages even Creative players
-    {
-        let e = level.entities.get_mut(&1).unwrap();
-        e.player.as_mut().unwrap().game_mode = GameMode::Creative;
-        e.transform.position = Vec3::new(0.5, -200.0, 0.5);
-        e.living.as_mut().unwrap().invulnerable_ticks = 0;
-    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_position(1, Vec3::new(0.5, -200.0, 0.5));
+    level
+        .with_living_mut(1, |l| l.invulnerable_ticks = 0)
+        .unwrap();
     for _ in 0..12 {
         level.tick().await;
     }
     assert!(
-        level.entities.get(&1).unwrap().living.unwrap().health < 20.0,
+        level.entity_health(1).unwrap() < 20.0,
         "void must damage even Creative players"
     );
     let _ = (tx, drain(&mut rx));
@@ -127,40 +124,40 @@ async fn step2_bed_night_skip_respawn_and_elytra_validation() {
     level.tick().await;
 
     // Elytra validation: START_FALL_FLYING without elytra must NOT enable creative flight
-    level.entities.get_mut(&1).unwrap().transform.on_ground = false;
+    level.set_entity_on_ground(1, false);
     tx.send(LevelAction::PlayerCommandState {
         entity_id: 1,
         action: 6,
         data: 0,
     });
     level.tick().await;
-    let p = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert!(
-        !p.flying,
-        "START_FALL_FLYING must never grant creative flying"
-    );
-    assert!(!p.fall_flying, "cannot glide without elytra");
+    level
+        .with_player(1, |p| {
+            assert!(
+                !p.flying,
+                "START_FALL_FLYING must never grant creative flying"
+            );
+            assert!(!p.fall_flying, "cannot glide without elytra");
+        })
+        .unwrap();
 
     // Equip elytra in chest slot (6) -> enables fall_flying (still not creative flying)
     let elytra = ItemStack::from_name("minecraft:elytra", 1).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(6, elytra);
+        .with_player_mut(1, |p| p.inventory.set(6, elytra))
+        .unwrap();
     tx.send(LevelAction::PlayerCommandState {
         entity_id: 1,
         action: 6,
         data: 0,
     });
     level.tick().await;
-    let p = level.entities.get(&1).unwrap().player.as_ref().unwrap();
-    assert!(p.fall_flying, "valid elytra must start fall_flying");
-    assert!(!p.flying, "elytra gliding must not set creative flying");
+    level
+        .with_player(1, |p| {
+            assert!(p.fall_flying, "valid elytra must start fall_flying");
+            assert!(!p.flying, "elytra gliding must not set creative flying");
+        })
+        .unwrap();
 
     // Bed right-click at night sets respawn point and skips night after 100 ticks
     let bed_pos = BlockPos::new(3, -48, 3);
@@ -181,26 +178,9 @@ async fn step2_bed_night_skip_respawn_and_elytra_validation() {
         sequence: 1,
     });
     level.tick().await;
-    assert!(
-        level
-            .entities
-            .get(&1)
-            .unwrap()
-            .player
-            .as_ref()
-            .unwrap()
-            .respawn_point
-            .is_some()
-    );
+    assert!(level.with_player(1, |p| p.respawn_point.is_some()).unwrap());
     assert_eq!(
-        level
-            .entities
-            .get(&1)
-            .unwrap()
-            .player
-            .as_ref()
-            .unwrap()
-            .sleeping_pos,
+        level.with_player(1, |p| p.sleeping_pos).unwrap(),
         Some(bed_pos)
     );
     for _ in 0..101 {
@@ -219,13 +199,8 @@ async fn step3_door_bucket_portal_tools_and_bonemeal() {
     let (mut level, tx, _rx) = create_test_level();
     level.tick().await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
 
     // 1. Obsidian frame + flint_and_steel ignites Nether portal
     let obs = GameRegistries::global()
@@ -242,23 +217,11 @@ async fn step3_door_bucket_portal_tools_and_bonemeal() {
     }
     let flint = ItemStack::from_name("minecraft:flint_and_steel", 1).unwrap();
     let sel = level
-        .entities
-        .get(&1)
-        .unwrap()
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .selected_slot_index();
+        .with_player(1, |p| p.inventory.selected_slot_index())
+        .unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(sel, flint);
+        .with_player_mut(1, |p| p.inventory.set(sel, flint))
+        .unwrap();
     tx.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -291,14 +254,8 @@ async fn step3_door_bucket_portal_tools_and_bonemeal() {
 
     let hoe = ItemStack::from_name("minecraft:iron_hoe", 1).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(sel, hoe);
+        .with_player_mut(1, |p| p.inventory.set(sel, hoe))
+        .unwrap();
     tx.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -320,14 +277,8 @@ async fn step3_door_bucket_portal_tools_and_bonemeal() {
 
     let axe = ItemStack::from_name("minecraft:iron_axe", 1).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(sel, axe);
+        .with_player_mut(1, |p| p.inventory.set(sel, axe))
+        .unwrap();
     tx.send(LevelAction::PlayerPlaceBlock {
         entity_id: 1,
         hand: 0,
@@ -550,58 +501,36 @@ async fn step10_xp_orb_mending_and_step11_villager_vehicle_totem() {
     let (mut level, tx, mut rx) = create_test_level();
     level.tick().await;
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .game_mode = GameMode::Survival;
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
 
     // 1. ExperienceOrb pickup repairs damaged Mending pickaxe
     let mut pick = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
-    pick.components.damage = Some(20);
+    pick.components_mut().damage = Some(20);
     let mending_id = zcraft::core::GameplayTables::global()
         .enchantment_id("minecraft:mending")
         .unwrap();
-    pick.components.enchantments.push((mending_id as u16, 1));
+    pick.components_mut()
+        .enchantments
+        .push((mending_id as u16, 1));
     let sel = level
-        .entities
-        .get(&1)
-        .unwrap()
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .selected_slot_index();
+        .with_player(1, |p| p.inventory.selected_slot_index())
+        .unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(sel, pick);
+        .with_player_mut(1, |p| p.inventory.set(sel, pick))
+        .unwrap();
 
-    let ppos = level.entities.get(&1).unwrap().transform.position;
+    let ppos = level.entity_position(1).unwrap();
     let orbs = level.spawn_experience_orbs(DIM_OVERWORLD, ppos, 5);
     assert!(!orbs.is_empty());
     for _ in 0..5 {
         level.tick().await;
     }
     let repaired_dmg = level
-        .entities
-        .get(&1)
-        .unwrap()
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .get(sel)
-        .components
-        .damage
-        .unwrap_or(20);
+        .with_player(1, |p| {
+            p.inventory.get(sel).components().damage.unwrap_or(20)
+        })
+        .unwrap();
     assert_eq!(
         repaired_dmg, 10,
         "5 XP with Mending must repair 10 durability (20 -> 10)"
@@ -610,18 +539,13 @@ async fn step10_xp_orb_mending_and_step11_villager_vehicle_totem() {
     // 2. Totem of Undying prevents lethal damage and broadcasts EntityEvent(35)
     let totem = ItemStack::from_name("minecraft:totem_of_undying", 1).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(zcraft::entity::OFFHAND_SLOT, totem);
+        .with_player_mut(1, |p| p.inventory.set(zcraft::entity::OFFHAND_SLOT, totem))
+        .unwrap();
     drain(&mut rx);
     level.hurt(1, None, zcraft::api::DamageKind::Generic, 100.0);
-    assert!(!level.entities.get(&1).unwrap().living.unwrap().dead);
-    assert_eq!(level.entities.get(&1).unwrap().living.unwrap().health, 1.0);
+    let living = level.entity_living(1).unwrap();
+    assert!(!living.dead);
+    assert_eq!(living.health, 1.0);
     let pkts = drain(&mut rx);
     assert!(
         pkts.iter().any(|p| p.id == ids::PLAY_CB_ENTITY_EVENT),
@@ -703,45 +627,36 @@ async fn step9_workstations_anvil_smithing_ender_chest() {
 
     // Put diamond_sword into anvil slot 0 and rename via PlayerRenameItem
     let sword = ItemStack::from_name("minecraft:diamond_sword", 1).unwrap();
-    if let Some(zcraft::entity::OpenMenuKind::Anvil { slots, .. }) = level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .open_menu
-        .as_mut()
-        .map(|m| &mut m.kind)
-    {
-        slots[0] = sword;
-    }
+    level
+        .with_player_mut(1, |p| {
+            if let Some(zcraft::entity::OpenMenuKind::Anvil { slots, .. }) =
+                p.open_menu.as_mut().map(|m| &mut m.kind)
+            {
+                slots[0] = sword;
+            }
+        })
+        .unwrap();
     tx.send(LevelAction::PlayerRenameItem {
         entity_id: 1,
         name: "Excalibur".to_owned(),
     });
     level.tick().await;
-    if let Some(zcraft::entity::OpenMenuKind::Anvil {
-        slots, repair_cost, ..
-    }) = level
-        .entities
-        .get(&1)
-        .unwrap()
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .map(|m| &m.kind)
-    {
-        assert_eq!(
-            slots[2].components.custom_name.as_deref(),
-            Some("Excalibur")
-        );
-        assert!(*repair_cost >= 1);
-    } else {
-        panic!("expected Anvil menu to remain open");
-    }
+    level
+        .with_player(1, |p| {
+            if let Some(zcraft::entity::OpenMenuKind::Anvil {
+                slots, repair_cost, ..
+            }) = p.open_menu.as_ref().map(|m| &m.kind)
+            {
+                assert_eq!(
+                    slots[2].components().custom_name.as_deref(),
+                    Some("Excalibur")
+                );
+                assert!(*repair_cost >= 1);
+            } else {
+                panic!("expected Anvil menu to remain open");
+            }
+        })
+        .unwrap();
 
     // Open Ender Chest and store an item -> persists on PlayerData.ender_items
     let echest_pos = BlockPos::new(5, -48, 4);
@@ -761,19 +676,14 @@ async fn step9_workstations_anvil_smithing_ender_chest() {
         sequence: 11,
     });
     level.tick().await;
-    assert!(matches!(
+    assert!(
         level
-            .entities
-            .get(&1)
+            .with_player(1, |p| matches!(
+                p.open_menu.as_ref().map(|m| &m.kind),
+                Some(zcraft::entity::OpenMenuKind::EnderChest { .. })
+            ))
             .unwrap()
-            .player
-            .as_ref()
-            .unwrap()
-            .open_menu
-            .as_ref()
-            .map(|m| &m.kind),
-        Some(zcraft::entity::OpenMenuKind::EnderChest { .. })
-    ));
+    );
 }
 
 #[tokio::test]
@@ -856,41 +766,22 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
         .spawn_mob(MobKind::Wolf, Vec3::new(2.5, -48.0, 2.5))
         .unwrap();
     let sel = level
-        .entities
-        .get(&1)
-        .unwrap()
-        .player
-        .as_ref()
-        .unwrap()
-        .inventory
-        .selected_slot_index();
+        .with_player(1, |p| p.inventory.selected_slot_index())
+        .unwrap();
     let bone = ItemStack::from_name("minecraft:bone", 2).unwrap();
     level
-        .entities
-        .get_mut(&1)
-        .unwrap()
-        .player
-        .as_mut()
-        .unwrap()
-        .inventory
-        .set(sel, bone);
+        .with_player_mut(1, |p| p.inventory.set(sel, bone))
+        .unwrap();
     tx.send(LevelAction::PlayerInteract {
         entity_id: 1,
         target_id: wolf_id,
         hand: 0,
     });
     level.tick().await;
-    let wolf_owner = level
-        .entities
-        .get(&wolf_id)
-        .unwrap()
-        .mob
-        .as_ref()
-        .unwrap()
-        .owner_uuid;
+    let wolf_owner = level.mob_owner_uuid(wolf_id).unwrap();
     assert_eq!(
         wolf_owner,
-        Some(level.entities.get(&1).unwrap().uuid),
+        level.entity_uuid(1),
         "bone must tame wolf to player"
     );
     // Second right-click toggles sitting
@@ -901,14 +792,7 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
     });
     level.tick().await;
     assert!(
-        level
-            .entities
-            .get(&wolf_id)
-            .unwrap()
-            .mob
-            .as_ref()
-            .unwrap()
-            .sitting,
+        level.mob_is_sitting(wolf_id).unwrap(),
         "right-clicking owned wolf must toggle sitting"
     );
 
@@ -917,14 +801,11 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
     let pig_id = level.spawn_mob(MobKind::Pig, pig_pos).unwrap();
     level.strike_lightning(DIM_OVERWORLD, pig_pos);
     assert!(
-        !level.entities.contains_key(&pig_id),
+        !level.has_entity(pig_id),
         "pig struck by lightning must be replaced"
     );
     assert!(
-        level.entities.values().any(|e| e
-            .mob
-            .as_ref()
-            .is_some_and(|m| m.mob_kind == MobKind::ZombifiedPiglin)),
+        !level.find_mobs_by_kind(MobKind::ZombifiedPiglin).is_empty(),
         "lightning must convert pig into zombified_piglin"
     );
 
@@ -945,12 +826,12 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
         VehicleKind::Minecart,
         Vec3::new(10.5, -48.0, -9.5),
     );
-    let start_x = level.entities.get(&cart_id).unwrap().transform.position.x;
+    let start_x = level.entity_position(cart_id).unwrap().x;
     for _ in 0..5 {
         level.tick().await;
     }
     assert!(
-        level.entities.get(&cart_id).unwrap().transform.position.x > start_x,
+        level.entity_position(cart_id).unwrap().x > start_x,
         "minecart on powered_rail must accelerate along rail"
     );
 
@@ -989,13 +870,14 @@ async fn container_state_machine_paper_parity() {
     drain(&mut rx2);
 
     // 1. Closing player inventory (container_id == 0) returns carried + 2x2 grid & does NOT echo Close
-    {
-        let p = level.entities.get_mut(&1).unwrap().player.as_mut().unwrap();
-        p.inventory = Inventory::new();
-        p.inventory.carried = ItemStack::from_name("minecraft:diamond", 3).unwrap();
-        p.inventory
-            .set(1, ItemStack::from_name("minecraft:oak_planks", 4).unwrap());
-    }
+    level
+        .with_player_mut(1, |p| {
+            p.inventory = Inventory::new();
+            p.inventory.carried = ItemStack::from_name("minecraft:diamond", 3).unwrap();
+            p.inventory
+                .set(1, ItemStack::from_name("minecraft:oak_planks", 4).unwrap());
+        })
+        .unwrap();
     tx.send(LevelAction::PlayerContainerClose {
         entity_id: 1,
         container_id: 0,
@@ -1006,23 +888,26 @@ async fn container_state_machine_paper_parity() {
         !pkts.iter().any(|p| p.id == ids::PLAY_CB_CONTAINER_CLOSE),
         "client-initiated close must not echo ClientboundContainerClose"
     );
-    let p = level.entities[&1].player.as_ref().unwrap();
-    assert!(p.inventory.carried.is_empty());
-    assert!(p.inventory.get(1).is_empty());
-    let total_diamonds: u32 = p
-        .inventory
-        .slots()
-        .iter()
-        .filter(|s| {
-            !s.is_empty()
-                && GameRegistries::global()
-                    .items
-                    .get_key_by_id(s.item_id)
-                    .is_some_and(|k| k.to_string() == "minecraft:diamond")
+    level
+        .with_player(1, |p| {
+            assert!(p.inventory.carried.is_empty());
+            assert!(p.inventory.get(1).is_empty());
+            let total_diamonds: u32 = p
+                .inventory
+                .slots()
+                .iter()
+                .filter(|s| {
+                    !s.is_empty()
+                        && GameRegistries::global()
+                            .items
+                            .get_key_by_id(s.item_id)
+                            .is_some_and(|k| k.to_string() == "minecraft:diamond")
+                })
+                .map(|s| u32::from(s.count))
+                .sum();
+            assert_eq!(total_diamonds, 3);
         })
-        .map(|s| u32::from(s.count))
-        .sum();
-    assert_eq!(total_diamonds, 3);
+        .unwrap();
 
     // 2. Dispenser opens 9-slot generic_3x3 menu
     let disp_pos = BlockPos::new(2, -48, 0);
@@ -1046,16 +931,14 @@ async fn container_state_machine_paper_parity() {
         sequence: 1,
     });
     level.tick().await;
-    let menu = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .expect("dispenser menu should open");
-    assert_eq!(menu.container_slot_count(), 9);
-    assert_eq!(menu.slot_count(), 45);
-    let disp_cid = menu.container_id;
+    let disp_cid = level
+        .with_player(1, |p| {
+            let menu = p.open_menu.as_ref().expect("dispenser menu should open");
+            assert_eq!(menu.container_slot_count(), 9);
+            assert_eq!(menu.slot_count(), 45);
+            menu.container_id
+        })
+        .unwrap();
     tx.send(LevelAction::PlayerContainerClose {
         entity_id: 1,
         container_id: disp_cid,
@@ -1088,22 +971,12 @@ async fn container_state_machine_paper_parity() {
     level.tick().await;
     drain(&mut rx1);
     drain(&mut rx2);
-    let cid1 = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .container_id;
-    let sid1 = level.entities[&1]
-        .player
-        .as_ref()
-        .unwrap()
-        .open_menu
-        .as_ref()
-        .unwrap()
-        .state_id_value();
+    let (cid1, sid1) = level
+        .with_player(1, |p| {
+            let m = p.open_menu.as_ref().unwrap();
+            (m.container_id, m.state_id_value())
+        })
+        .unwrap();
     // Player 1 clicks own hotbar slot (index 27 + 27 = 54)
     tx.send(LevelAction::PlayerContainerClick {
         entity_id: 1,
@@ -1137,12 +1010,5 @@ async fn container_state_machine_paper_parity() {
             .any(|p| p.id == ids::PLAY_CB_CONTAINER_CLOSE),
         "server forced close on stillValid failure must send ClientboundContainerClose"
     );
-    assert!(
-        level.entities[&2]
-            .player
-            .as_ref()
-            .unwrap()
-            .open_menu
-            .is_none()
-    );
+    assert!(level.with_player(2, |p| p.open_menu.is_none()).unwrap());
 }

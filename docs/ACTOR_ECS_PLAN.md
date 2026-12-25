@@ -1,0 +1,111 @@
+# ServerLevel 的 Actor + ECS 实施计划
+
+状态为待实施。本文承接 [hecs 存储迁移](HECS_MIGRATION_PLAN.md)，与 [Tick 调度计划](TICK_SCHEDULING_PLAN.md) 一起使用。所有路径相对仓库根目录，表中的 `level/` 指 `src/server/level/`。勾选任务前记录对应提交、实际运行的测试和结果。
+
+**首个交付目标**是让玩家同一 tick 内的操作按接收顺序生效，并用挖掘验证跨 tick 动作可独立存储、推进和取消。先做 P0 → P1 → P2。P3 依赖 P2，P4 可在 P0 后独立开发，合并时复测所有已迁移组件。P5 只在测量支持时开启并行。
+
+## 运行时边界
+
+| 归属 | 负责 | 约束 |
+|---|---|---|
+| LevelRouter / ServerCoordinator | 输入路由、维度交接、断线 | 同一连接的动作按接收顺序交付，迁移中有明确的暂存位置 |
+| DimensionActor / ServerLevel | 独占本维度的写入权，执行动作、校验规则、提交世界变更 | 保留单机直接驱动 ServerLevel 的路径，两条路径共用动作处理函数 |
+| EntityStore / hecs | 组件、查询、实体生命周期和网络 ID、UUID 索引 | 每个 ServerLevel 沿用一个 EntityStore。实体增删经由 Store，跨维度只传数据和稳定 ID |
+| ECS 系统 | 推进组件状态，返回需要世界交互的结果 | 只传所需数据，查询借用结束后再执行结构变更或 await |
+| 世界与网络 | 方块更新、事件回调、协议确认、批量广播 | 保留调度队列和可取消事件的执行点。网络批量发送不延迟服务端状态生效 |
+
+不新增每实体任务、全局 World 锁或通用调度框架。连续动作以组件记录状态，后续 tick 根据状态继续执行，无需为每个动作启动异步任务。
+
+### 必须保留的顺序
+
+1. `level/mod.rs::drain_pending_actions` 逐条等待 `process_action` 完成。切槽 → 放置 → 切槽 → 攻击时，放置和攻击各自读取当时的手持物。禁止按动作类型重排。不同连接以维度实际接收顺序为准。
+2. 当下一条动作能观察到本次变更时，在返回前完成写入，包括切槽取消会话、扣减物品、死亡标记和方块变化。只在查询迭代期间暂存必须延后的操作，最迟在首个依赖系统前提交。保留掉落物、经验球等已有的局部 `flush_commands()`。
+3. 保留 `ServerLevel::tick` 的调用顺序。正常实体阶段按龙战 → 冷却 → 激活 → 挖掘 → 生存 → 环境 → 掉落物 → 经验球 → 流体 → 载具 → 村民 → 生物 → 弹射物 → 下落方块 → TNT 执行，再处理方块实体和同步。冻结分支仍处理输入、分区、挖掘和同步，且不递增 `current_tick`。全服空置暂停、维度空置和冻结分别测试。
+4. 同一批次的冲突结果按显式顺序结算。输入动作沿用队列顺序。对原本无排序约定的同 tick 延迟挖掘完成，拟按 EntityId 升序决胜，提交前重新读取目标。该规则是新增的冲突策略，需独立测试，不依赖 hecs 遍历顺序。
+
+## P0 · 建立可重放的行为基线
+
+- [ ] 新建 `tests/actor_ecs_order.rs`，沿用 `tests/tick_scheduling.rs` 的世界构造和手动 tick 方式。固定坐标、实体 ID、物品、游戏模式和输入序列，关闭自然生成。通过真实 LevelAction 入口投递，同一行的输入全部入队后才推进一次 tick。
+- [ ] 每次 tick 断言方块、背包、实体状态和有因果关系的出站包。比较解码后的关键字段，忽略无关广播。不要用 sleep 推断消息已经执行。
+- [ ] 记录下表现状。对未满足的新要求，随修复提交回归用例，单独标注行为变化。首个提交只包含测试和必要的只读访问器。
+
+| 输入或场景 | 验收观察点 |
+|---|---|
+| 选方块槽 → 放置 → 选武器槽 → 攻击 | 放置位置正确，仅方块槽减一，攻击使用武器，最终选中武器槽 |
+| 生存模式开始慢速挖掘 → 切槽 → 下一 tick 停止挖掘 | 旧会话清空，方块保留，无掉落、无耐久消耗，检查对应 sequence 确认 |
+| 开始 → 取消 → 重新开始另一目标 | 仅第二个目标继续推进，旧裂纹清除 |
+| 冻结后输入、单步、恢复 | 分别记录世界时间、挖掘累计值、冷却和确认包，抽取系统后逐项对照 |
+| 空置达阈值 → 玩家加入 | 不重复触发进入暂停时的保存，加入后恢复调度 |
+
+从仓库根目录运行现有基线。新增测试文件后再运行最后一行。
+
+```sh
+cargo test --test tick_scheduling
+cargo test --test phase5_smoke mining_requires_progress_and_tool_tier
+cargo test --test known_issues_regression bug05_mining_recalcs_after_landing_and_completes_delayed_destroy
+cargo test --test actor_ecs_order
+```
+
+## P1 · 抽离第一个同步系统
+
+- [ ] 在 `level/mod.rs` 注册私有 `systems` 模块，在 `level/systems/mod.rs` 实现 `tick_cooldowns(entities: &mut EntityStore)`。原样移动 LivingStats 和 PlayerState 的两次查询，保留饱和减法和龙战之后、激活之前的调用点。
+- [ ] 用只有 LivingStats 的生物和同时具有两组件的玩家做单测。分别从 0 和 2 开始，验证正常 tick 只减一次，冻结和全部维度暂停时不减。
+- [ ] 对照 P0。此阶段不改 Actor 消息、组件布局和任何异步调用。通过后再考虑抽离激活计算，保持 `activation_players` 缓存的加入、移动、离开语义。
+
+验收运行 `cargo test --lib cooldown`、`cargo test --test tick_scheduling` 和 P0 新测试。确认过滤命令实际命中新增测试。
+
+## P2 · 挖掘会话组件化
+
+- [ ] 在 `level/entity_access.rs` 增加读取、开始或替换、取消挖掘的窄接口。先用现有 `PlayerData.mining` 实现，将 `level/world_sim/mining.rs` 和 `level/inventory.rs` 中的直接读写集中起来，验证 P0。
+- [ ] 单独提交存储切换。复用 `src/entity/mining.rs::MiningSession` 作为可选组件，用 EntityStore 的 insert_one、remove_one 和 query_one_mut 操作。校验玩家存在，结束 PlayerState 借用后再增删组件。同步删除 `src/entity/mod.rs` 的旧字段和 `src/entity/components.rs` 的初始化，禁止双写。记录公开字段移除对调用方的影响。
+- [ ] 将 `tick_player_mining` 的全玩家过滤改为查询带 MiningSession 的玩家。先收集 ID、维度、位置、目标状态，再读取世界并按当 tick 工具、落地、水下及效果重算 delta。在 `level/systems/mining.rs` 提取同步函数，输入会话、当前 tick、delta，输出裂纹变化、继续、完成或超时。保留起始进度、提前停止阈值及延迟销毁的 20 tick 超时判断。
+- [ ] 由 ServerLevel 逐条消费结果。提交前校验玩家、维度和目标状态，失效时清除裂纹并同步真实方块。沿用 `break_block_now` 的事件和世界写入路径。可取消事件被取消时不得扣耐久或生成掉落。协议确认仍在输入处理处发送。
+- [ ] 明确生命周期。切槽、取消、目标变化、死亡、离开和跨维度时清理会话，留在原维度的观察者收到裂纹清除。跨维度移除必须发生在 `take_for_transfer` 前，同时覆盖本地直接切换。临时会话不写入存档。
+
+验收在 P0 基础上增加两人同 tick 延迟完成同一方块、目标被替换、事件取消、转移后原坐标同种方块四例。检查只有一次有效破坏、掉落和耐久结算，失败方收到修正。运行 `cargo test --test actor_ecs_order` 和 `cargo test --test phase5_smoke --test known_issues_regression`。
+
+## P3 · 迁移持续使用物品
+
+- [ ] 复用 `UsingItem`，先迁移 `tests/phase5_smoke.rs` 中手动设置字段的夹具，再替换 `level/player_state.rs` 的开始、释放和每 tick 推进，`level/inventory.rs` 的切槽取消与 `level/combat.rs` 的盾牌判断和失效处理。最后移除旧字段及初始化。
+- [ ] 保留生存系统中饥饿、效果、物品使用的相对次序。推进时原地更新组件，仅在开始或结束时增删。释放和完成必须消费同一个会话，重复释放不得二次扣物或发射。
+- [ ] 覆盖进食中断、蓄弓提前释放、举盾后同 tick 受击、盾牌失效、死亡及传送中断。核对存量物品、弹射物数量、伤害和冷却。
+
+验收运行 `cargo test --test phase5_smoke --test actor_ecs_order`。用 `rg '\.(mining|using_item)\b' src tests` 核查剩余匹配，区分测试参考数据和玩家字段。
+
+## P4 · 封闭跨维度交接窗口
+
+当前 `level/coordinator.rs` 将 Action 放入 pending_actions，但 TransferOut 可在输入执行前处理。另一个窗口位于 `transfer_entity_between`，路由更新早于 TransferIn 成功入队。以下协议是拟实施的修复，范围限定为进程内正常运行及可恢复的消息失败。
+
+- [ ] 在 `LevelRouter` 中把玩家路由表示为 Active 或 Transferring。路由选择与同步入队在同一临界区完成，锁内不 await。切入迁移态后缓存该玩家的新动作，保留 FIFO 和连接代次。设置队列上限，溢出时按断线清理，禁止静默丢弃后继续游戏。
+- [ ] 将 TransferOut 作为有序屏障放入源维度输入队列，在它之前的动作执行后才取出实体和连接。屏障不额外推进世界 tick。源端失败时恢复原路由并按序回放暂存输入。
+- [ ] 目标端安装实体、索引和连接后通过 oneshot 确认。在确认前不发布新路由。成功时在同一临界区内先投递暂存动作再开放直达，更新 coordinator 的 entity_routes、global_players。迁移中收到 Leave 时记录终止标记，后续动作拒收，最终所有者只清理一次。
+- [ ] 修改仅返回 bool 的转移发送路径，发送失败时取回消息中的实体和连接，目标拒收也要返还载荷。保留源位置及恢复信息，回装确认后再恢复路由。确认丢失时通过迁移编号核实目标是否已接管，禁止盲目复制。无法确认归属时关闭该会话并记录故障，进程崩溃恢复另立方案。
+
+验收在 coordinator 单测中用通道屏障控制取出前、安装前、确认前各窗口，分别注入切槽、移动、离开和目标关闭。断言动作不丢不重、稳定状态仅一个所有者、路由与 UUID 索引一致、断线无残留。运行以下命令。
+
+```sh
+cargo test --lib coordinator
+cargo test --test phase7_smoke
+cargo test --test server_integration server_level_portal_trigger_transfers_with_coordinate_scale
+cargo test --test actor_ecs_order
+```
+
+## P5 · 测量后决定是否并行
+
+- [ ] P0 时保存一次基线，P2、P3、P4 后按相同条件复测。运行 `cargo run --release --example stress_bench`，记录机器、构建版本、在线玩家数、混合实体 5k / 10k 的实际存活数与 MSPT。每组至少三次，保留原始输出。
+- [ ] 在 `examples/stress_bench.rs` 增加固定输入的连续动作负载，分别模拟空闲、持续挖掘和频繁开始取消。采集逐 tick 耗时和动作入队到结算耗时，报告 p50、p95、p99 和最大积压。新增负载也要在迁移前版本运行，不能用混合实体均值推断输入延迟。
+- [ ] 仅当分析显示计算占主要成本时，在 `level/region.rs` 试验只读快照并行计算。按稳定顺序回到维度线程重新校验和提交。先选独立的 AI 感知计算，保留串行路径。禁止工作线程直接修改世界、发送协议包或执行可取消回调。
+- [ ] 固定输入对比串行和并行的逐 tick 状态、事件顺序及包序列。任何语义差异均阻止启用。若收益未超出重复测量波动或输入尾延迟恶化，保留串行实现。
+
+## 合并与回退
+
+每阶段独立提交。先执行阶段验收，再按项目要求在提交前运行以下检查。合并前运行完整测试，记录被忽略或因环境未运行的用例。
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+git diff --check
+```
+
+回退时按依赖逆序撤销。会话存储与所有读写方一起回退，保留行为测试。路由协议需同时回退发送端和接收端，先停止新迁移并等在途交接完成。并行试验可直接恢复串行路径。

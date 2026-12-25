@@ -148,11 +148,10 @@ impl ServerLevel {
         self.dimensions.get(id)
     }
 
-    pub fn entity_dimension(&self, entity_id: EntityId) -> &str {
+    pub fn entity_dimension(&self, entity_id: EntityId) -> String {
         self.entities
-            .get(&entity_id)
-            .map(|e| e.dimension.as_str())
-            .unwrap_or(DIM_OVERWORLD)
+            .dimension(entity_id)
+            .unwrap_or_else(|| DIM_OVERWORLD.to_owned())
     }
 
     pub fn chunks_for_dimension(&self, dim_id: &str) -> Arc<ChunkManager> {
@@ -164,7 +163,7 @@ impl ServerLevel {
 
     pub fn chunks_for_entity(&self, entity_id: EntityId) -> Arc<ChunkManager> {
         let dim = self.entity_dimension(entity_id);
-        self.chunks_for_dimension(dim)
+        self.chunks_for_dimension(&dim)
     }
 
     /// Saves dirty chunks in this `ServerLevel`'s locally owned dimensions only.
@@ -282,9 +281,13 @@ impl ServerLevel {
         for dim in self.dimensions.values_mut() {
             dim.runtime.entity_ids.clear();
         }
-        for (&id, entity) in &self.entities {
-            if let Some(dim) = self.dimensions.get_mut(&entity.dimension) {
-                dim.runtime.entity_ids.insert(id);
+        for ident in self
+            .entities
+            .query::<&crate::entity::EntityIdentity>()
+            .iter()
+        {
+            if let Some(dim) = self.dimensions.get_mut(&ident.dimension) {
+                dim.runtime.entity_ids.insert(ident.id);
             }
         }
     }
@@ -317,10 +320,8 @@ impl ServerLevel {
         let mut respawn_yaw = None;
         if matches!(arrival, PortalArrival::EndExit)
             && let Some((dim, pos, yaw)) = self
-                .entities
-                .get(&entity_id)
-                .and_then(|e| e.player.as_ref())
-                .and_then(|p| p.respawn_point.clone())
+                .with_player(entity_id, |p| p.respawn_point.clone())
+                .flatten()
             && let Some(world) = self.dimensions.get(&dim)
             && let Some(stand) = end_exit_spawn(&world.chunks, &dim, pos).await
         {
@@ -358,11 +359,7 @@ impl ServerLevel {
                         target_dim: target_dim.to_owned(),
                         arrival,
                     });
-                    if let Some(player) = self
-                        .entities
-                        .get_mut(&entity_id)
-                        .and_then(|e| e.player.as_mut())
-                    {
+                    if let Some(player) = self.entities.player_mut(entity_id) {
                         player.portal_cooldown = PORTAL_COOLDOWN_TICKS;
                     }
                     return true;
@@ -379,20 +376,24 @@ impl ServerLevel {
         };
         let dest_chunk = dest_pos.block_pos().chunk_pos();
 
-        let Some((old_dim, player_uuid, entity_type_id, game_mode, view_distance, yaw, pitch)) =
-            self.entities.get(&entity_id).and_then(|e| {
-                let p = e.player.as_ref()?;
-                Some((
-                    e.dimension.clone(),
-                    e.uuid,
-                    e.entity_type_id,
+        let Some((old_dim, player_uuid, entity_type_id, game_mode, view_distance, yaw, pitch)) = ({
+            let mut q = self.entities.query_one::<(
+                &crate::entity::EntityIdentity,
+                &crate::entity::Transform,
+                &crate::entity::PlayerState,
+            )>(entity_id);
+            q.get().ok().map(|(ident, tf, p)| {
+                (
+                    ident.dimension.clone(),
+                    ident.uuid,
+                    ident.entity_type_id,
                     p.game_mode,
                     p.view_distance,
-                    respawn_yaw.unwrap_or(e.transform.yaw),
-                    e.transform.pitch,
-                ))
+                    respawn_yaw.unwrap_or(tf.yaw),
+                    tf.pitch,
+                )
             })
-        else {
+        }) else {
             return false;
         };
 
@@ -403,7 +404,11 @@ impl ServerLevel {
                 encode_remove_entities(&[entity_id]),
             );
             let mut old_dim_entity_ids = Vec::new();
-            for other in self.entities.values() {
+            for other in self
+                .entities
+                .query::<&crate::entity::EntityIdentity>()
+                .iter()
+            {
                 if other.id == entity_id || other.dimension != old_dim {
                     continue;
                 }
@@ -424,13 +429,19 @@ impl ServerLevel {
         }
 
         // 2. Update authoritative player state
-        if let Some(entity) = self.entities.get_mut(&entity_id) {
-            entity.dimension = target_dim.to_owned();
-            entity.transform.position = dest_pos;
-            entity.transform.yaw = yaw;
-            entity.velocity = Vec3::ZERO;
-            entity.dirty_transform = false;
-            if let Some(p) = entity.player.as_mut() {
+        if let Some((ident, tf, vel, player)) = self.entities.query_one_mut::<(
+            &mut crate::entity::EntityIdentity,
+            &mut crate::entity::Transform,
+            &mut crate::entity::Velocity,
+            Option<&mut crate::entity::PlayerState>,
+        )>(entity_id)
+        {
+            ident.dimension = target_dim.to_owned();
+            tf.position = dest_pos;
+            tf.yaw = yaw;
+            tf.dirty = false;
+            vel.0 = Vec3::ZERO;
+            if let Some(p) = player {
                 p.current_chunk = dest_chunk;
                 p.portal_cooldown = PORTAL_COOLDOWN_TICKS;
             }
@@ -537,7 +548,11 @@ impl ServerLevel {
                 ),
             );
             let mut target_spawns = Vec::new();
-            for other in self.entities.values() {
+            for (other, tf) in self
+                .entities
+                .query::<(&crate::entity::EntityIdentity, &crate::entity::Transform)>()
+                .iter()
+            {
                 if other.id == entity_id || other.dimension != target_dim {
                     continue;
                 }
@@ -547,9 +562,9 @@ impl ServerLevel {
                         other.id,
                         other.uuid,
                         other.entity_type_id as i32,
-                        other.transform.position,
-                        other.transform.yaw,
-                        other.transform.pitch,
+                        tf.position,
+                        tf.yaw,
+                        tf.pitch,
                     ),
                 ));
                 if let Some(other_tx) = self.net.get(other.id) {
@@ -571,20 +586,27 @@ impl ServerLevel {
     /// Checks whether a player is standing inside a `minecraft:nether_portal` or
     /// `minecraft:end_portal` block and transfers them across dimensions when off cooldown.
     pub(super) async fn check_player_portal_trigger(&mut self, entity_id: EntityId) {
-        let Some((cur_dim, pos, cooldown)) = self.entities.get(&entity_id).and_then(|e| {
-            let p = e.player.as_ref()?;
-            Some((e.dimension.clone(), e.transform.position, p.portal_cooldown))
+        let Some((cur_dim, pos, cooldown, is_blocked)) = ({
+            let mut q = self.entities.query_one::<(
+                &crate::entity::EntityIdentity,
+                &crate::entity::Transform,
+                Option<&crate::entity::LivingStats>,
+                &crate::entity::PlayerState,
+            )>(entity_id);
+            q.get().ok().map(|(ident, tf, living, p)| {
+                let blocked = living.is_some_and(|l| l.dead)
+                    || p.game_mode == crate::entity::GameMode::Spectator;
+                (
+                    ident.dimension.clone(),
+                    tf.position,
+                    p.portal_cooldown,
+                    blocked,
+                )
+            })
         }) else {
             return;
         };
-        if cooldown > 0
-            || self.entities.get(&entity_id).is_some_and(|entity| {
-                entity.living.as_ref().is_some_and(|living| living.dead)
-                    || entity.player.as_ref().is_some_and(|player| {
-                        player.game_mode == crate::entity::GameMode::Spectator
-                    })
-            })
-        {
+        if cooldown > 0 || is_blocked {
             return;
         }
 

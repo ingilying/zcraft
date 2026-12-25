@@ -1,5 +1,7 @@
 use crate::core::{BlockPos, GameRegistries, Vec3};
-use crate::entity::{EntityId, GameMode, ItemStack, OFFHAND_SLOT};
+use crate::entity::{
+    EntityId, EntityIdentity, GameMode, ItemStack, OFFHAND_SLOT, PlayerState, Transform,
+};
 use crate::protocol::packets::{encode_level_event, ids};
 use crate::world::end_portal::{fill_frame, match_ring};
 use crate::world::noise::coord_hash;
@@ -38,16 +40,14 @@ impl ServerLevel {
         let Some(filled) = fill_frame(self.get_world_block_sync(dim, pos)) else {
             return false;
         };
-        let Some(entity) = self
+        let Some((ident, tf, player)) = self
             .entities
-            .get_mut(&entity_id)
-            .filter(|entity| entity.dimension == dim)
+            .query_one_mut::<(&EntityIdentity, &Transform, &mut PlayerState)>(entity_id)
+            .filter(|(ident, _, _)| ident.dimension == dim)
         else {
             return false;
         };
-        let Some(player) = entity.player.as_mut() else {
-            return false;
-        };
+        let _ = ident;
         let slot = match hand {
             0 => player.inventory.selected_slot_index(),
             1 => OFFHAND_SLOT,
@@ -58,7 +58,7 @@ impl ServerLevel {
         } else {
             4.5
         };
-        let mut eye = entity.transform.position;
+        let mut eye = tf.position;
         eye.y += if player.sneaking { 1.27 } else { 1.62 };
         let distance = |point: f64, block: i32| {
             let start = f64::from(block);

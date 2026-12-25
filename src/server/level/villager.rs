@@ -4,7 +4,7 @@ use crate::core::GameRegistries;
 use crate::entity::menu::{
     DragState, OpenMenu, OpenMenuKind, SlotPolicy, click_menu_slots, move_item_stack_to,
 };
-use crate::entity::{EntityId, ItemStack};
+use crate::entity::{EntityId, ItemStack, MobCore, MobKind, VillagerState};
 use crate::protocol::packets::{MerchantOffer, encode_merchant_offers, encode_open_screen, ids};
 
 use super::{OutboundPacket, ServerLevel};
@@ -126,11 +126,9 @@ impl ServerLevel {
         if !self.day_time.rem_euclid(24000).eq(&2000) {
             return;
         }
-        for entity in self.entities.values_mut() {
-            if let Some(mob) = entity.mob.as_mut()
-                && mob.mob_kind == crate::entity::MobKind::Villager
-            {
-                mob.trade_uses.clear();
+        for (core, villager) in self.entities.query_mut::<(&MobCore, &mut VillagerState)>() {
+            if core.mob_kind == MobKind::Villager {
+                villager.trade_uses.clear();
             }
         }
     }
@@ -143,11 +141,7 @@ impl ServerLevel {
         villager_id: EntityId,
     ) {
         let container_id = {
-            let Some(player) = self
-                .entities
-                .get_mut(&entity_id)
-                .and_then(|e| e.player.as_mut())
-            else {
+            let Some(player) = self.entities.player_mut(entity_id) else {
                 return;
             };
             let id = i32::from(player.next_container_id.max(1));
@@ -156,10 +150,8 @@ impl ServerLevel {
         };
 
         let had_previous = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .is_some_and(|p| p.open_menu.is_some());
+            .with_player(entity_id, |p| p.open_menu.is_some())
+            .unwrap_or(false);
         if had_previous {
             self.force_close_container(entity_id).await;
         }
@@ -174,11 +166,7 @@ impl ServerLevel {
         );
         let menu_type_id = menu.menu_type_id();
         let title = menu.title();
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             player.open_menu = Some(menu);
         }
         if let Ok(body) = encode_open_screen(container_id, menu_type_id, title) {
@@ -188,10 +176,8 @@ impl ServerLevel {
             );
         }
         let (vlevel, vxp, vuses) = self
-            .entities
-            .get(&villager_id)
-            .and_then(|e| e.mob.as_ref())
-            .map(|m| (m.villager_level.max(1), m.villager_xp, m.trade_uses.clone()))
+            .mob_villager_info(villager_id)
+            .map(|(_, lvl, xp, uses)| (lvl.max(1), xp, uses))
             .unwrap_or((1, 0, Vec::new()));
         let offers = villager_offers_for(vlevel, &vuses);
         self.send_to(
@@ -208,18 +194,16 @@ impl ServerLevel {
     pub(super) async fn handle_select_trade(&mut self, entity_id: EntityId, trade_slot: i32) {
         let idx = trade_slot.max(0) as usize;
         let villager_id = self
-            .entities
-            .get(&entity_id)
-            .and_then(|e| e.player.as_ref())
-            .and_then(|p| p.open_menu.as_ref())
-            .and_then(|m| match m.kind {
-                OpenMenuKind::Merchant { villager_id, .. } => Some(villager_id),
-                _ => None,
-            });
+            .with_player(entity_id, |p| {
+                p.open_menu.as_ref().and_then(|m| match m.kind {
+                    OpenMenuKind::Merchant { villager_id, .. } => Some(villager_id),
+                    _ => None,
+                })
+            })
+            .flatten();
         let (vlevel, vuses) = villager_id
-            .and_then(|vid| self.entities.get(&vid))
-            .and_then(|e| e.mob.as_ref())
-            .map(|m| (m.villager_level.max(1), m.trade_uses.clone()))
+            .and_then(|vid| self.mob_villager_info(vid))
+            .map(|(_, lvl, _, uses)| (lvl.max(1), uses))
             .unwrap_or((1, Vec::new()));
         let offers = villager_offers_for(vlevel, &vuses);
         if let Some(OpenMenuKind::Merchant {
@@ -228,8 +212,7 @@ impl ServerLevel {
             ..
         }) = self
             .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
+            .player_mut(entity_id)
             .and_then(|p| p.open_menu.as_mut())
             .map(|m| &mut m.kind)
         {
@@ -258,10 +241,8 @@ impl ServerLevel {
         creative: bool,
     ) -> (ItemStack, bool) {
         let (vlevel, vuses) = self
-            .entities
-            .get(&villager_id)
-            .and_then(|e| e.mob.as_ref())
-            .map(|m| (m.villager_level.max(1), m.trade_uses.clone()))
+            .mob_villager_info(villager_id)
+            .map(|(_, lvl, _, uses)| (lvl.max(1), uses))
             .unwrap_or((1, Vec::new()));
         let offers = villager_offers_for(vlevel, &vuses);
         let offer = offers.get(selected_trade);
@@ -376,20 +357,19 @@ impl ServerLevel {
         }
 
         if traded_count > 0 {
-            if let Some(mob) = self
+            if let Some(villager) = self
                 .entities
-                .get_mut(&villager_id)
-                .and_then(|e| e.mob.as_mut())
+                .query_one_mut::<&mut VillagerState>(villager_id)
             {
-                if mob.trade_uses.len() <= selected_trade {
-                    mob.trade_uses.resize(selected_trade + 1, 0);
+                if villager.trade_uses.len() <= selected_trade {
+                    villager.trade_uses.resize(selected_trade + 1, 0);
                 }
-                mob.trade_uses[selected_trade] += traded_count as i32;
-                mob.villager_xp += traded_xp_total;
-                if mob.villager_xp >= 70 && mob.villager_level < 3 {
-                    mob.villager_level = 3;
-                } else if mob.villager_xp >= 10 && mob.villager_level < 2 {
-                    mob.villager_level = 2;
+                villager.trade_uses[selected_trade] += traded_count as i32;
+                villager.xp += traded_xp_total;
+                if villager.xp >= 70 && villager.level < 3 {
+                    villager.level = 3;
+                } else if villager.xp >= 10 && villager.level < 2 {
+                    villager.level = 2;
                 }
             }
             let dim = self.entity_dimension(entity_id).to_owned();
@@ -398,17 +378,12 @@ impl ServerLevel {
 
             // Push refreshed offers (updated uses / level / unlocked trades) to client.
             if let Some(cid) = self
-                .entities
-                .get(&entity_id)
-                .and_then(|e| e.player.as_ref())
-                .and_then(|p| p.open_menu.as_ref())
-                .map(|m| m.container_id)
+                .with_player(entity_id, |p| p.open_menu.as_ref().map(|m| m.container_id))
+                .flatten()
             {
                 let (nlvl, nxp, nuses) = self
-                    .entities
-                    .get(&villager_id)
-                    .and_then(|e| e.mob.as_ref())
-                    .map(|m| (m.villager_level.max(1), m.villager_xp, m.trade_uses.clone()))
+                    .mob_villager_info(villager_id)
+                    .map(|(_, lvl, xp, uses)| (lvl.max(1), xp, uses))
                     .unwrap_or((1, 0, Vec::new()));
                 let updated_offers = villager_offers_for(nlvl, &nuses);
                 self.send_to(
@@ -424,11 +399,7 @@ impl ServerLevel {
             slots[2] = compute_merchant_output(&slots[0], offer);
         }
 
-        if let Some(player) = self
-            .entities
-            .get_mut(&entity_id)
-            .and_then(|e| e.player.as_mut())
-        {
+        if let Some(player) = self.entities.player_mut(entity_id) {
             if let Some(m) = player.open_menu.as_mut() {
                 m.drag = drag.clone();
                 if let OpenMenuKind::Merchant { slots: ms, .. } = &mut m.kind {
