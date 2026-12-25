@@ -363,6 +363,16 @@ impl ServerLevel {
         y_rot: f32,
         x_rot: f32,
     ) {
+        if !matches!(hand, 0 | 1) || !self.can_act(entity_id) {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         let Some((slot, stack, dim, pos, sneaking, is_survival, yaw, pitch)) = self
             .entities
             .query_one::<(&EntityIdentity, &Transform, &PlayerState)>(entity_id)
@@ -399,16 +409,7 @@ impl ServerLevel {
             .unwrap_or_default();
 
         if name == "minecraft:ender_eye" {
-            let can_use = matches!(hand, 0 | 1)
-                && self
-                    .entities
-                    .query_one::<(&LivingStats, &PlayerState)>(entity_id)
-                    .get()
-                    .ok()
-                    .is_some_and(|(living, player)| {
-                        !living.dead && player.game_mode != GameMode::Spectator
-                    });
-            if can_use && dim == crate::world::DIM_OVERWORLD {
+            if dim == crate::world::DIM_OVERWORLD {
                 let reach = if is_survival { 4.5 } else { 5.0 };
                 let direction = crate::entity::launch_velocity(yaw, pitch, 1.0);
                 let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
@@ -690,7 +691,7 @@ impl ServerLevel {
         if !usable {
             return;
         }
-        self.entities.insert_one(
+        self.begin_item_use(
             entity_id,
             crate::entity::UsingItem {
                 hand,
@@ -699,103 +700,6 @@ impl ServerLevel {
                 ticks: 0,
             },
         );
-        let flag = if hand == 1 { 0x02 } else { 0x01 };
-        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-            entity_id,
-            &[(
-                crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                crate::protocol::entity_data::EntityDataValue::Byte(flag),
-            )],
-        ) {
-            let dim = self.entity_dimension(entity_id).to_owned();
-            self.broadcast_to_observers(
-                &dim,
-                entity_id,
-                true,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
-            );
-        }
-    }
-
-    /// End an action without invoking release effects such as firing a charged bow.
-    pub(super) fn cancel_player_actions(&mut self, id: EntityId) {
-        self.cancel_mining(id);
-        self.take_item_use(id);
-    }
-
-    pub(super) fn take_item_use(&mut self, id: EntityId) -> Option<crate::entity::UsingItem> {
-        let session = self.entities.remove_one::<crate::entity::UsingItem>(id)?;
-        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-            id,
-            &[(
-                crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                crate::protocol::entity_data::EntityDataValue::Byte(0),
-            )],
-        ) {
-            let dim = self.entity_dimension(id).to_owned();
-            self.broadcast_to_observers(
-                &dim,
-                id,
-                true,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
-            );
-        }
-        Some(session)
-    }
-
-    pub(super) fn handle_release_use(&mut self, entity_id: EntityId) {
-        let Some(using) = self.take_item_use(entity_id) else {
-            return;
-        };
-        if self.with_player(entity_id, |p| using.matches(p)) == Some(true) {
-            let name = crate::core::GameRegistries::global()
-                .items
-                .get_key_by_id(using.item_id)
-                .map(ToString::to_string)
-                .unwrap_or_default();
-            if name == "minecraft:bow" && using.ticks >= 3 {
-                let charge = (using.ticks.min(20) as f32) / 20.0;
-                self.fire_bow_arrow(entity_id, charge, using.hand);
-            } else if name == "minecraft:crossbow" && using.ticks >= 5 {
-                // Mark crossbow as loaded so next right-click fires it immediately.
-                if let Some(p) = self.entities.player_mut(entity_id) {
-                    let mut xbow = p.inventory.get(using.slot).clone();
-                    let mut custom = xbow.components().custom_data.clone().unwrap_or_default();
-                    custom.insert("charged", crate::nbt::NbtTag::Byte(1));
-                    xbow.components_mut().custom_data = Some(custom);
-                    p.inventory.set(using.slot, xbow);
-                }
-                self.sync_inventory(entity_id);
-            } else if name == "minecraft:trident" && using.ticks >= 10 {
-                let has_loyalty = self
-                    .with_player(entity_id, |p| {
-                        crate::entity::mining::enchantment_level(
-                            p.inventory.get(using.slot),
-                            "minecraft:loyalty",
-                        )
-                        .unwrap_or(0)
-                            > 0
-                    })
-                    .unwrap_or(false);
-                self.spawn_projectile(
-                    Some(entity_id),
-                    crate::entity::ProjectileKind::Trident,
-                    2.5,
-                    8.0,
-                    None,
-                );
-                // Without loyalty, survival players consume the thrown trident.
-                if !has_loyalty
-                    && let Some(p) = self.entities.player_mut(entity_id)
-                    && p.game_mode == GameMode::Survival
-                {
-                    let mut st = p.inventory.get(using.slot).clone();
-                    st.split(1);
-                    p.inventory.set(using.slot, st);
-                    self.sync_inventory(entity_id);
-                }
-            }
-        }
     }
 
     pub(super) fn fire_bow_arrow(&mut self, entity_id: EntityId, charge: f32, hand: i32) {
@@ -1271,6 +1175,7 @@ impl ServerLevel {
 
 impl ServerLevel {
     pub(super) fn handle_swap_hands(&mut self, entity_id: EntityId) {
+        self.cancel_player_actions(entity_id);
         if let Some(player) = self.entities.player_mut(entity_id) {
             let main = player.inventory.selected_slot_index();
             let a = player.inventory.get(main).clone();

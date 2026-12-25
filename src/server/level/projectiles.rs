@@ -484,6 +484,7 @@ impl ServerLevel {
                         .transform(shooter_id)
                         .map(|tf| (tf.yaw, tf.pitch))
                 {
+                    self.cancel_player_actions(shooter_id);
                     let teleport_pos = Vec3::new(position.x, position.y, position.z);
                     let tp_id = self.next_teleport_id();
                     let pkt = crate::protocol::packets::ClientboundPlayerPositionPacket {

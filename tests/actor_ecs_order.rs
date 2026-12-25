@@ -438,3 +438,258 @@ async fn death_interrupts_item_use() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn mining_and_offhand_shield_replace_each_other_in_packet_order() {
+    let (mut level, h, mut rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap());
+        })
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+    use_item(&h, 1);
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    level.tick().await;
+    assert!(level.item_use(1).is_none());
+    assert!(level.mining_session(1).is_some());
+    use_item(&h, 1);
+    mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
+    level.tick().await;
+    assert!(level.mining_session(1).is_none());
+    assert_eq!(level.item_use(1).unwrap().hand, 1);
+    assert_eq!(use_flags(&mut rx), [3, 0, 3]);
+}
+
+fn use_flags(rx: &mut OutboundReceiver) -> Vec<u8> {
+    use zcraft::protocol::entity_data::{
+        DATA_LIVING_FLAGS, EntityDataValue, decode_set_entity_data,
+    };
+    let mut flags = Vec::new();
+    while let Ok(pkt) = rx.try_recv() {
+        if pkt.id != ids::PLAY_CB_SET_ENTITY_DATA {
+            continue;
+        }
+        let (id, entries) = decode_set_entity_data(&pkt.body).unwrap();
+        if id == 1 {
+            for (index, value) in entries {
+                if index == DATA_LIVING_FLAGS
+                    && let EntityDataValue::Byte(flags_byte) = value
+                {
+                    flags.push(flags_byte);
+                }
+            }
+        }
+    }
+    flags
+}
+
+#[tokio::test]
+async fn late_observer_sees_raised_shield_and_one_clear_on_leave() {
+    let (mut level, h, _rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap());
+        })
+        .unwrap();
+    use_item(&h, 1);
+    level.tick().await;
+    let (tx, mut observer) = outbound_channel();
+    h.send(LevelAction::PlayerJoin {
+        entity_id: 2,
+        uuid: Uuid::from_u128(2),
+        name: "Observer".into(),
+        properties: vec![],
+        view_distance: 2,
+        tx,
+    });
+    level.tick().await;
+    assert_eq!(use_flags(&mut observer), [3]);
+    h.send(LevelAction::PlayerLeave { entity_id: 1 });
+    level.tick().await;
+    assert_eq!(use_flags(&mut observer), [0]);
+    assert!(!level.has_entity(1));
+}
+
+#[tokio::test]
+async fn repeated_use_preserves_charge_but_swapping_twice_interrupts() {
+    let (mut level, h, _rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            p.inventory
+                .set(37, ItemStack::from_name("minecraft:arrow", 3).unwrap());
+        })
+        .unwrap();
+    for ticks in 1..=4 {
+        use_item(&h, 0);
+        h.send(LevelAction::PlayerSelectSlot {
+            entity_id: 1,
+            slot: 0,
+        });
+        level.tick().await;
+        assert_eq!(level.item_use(1).unwrap().ticks, ticks);
+    }
+    level.tick_rate.set_frozen(true);
+    for _ in 0..2 {
+        h.send(LevelAction::PlayerSwapHands { entity_id: 1 });
+    }
+    h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+    level.tick().await;
+    assert!(level.item_use(1).is_none());
+    assert_eq!(level.with_player(1, |p| p.inventory.get(37).count), Some(3));
+    assert!(!level.has_entity_of_kind(zcraft::entity::EntityKind::Projectile));
+}
+
+#[tokio::test]
+async fn editing_active_slot_then_restoring_it_cannot_revive_charge() {
+    let (mut level, h, _rx) = miner().await;
+    let bow = ItemStack::from_name("minecraft:bow", 1).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Creative;
+            p.inventory.set(36, bow.clone());
+        })
+        .unwrap();
+    use_item(&h, 0);
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    level.tick_rate.set_frozen(true);
+    h.send(LevelAction::PlayerSetCreativeSlot {
+        entity_id: 1,
+        slot: 37,
+        stack: bow.clone(),
+    });
+    level.tick().await;
+    assert_eq!(level.item_use(1).unwrap().ticks, 4);
+    for stack in [ItemStack::empty(), bow] {
+        h.send(LevelAction::PlayerSetCreativeSlot {
+            entity_id: 1,
+            slot: 36,
+            stack,
+        });
+    }
+    h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+    level.tick().await;
+    assert!(level.item_use(1).is_none());
+    assert!(!level.has_entity_of_kind(zcraft::entity::EntityKind::Projectile));
+}
+
+#[tokio::test]
+async fn same_dimension_teleport_and_spectator_mode_interrupt_actions() {
+    let (mut level, h, _rx) = miner().await;
+    level.ops.insert("miner".into());
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    level.tick().await;
+    assert!(level.mining_session(1).is_some());
+    h.send(LevelAction::PlayerCommand {
+        entity_id: 1,
+        command: "tp 5 -48 1".into(),
+    });
+    level.tick().await;
+    assert!(level.mining_session(1).is_none());
+    assert_eq!(level.entity_position(1).unwrap().x, 5.);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:crossbow", 1).unwrap());
+        })
+        .unwrap();
+    use_item(&h, 0);
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert_eq!(level.item_use(1).unwrap().ticks, 5);
+    h.send(LevelAction::PlayerCommand {
+        entity_id: 1,
+        command: "gamemode spectator".into(),
+    });
+    h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+    use_item(&h, 0);
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 2);
+    level.tick().await;
+    assert_eq!(
+        level.with_player(1, |p| p.game_mode),
+        Some(GameMode::Spectator)
+    );
+    assert!(level.item_use(1).is_none());
+    assert!(level.mining_session(1).is_none());
+    assert_ne!(level.get_world_block(TARGET).await, 0);
+    assert_eq!(
+        level.with_player(1, |p| p
+            .inventory
+            .held_item()
+            .components()
+            .custom_data
+            .as_ref()
+            .and_then(|c| c.get_byte("charged"))),
+        Some(None)
+    );
+}
+
+#[tokio::test]
+async fn repeated_stop_does_not_extend_delayed_mining_deadline() {
+    let (mut level, h, mut rx) = miner().await;
+    let obsidian = GameRegistries::global()
+        .block_state_id("minecraft:obsidian")
+        .unwrap();
+    level.set_world_block(TARGET, obsidian).await;
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    for seq in 2..=21 {
+        mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, seq);
+        level.tick().await;
+        if seq == 2 {
+            assert!(level.mining_session(1).unwrap().delayed_destroy);
+        }
+    }
+    assert!(level.mining_session(1).is_none());
+    assert_eq!(level.get_world_block(TARGET).await, obsidian);
+    let mut acks = Vec::new();
+    while let Ok(pkt) = rx.try_recv() {
+        if pkt.id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
+            acks.push(pkt.body.to_vec());
+        }
+    }
+    assert_eq!(
+        acks,
+        (1..=21).map(encode_block_changed_ack).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn trident_release_requires_ten_ticks_and_consumes_once() {
+    let (mut level, h, _rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:trident", 1).unwrap());
+        })
+        .unwrap();
+    for (ticks, thrown) in [(9, false), (10, true)] {
+        use_item(&h, 0);
+        for _ in 0..ticks {
+            level.tick().await;
+        }
+        level.tick_rate.set_frozen(true);
+        for _ in 0..2 {
+            h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+        }
+        level.tick().await;
+        level.tick_rate.set_frozen(false);
+        assert!(level.item_use(1).is_none());
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.held_item().is_empty()),
+            Some(thrown)
+        );
+        assert_eq!(
+            level
+                .find_entities_by_kind(zcraft::entity::EntityKind::Projectile)
+                .len(),
+            usize::from(thrown)
+        );
+    }
+}

@@ -456,6 +456,7 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         return;
     };
 
+    level.cancel_player_actions(entity_id);
     let new_pos = Vec3::new(x, y, z);
     let tp_id = level.next_teleport_id();
     let pkt = ClientboundPlayerPositionPacket {
@@ -544,12 +545,16 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         .entities
         .query_one_mut::<(&mut PlayerState, Option<&mut LivingStats>)>(entity_id)
     {
+        let changed = player.game_mode != mode;
         player.game_mode = mode;
         player.flying = matches!(mode, GameMode::Spectator);
         if matches!(mode, GameMode::Survival | GameMode::Adventure)
             && let Some(living) = living
         {
             living.fall_distance = 0.0;
+        }
+        if changed {
+            level.cancel_player_actions(entity_id);
         }
     }
 

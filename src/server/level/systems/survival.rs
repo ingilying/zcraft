@@ -89,24 +89,13 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
 
         // Active item use (eating/bow/shield).
         if let Some(using) = using {
-            if !using.matches(player) {
-                out.ended_use.push(id);
-            } else {
-                let stack = player.inventory.get(using.slot);
-                using.ticks = using.ticks.saturating_add(1);
-                let props = crate::core::GameplayTables::global().item_props(stack.item_id);
-                let name = crate::core::GameRegistries::global()
-                    .items
-                    .get_key_by_id(stack.item_id)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                let finish = ((props.nutrition > 0 || name.contains("potion"))
-                    && props.eat_ticks > 0
-                    && using.ticks >= u32::from(props.eat_ticks))
-                    || (name == "minecraft:milk_bucket" && using.ticks >= 32);
-                if finish {
+            use super::item_use::{self, UseStep};
+            match item_use::advance(using, living, player) {
+                UseStep::Continue => (),
+                UseStep::Interrupt => out.ended_use.push(id),
+                UseStep::Finish { props, name } => {
                     out.ended_use.push(id);
-                    let stack = stack.clone();
+                    let stack = player.inventory.get(using.slot).clone();
                     if name == "minecraft:milk_bucket" {
                         let cleared: Vec<u32> =
                             player.effects.drain(..).map(|ef| ef.effect_id).collect();

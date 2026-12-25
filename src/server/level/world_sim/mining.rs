@@ -15,12 +15,6 @@ use crate::world::noise::coord_hash;
 use super::super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
-    pub(in crate::server::level) fn cancel_mining(&mut self, id: EntityId) {
-        if let Some(session) = self.entities.remove_one::<MiningSession>(id) {
-            self.broadcast_destruction(&self.entity_dimension(id), session.pos, id, 255);
-        }
-    }
-
     pub(in crate::server::level) async fn handle_break_block(
         &mut self,
         entity_id: EntityId,
@@ -30,6 +24,17 @@ impl ServerLevel {
     ) {
         use crate::entity::mining::{calc_destroy_progress, session_progress};
         let dim = self.entity_dimension(entity_id).to_owned();
+        if !self.can_act(entity_id) {
+            self.cancel_player_actions(entity_id);
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         let previous_block = self.get_world_block_in(&dim, pos).await;
         let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = {
             let mut q = self
@@ -67,6 +72,7 @@ impl ServerLevel {
                     );
                     return;
                 }
+                self.take_item_use(entity_id);
                 if game_mode != GameMode::Survival {
                     self.break_block_now(entity_id, &dim, pos, previous_block, tool.clone(), false)
                         .await;
@@ -108,7 +114,7 @@ impl ServerLevel {
                         );
                     } else {
                         let stage = crate::entity::mining::crack_stage(progress.delta_per_tick);
-                        self.entities.insert_one(
+                        self.begin_mining(
                             entity_id,
                             MiningSession {
                                 pos,
@@ -121,7 +127,6 @@ impl ServerLevel {
                                 block_state: previous_block,
                             },
                         );
-                        self.broadcast_destruction(&dim, pos, entity_id, stage);
                     }
                 }
             }
@@ -172,8 +177,11 @@ impl ServerLevel {
                     if let Some(session) =
                         self.entities.query_one_mut::<&mut MiningSession>(entity_id)
                     {
-                        session.delayed_destroy = true;
-                        session.delayed_start_tick = self.current_tick;
+                        // Repeated STOP packets must not extend the original deadline.
+                        if !session.delayed_destroy {
+                            session.delayed_destroy = true;
+                            session.delayed_start_tick = self.current_tick;
+                        }
                         session.delta = cur_delta;
                     }
                 } else {
@@ -257,7 +265,13 @@ impl ServerLevel {
         .delta_per_tick
     }
 
-    fn broadcast_destruction(&self, dim: &str, pos: BlockPos, breaker_id: EntityId, stage: u8) {
+    pub(in crate::server::level) fn broadcast_destruction(
+        &self,
+        dim: &str,
+        pos: BlockPos,
+        breaker_id: EntityId,
+        stage: u8,
+    ) {
         self.broadcast_chunk_in_dimension(
             dim,
             pos.chunk_pos(),
@@ -286,8 +300,8 @@ impl ServerLevel {
 
         for (eid, dim, pos, expected_state) in active {
             let current_state = self.get_world_block_sync(&dim, pos);
-            if current_state == 0 || current_state != expected_state {
-                self.entities.remove_one::<MiningSession>(eid);
+            if current_state == 0 || current_state != expected_state || !self.can_act(eid) {
+                self.take_mining(eid);
                 to_rollback.push((eid, pos, current_state));
                 updates.push((dim, pos, eid, 255));
                 continue;
@@ -301,12 +315,12 @@ impl ServerLevel {
                 MiningStep::Continue => (),
                 MiningStep::Crack(stage) => updates.push((dim, pos, eid, stage)),
                 MiningStep::Complete => {
-                    self.entities.remove_one::<MiningSession>(eid);
+                    self.take_mining(eid);
                     updates.push((dim.clone(), pos, eid, 255));
                     to_break.push((eid, dim, pos, current_state));
                 }
                 MiningStep::Timeout => {
-                    self.entities.remove_one::<MiningSession>(eid);
+                    self.take_mining(eid);
                     updates.push((dim, pos, eid, 255));
                     to_rollback.push((eid, pos, current_state));
                 }

@@ -395,12 +395,13 @@ impl ServerLevel {
             return false;
         };
 
+        // Clear cracks and hand metadata while the old observers are still registered.
+        self.cancel_player_actions(entity_id);
         // 1. Untrack from old dimension so only former observers receive `RemoveEntities`
         if old_dim != target_dim {
             self.untrack_and_notify_removed(&old_dim, &[entity_id]);
         }
 
-        self.cancel_player_actions(entity_id);
         // 2. Update authoritative player state
         if let Some((ident, tf, vel, player)) = self.entities.query_one_mut::<(
             &mut crate::entity::EntityIdentity,

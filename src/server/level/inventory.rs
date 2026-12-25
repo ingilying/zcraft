@@ -39,7 +39,11 @@ impl ServerLevel {
 
     pub(super) fn handle_select_slot(&mut self, entity_id: EntityId, slot: u8) {
         if let Some(player) = self.entities.player_mut(entity_id) {
-            player.inventory.selected_hotbar = slot.min(8);
+            let slot = slot.min(8);
+            if player.inventory.selected_hotbar == slot {
+                return;
+            }
+            player.inventory.selected_hotbar = slot;
             player.ticks_since_last_attack = 0;
             self.cancel_player_actions(entity_id);
         }

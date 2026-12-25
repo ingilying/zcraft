@@ -164,6 +164,11 @@ pub struct UsingItem {
 }
 
 impl UsingItem {
+    /// Bit 0 marks active use, bit 1 selects the off hand.
+    pub(crate) fn living_flags(&self) -> u8 {
+        if self.hand == 1 { 3 } else { 1 }
+    }
+
     pub(crate) fn matches(&self, player: &PlayerData) -> bool {
         let slot = if self.hand == 1 {
             OFFHAND_SLOT

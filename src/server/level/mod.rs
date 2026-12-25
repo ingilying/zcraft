@@ -17,6 +17,7 @@ mod environment;
 mod inventory;
 mod mob_ai;
 mod net;
+mod player_actions;
 mod player_data;
 mod player_state;
 mod profile;
@@ -1088,6 +1089,7 @@ impl ServerLevel {
     }
 
     async fn process_action(&mut self, action: LevelAction) {
+        let previous = self.action_stack_before_edit(&action);
         match action {
             LevelAction::PlayerJoin {
                 entity_id,
@@ -1290,6 +1292,11 @@ impl ServerLevel {
             } => {
                 self.handle_paddle_boat(entity_id, left, right);
             }
+        }
+        if let Some((id, slot, before)) = previous
+            && self.with_player(id, |p| p.inventory.get(slot) != &before) == Some(true)
+        {
+            self.cancel_player_actions(id);
         }
     }
 
@@ -1827,6 +1834,9 @@ impl ServerLevel {
             pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
         }
         let is_player = if let Some(p) = player_opt {
+            let use_flags = self
+                .item_use(target_id)
+                .map_or(0, |session| session.living_flags());
             if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
                 ident.id,
                 &[
@@ -1845,6 +1855,10 @@ impl ServerLevel {
                         crate::protocol::entity_data::EntityDataValue::Pose(
                             crate::protocol::entity_data::player_pose(p.sneaking),
                         ),
+                    ),
+                    (
+                        crate::protocol::entity_data::DATA_LIVING_FLAGS,
+                        crate::protocol::entity_data::EntityDataValue::Byte(use_flags),
                     ),
                     (
                         crate::protocol::entity_data::DATA_SKIN_PARTS,
