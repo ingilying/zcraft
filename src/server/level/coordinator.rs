@@ -597,6 +597,7 @@ impl DimensionActor {
                 target_pos,
                 reply,
             } => {
+                self.level.cancel_mining(entity_id);
                 let transfer = self
                     .level
                     .entities

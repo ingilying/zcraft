@@ -606,6 +606,9 @@ impl ServerLevel {
                 living.dead = true;
             }
         }
+        if died {
+            self.cancel_mining(victim_id);
+        }
         let player_name = self.entities.player(victim_id).map(|p| p.name.clone());
 
         if totem_used {

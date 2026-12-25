@@ -7,7 +7,7 @@
 
 use crate::api::BlockBreakEvent;
 use crate::core::{BlockPos, GameRegistries, Vec3};
-use crate::entity::{EntityId, EntityIdentity, GameMode, PlayerState, Transform};
+use crate::entity::{EntityId, EntityIdentity, GameMode, MiningSession, PlayerState, Transform};
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 use crate::world::BlockEntity;
 use crate::world::noise::coord_hash;
@@ -15,6 +15,12 @@ use crate::world::noise::coord_hash;
 use super::super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
+    pub(in crate::server::level) fn cancel_mining(&mut self, id: EntityId) {
+        if let Some(session) = self.entities.remove_one::<MiningSession>(id) {
+            self.broadcast_destruction(&self.entity_dimension(id), session.pos, id, 255);
+        }
+    }
+
     pub(in crate::server::level) async fn handle_break_block(
         &mut self,
         entity_id: EntityId,
@@ -22,7 +28,7 @@ impl ServerLevel {
         pos: BlockPos,
         sequence: i32,
     ) {
-        use crate::entity::mining::{MiningSession, calc_destroy_progress, session_progress};
+        use crate::entity::mining::{calc_destroy_progress, session_progress};
         let dim = self.entity_dimension(entity_id).to_owned();
         let previous_block = self.get_world_block_in(&dim, pos).await;
         let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = {
@@ -50,7 +56,7 @@ impl ServerLevel {
 
         match action {
             crate::protocol::packets::ServerboundPlayerAction::START_DESTROY_BLOCK => {
-                // START_DESTROY_BLOCK
+                self.cancel_mining(entity_id);
                 if previous_block == 0 {
                     self.send_to(
                         entity_id,
@@ -102,8 +108,9 @@ impl ServerLevel {
                         );
                     } else {
                         let stage = crate::entity::mining::crack_stage(progress.delta_per_tick);
-                        if let Some(player) = self.entities.player_mut(entity_id) {
-                            player.mining = Some(MiningSession {
+                        self.entities.insert_one(
+                            entity_id,
+                            MiningSession {
                                 pos,
                                 start_tick: self.current_tick,
                                 delta: progress.delta_per_tick,
@@ -112,8 +119,8 @@ impl ServerLevel {
                                 delayed_start_tick: 0,
                                 last_stage: stage,
                                 block_state: previous_block,
-                            });
-                        }
+                            },
+                        );
                         self.broadcast_destruction(&dim, pos, entity_id, stage);
                     }
                 }
@@ -123,25 +130,18 @@ impl ServerLevel {
             }
             crate::protocol::packets::ServerboundPlayerAction::ABORT_DESTROY_BLOCK => {
                 // ABORT_DESTROY_BLOCK
-                let mut had_session = false;
-                if let Some(player) = self.entities.player_mut(entity_id)
-                    && player.mining.as_ref().is_some_and(|m| m.pos == pos)
-                {
-                    player.mining = None;
-                    had_session = true;
-                }
-                if had_session {
-                    self.broadcast_destruction(&dim, pos, entity_id, 255);
+                if self.mining_session(entity_id).is_some_and(|m| m.pos == pos) {
+                    self.cancel_mining(entity_id);
                 }
             }
             crate::protocol::packets::ServerboundPlayerAction::STOP_DESTROY_BLOCK => {
                 // STOP_DESTROY_BLOCK
-                let has_matching = self
-                    .with_player(entity_id, |p| {
-                        p.mining.as_ref().is_some_and(|m| m.pos == pos)
-                    })
-                    .unwrap_or(false);
-                if !has_matching {
+                let session = self.mining_session(entity_id).filter(|m| m.pos == pos);
+                let Some(session) = session.as_ref().filter(|m| m.block_state == previous_block)
+                else {
+                    if session.is_some() {
+                        self.cancel_mining(entity_id);
+                    }
                     // Resync authoritative block state so client doesn't desync on missing session.
                     self.send_to(
                         entity_id,
@@ -158,42 +158,26 @@ impl ServerLevel {
                         ),
                     );
                     return;
-                }
+                };
 
                 let cur_delta = self.calc_player_block_delta(&dim, entity_id, previous_block);
-                let progress = self
-                    .with_player(entity_id, |p| {
-                        p.mining
-                            .as_ref()
-                            .map(|s| session_progress(s, self.current_tick).max(s.accumulated))
-                    })
-                    .flatten()
-                    .unwrap_or(0.0);
-
+                let progress = session_progress(session, self.current_tick);
                 if progress >= 0.7 || cur_delta >= 1.0 {
-                    if let Some(player) = self.entities.player_mut(entity_id) {
-                        player.mining = None;
-                    }
-                    self.broadcast_destruction(&dim, pos, entity_id, 255);
+                    self.cancel_mining(entity_id);
                     self.break_block_now(entity_id, &dim, pos, previous_block, tool.clone(), true)
                         .await;
                 } else if cur_delta > 0.0 {
                     // Vanilla `hasDelayedDestroy`: keep the session alive so `tick_player_mining`
                     // completes the break as soon as accumulated progress reaches 1.0.
-                    if let Some(session) = self
-                        .entities
-                        .player_mut(entity_id)
-                        .and_then(|p| p.mining.as_mut())
+                    if let Some(session) =
+                        self.entities.query_one_mut::<&mut MiningSession>(entity_id)
                     {
                         session.delayed_destroy = true;
                         session.delayed_start_tick = self.current_tick;
                         session.delta = cur_delta;
                     }
                 } else {
-                    if let Some(player) = self.entities.player_mut(entity_id) {
-                        player.mining = None;
-                    }
-                    self.broadcast_destruction(&dim, pos, entity_id, 255);
+                    self.cancel_mining(entity_id);
                     self.send_to(
                         entity_id,
                         OutboundPacket::new(
@@ -285,65 +269,44 @@ impl ServerLevel {
     }
 
     pub(in crate::server::level) async fn tick_player_mining(&mut self) {
-        use crate::entity::mining::crack_stage;
-        let active: Vec<(EntityId, String, BlockPos, u32)> = self
+        use crate::server::level::systems::mining::{MiningStep, advance};
+        let active: Vec<_> = self
             .entities
-            .query::<(&EntityIdentity, &PlayerState)>()
+            .query::<(&EntityIdentity, &MiningSession)>()
             .iter()
-            .filter_map(|(ident, p)| {
-                let s = p.mining.as_ref()?;
-                Some((ident.id, ident.dimension.clone(), s.pos, s.block_state))
-            })
+            .map(|(ident, s)| (ident.id, ident.dimension.clone(), s.pos, s.block_state))
             .collect();
 
         let mut updates: Vec<(String, BlockPos, EntityId, u8)> = Vec::new();
-        let mut to_break: Vec<(EntityId, String, BlockPos, u32, crate::entity::ItemStack)> =
-            Vec::new();
+        let mut to_break = Vec::new();
         let mut to_rollback: Vec<(EntityId, BlockPos, u32)> = Vec::new();
 
         for (eid, dim, pos, expected_state) in active {
             let current_state = self.get_world_block_sync(&dim, pos);
             if current_state == 0 || current_state != expected_state {
-                if let Some(player) = self.entities.player_mut(eid) {
-                    player.mining = None;
-                }
+                self.entities.remove_one::<MiningSession>(eid);
+                to_rollback.push((eid, pos, current_state));
                 updates.push((dim, pos, eid, 255));
                 continue;
             }
 
             let delta = self.calc_player_block_delta(&dim, eid, current_state);
-            let now = self.current_tick;
-            let Some(player) = self.entities.player_mut(eid) else {
+            let Some(session) = self.entities.query_one_mut::<&mut MiningSession>(eid) else {
                 continue;
             };
-            let tool = player.inventory.held_item().clone();
-            let Some(session) = player.mining.as_mut() else {
-                continue;
-            };
-
-            session.delta = delta;
-            session.accumulated = (session.accumulated + delta).min(1.0);
-
-            // Complete delayed destroy or instant-break catch-up once accumulated reaches 1.0.
-            if session.accumulated >= 1.0 && (session.delayed_destroy || delta >= 1.0) {
-                player.mining = None;
-                updates.push((dim.clone(), pos, eid, 255));
-                to_break.push((eid, dim, pos, current_state, tool));
-                continue;
-            }
-
-            // Cap delayed destroy wait window (20 ticks) to prevent stale/spoofed sessions hanging.
-            if session.delayed_destroy && now.saturating_sub(session.delayed_start_tick) >= 20 {
-                player.mining = None;
-                updates.push((dim, pos, eid, 255));
-                to_rollback.push((eid, pos, current_state));
-                continue;
-            }
-
-            let stage = crack_stage(session.accumulated);
-            if stage != session.last_stage {
-                session.last_stage = stage;
-                updates.push((dim, pos, eid, stage));
+            match advance(session, self.current_tick, delta) {
+                MiningStep::Continue => (),
+                MiningStep::Crack(stage) => updates.push((dim, pos, eid, stage)),
+                MiningStep::Complete => {
+                    self.entities.remove_one::<MiningSession>(eid);
+                    updates.push((dim.clone(), pos, eid, 255));
+                    to_break.push((eid, dim, pos, current_state));
+                }
+                MiningStep::Timeout => {
+                    self.entities.remove_one::<MiningSession>(eid);
+                    updates.push((dim, pos, eid, 255));
+                    to_rollback.push((eid, pos, current_state));
+                }
             }
         }
 
@@ -359,7 +322,26 @@ impl ServerLevel {
                 ),
             );
         }
-        for (eid, dim, pos, prev_block, tool) in to_break {
+        // Archetype iteration order must not decide simultaneous claims on one block.
+        to_break.sort_unstable_by_key(|entry| entry.0);
+        for (eid, dim, pos, prev_block) in to_break {
+            if self.entity_dimension(eid) != dim {
+                continue;
+            }
+            let state = self.get_world_block_sync(&dim, pos);
+            if state != prev_block {
+                self.send_to(
+                    eid,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_BLOCK_UPDATE,
+                        encode_block_update(pos, state as i32),
+                    ),
+                );
+                continue;
+            }
+            let Some(tool) = self.with_player(eid, |p| p.inventory.held_item().clone()) else {
+                continue;
+            };
             self.break_block_now(eid, &dim, pos, prev_block, tool, true)
                 .await;
         }

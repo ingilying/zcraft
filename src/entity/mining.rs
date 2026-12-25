@@ -4,7 +4,7 @@ use crate::core::{BlockPos, GameplayTables};
 
 use super::ItemStack;
 
-/// Active survival mining session stored in `PlayerData`.
+/// Active survival mining session component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MiningSession {
     pub pos: BlockPos,

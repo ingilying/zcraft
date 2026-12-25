@@ -18,6 +18,13 @@ use crate::nbt::NbtCompound;
 use super::ServerLevel;
 
 impl ServerLevel {
+    /// Snapshot of the player's active block breaking session.
+    pub fn mining_session(&self, id: EntityId) -> Option<crate::entity::MiningSession> {
+        self.entities
+            .get_comp::<crate::entity::MiningSession>(id)
+            .map(|s| (*s).clone())
+    }
+
     /// Total number of live entities currently owned by this level.
     pub fn entity_count(&self) -> usize {
         self.entities.len()
@@ -45,6 +52,10 @@ impl ServerLevel {
 
     /// Updates an entity's dimension string directly.
     pub fn set_entity_dimension(&mut self, id: EntityId, dim: impl Into<String>) -> bool {
+        let dim = dim.into();
+        if self.entity_dimension(id) != dim {
+            self.cancel_mining(id);
+        }
         self.entities.set_dimension(id, dim)
     }
 

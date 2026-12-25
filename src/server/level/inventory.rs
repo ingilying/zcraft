@@ -42,7 +42,7 @@ impl ServerLevel {
             player.inventory.selected_hotbar = slot.min(8);
             player.ticks_since_last_attack = 0;
             player.using_item = None;
-            player.mining = None;
+            self.cancel_mining(entity_id);
         }
         if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
             entity_id,

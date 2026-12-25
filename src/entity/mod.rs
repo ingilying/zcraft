@@ -193,7 +193,6 @@ pub struct PlayerData {
     pub main_hand: u8,
     pub next_container_id: u8,
     pub open_menu: Option<OpenMenu>,
-    pub mining: Option<MiningSession>,
     pub ticks_since_last_attack: u32,
     pub using_item: Option<UsingItem>,
     pub effects: Vec<ActiveEffect>,

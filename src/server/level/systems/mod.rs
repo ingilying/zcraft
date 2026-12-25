@@ -1,4 +1,5 @@
 //! Synchronous simulation steps driven by ServerLevel in tick order.
+pub(super) mod mining;
 
 use crate::entity::{EntityStore, LivingStats, PlayerState};
 

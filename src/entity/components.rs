@@ -188,7 +188,6 @@ impl PlayerBundle {
                 main_hand: 1,
                 next_container_id: 1,
                 open_menu: None,
-                mining: None,
                 ticks_since_last_attack: 0,
                 using_item: None,
                 effects: Vec::new(),

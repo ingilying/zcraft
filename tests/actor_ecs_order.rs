@@ -1,0 +1,321 @@
+use std::sync::{Arc, atomic::AtomicI32};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+use zcraft::core::{BlockPos, GameRegistries};
+use zcraft::entity::{GameMode, ItemStack};
+use zcraft::protocol::packets::{ServerboundPlayerAction as Action, encode_block_changed_ack, ids};
+use zcraft::server::TickMetrics;
+use zcraft::server::level::{LevelAction, LevelHandle, OutboundPacket, ServerLevel};
+use zcraft::world::{ChunkManager, SuperflatGenerator};
+
+const TARGET: BlockPos = BlockPos::new(1, -48, 0);
+async fn miner() -> (
+    ServerLevel,
+    LevelHandle,
+    mpsc::UnboundedReceiver<OutboundPacket>,
+) {
+    let (mut level, handle) = ServerLevel::new(
+        Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        ))),
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(100)),
+        watch::channel(false).0,
+    );
+    level.natural_spawning_enabled = false;
+    level.set_gameplay_data(Arc::new(zcraft::world::GameplayDataPack::embedded()));
+    let (tx, rx) = mpsc::unbounded_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::from_u128(1),
+        name: "Miner".into(),
+        properties: vec![],
+        view_distance: 2,
+        tx,
+    });
+    level.tick().await;
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap(),
+            );
+            p.inventory.selected_hotbar = 0;
+        })
+        .unwrap();
+    level.set_entity_on_ground(1, true);
+    level
+        .set_world_block(
+            TARGET,
+            GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap(),
+        )
+        .await;
+    (level, handle, rx)
+}
+fn mine(handle: &LevelHandle, action: i32, pos: BlockPos, sequence: i32) {
+    handle.send(LevelAction::PlayerBreakBlock {
+        entity_id: 1,
+        action,
+        pos,
+        sequence,
+    });
+}
+
+#[tokio::test]
+async fn slot_change_cancels_before_stop_and_preserves_acks() {
+    let (mut level, h, mut rx) = miner().await;
+    let stone = level.get_world_block(TARGET).await;
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 127);
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 1,
+    });
+    level.tick().await;
+    assert!(level.mining_session(1).is_none());
+    mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 128);
+    level.tick().await;
+    assert_eq!(level.get_world_block(TARGET).await, stone);
+    let mut acks = vec![];
+    while let Ok(packet) = rx.try_recv() {
+        if packet.id == ids::PLAY_CB_BLOCK_CHANGED_ACK {
+            acks.push(packet.body.to_vec());
+        }
+    }
+    assert_eq!(
+        acks,
+        [
+            encode_block_changed_ack(127).to_vec(),
+            encode_block_changed_ack(128).to_vec()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn abort_then_restart_advances_only_new_target_while_frozen() {
+    let (mut level, h, _rx) = miner().await;
+    let other = BlockPos::new(2, -48, 0);
+    let stone = level.get_world_block(TARGET).await;
+    level.set_world_block(other, stone).await;
+    level.with_player_mut(1, |p| p.portal_cooldown = 2).unwrap();
+    level.tick_rate.set_frozen(true);
+    let tick = level.current_tick;
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    mine(&h, Action::ABORT_DESTROY_BLOCK, TARGET, 2);
+    mine(&h, Action::START_DESTROY_BLOCK, other, 3);
+    level.tick().await;
+    let session = level.mining_session(1).unwrap();
+    assert_eq!(session.pos, other);
+    level.tick().await;
+    assert_eq!(level.current_tick, tick);
+    assert!(level.mining_session(1).unwrap().accumulated > session.accumulated);
+    assert_eq!(level.with_player(1, |p| p.portal_cooldown), Some(2));
+    level.tick_rate.set_frozen(false);
+    level.tick().await;
+    assert_eq!(level.current_tick, tick + 1);
+    assert_eq!(level.with_player(1, |p| p.portal_cooldown), Some(1));
+    assert_eq!(level.get_world_block(TARGET).await, stone);
+}
+
+#[tokio::test]
+async fn placement_and_attack_observe_interleaved_slot_changes() {
+    use zcraft::core::{Direction, Vec3};
+    let (mut level, h, _rx) = miner().await;
+    level.set_entity_position(1, Vec3::new(0.5, -48., 0.5));
+    let pig = level
+        .spawn_mob(zcraft::entity::MobKind::Pig, Vec3::new(0.5, -48., 2.0))
+        .unwrap();
+    let hp = level.entity_health(pig).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(37, ItemStack::from_name("minecraft:oak_planks", 2).unwrap());
+            p.inventory
+                .set(38, ItemStack::from_name("minecraft:iron_sword", 1).unwrap());
+        })
+        .unwrap();
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 1,
+    });
+    h.send(LevelAction::PlayerPlaceBlock {
+        entity_id: 1,
+        hand: 0,
+        pos: TARGET,
+        direction: Direction::Up,
+        click_x: 0.5,
+        click_y: 1.,
+        click_z: 0.5,
+        inside: false,
+        sequence: 1,
+    });
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 2,
+    });
+    h.send(LevelAction::PlayerAttack {
+        attacker_id: 1,
+        target_id: pig,
+    });
+    level.tick().await;
+    assert_eq!(
+        level.get_world_block(BlockPos::new(1, -47, 0)).await,
+        GameRegistries::global()
+            .block_state_id("minecraft:oak_planks")
+            .unwrap()
+    );
+    assert!(level.entity_health(pig).unwrap() < hp);
+    level
+        .with_player(1, |p| {
+            assert_eq!(p.inventory.selected_hotbar, 2);
+            assert_eq!(p.inventory.get(37).count, 1);
+            assert_eq!(p.inventory.get(38).components().damage, Some(1));
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn stop_cannot_break_replacement_block() {
+    let (mut level, h, _rx) = miner().await;
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(level.mining_session(1).unwrap().accumulated >= 0.7);
+    let replacement = GameRegistries::global()
+        .block_state_id("minecraft:dirt")
+        .unwrap();
+    level.set_world_block(TARGET, replacement).await;
+    mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
+    level.tick().await;
+    assert!(level.mining_session(1).is_none());
+    assert_eq!(level.get_world_block(TARGET).await, replacement);
+    assert_eq!(level.count_item_entities(|_| true), 0);
+}
+
+fn tool_damage(level: &ServerLevel, id: i32) -> i32 {
+    level
+        .with_player(id, |p| {
+            p.inventory.held_item().components().damage.unwrap_or(0)
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cancelled_delayed_break_has_no_drops_or_tool_damage() {
+    use zcraft::api::{BlockBreakEvent, Cancellable};
+    let (mut level, h, _rx) = miner().await;
+    let stone = level.get_world_block(TARGET).await;
+    let calls = Arc::new(AtomicI32::new(0));
+    let count = calls.clone();
+    level.events.on::<BlockBreakEvent, _>(move |ev| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ev.set_cancelled(true);
+    });
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
+    for _ in 0..9 {
+        level.tick().await;
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(level.mining_session(1).is_none());
+    assert_eq!(level.get_world_block(TARGET).await, stone);
+    assert_eq!(tool_damage(&level, 1), 0);
+    assert_eq!(level.count_item_entities(|_| true), 0);
+}
+
+#[tokio::test]
+async fn simultaneous_delayed_breaks_settle_once() {
+    let (mut level, h, _rx) = miner().await;
+    let (tx, _second) = mpsc::unbounded_channel();
+    h.send(LevelAction::PlayerJoin {
+        entity_id: 2,
+        uuid: Uuid::from_u128(2),
+        name: "Second".into(),
+        properties: vec![],
+        view_distance: 2,
+        tx,
+    });
+    level.tick().await;
+    level
+        .with_player_mut(2, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap(),
+            );
+            p.inventory.selected_hotbar = 0;
+        })
+        .unwrap();
+    for id in [2, 1] {
+        level.set_entity_on_ground(id, true);
+        for (action, sequence) in [
+            (Action::START_DESTROY_BLOCK, 1),
+            (Action::STOP_DESTROY_BLOCK, 2),
+        ] {
+            h.send(LevelAction::PlayerBreakBlock {
+                entity_id: id,
+                action,
+                pos: TARGET,
+                sequence,
+            });
+        }
+    }
+    level.tick().await;
+    for id in [1, 2] {
+        assert!(level.mining_session(id).unwrap().delayed_destroy);
+    }
+    for _ in 0..8 {
+        level.tick().await;
+    }
+    assert_eq!(level.get_world_block(TARGET).await, 0);
+    assert_eq!(tool_damage(&level, 1), 1);
+    assert_eq!(tool_damage(&level, 2), 0);
+    assert_eq!(level.count_item_entities(|_| true), 1);
+    for id in [1, 2] {
+        assert!(level.mining_session(id).is_none());
+    }
+}
+
+#[tokio::test]
+async fn transfer_cancels_mining_even_with_identical_destination_block() {
+    use zcraft::server::level::DimensionWorld;
+    use zcraft::world::{DIM_THE_NETHER, DimensionTypeDef};
+    let (mut level, h, _rx) = miner().await;
+    let spawn = level.entity_position(1).unwrap();
+    level.register_dimension(DimensionWorld {
+        id: DIM_THE_NETHER.into(),
+        dimension_type: DimensionTypeDef::nether_default(),
+        dimension_type_id: 1,
+        sea_level: 32,
+        is_flat: true,
+        spawn_pos: spawn,
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        ))),
+        entity_activation: Default::default(),
+        chunk_unload_delay_secs: 60,
+        runtime: Default::default(),
+    });
+    let stone = level.get_world_block(TARGET).await;
+    level
+        .set_world_block_in(DIM_THE_NETHER, TARGET, stone)
+        .await;
+    mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+    level.tick().await;
+    assert!(level.mining_session(1).is_some());
+    assert!(
+        level
+            .transfer_player_dimension(1, DIM_THE_NETHER, Some(spawn))
+            .await
+    );
+    assert!(level.mining_session(1).is_none());
+    mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
+    level.tick().await;
+    assert_eq!(
+        level.get_world_block_in(DIM_THE_NETHER, TARGET).await,
+        stone
+    );
+}
