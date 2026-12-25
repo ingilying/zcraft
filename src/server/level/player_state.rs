@@ -858,204 +858,23 @@ impl ServerLevel {
     }
 
     pub(super) fn tick_player_survival(&mut self) {
-        use crate::entity::ActiveEffect;
-        use crate::entity::hunger;
-        let mut health_packets: Vec<(EntityId, Vec<u8>)> = Vec::new();
-        let mut expired_effects: Vec<(EntityId, u32)> = Vec::new();
-        let mut pose_updates: Vec<EntityId> = Vec::new();
-        let mut starve_ids: Vec<EntityId> = Vec::new();
-        let mut ended_use: Vec<EntityId> = Vec::new();
-        let mut completed_use: Vec<(EntityId, usize, Vec<u8>)> = Vec::new();
-        let mut potion_uses: Vec<(EntityId, Option<String>)> = Vec::new();
-        let mut periodic_effects: Vec<(EntityId, String, i32)> = Vec::new();
-        let mut elytra_damage_ids: Vec<EntityId> = Vec::new();
-        let mut overworld_players = 0usize;
-        let mut overworld_sleeping_ready = 0usize;
-        let mut sleeping_ids: Vec<EntityId> = Vec::new();
-
-        for (ident, tf, living, player, using) in self.entities.query_mut::<(
-            &EntityIdentity,
-            &Transform,
-            &mut LivingStats,
-            &mut PlayerState,
-            Option<&mut crate::entity::UsingItem>,
-        )>() {
-            let id = ident.id;
-            self.profile
-                .count(crate::server::level::TickPhase::Survival, 1);
-            let is_overworld = ident.dimension == crate::world::DIM_OVERWORLD;
-            let on_ground = tf.on_ground;
-            player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);
-            player.shield_cooldown_ticks = player.shield_cooldown_ticks.saturating_sub(1);
-
-            // Sleep progression
-            if is_overworld {
-                overworld_players += 1;
-                if player.sleeping_pos.is_some() {
-                    player.sleep_ticks = player.sleep_ticks.saturating_add(1);
-                    sleeping_ids.push(id);
-                    if player.sleep_ticks >= 100 {
-                        overworld_sleeping_ready += 1;
-                    }
-                }
-            }
-
-            // Elytra gliding physics & durability tick
-            if player.fall_flying {
-                if on_ground || player.flying {
-                    player.fall_flying = false;
-                    player.fall_flying_ticks = 0;
-                    pose_updates.push(id);
-                } else {
-                    player.fall_flying_ticks = player.fall_flying_ticks.saturating_add(1);
-                    if player.fall_flying_ticks.is_multiple_of(20)
-                        && matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
-                    {
-                        elytra_damage_ids.push(id);
-                    }
-                    living.fall_distance = 0.0;
-                }
-            }
-
-            // Status effect duration countdown.
-            let mut retained: Vec<ActiveEffect> = Vec::with_capacity(player.effects.len());
-            for mut effect in player.effects.drain(..) {
-                if effect.tick() {
-                    if effect.duration > 0
-                        && let Some(name) =
-                            crate::core::GameplayTables::global().mob_effect_name(effect.effect_id)
-                    {
-                        let interval = (50 >> effect.amplifier.clamp(0, 6)).max(1);
-                        if effect.duration % interval == 0 {
-                            periodic_effects.push((id, name.to_owned(), effect.amplifier));
-                        }
-                    }
-                    retained.push(effect);
-                } else {
-                    expired_effects.push((id, effect.effect_id));
-                }
-            }
-            player.effects = retained;
-
-            // Active item use (eating/bow/shield).
-            if let Some(using) = using {
-                if !using.matches(player) {
-                    ended_use.push(id);
-                } else {
-                    let stack = player.inventory.get(using.slot);
-                    using.ticks = using.ticks.saturating_add(1);
-                    let props = crate::core::GameplayTables::global().item_props(stack.item_id);
-                    let name = crate::core::GameRegistries::global()
-                        .items
-                        .get_key_by_id(stack.item_id)
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
-                    let finish = ((props.nutrition > 0 || name.contains("potion"))
-                        && props.eat_ticks > 0
-                        && using.ticks >= u32::from(props.eat_ticks))
-                        || (name == "minecraft:milk_bucket" && using.ticks >= 32);
-                    if finish {
-                        ended_use.push(id);
-                        let stack = stack.clone();
-                        if name == "minecraft:milk_bucket" {
-                            let cleared: Vec<u32> =
-                                player.effects.drain(..).map(|ef| ef.effect_id).collect();
-                            for eid in cleared {
-                                expired_effects.push((id, eid));
-                            }
-                            if matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
-                                && let Some(bucket) = ItemStack::from_name("minecraft:bucket", 1)
-                            {
-                                player.inventory.set(using.slot, bucket.clone());
-                                let state_id = player.inventory.next_state_id();
-                                let slot_pkt = crate::protocol::packets::encode_container_set_slot(
-                                    0,
-                                    state_id,
-                                    using.slot as i16,
-                                    &bucket,
-                                );
-                                completed_use.push((id, using.slot, slot_pkt));
-                            }
-                            continue;
-                        }
-                        if props.nutrition > 0 {
-                            hunger::eat_food(living, props.nutrition, props.saturation);
-                        }
-                        let consumes_item =
-                            matches!(player.game_mode, GameMode::Survival | GameMode::Adventure);
-                        let mut new_stack = stack.clone();
-                        if consumes_item {
-                            new_stack.split(1);
-                            if name == "minecraft:potion"
-                                && let Some(bottle) =
-                                    ItemStack::from_name("minecraft:glass_bottle", 1)
-                            {
-                                if new_stack.is_empty() {
-                                    new_stack = bottle;
-                                } else {
-                                    let _ = player.inventory.add_item(bottle);
-                                }
-                            }
-                            player.inventory.set(using.slot, new_stack.clone());
-                        }
-                        let state_id = player.inventory.next_state_id();
-                        let slot_pkt = crate::protocol::packets::encode_container_set_slot(
-                            0,
-                            state_id,
-                            using.slot as i16,
-                            &new_stack,
-                        );
-                        completed_use.push((id, using.slot, slot_pkt));
-                        let health_pkt = crate::protocol::packets::encode_set_health(
-                            living.health,
-                            living.food,
-                            living.saturation,
-                        );
-                        health_packets.push((id, health_pkt));
-                        // Potion effect application hook.
-                        if name.contains("potion") {
-                            potion_uses.push((id, stack.components().potion_id.clone()));
-                        }
-                    }
-                }
-            }
-
-            let mut health_changed = false;
-            while living.exhaustion >= hunger::EXHAUSTION_THRESHOLD {
-                hunger::add_exhaustion(living, 0.0);
-                health_changed = true;
-            }
-            if let Some(interval) = hunger::regen_interval(living.food, living.saturation) {
-                player.regen_timer = player.regen_timer.saturating_add(1);
-                if player.regen_timer >= interval {
-                    player.regen_timer = 0;
-                    if living.health < living.max_health && living.health > 0.0 {
-                        living.health = (living.health + 1.0).min(living.max_health);
-                        hunger::add_exhaustion(living, 6.0);
-                        health_changed = true;
-                    }
-                }
-            } else {
-                player.regen_timer = 0;
-            }
-            if hunger::should_starve(living, &mut player.starve_timer) && living.health > 1.0 {
-                starve_ids.push(id);
-            }
-            if living.food <= 6 && player.sprinting {
-                player.sprinting = false;
-                pose_updates.push(id);
-            }
-            if health_changed {
-                health_packets.push((
-                    id,
-                    crate::protocol::packets::encode_set_health(
-                        living.health,
-                        living.food,
-                        living.saturation,
-                    ),
-                ));
-            }
-        }
+        use super::systems::survival::{SurvivalEffects, advance};
+        let SurvivalEffects {
+            health_packets,
+            expired_effects,
+            pose_updates,
+            starve_ids,
+            ended_use,
+            completed_use,
+            potion_uses,
+            periodic_effects,
+            elytra_damage_ids,
+            sleeping_ids,
+            overworld_players,
+            overworld_sleeping_ready,
+            players,
+        } = advance(&mut self.entities);
+        self.profile.count(super::TickPhase::Survival, players);
 
         // Structural changes are safe once the survival query has ended.
         for id in ended_use {

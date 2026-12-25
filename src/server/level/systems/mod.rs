@@ -2,3 +2,52 @@
 pub(super) mod activation;
 pub(super) mod cooldown;
 pub(super) mod mining;
+pub(super) mod survival;
+
+#[cfg(test)]
+mod tests {
+    use super::survival;
+    use crate::core::{BlockPos, Vec3};
+    use crate::entity::{EntityId, EntityStore, GameMode, PlayerBundle};
+    use crate::world::{DIM_OVERWORLD, DIM_THE_NETHER};
+    use uuid::Uuid;
+
+    fn add_player(entities: &mut EntityStore, id: EntityId, dim: &str, x: f64, mode: GameMode) {
+        let uuid = Uuid::from_u128(id as u128);
+        let mut player = PlayerBundle::new(
+            id,
+            uuid,
+            id.to_string(),
+            vec![],
+            dim.into(),
+            Vec3::new(x, 0., 0.),
+            2,
+        );
+        player.player.game_mode = mode;
+        entities.spawn_bundle(id, uuid, player);
+    }
+
+    #[test]
+    fn survival_defers_damage_and_counts_only_overworld_sleepers() {
+        let mut entities = EntityStore::new();
+        add_player(&mut entities, 1, DIM_OVERWORLD, 0., GameMode::Survival);
+        add_player(&mut entities, 2, DIM_THE_NETHER, 0., GameMode::Survival);
+        let p = entities.player_mut(1).unwrap();
+        p.sleeping_pos = Some(BlockPos::new(0, 0, 0));
+        p.sleep_ticks = 99;
+        p.starve_timer = 79;
+        let living = entities.living_mut(1).unwrap();
+        living.food = 0;
+        let health = living.health;
+        let effects = survival::advance(&mut entities);
+        assert_eq!(effects.players, 2);
+        assert_eq!(
+            (effects.overworld_players, effects.overworld_sleeping_ready),
+            (1, 1)
+        );
+        assert_eq!(effects.sleeping_ids, [1]);
+        assert_eq!(effects.starve_ids, [1]);
+        assert_eq!(entities.living_mut(1).unwrap().health, health);
+        assert!(survival::advance(&mut entities).starve_ids.is_empty());
+    }
+}
