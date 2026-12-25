@@ -278,6 +278,20 @@ impl ServerLevel {
 
     /// Reconciles per-dimension `runtime.entity_ids` partitions with `self.entities`.
     pub fn sync_dimension_entity_partitions(&mut self) {
+        if self.dimensions.len() == 1
+            && let Some((id, dim)) = self.dimensions.iter_mut().next()
+        {
+            let ids = &mut dim.runtime.entity_ids;
+            ids.clear();
+            ids.extend(
+                self.entities
+                    .query::<&crate::entity::EntityIdentity>()
+                    .iter()
+                    .filter(|ident| ident.dimension == *id)
+                    .map(|ident| ident.id),
+            );
+            return;
+        }
         for dim in self.dimensions.values_mut() {
             dim.runtime.entity_ids.clear();
         }

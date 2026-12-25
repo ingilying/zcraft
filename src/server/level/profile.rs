@@ -33,6 +33,12 @@ pub enum TickPhase {
     Tnt,
     BlockEntities,
     Replication,
+    // Nested measurements. Replication still includes all of these stages.
+    ReplicationTransforms,
+    ReplicationEncode,
+    ReplicationBroadcast,
+    ReplicationVisibility,
+    ReplicationFlush,
     // Keep last. The fixed-size frame below uses this discriminant.
     Autosave,
 }
@@ -58,6 +64,7 @@ struct Sample {
 type Frame = [Sample; TickPhase::Autosave as usize + 1];
 
 struct Profile {
+    details: bool,
     frames: VecDeque<Frame>,
     current: Frame,
     last: Instant,
@@ -78,6 +85,24 @@ impl Profiler {
     pub fn count(&mut self, phase: TickPhase, work: usize) {
         if let Some(p) = self.0.as_mut() {
             p.current[phase as usize].work += work;
+        }
+    }
+
+    #[inline]
+    pub fn start_detail(&self) -> Option<Instant> {
+        self.0
+            .as_ref()
+            .filter(|p| p.details)
+            .map(|_| Instant::now())
+    }
+
+    #[inline]
+    pub fn detail(&mut self, phase: TickPhase, start: Option<Instant>, work: usize) {
+        if let (Some(p), Some(start)) = (self.0.as_mut(), start) {
+            let sample = &mut p.current[phase as usize];
+            sample.phase = Some(phase);
+            sample.elapsed += start.elapsed();
+            sample.work += work;
         }
     }
 
@@ -154,11 +179,19 @@ impl ServerLevel {
     pub fn set_tick_profiling(&mut self, enabled: bool) {
         self.profile.0 = enabled.then(|| {
             Box::new(Profile {
+                details: false,
                 frames: VecDeque::with_capacity(WINDOW),
                 current: Default::default(),
                 last: Instant::now(),
             })
         });
+    }
+
+    /// Enable nested replication timers on an active profile. Per-entity timing adds overhead.
+    pub fn set_replication_profiling(&mut self, enabled: bool) {
+        if let Some(p) = self.profile.0.as_mut() {
+            p.details = enabled;
+        }
     }
 
     /// Only ticks on which a stage ran contribute to its statistics.
@@ -186,6 +219,7 @@ mod tests {
             frames.push_back(frame);
         }
         let profile = Profiler(Some(Box::new(Profile {
+            details: false,
             current: Frame::default(),
             frames,
             last: Instant::now(),

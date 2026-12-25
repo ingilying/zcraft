@@ -425,6 +425,7 @@ pub struct ServerLevel {
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
+    transform_packets: Vec<OutboundPacket>,
     navigation_scratch: mob_ai::NavigationScratch,
     profile: profile::Profiler,
     pub current_tick: u64,
@@ -489,6 +490,7 @@ impl ServerLevel {
             activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
+            transform_packets: Vec::with_capacity(2),
             navigation_scratch: Default::default(),
             profile: profile::Profiler::default(),
             current_tick: 0,
@@ -922,9 +924,7 @@ impl ServerLevel {
                 }
                 self.sweep_idle_chunks().await;
                 self.profile.mark(TickPhase::Pause);
-                self.net.flush_tick_batch();
-                self.evict_overflowed_connections();
-                self.profile.mark(TickPhase::Replication);
+                self.finish_replication();
                 self.profile.finish();
                 let elapsed_ns = start.elapsed().as_nanos() as u64;
                 self.metrics.record_tick(elapsed_ns);
@@ -965,9 +965,7 @@ impl ServerLevel {
             self.tick_player_mining().await;
             self.profile.mark(TickPhase::Mining);
             self.flush_dirty_transforms();
-            self.net.flush_tick_batch();
-            self.evict_overflowed_connections();
-            self.profile.mark(TickPhase::Replication);
+            self.finish_replication();
             self.profile.finish();
             let elapsed_ns = start.elapsed().as_nanos() as u64;
             self.metrics.record_tick(elapsed_ns);
@@ -1059,9 +1057,7 @@ impl ServerLevel {
 
         // 8. Sync & batch flush
         self.flush_dirty_transforms();
-        self.net.flush_tick_batch();
-        self.evict_overflowed_connections();
-        self.profile.mark(TickPhase::Replication);
+        self.finish_replication();
 
         // Consume one sprint tick if tick-sprinting is active.
         self.tick_rate.consume_sprint_tick();
@@ -2046,6 +2042,10 @@ impl ServerLevel {
             dim.runtime.tracker.sync_dimension(&self.entities, dim_id)
         };
 
+        self.send_tracker_diff(diff);
+    }
+
+    fn send_tracker_diff(&self, diff: TrackerSyncDiff) {
         // Encode each newly-entered target's spawn packets once (zero-copy `Bytes`), then wrap
         // each observer's combined spawn packets in one `BundleDelimiter` batch per 4096 packets.
         if !diff.entered.is_empty() {
@@ -2102,6 +2102,15 @@ impl ServerLevel {
         self.net.buffer_growths()
     }
 
+    fn finish_replication(&mut self) {
+        let start = self.profile.start_detail();
+        let sent = self.net.flush_tick_batch();
+        self.evict_overflowed_connections();
+        self.profile
+            .detail(TickPhase::ReplicationFlush, start, sent);
+        self.profile.mark(TickPhase::Replication);
+    }
+
     fn evict_overflowed_connections(&mut self) {
         loop {
             let evicted = self.net.take_overflowed();
@@ -2125,17 +2134,34 @@ impl ServerLevel {
     /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
     /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
+        let start = self.profile.start_detail();
         let changed = systems::replication::flush_transforms(
             &mut self.entities,
             &mut self.dimensions,
             &self.net,
+            &mut self.profile,
+            &mut self.transform_packets,
         );
+        self.profile
+            .detail(TickPhase::ReplicationTransforms, start, self.entities.len());
         self.profile.count(TickPhase::Replication, changed);
+        let start = self.profile.start_detail();
 
-        let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();
-        for dim_id in &dim_ids {
-            self.sync_dimension_tracker(dim_id);
+        let mut diffs = Vec::new();
+        for (id, dim) in &mut self.dimensions {
+            let diff = dim.runtime.tracker.finish_sync(&self.entities, id);
+            if !diff.entered.is_empty() || !diff.left.is_empty() {
+                diffs.push(diff);
+            }
         }
+        for diff in diffs {
+            self.send_tracker_diff(diff);
+        }
+        self.profile.detail(
+            TickPhase::ReplicationVisibility,
+            start,
+            self.dimensions.len(),
+        );
         self.entities.debug_assert_invariants();
     }
 }
