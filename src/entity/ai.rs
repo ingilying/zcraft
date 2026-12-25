@@ -4,6 +4,8 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
+use tinyvec::ArrayVec;
+
 use crate::core::{BlockPos, Direction, MobCategory, Vec3};
 
 /// Supported multi-dimension passive, neutral, tameable, and hostile mob species.
@@ -280,8 +282,9 @@ impl MobKind {
 }
 
 /// Modular AI goal types evaluated by `GoalSelector`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
+    #[default]
     RandomStroll,
     Panic,
     TemptAndBreed,
@@ -290,6 +293,7 @@ pub enum MobGoal {
     RangedBow,
     CreeperSwell,
     EndermanAnger,
+    // Keep last. GoalSelector reserves one slot per distinct goal.
     NetherMob,
 }
 
@@ -311,7 +315,8 @@ pub const GOAL_TARGET: u8 = 8;
 /// until it fails `can_continue` or a strictly higher-priority goal replaces it.
 #[derive(Debug, Clone, Default)]
 pub struct GoalSelector {
-    running: Vec<MobGoal>,
+    // Each distinct goal can run at most once. Keep insertion order for callbacks and stop_all.
+    running: ArrayVec<[MobGoal; MobGoal::NetherMob as usize + 1]>,
     disabled_flags: u8,
 }
 
@@ -337,7 +342,7 @@ impl GoalSelector {
     pub fn stop_all(&mut self) -> GoalChanges {
         GoalChanges {
             started: Vec::new(),
-            stopped: std::mem::take(&mut self.running),
+            stopped: self.running.drain(..).collect(),
         }
     }
 
@@ -734,6 +739,61 @@ mod tests {
         .expect("dry detour");
         assert!(!path.contains(&BlockPos::new(2, 0, 0)));
         assert_eq!(*path.last().unwrap(), goal);
+    }
+
+    #[test]
+    fn inline_goals_keep_start_and_stop_order_at_full_capacity() {
+        use MobGoal::*;
+        let goals = [
+            Panic,
+            RandomStroll,
+            TemptAndBreed,
+            FollowOwner,
+            MeleeChase,
+            RangedBow,
+            CreeperSwell,
+            EndermanAnger,
+            NetherMob,
+        ];
+        let definitions = goals.map(|goal| GoalDefinition {
+            goal,
+            priority: 1,
+            flags: 0,
+            interruptible: true,
+        });
+        let mut selector = GoalSelector::default();
+        assert_eq!(selector.running.capacity(), goals.len());
+        assert_eq!(
+            selector.update(&definitions, |_| true, |_| true).started,
+            goals
+        );
+        assert_eq!(
+            selector
+                .update(&definitions, |_| false, |g| g != Panic && g != RangedBow)
+                .stopped,
+            [Panic, RangedBow]
+        );
+        assert_eq!(
+            selector.update(&definitions, |_| true, |_| true).started,
+            [Panic, RangedBow]
+        );
+        assert_eq!(
+            selector.stop_all().stopped,
+            [
+                RandomStroll,
+                TemptAndBreed,
+                FollowOwner,
+                MeleeChase,
+                CreeperSwell,
+                EndermanAnger,
+                NetherMob,
+                Panic,
+                RangedBow
+            ]
+        );
+        assert!(selector.stop_all().stopped.is_empty());
+        assert!(size_of::<GoalSelector>() <= 16);
+        assert!(size_of::<crate::entity::MobCore>() <= 32);
     }
 
     #[test]

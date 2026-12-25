@@ -1977,6 +1977,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "thiserror",
+ "tinyvec",
  "tokio",
  "toml",
  "tracing",
