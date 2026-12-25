@@ -386,7 +386,8 @@ impl ServerLevel {
 
         // Collect living, non-spectator players with their vanilla pickup bounding box
         // (player AABB inflated by (1.0, 0.5, 1.0)).
-        let players: Vec<(EntityId, String, Aabb)> = self
+        let mut players = super::systems::PlayerGroups::<Vec<(EntityId, Aabb)>>::default();
+        for (ident, tf, col, _, _) in self
             .entities
             .query::<(
                 &EntityIdentity,
@@ -399,19 +400,20 @@ impl ServerLevel {
             .filter(|(_, _, _, living, p)| {
                 p.game_mode != GameMode::Spectator && living.is_none_or(|l| l.health > 0.0)
             })
-            .map(|(ident, tf, col, _, _)| {
-                let b = col.bounding_box(tf.position);
-                let pickup_box = Aabb::new(
-                    b.min_x - 1.0,
-                    b.min_y - 0.5,
-                    b.min_z - 1.0,
-                    b.max_x + 1.0,
-                    b.max_y + 0.5,
-                    b.max_z + 1.0,
-                );
-                (ident.id, ident.dimension.clone(), pickup_box)
-            })
-            .collect();
+        {
+            let b = col.bounding_box(tf.position);
+            let pickup_box = Aabb::new(
+                b.min_x - 1.0,
+                b.min_y - 0.5,
+                b.min_z - 1.0,
+                b.max_x + 1.0,
+                b.max_y + 0.5,
+                b.max_z + 1.0,
+            );
+            players
+                .group_mut(&ident.dimension)
+                .push((ident.id, pickup_box));
+        }
 
         let light_table = BlockLightTable::global();
 
@@ -502,9 +504,11 @@ impl ServerLevel {
                     item_data.pickup_delay_ticks -= 1;
                     continue;
                 }
-                if let Some(&(collector_id, _, _)) = players
-                    .iter()
-                    .find(|(_, d, p_box)| d == dim && p_box.intersects(&item_aabb))
+                if let Some(&(collector_id, _)) = players
+                    .get(dim)
+                    .into_iter()
+                    .flatten()
+                    .find(|(_, p_box)| p_box.intersects(&item_aabb))
                 {
                     pickup_candidates.push((
                         ident.id,

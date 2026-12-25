@@ -9,6 +9,33 @@ pub(super) mod projectile;
 pub(super) mod replication;
 pub(super) mod survival;
 
+/// Per-phase snapshots, normally one dimension per actor. Store the name once per
+/// group and keep candidates contiguous in ECS query order within that dimension.
+pub(super) struct PlayerGroups<T>(Vec<(String, T)>);
+
+impl<T> Default for PlayerGroups<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Default> PlayerGroups<T> {
+    pub fn group_mut(&mut self, dim: &str) -> &mut T {
+        if let Some(index) = self.0.iter().position(|(name, _)| name == dim) {
+            return &mut self.0[index].1;
+        }
+        self.0.push((dim.to_owned(), T::default()));
+        &mut self.0.last_mut().unwrap().1
+    }
+
+    pub fn get(&self, dim: &str) -> Option<&T> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == dim)
+            .map(|(_, group)| group)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{mob_ai::Perception, projectile::LivingTargets, survival};
@@ -69,17 +96,71 @@ mod tests {
             add_player(&mut entities, id, DIM_OVERWORLD, -0.5, mode);
         }
         entities.living_mut(5).unwrap().dead = true;
+        add_player(&mut entities, 6, DIM_THE_NETHER, 0., GameMode::Survival);
+        entities.set_position(2, Vec3::ZERO);
+        entities.set_position(3, Vec3::ZERO);
+        // Earlier survival player is in the cell visited last.
+        entities.set_position(1, Vec3::new(0.5, 0., 0.));
+        entities.set_position(5, Vec3::ZERO);
         let view = Perception::collect(&entities);
-        let visible: Vec<_> = view.visible_grid[&(-1, 0)]
-            .iter()
-            .map(|&i| view.visible_players[i].0)
-            .collect();
-        let targets: Vec<_> = view.survival_grid[&(-1, 0)]
-            .iter()
-            .map(|&i| view.survival_players[i].0)
-            .collect();
-        assert_eq!(visible, [1, 2, 4]);
-        assert_eq!(targets, [1, 4]);
+        let grid = view.players.get(DIM_OVERWORLD).unwrap();
+        let near = grid.nearest(Vec3::ZERO);
+        assert_eq!(near.visible.unwrap().0, 2);
+        assert_eq!(near.attackable.unwrap().0, 1);
+        assert_eq!(
+            grid.nearest(Vec3::new(-16.5, 0., 0.)).attackable.unwrap().0,
+            4
+        );
+        assert!(grid.nearest(Vec3::new(16.6, 0., 0.)).visible.is_none());
+        assert_eq!(
+            view.players
+                .get(DIM_THE_NETHER)
+                .unwrap()
+                .nearest(Vec3::ZERO)
+                .attackable
+                .unwrap()
+                .0,
+            6
+        );
+    }
+
+    #[tokio::test]
+    async fn pickup_ties_keep_query_order_and_isolate_dimensions() {
+        use crate::entity::ItemStack;
+        use crate::server::{ServerLevel, TickMetrics};
+        use crate::world::{ChunkManager, SuperflatGenerator};
+        use std::sync::{Arc, atomic::AtomicI32};
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let (mut level, _) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100)),
+            shutdown,
+        );
+        for (id, dim) in [(4, DIM_THE_NETHER), (9, DIM_OVERWORLD), (3, DIM_OVERWORLD)] {
+            add_player(&mut level.entities, id, dim, 0., GameMode::Survival);
+        }
+        let drop = ItemStack::from_name("minecraft:diamond", 3).unwrap();
+        let item = level
+            .spawn_item_entity(drop.clone(), Vec3::ZERO, 0)
+            .unwrap();
+        let orbs = level.spawn_experience_orbs(DIM_OVERWORLD, Vec3::ZERO, 3);
+        level.tick_item_entities();
+        for _ in 0..3 {
+            level.tick_experience_orbs();
+        }
+        assert!(!level.has_entity(item));
+        assert!(!level.has_entity(orbs[0]));
+        for id in [4, 9, 3] {
+            let (picked, xp) = level
+                .with_player(id, |p| (p.inventory.slots().contains(&drop), p.total_xp))
+                .unwrap();
+            assert_eq!((picked, xp), if id == 9 { (true, 3) } else { (false, 0) });
+        }
     }
 
     #[test]

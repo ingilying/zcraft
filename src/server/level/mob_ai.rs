@@ -875,10 +875,7 @@ impl ServerLevel {
     /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
         let Perception {
-            survival_players,
-            survival_grid,
-            visible_players,
-            visible_grid,
+            players,
             active_mobs,
             villagers_grid,
             golems_grid,
@@ -1054,35 +1051,15 @@ impl ServerLevel {
 
             let (cell_x, cell_z) = spatial_cell(mob_pos);
 
-            // Nearest survival/adventure player in the SAME dimension within 16 blocks
-            let mut nearest =
-                if !survival_grid.is_empty() && (mob_kind != MobKind::Spider || spider_dark) {
-                    let mut best: Option<(f64, usize, EntityId, Vec3, bool)> = None;
-                    for nx in (cell_x - 1)..=(cell_x + 1) {
-                        for nz in (cell_z - 1)..=(cell_z + 1) {
-                            let Some(bucket) = survival_grid.get(&(nx, nz)) else {
-                                continue;
-                            };
-                            for &idx in bucket {
-                                let (pid, ref pdim, ppos, gold) = survival_players[idx];
-                                if *pdim != dim_id {
-                                    continue;
-                                }
-                                let d2 = ppos.distance_squared(mob_pos);
-                                if d2 <= 256.0
-                                    && best.is_none_or(|(bd, bi, _, _, _)| {
-                                        d2.total_cmp(&bd).then_with(|| idx.cmp(&bi)).is_lt()
-                                    })
-                                {
-                                    best = Some((d2, idx, pid, ppos, gold));
-                                }
-                            }
-                        }
-                    }
-                    best.map(|(_, _, pid, ppos, gold)| (pid, ppos, gold))
-                } else {
-                    None
-                };
+            let nearby = players
+                .get(&dim_id)
+                .map(|grid| grid.nearest(mob_pos))
+                .unwrap_or_default();
+            let mut nearest = if mob_kind == MobKind::Spider && !spider_dark {
+                None
+            } else {
+                nearby.attackable
+            };
 
             // Iron golems defend against nearby monsters, excluding creepers.
             if mob_kind == MobKind::IronGolem {
@@ -1441,34 +1418,7 @@ impl ServerLevel {
                             })
                             .map(|(_, tf)| tf.position)
                     });
-                let nearest_visible = if !visible_grid.is_empty() {
-                    let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
-                    for nx in (cell_x - 1)..=(cell_x + 1) {
-                        for nz in (cell_z - 1)..=(cell_z + 1) {
-                            let Some(bucket) = visible_grid.get(&(nx, nz)) else {
-                                continue;
-                            };
-                            for &idx in bucket {
-                                let (pid, ref pdim, ppos) = visible_players[idx];
-                                if *pdim != dim_id {
-                                    continue;
-                                }
-                                let d2 = ppos.distance_squared(mob_pos);
-                                if d2 <= 256.0
-                                    && best.is_none_or(|(bd, bi, _, _)| {
-                                        d2.total_cmp(&bd).then_with(|| idx.cmp(&bi)).is_lt()
-                                    })
-                                {
-                                    best = Some((d2, idx, pid, ppos));
-                                }
-                            }
-                        }
-                    }
-                    best.map(|(_, _, pid, ppos)| (pid, ppos))
-                } else {
-                    None
-                };
-
+                let nearest_visible = nearby.visible;
                 let owner_distance_sq = owner_pos.map(|pos| mob_pos.distance_squared(pos));
                 let tempt_available = nearest_visible.is_some_and(|(id, pos)| {
                     mob_pos.distance_squared(pos) <= 100.0

@@ -81,13 +81,17 @@ impl ServerLevel {
     /// Ticks all active `ExperienceOrb` entities: gravity, magnetic pull toward players within
     /// 8 blocks, pickup with `minecraft:mending` repair, and 5-minute despawn.
     pub(super) fn tick_experience_orbs(&mut self) {
-        let players: Vec<(EntityId, String, Vec3)> = self
+        let mut players = super::systems::PlayerGroups::<Vec<(EntityId, Vec3)>>::default();
+        for (ident, tf, _, _) in self
             .entities
             .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
             .iter()
             .filter(|(_, _, living, p)| p.game_mode != GameMode::Spectator && !living.dead)
-            .map(|(ident, tf, _, _)| (ident.id, ident.dimension.clone(), tf.position))
-            .collect();
+        {
+            players
+                .group_mut(&ident.dimension)
+                .push((ident.id, tf.position));
+        }
 
         let mut despawned: Vec<(EntityId, String)> = Vec::new();
         let mut pickups: Vec<(EntityId, EntityId, String, Vec3, i32)> = Vec::new();
@@ -122,9 +126,10 @@ impl ServerLevel {
 
                 // Find nearest player within 8.0 blocks
                 let nearest = players
-                    .iter()
-                    .filter(|(_, pdim, _)| pdim == dim)
-                    .map(|(pid, _, ppos)| (*pid, *ppos, ppos.distance_squared(pos)))
+                    .get(dim)
+                    .into_iter()
+                    .flatten()
+                    .map(|(pid, ppos)| (*pid, *ppos, ppos.distance_squared(pos)))
                     .filter(|(_, _, d2)| *d2 <= XP_ORB_ATTRACT_RANGE_SQ)
                     .min_by(|a, b| a.2.total_cmp(&b.2));
 

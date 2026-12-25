@@ -19,7 +19,8 @@ pub(in crate::server::level) fn player_wearing_gold_armor_data(
         let stack = player.inventory.get(slot);
         if !stack.is_empty()
             && let Some(name) = regs.items.get_key_by_id(stack.item_id)
-            && name.to_string().starts_with("minecraft:golden_")
+            && name.namespace() == "minecraft"
+            && name.path().starts_with("golden_")
         {
             return true;
         }
@@ -29,11 +30,71 @@ pub(in crate::server::level) fn player_wearing_gold_armor_data(
 
 type MobGrid = HashMap<(i32, i32), Vec<(usize, hecs::Entity)>>;
 
+#[derive(Clone, Copy)]
+struct PlayerCandidate {
+    position: Vec3,
+    sequence: usize,
+    id: EntityId,
+    attackable: bool,
+    gold: bool,
+}
+
+#[derive(Default)]
+pub(in crate::server::level) struct PlayerGrid {
+    cells: HashMap<(i32, i32), Vec<PlayerCandidate>>,
+}
+
+#[derive(Default)]
+pub(in crate::server::level) struct NearestPlayers {
+    pub visible: Option<(EntityId, Vec3)>,
+    pub attackable: Option<(EntityId, Vec3, bool)>,
+}
+
+impl PlayerGrid {
+    // Both selections share the same position and distance. Cell traversal order
+    // must not break ties differently from the original player query.
+    pub fn nearest(&self, pos: Vec3) -> NearestPlayers {
+        // The player snapshot is stationary. Include a one-block margin for
+        // floating-point rounding at the exact 16-block range boundary.
+        fn cells(axis: f64) -> std::ops::RangeInclusive<i32> {
+            let block = axis.floor() as i32;
+            (block.saturating_sub(17) >> 5)..=(block.saturating_add(17) >> 5)
+        }
+        let mut visible = None;
+        let mut attackable = None;
+        for nx in cells(pos.x) {
+            for nz in cells(pos.z) {
+                let Some(players) = self.cells.get(&(nx, nz)) else {
+                    continue;
+                };
+                for player in players {
+                    let d2 = player.position.distance_squared(pos);
+                    if d2 <= 256.0 {
+                        let closer = |(distance, other): (f64, &PlayerCandidate)| {
+                            d2.total_cmp(&distance)
+                                .then_with(|| player.sequence.cmp(&other.sequence))
+                                .is_lt()
+                        };
+                        let closest = visible.is_none_or(closer);
+                        if closest {
+                            visible = Some((d2, player));
+                        }
+                        if player.attackable && (closest || attackable.is_none_or(closer)) {
+                            attackable = Some((d2, player));
+                        }
+                    }
+                }
+            }
+        }
+        NearestPlayers {
+            visible: visible.map(|(_, p)| (p.id, p.position)),
+            attackable: attackable.map(|(_, p)| (p.id, p.position, p.gold)),
+        }
+    }
+}
+
 pub(in crate::server::level) struct Perception {
-    pub survival_players: Vec<(EntityId, String, Vec3, bool)>,
-    pub survival_grid: HashMap<(i32, i32), Vec<usize>>,
-    pub visible_players: Vec<(EntityId, String, Vec3)>,
-    pub visible_grid: HashMap<(i32, i32), Vec<usize>>,
+    pub players: super::PlayerGroups<PlayerGrid>,
     pub active_mobs: Vec<(EntityId, hecs::Entity)>,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
@@ -43,34 +104,28 @@ pub(in crate::server::level) struct Perception {
 
 impl Perception {
     pub(in crate::server::level) fn collect(entities: &EntityStore) -> Self {
-        let mut survival_players: Vec<(EntityId, String, Vec3, bool)> = Vec::new();
-        let mut survival_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        // Living non-spectator players (including Creative) for Tempt/Panic goals.
-        let mut visible_players: Vec<(EntityId, String, Vec3)> = Vec::new();
-        let mut visible_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-
-        for (ident, tf, living, player) in entities
+        let mut players = super::PlayerGroups::<PlayerGrid>::default();
+        for (sequence, (ident, tf, living, player)) in entities
             .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
             .iter()
+            .enumerate()
         {
             if living.dead || player.game_mode == GameMode::Spectator {
                 continue;
             }
-            let cell = spatial_cell(tf.position);
-            let vis_idx = visible_players.len();
-            visible_players.push((ident.id, ident.dimension.clone(), tf.position));
-            visible_grid.entry(cell).or_default().push(vis_idx);
-
-            if matches!(player.game_mode, GameMode::Survival | GameMode::Adventure) {
-                let surv_idx = survival_players.len();
-                survival_players.push((
-                    ident.id,
-                    ident.dimension.clone(),
-                    tf.position,
-                    player_wearing_gold_armor_data(player),
-                ));
-                survival_grid.entry(cell).or_default().push(surv_idx);
-            }
+            let attackable = matches!(player.game_mode, GameMode::Survival | GameMode::Adventure);
+            players
+                .group_mut(&ident.dimension)
+                .cells
+                .entry(spatial_cell(tf.position))
+                .or_default()
+                .push(PlayerCandidate {
+                    position: tf.position,
+                    sequence,
+                    id: ident.id,
+                    attackable,
+                    gold: attackable && player_wearing_gold_armor_data(player),
+                });
         }
 
         // Species and entity handles are stable until deferred effects run. Spatial 32x32-block
@@ -145,15 +200,62 @@ impl Perception {
         };
 
         Self {
-            survival_players,
-            survival_grid,
-            visible_players,
-            visible_grid,
+            players,
             active_mobs,
             villagers_grid,
             golems_grid,
             piglins_grid,
             hostile_grid,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_grid_matches_linear_search_across_cell_boundaries() {
+        let mut grid = PlayerGrid::default();
+        let mut players = Vec::new();
+        for (sequence, x) in [32.0, -32.0, -0.0000000000000001, 0.0, 64.0]
+            .into_iter()
+            .enumerate()
+        {
+            let player = PlayerCandidate {
+                position: Vec3::new(x, 0., -32.),
+                sequence,
+                id: sequence as EntityId,
+                attackable: sequence % 2 == 0,
+                gold: sequence == 2,
+            };
+            grid.cells
+                .entry(spatial_cell(player.position))
+                .or_default()
+                .push(player);
+            players.push(player);
+        }
+        for x in -100..=164 {
+            for z in [-48., -32.5, -32., -31.5, -16.] {
+                let pos = Vec3::new(f64::from(x) * 0.5, 0., z);
+                let nearest = grid.nearest(pos);
+                let linear = |combat: bool| {
+                    players
+                        .iter()
+                        .filter(|p| !combat || p.attackable)
+                        .filter(|p| p.position.distance_squared(pos) <= 256.0)
+                        .min_by(|a, b| {
+                            a.position
+                                .distance_squared(pos)
+                                .total_cmp(&b.position.distance_squared(pos))
+                        })
+                };
+                assert_eq!(nearest.visible, linear(false).map(|p| (p.id, p.position)));
+                assert_eq!(
+                    nearest.attackable,
+                    linear(true).map(|p| (p.id, p.position, p.gold))
+                );
+            }
         }
     }
 }
