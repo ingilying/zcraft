@@ -198,9 +198,12 @@ pub async fn handle_connection(
                                 && let Ok(body) =
                                     encode_disconnect(&format!("Configuration error: {e}"))
                             {
-                                let _ = framer
-                                    .write_packet(&mut stream, ids::CONFIG_CB_DISCONNECT, &body)
-                                    .await;
+                                let _ = write_with_timeout(framer.write_packet(
+                                    &mut stream,
+                                    ids::CONFIG_CB_DISCONNECT,
+                                    &body,
+                                ))
+                                .await;
                             }
                             Err(e)
                         }
@@ -244,13 +247,12 @@ async fn handle_handshake(
                     r#"{{"text":"Unsupported protocol {} (server expects {} / MC {})"}}"#,
                     intention.protocol_version, PROTOCOL_VERSION, MC_VERSION
                 );
-                framer
-                    .write_packet(
-                        stream,
-                        ids::LOGIN_CB_DISCONNECT,
-                        &encode_login_disconnect(&msg),
-                    )
-                    .await?;
+                write_with_timeout(framer.write_packet(
+                    stream,
+                    ids::LOGIN_CB_DISCONNECT,
+                    &encode_login_disconnect(&msg),
+                ))
+                .await?;
                 return Ok(HandshakeOutcome::Disconnected);
             }
             Ok(HandshakeOutcome::Login)
@@ -285,19 +287,21 @@ async fn handle_status(
                     },
                     enforces_secure_chat: false,
                 };
-                framer
-                    .write_packet(
-                        stream,
-                        ids::STATUS_CB_RESPONSE,
-                        &encode_status_response(&payload)?,
-                    )
-                    .await?;
+                write_with_timeout(framer.write_packet(
+                    stream,
+                    ids::STATUS_CB_RESPONSE,
+                    &encode_status_response(&payload)?,
+                ))
+                .await?;
             }
             ids::STATUS_SB_PING => {
                 let ts = decode_ping_request(&body)?;
-                framer
-                    .write_packet(stream, ids::STATUS_CB_PONG, &encode_pong_response(ts))
-                    .await?;
+                write_with_timeout(framer.write_packet(
+                    stream,
+                    ids::STATUS_CB_PONG,
+                    &encode_pong_response(ts),
+                ))
+                .await?;
                 return Ok(());
             }
             other => {
@@ -340,13 +344,12 @@ async fn handle_login(
     };
 
     if let Some(threshold) = shared.config.compression_threshold {
-        framer
-            .write_packet(
-                stream,
-                ids::LOGIN_CB_COMPRESSION,
-                &encode_login_compression(threshold as i32),
-            )
-            .await?;
+        write_with_timeout(framer.write_packet(
+            stream,
+            ids::LOGIN_CB_COMPRESSION,
+            &encode_login_compression(threshold as i32),
+        ))
+        .await?;
         framer.set_compression(Some(threshold));
     }
 
@@ -356,8 +359,7 @@ async fn handle_login(
         properties: player.properties.clone(),
         session_id: Uuid::new_v4(),
     };
-    framer
-        .write_packet(stream, ids::LOGIN_CB_FINISHED, &finished.encode())
+    write_with_timeout(framer.write_packet(stream, ids::LOGIN_CB_FINISHED, &finished.encode()))
         .await?;
 
     let (ack_id, _) = framer.read_packet(stream).await?;
@@ -385,9 +387,7 @@ async fn authenticate_online_mode(
         challenge: challenge.to_vec(),
         should_authenticate: true,
     };
-    framer
-        .write_packet(stream, ids::LOGIN_CB_HELLO, &enc_req.encode())
-        .await?;
+    write_with_timeout(framer.write_packet(stream, ids::LOGIN_CB_HELLO, &enc_req.encode())).await?;
 
     let (key_id, key_body) = framer.read_packet(stream).await?;
     if key_id != ids::LOGIN_SB_KEY {
@@ -428,13 +428,12 @@ async fn authenticate_online_mode(
         }
         Err(e) => {
             warn!(%peer, player = %requested_name, error = %e, "Mojang authentication failed");
-            framer
-                .write_packet(
-                    stream,
-                    ids::LOGIN_CB_DISCONNECT,
-                    &encode_login_disconnect(r#"{"text":"Failed to verify username!"}"#),
-                )
-                .await?;
+            write_with_timeout(framer.write_packet(
+                stream,
+                ids::LOGIN_CB_DISCONNECT,
+                &encode_login_disconnect(r#"{"text":"Failed to verify username!"}"#),
+            ))
+            .await?;
             Ok(None)
         }
     }
@@ -447,31 +446,27 @@ async fn handle_configuration(
     shared: &SharedServerState,
 ) -> Result<ClientInformation> {
     let brand = encode_brand_payload("ZCraft")?;
-    framer
-        .write_packet(stream, ids::CONFIG_CB_CUSTOM_PAYLOAD, &brand)
-        .await?;
+    write_with_timeout(framer.write_packet(stream, ids::CONFIG_CB_CUSTOM_PAYLOAD, &brand)).await?;
 
     let vanilla_feature = [Identifier::parse("minecraft:vanilla")?];
-    framer
-        .write_packet(
-            stream,
-            ids::CONFIG_CB_UPDATE_ENABLED_FEATURES,
-            &encode_update_enabled_features(&vanilla_feature),
-        )
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::CONFIG_CB_UPDATE_ENABLED_FEATURES,
+        &encode_update_enabled_features(&vanilla_feature),
+    ))
+    .await?;
 
     let known_packs = [KnownPack {
         namespace: "minecraft".to_owned(),
         id: "core".to_owned(),
         version: MC_VERSION.to_owned(),
     }];
-    framer
-        .write_packet(
-            stream,
-            ids::CONFIG_CB_SELECT_KNOWN_PACKS,
-            &encode_select_known_packs(&known_packs),
-        )
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::CONFIG_CB_SELECT_KNOWN_PACKS,
+        &encode_select_known_packs(&known_packs),
+    ))
+    .await?;
 
     let mut client_info = ClientInformation::default();
     loop {
@@ -494,20 +489,20 @@ async fn handle_configuration(
                         .map(|id| (id, None))
                         .collect();
                     let body = encode_registry_data(&synced.registry, &entries)?;
-                    framer
-                        .write_packet(stream, ids::CONFIG_CB_REGISTRY_DATA, &body)
-                        .await?;
-                }
-                framer
-                    .write_packet(
+                    write_with_timeout(framer.write_packet(
                         stream,
-                        ids::CONFIG_CB_UPDATE_TAGS,
-                        &encode_update_tags(&shared.synchronized_data.tags),
-                    )
+                        ids::CONFIG_CB_REGISTRY_DATA,
+                        &body,
+                    ))
                     .await?;
-                framer
-                    .write_packet(stream, ids::CONFIG_CB_FINISH, &[])
-                    .await?;
+                }
+                write_with_timeout(framer.write_packet(
+                    stream,
+                    ids::CONFIG_CB_UPDATE_TAGS,
+                    &encode_update_tags(&shared.synchronized_data.tags),
+                ))
+                .await?;
+                write_with_timeout(framer.write_packet(stream, ids::CONFIG_CB_FINISH, &[])).await?;
             }
             ids::CONFIG_SB_FINISH => return Ok(client_info),
             other => {
@@ -658,31 +653,28 @@ async fn send_initial_play_state(
         online_mode: shared.config.online_mode,
         enforces_secure_chat: false,
     };
-    framer
-        .write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode())
+    write_with_timeout(framer.write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode()))
         .await?;
 
     let abilities_flags = super::command::abilities_flags(join_mode);
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_PLAYER_ABILITIES,
-            &encode_player_abilities(abilities_flags, 0.05, 0.1),
-        )
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::PLAY_CB_PLAYER_ABILITIES,
+        &encode_player_abilities(abilities_flags, 0.05, 0.1),
+    ))
+    .await?;
 
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
-            &encode_set_default_spawn_position(
-                &overworld,
-                shared.overworld_spawn.block_pos(),
-                0.0,
-                0.0,
-            ),
-        )
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
+        &encode_set_default_spawn_position(
+            &overworld,
+            shared.overworld_spawn.block_pos(),
+            0.0,
+            0.0,
+        ),
+    ))
+    .await?;
 
     let spawn = ClientboundPlayerPositionPacket {
         teleport_id: 1,
@@ -692,22 +684,23 @@ async fn send_initial_play_state(
         pitch: join_pitch,
         relative_flags: 0,
     };
-    framer
-        .write_packet(stream, ids::PLAY_CB_PLAYER_POSITION, &spawn.encode())
+    write_with_timeout(framer.write_packet(stream, ids::PLAY_CB_PLAYER_POSITION, &spawn.encode()))
         .await?;
 
     // GameEvent 13 = LEVEL_CHUNKS_LOAD_START
-    framer
-        .write_packet(stream, ids::PLAY_CB_GAME_EVENT, &encode_game_event(13, 0.0))
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::PLAY_CB_GAME_EVENT,
+        &encode_game_event(13, 0.0),
+    ))
+    .await?;
 
-    framer
-        .write_packet(
-            stream,
-            ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
-            &encode_set_chunk_cache_center(spawn_chunk.x, spawn_chunk.z),
-        )
-        .await?;
+    write_with_timeout(framer.write_packet(
+        stream,
+        ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+        &encode_set_chunk_cache_center(spawn_chunk.x, spawn_chunk.z),
+    ))
+    .await?;
 
     let dim_chunks = shared.chunks_for_dimension(join_dim);
     let initial_radius = super::level::initial_login_chunk_radius(join_dim, radius);
@@ -724,29 +717,41 @@ async fn send_initial_play_state(
         }
         let encoded = dim_chunks.encode_chunks_batch_parallel(&to_load).await;
 
-        framer
-            .write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[])
+        write_with_timeout(framer.write_packet(stream, ids::PLAY_CB_CHUNK_BATCH_START, &[]))
             .await?;
         let sent = encoded.len() as i32;
         for (_, chunk_body) in encoded {
-            framer
-                .write_packet(stream, ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT, &chunk_body)
-                .await?;
-        }
-        framer
-            .write_packet(
+            write_with_timeout(framer.write_packet(
                 stream,
-                ids::PLAY_CB_CHUNK_BATCH_FINISHED,
-                &encode_chunk_batch_finished(sent),
-            )
+                ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT,
+                &chunk_body,
+            ))
             .await?;
+        }
+        write_with_timeout(framer.write_packet(
+            stream,
+            ids::PLAY_CB_CHUNK_BATCH_FINISHED,
+            &encode_chunk_batch_finished(sent),
+        ))
+        .await?;
     }
 
     Ok(())
 }
 
+// A timed-out frame may already be partially on the wire. Propagate the I/O
+// error so the caller drops the connection without writing any more frames.
+async fn write_with_timeout(write: impl Future<Output = Result<()>>) -> Result<()> {
+    tokio::time::timeout(WRITE_TIMEOUT, write)
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "packet write timed out"))?
+}
+
 /// Maximum packets coalesced into a single batched wire write.
 const MAX_WRITE_BATCH_PACKETS: usize = 64;
+
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const DISCONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Maximum wire bytes buffered before flushing a coalesced write batch.
 const MAX_WRITE_BATCH_BYTES: usize = 256 * 1024;
@@ -772,51 +777,20 @@ async fn run_play_loop(
         let overflow = out_rx.overflow_signal();
         keepalive_timer.tick().await; // consume immediate first tick
 
-        loop {
+        let reason = loop {
             if *writer_shutdown.borrow() {
-                if let Ok(body) = encode_disconnect("Server closed") {
-                    let _ = pkt_writer
-                        .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
-                        .await;
-                }
-                return Ok(());
+                break "Server closed".to_owned();
             }
             if overflow.is_triggered() {
-                if let Ok(body) = encode_disconnect("Outbound packet queue overflow") {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(100),
-                        pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
-                    )
-                    .await;
-                }
-                return Ok(());
+                break "Outbound packet queue overflow".to_owned();
             }
             tokio::select! {
-                _ = overflow.wait() => {
-                    if let Ok(body) = encode_disconnect("Outbound packet queue overflow") {
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(100),
-                            pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
-                        )
-                        .await;
-                    }
-                    return Ok(());
-                }
+                _ = overflow.wait() => continue,
                 maybe_pkt = out_rx.recv() => {
                     let Some(first) = maybe_pkt else {
-                        // Dimension shutdown can close this channel while the shutdown
-                        // watch is also ready. Let the loop send the disconnect first.
-                        if *writer_shutdown.borrow() {
+                        // Shutdown and channel closure can become ready together.
+                        if *writer_shutdown.borrow() || overflow.is_triggered() {
                             continue;
-                        }
-                        if overflow.is_triggered()
-                            && let Ok(body) = encode_disconnect("Outbound packet queue overflow")
-                        {
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(100),
-                                pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
-                            )
-                            .await;
                         }
                         return Ok(());
                     };
@@ -833,44 +807,39 @@ async fn run_play_loop(
                             Err(_) => break,
                         }
                     }
-                    tokio::select! {
-                        res = pkt_writer.flush_wire(&mut write_half) => {
-                            res?;
-                        }
-                        _ = overflow.wait() => {
-                            return Ok(());
-                        }
-                    }
                 }
                 _ = keepalive_timer.tick() => {
                     let ts = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as i64;
-                    pkt_writer
-                        .write_packet(&mut write_half, ids::PLAY_CB_KEEP_ALIVE, &encode_keep_alive(ts))
-                        .await?;
+                    pkt_writer.encode_into_wire(ids::PLAY_CB_KEEP_ALIVE, &encode_keep_alive(ts))?;
                 }
-                Ok(reason) = &mut disconnect_rx => {
-                    if let Ok(body) = encode_disconnect(&reason) {
-                        let _ = pkt_writer
-                            .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
-                            .await;
-                    }
-                    return Ok(());
-                }
+                Ok(reason) = &mut disconnect_rx => break reason,
                 changed = writer_shutdown.changed() => {
                     if changed.is_err() || *writer_shutdown.borrow() {
-                        if let Ok(body) = encode_disconnect("Server closed") {
-                            let _ = pkt_writer
-                                .write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body)
-                                .await;
-                        }
-                        return Ok(());
+                        break "Server closed".to_owned();
                     }
+                    continue;
                 }
             }
+
+            // A cancelled write_all may have sent a partial frame. Drop the socket
+            // without retrying the batch or appending a disconnect in that case.
+            tokio::select! {
+                _ = overflow.wait() => return Ok(()),
+                result = write_with_timeout(pkt_writer.flush_wire(&mut write_half)) => result?,
+
+            }
+        };
+        if let Ok(body) = encode_disconnect(&reason) {
+            let _ = tokio::time::timeout(
+                DISCONNECT_TIMEOUT,
+                pkt_writer.write_packet(&mut write_half, ids::PLAY_CB_DISCONNECT, &body),
+            )
+            .await;
         }
+        Ok(())
     });
 
     let read_res: Result<()> = loop {
@@ -882,7 +851,7 @@ async fn run_play_loop(
                         if !matches!(e, ProtocolError::ConnectionClosed | ProtocolError::Io(_)) {
                             let _ = disconnect_tx.send(format!("Protocol error: {e}"));
                             let _ = tokio::time::timeout(
-                                Duration::from_millis(100),
+                                DISCONNECT_TIMEOUT,
                                 &mut writer_task,
                             )
                             .await;
@@ -899,7 +868,7 @@ async fn run_play_loop(
                     &body,
                 ) {
                     let _ = disconnect_tx.send(format!("Protocol error: {e}"));
-                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut writer_task).await;
+                    let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, &mut writer_task).await;
                     break Err(e);
                 }
             }
@@ -911,7 +880,7 @@ async fn run_play_loop(
             }
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
-                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut writer_task).await;
+                    let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, &mut writer_task).await;
                     break Ok(());
                 }
             }
@@ -1272,6 +1241,90 @@ mod tests {
             );
             task.await.unwrap().unwrap();
         }
+    }
+
+    async fn stalled_tcp_write(trigger_overflow: bool) {
+        use crate::server::level::{OutboundSendError, outbound_channel_with_limits};
+        use tokio::net::TcpSocket;
+
+        let server = TcpSocket::new_v4().unwrap();
+        server.set_send_buffer_size(4096).unwrap();
+        server.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = server.listen(1).unwrap();
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let client = socket
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_level, handle) = ServerLevel::new(
+            Arc::new(ChunkManager::in_memory(Arc::new(
+                SuperflatGenerator::default(),
+            ))),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(1)),
+            shutdown_tx,
+        );
+        const PAYLOAD: usize = 1024 * 1024;
+        let (tx, rx) = outbound_channel_with_limits(1, PAYLOAD);
+        tx.send(OutboundPacket::new(1, vec![0; PAYLOAD])).unwrap();
+        let task = tokio::spawn(async move {
+            run_play_loop(
+                stream,
+                PacketFramer::new(),
+                peer,
+                &handle,
+                1,
+                0,
+                rx,
+                shutdown_rx,
+            )
+            .await
+        });
+
+        // Wait for a real partial write without draining the peer's receive window.
+        let slack = Duration::from_secs(2);
+        let n = tokio::time::timeout(slack, client.peek(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(tx.queued_packets(), 0);
+        if trigger_overflow {
+            tx.send(OutboundPacket::new(2, vec![1])).unwrap();
+            assert_eq!(
+                tx.send(OutboundPacket::new(3, vec![1])),
+                Err(OutboundSendError::Overflow)
+            );
+            tokio::time::timeout(slack, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        } else {
+            let err = tokio::time::timeout(WRITE_TIMEOUT + slack, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                matches!(err, ProtocolError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut)
+            );
+            assert!(!tx.is_overflowed());
+        }
+        assert!(tx.is_closed());
+    }
+
+    #[tokio::test]
+    async fn overflow_interrupts_stalled_tcp_write() {
+        stalled_tcp_write(true).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_tcp_write_times_out_even_without_overflow() {
+        stalled_tcp_write(false).await;
     }
 
     #[tokio::test]

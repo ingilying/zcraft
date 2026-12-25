@@ -36,7 +36,6 @@ pub enum OutboundSendError {
 
 #[derive(Debug)]
 struct OutboundQueueState {
-    queued_packets: AtomicUsize,
     queued_bytes: AtomicUsize,
     max_packets: usize,
     max_bytes: usize,
@@ -113,7 +112,6 @@ pub fn outbound_channel_with_limits(
     let max_bytes = max_bytes.max(1);
     let (tx, rx) = mpsc::channel(max_packets);
     let state = Arc::new(OutboundQueueState {
-        queued_packets: AtomicUsize::new(0),
         queued_bytes: AtomicUsize::new(0),
         max_packets,
         max_bytes,
@@ -163,10 +161,7 @@ impl OutboundSender {
         }
 
         match self.tx.try_send(pkt) {
-            Ok(()) => {
-                self.state.queued_packets.fetch_add(1, Ordering::Release);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 self.state.queued_bytes.fetch_sub(len, Ordering::Release);
                 self.state.mark_overflow();
@@ -194,7 +189,7 @@ impl OutboundSender {
     }
 
     pub fn queued_packets(&self) -> usize {
-        self.state.queued_packets.load(Ordering::Acquire)
+        self.state.max_packets - self.tx.capacity()
     }
 
     pub fn queued_bytes(&self) -> usize {
@@ -246,7 +241,7 @@ impl OutboundReceiver {
     }
 
     pub fn queued_packets(&self) -> usize {
-        self.state.queued_packets.load(Ordering::Acquire)
+        self.state.max_packets - self.rx.capacity()
     }
 
     pub fn queued_bytes(&self) -> usize {
@@ -258,7 +253,6 @@ impl OutboundReceiver {
     }
 
     fn release(&self, pkt: &OutboundPacket) {
-        self.state.queued_packets.fetch_sub(1, Ordering::Release);
         self.state
             .queued_bytes
             .fetch_sub(pkt.body.len(), Ordering::Release);
@@ -294,12 +288,12 @@ impl BatchState {
             return;
         }
         let buf = self.buffers.entry(entity_id).or_default();
-        let next_packets = buf.packets.len().saturating_add(tx.queued_packets()) + 1;
+        let used_packets = buf.packets.len().saturating_add(tx.queued_packets());
         let next_bytes = buf
             .bytes
             .saturating_add(tx.queued_bytes())
             .saturating_add(pkt.body.len());
-        if next_packets > tx.max_packets() || next_bytes > tx.max_bytes() {
+        if used_packets >= tx.max_packets() || next_bytes > tx.max_bytes() {
             tx.mark_overflow();
             buf.packets.clear();
             buf.bytes = 0;
@@ -783,6 +777,37 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().id, 30);
         assert!(rx.try_recv().is_err());
         assert_eq!(broadcaster.outbound_backlog(), (0, 0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn concurrent_senders_and_receiver_keep_backlog_bounded() {
+        const COUNT: usize = 8192;
+        let (tx, mut rx) = outbound_channel_with_limits(2 * COUNT, 2 * COUNT);
+        let mut producers = Vec::new();
+        for id in [1, 2] {
+            let tx = tx.clone();
+            producers.push(tokio::spawn(async move {
+                for _ in 0..COUNT {
+                    tx.send(OutboundPacket::new(id, vec![1])).unwrap();
+                    assert!(tx.queued_packets() <= tx.max_packets());
+                }
+            }));
+        }
+        for _ in 0..2 * COUNT {
+            rx.recv().await.unwrap();
+            assert!(rx.queued_packets() <= tx.max_packets());
+        }
+        for task in producers {
+            task.await.unwrap();
+        }
+        assert_eq!((tx.queued_packets(), tx.queued_bytes()), (0, 0));
+        assert!(!tx.is_overflowed());
+        drop(rx);
+        assert_eq!(
+            tx.send(OutboundPacket::new(1, vec![1])),
+            Err(OutboundSendError::Closed)
+        );
+        assert_eq!((tx.queued_packets(), tx.queued_bytes()), (0, 0));
     }
 
     #[test]

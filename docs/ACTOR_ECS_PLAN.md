@@ -46,6 +46,15 @@
   - Tick 线程及批处理刷写全程严格非阻塞：慢连接触发任一上限后立即标记溢出并关闭发送端，`PacketBroadcaster` 记录溢出集合且不影响健康玩家；`ServerLevel::tick` 每次刷出后调用 `evict_overflowed_connections` 清理会话，`connection.rs` 写协程即时收到 `OutboundOverflowSignal` 尝试 100 ms 内发送 `Disconnect("Outbound packet queue overflow")` 并断开 TCP。新增 `ServerLevel::outbound_backlog()` 暴露总积压包数、字节数与单玩家最大队列。
 - **验证与性能**：通过 `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 与 `git diff --check`。库测试 **233 项通过**（其中 2 项回环 TCP 用例在沙箱外单独复测，2 项压力测试默认忽略），新增出站双上限背压、批处理隔离、连接溢出断连与 `SpatialEntityTracker` O(1) 跟踪单测；Rust 集成测试 **106 项通过**（新增 `phase7_smoke::p8_visibility_scoped_entity_replication_and_outbound_backpressure_eviction`，并更新 `phase6_smoke::despawn_sphere_immediately_removes_distant_non_persistent_mobs` 与 `activation::tests::entities_in_unloaded_chunks_persist_and_restore_on_reload` 校验视野隔离语义）。三轮交替实测显示 `--actor-ecs` 峰值 RSS 由 **77.02 MiB 降至 42.75 MiB**（-44.5%），Peak Memory Footprint 由 **54.53 MiB 降至 37.69 MiB**（-30.9%）；5,000 / 10,000 实体中位 MSPT 再降 **29.8% / 30.7%** 至 **3.58 ms / 7.26 ms**（10k p99 **17.73 ms**，max **21.04 ms**），详见[性能对照](ACTOR_ECS_BENCHMARK.md)。
 
+## P8.3 · 并发计数与慢连接写入
+
+- [x] 发送端和接收端均以 Tokio 有界通道的总容量减去可用容量计算积压包数，消除接收先于计数递增导致的下溢。批处理在追加前检查剩余容量。字节预算继续在发送前预占，发送失败时释放。
+- [x] 从握手到初始区块下发，每次写包最多等待 5 秒。进入 Play 循环后，KeepAlive 与普通包共用批次刷写逻辑，每次刷写最多等待 5 秒，队列溢出可提前取消。超时只约束写入，不包含区块加载、生成或等待客户端输入的时间。
+- [x] Play 循环在帧边界退出时最多用 100 毫秒发送断开通知。若正在刷写时溢出或超时，直接关闭 TCP，避免重发半帧或在半帧后追加通知。
+- [x] 回归测试覆盖多生产者并发收发、接收端关闭后的预算回滚，以及真实回环 TCP 对端停止读取时的两条退出路径。测试通过 `peek` 确认数据已到达，再分别触发队列溢出或等待写入超时。
+
+可用 `cargo test --lib server::level::net::tests` 和 `cargo test --lib server::connection::tests` 复测。后者需要本机回环端口权限。
+
 ## 运行时边界
 
 | 归属 | 负责 | 约束 |
