@@ -288,9 +288,17 @@ impl ServerLevel {
 
     /// Applies gentle flowing-water push velocity to dropped items and mobs immersed in water.
     pub(in crate::server::level) fn tick_fluid_push(&mut self) {
-        let regs = GameRegistries::global();
-        let dimensions = &self.dimensions;
-        let fallback_chunks = &self.chunks;
+        static WATER_RANGE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+        let water_range = *WATER_RANGE.get_or_init(|| {
+            GameRegistries::global()
+                .block_state_range("minecraft:water")
+                .map(|(start, count, _)| (start, start + count))
+        });
+        let is_water = |state: u32| -> bool {
+            water_range.is_some_and(|(start, end)| state >= start && state < end)
+        };
+        let mut chunk_cache = super::DimChunkCache::new(&self.dimensions, &self.chunks);
+        let mut count = 0usize;
 
         for (ident, tf, vel, act) in self.entities.query_mut::<(
             &EntityIdentity,
@@ -301,12 +309,13 @@ impl ServerLevel {
             if !act.active || !matches!(ident.kind, EntityKind::Item | EntityKind::Mob) {
                 continue;
             }
-            self.profile
-                .count(crate::server::level::TickPhase::FluidPush, 1);
+            count += 1;
+
             let dim = &ident.dimension;
             let bp = tf.position.block_pos();
-            let st = super::block_sync_in(dimensions, fallback_chunks, dim, bp);
-            if regs.block_name_from_state(st).as_deref() != Some("minecraft:water") {
+            let cache = chunk_cache.for_dim(dim);
+            let st = cache.get_block(bp);
+            if !is_water(st) {
                 continue;
             }
             let cur_lvl = fluid_level_of(st);
@@ -319,8 +328,8 @@ impl ServerLevel {
                 (Direction::West, -1.0, 0.0),
                 (Direction::East, 1.0, 0.0),
             ] {
-                let ns = super::block_sync_in(dimensions, fallback_chunks, dim, bp.relative(dir));
-                if regs.block_name_from_state(ns).as_deref() == Some("minecraft:water") {
+                let ns = cache.get_block(bp.relative(dir));
+                if is_water(ns) {
                     let nl = fluid_level_of(ns);
                     let ne = if nl >= 8 { 0 } else { nl };
                     if ne > cur_eff {
@@ -338,6 +347,8 @@ impl ServerLevel {
                 tf.dirty = true;
             }
         }
+        self.profile
+            .count(crate::server::level::TickPhase::FluidPush, count);
     }
 
     async fn process_redstone_tick(&mut self, dim: &str, pos: BlockPos) {

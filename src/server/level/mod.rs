@@ -924,19 +924,21 @@ impl ServerLevel {
         }
 
         // Per-dimension `emptyTime` tracking (vanilla `ServerLevel.EMPTY_TIME_NO_TICK = 300`).
-        let player_dims: HashSet<String> = self
+        let mut player_query = self
             .entities
-            .query::<hecs::With<&EntityIdentity, &PlayerState>>()
+            .query::<hecs::With<&EntityIdentity, &PlayerState>>();
+        let player_dims: HashSet<&str> = player_query
             .iter()
-            .map(|ident| ident.dimension.clone())
+            .map(|ident| ident.dimension.as_str())
             .collect();
         for (dim_id, dim) in &mut self.dimensions {
-            if player_dims.contains(dim_id) || dim.runtime.tickets.ticket_count() > 0 {
+            if player_dims.contains(dim_id.as_str()) || dim.runtime.tickets.ticket_count() > 0 {
                 dim.runtime.empty_ticks = 0;
             } else {
                 dim.runtime.empty_ticks = dim.runtime.empty_ticks.saturating_add(1);
             }
         }
+        drop(player_query);
         let all_dims_empty_paused = !self.dimensions.is_empty()
             && self
                 .dimensions
@@ -1893,27 +1895,28 @@ impl ServerLevel {
     /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
     /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
-        let mut dirty: Vec<(EntityId, String, Transform)> = Vec::new();
+        let mut changed = 0;
+        let mut packets = Vec::with_capacity(2);
         for (ident, tf) in self
             .entities
             .query_mut::<(&EntityIdentity, &mut Transform)>()
         {
-            if tf.dirty {
-                tf.dirty = false;
-                dirty.push((ident.id, ident.dimension.clone(), *tf));
+            if !tf.dirty {
+                continue;
+            }
+            tf.dirty = false;
+            changed += 1;
+            if let Some(dim) = self.dimensions.get_mut(&ident.dimension)
+                && let Some(observers) =
+                    dim.runtime
+                        .tracker
+                        .encode_transform_update_into(ident.id, *tf, &mut packets)
+            {
+                self.net
+                    .send_slice_to_many(observers.iter().copied(), &packets);
             }
         }
-        self.profile.count(TickPhase::Replication, dirty.len());
-
-        for (entity_id, dim_id, tf) in dirty {
-            let update = self
-                .dimensions
-                .get_mut(&dim_id)
-                .and_then(|dim| dim.runtime.tracker.encode_transform_update(entity_id, tf));
-            if let Some((observers, pkts)) = update {
-                self.net.send_slice_to_many(observers, &pkts);
-            }
-        }
+        self.profile.count(TickPhase::Replication, changed);
 
         let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();
         for dim_id in &dim_ids {

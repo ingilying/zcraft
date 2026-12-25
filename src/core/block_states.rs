@@ -21,6 +21,16 @@ impl BlockStateTable {
         &INSTANCE
     }
 
+    /// Zero-allocation check for a single `key == value` property on `state_id`.
+    pub fn has_property(&self, state_id: u32, key: &str, value: &str) -> bool {
+        let Some(props) = generated::PROPS_BY_ID.get(state_id as usize) else {
+            return false;
+        };
+        props.iter().any(|&(k, v)| {
+            generated::PROP_KEYS[k as usize] == key && generated::PROP_VALUES[v as usize] == value
+        })
+    }
+
     /// Full property map of a state (`key -> value`, sorted by key); empty for states without
     /// properties or unknown IDs.
     pub fn properties(&self, state_id: u32) -> Vec<(String, String)> {
@@ -153,5 +163,12 @@ mod tests {
             .unwrap();
         assert!(table.properties(stone).is_empty());
         assert!(table.properties(u32::MAX).is_empty());
+        assert!(!table.has_property(stone, "waterlogged", "true"));
+        assert!(!table.has_property(u32::MAX, "waterlogged", "true"));
+        let stairs = table
+            .state_id("minecraft:oak_stairs", &props(&[("waterlogged", "true")]))
+            .expect("waterlogged oak_stairs exists");
+        assert!(table.has_property(stairs, "waterlogged", "true"));
+        assert!(!table.has_property(stairs, "waterlogged", "false"));
     }
 }

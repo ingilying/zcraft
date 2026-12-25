@@ -531,6 +531,91 @@ where
     })
 }
 
+/// Reusable scratch buffers for repeated A* pathfinding searches on a single tick thread.
+#[derive(Default)]
+pub struct PathScratch {
+    open: BinaryHeap<Node>,
+    came_from: HashMap<BlockPos, BlockPos>,
+    g_score: HashMap<BlockPos, i32>,
+    adjacent: Vec<BlockPos>,
+}
+
+/// A* with shared mutable search context and reusable scratch buffers so `node_cost` and
+/// `neighbors` can share block/height caches without re-allocating search maps per call.
+pub fn find_path_with_context<C, F, N>(
+    start: BlockPos,
+    goal: BlockPos,
+    max_expanded: usize,
+    ctx: &mut C,
+    scratch: &mut PathScratch,
+    mut node_cost: F,
+    mut neighbors: N,
+) -> Option<Vec<BlockPos>>
+where
+    F: FnMut(&mut C, BlockPos) -> Option<i32>,
+    N: FnMut(&mut C, BlockPos, &mut Vec<BlockPos>),
+{
+    if start == goal {
+        return Some(Vec::new());
+    }
+
+    scratch.open.clear();
+    scratch.came_from.clear();
+    scratch.g_score.clear();
+
+    scratch.g_score.insert(start, 0);
+    scratch.open.push(Node {
+        pos: start,
+        g_cost: 0,
+        f_cost: manhattan(start, goal),
+    });
+
+    let mut expanded = 0usize;
+    while let Some(current) = scratch.open.pop() {
+        if current.pos == goal {
+            let mut path = Vec::new();
+            let mut cur = goal;
+            while cur != start {
+                path.push(cur);
+                cur = *scratch.came_from.get(&cur)?;
+            }
+            path.reverse();
+            return Some(path);
+        }
+
+        expanded += 1;
+        if expanded > max_expanded {
+            return None;
+        }
+
+        if current.g_cost > *scratch.g_score.get(&current.pos).unwrap_or(&i32::MAX) {
+            continue;
+        }
+
+        scratch.adjacent.clear();
+        neighbors(ctx, current.pos, &mut scratch.adjacent);
+        for i in 0..scratch.adjacent.len() {
+            let next = scratch.adjacent[i];
+            let Some(cost) = node_cost(ctx, next) else {
+                continue;
+            };
+            let vertical_cost = (next.y - current.pos.y).abs();
+            let tentative_g = current.g_cost + cost.max(1) + vertical_cost;
+            if tentative_g < *scratch.g_score.get(&next).unwrap_or(&i32::MAX) {
+                scratch.came_from.insert(next, current.pos);
+                scratch.g_score.insert(next, tentative_g);
+                scratch.open.push(Node {
+                    pos: next,
+                    g_cost: tentative_g,
+                    f_cost: tentative_g + manhattan(next, goal),
+                });
+            }
+        }
+    }
+
+    None
+}
+
 /// A* with a navigator-supplied neighbor set (ground, swimming, and flying differ).
 pub fn find_path_with_neighbors<F, N>(
     start: BlockPos,
@@ -543,64 +628,16 @@ where
     F: FnMut(BlockPos) -> Option<i32>,
     N: FnMut(BlockPos, &mut Vec<BlockPos>),
 {
-    if start == goal {
-        return Some(Vec::new());
-    }
-
-    let mut open = BinaryHeap::new();
-    let mut came_from: HashMap<BlockPos, BlockPos> = HashMap::new();
-    let mut g_score: HashMap<BlockPos, i32> = HashMap::new();
-
-    g_score.insert(start, 0);
-    open.push(Node {
-        pos: start,
-        g_cost: 0,
-        f_cost: manhattan(start, goal),
-    });
-
-    let mut expanded = 0usize;
-    while let Some(current) = open.pop() {
-        if current.pos == goal {
-            let mut path = Vec::new();
-            let mut cur = goal;
-            while cur != start {
-                path.push(cur);
-                cur = *came_from.get(&cur)?;
-            }
-            path.reverse();
-            return Some(path);
-        }
-
-        expanded += 1;
-        if expanded > max_expanded {
-            return None;
-        }
-
-        if current.g_cost > *g_score.get(&current.pos).unwrap_or(&i32::MAX) {
-            continue;
-        }
-
-        let mut adjacent = Vec::with_capacity(26);
-        neighbors(current.pos, &mut adjacent);
-        for next in adjacent {
-            let Some(cost) = node_cost(next) else {
-                continue;
-            };
-            let vertical_cost = (next.y - current.pos.y).abs();
-            let tentative_g = current.g_cost + cost.max(1) + vertical_cost;
-            if tentative_g < *g_score.get(&next).unwrap_or(&i32::MAX) {
-                came_from.insert(next, current.pos);
-                g_score.insert(next, tentative_g);
-                open.push(Node {
-                    pos: next,
-                    g_cost: tentative_g,
-                    f_cost: tentative_g + manhattan(next, goal),
-                });
-            }
-        }
-    }
-
-    None
+    let mut scratch = PathScratch::default();
+    find_path_with_context(
+        start,
+        goal,
+        max_expanded,
+        &mut (),
+        &mut scratch,
+        |_, pos| node_cost(pos),
+        |_, pos, out| neighbors(pos, out),
+    )
 }
 
 #[cfg(test)]

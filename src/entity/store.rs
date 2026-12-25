@@ -308,6 +308,19 @@ impl EntityStore {
         self.world.query_one_mut::<Q>(handle).ok()
     }
 
+    /// Direct handle query bypassing `EntityId -> hecs::Entity` hashing.
+    pub fn query_handle<Q: hecs::Query>(&self, handle: hecs::Entity) -> hecs::QueryOne<'_, Q> {
+        self.world.query_one::<Q>(handle)
+    }
+
+    /// Direct mutable handle query bypassing `EntityId -> hecs::Entity` hashing.
+    pub fn query_handle_mut<Q: hecs::Query>(
+        &mut self,
+        handle: hecs::Entity,
+    ) -> Option<Q::Item<'_>> {
+        self.world.query_one_mut::<Q>(handle).ok()
+    }
+
     /// Dynamic-borrow single-entity query (`hecs 0.11`: call `.get()` on the returned `QueryOne`).
     pub fn query_one<Q: hecs::Query>(&self, id: EntityId) -> hecs::QueryOne<'_, Q> {
         match self.handle(id) {

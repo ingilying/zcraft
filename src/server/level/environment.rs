@@ -8,8 +8,10 @@
 //! - Solid block suffocation (`minecraft:in_wall`)
 //! - Cactus, sweet berry bush, magma block (`hot_floor`), and powder snow freezing (`freeze`)
 
+use std::sync::OnceLock;
+
 use crate::api::DamageKind;
-use crate::core::{BlockPos, GameRegistries};
+use crate::core::{BlockPos, BlockStateTable, GameRegistries};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
     Transform,
@@ -26,233 +28,211 @@ use super::{OutboundPacket, ServerLevel};
 const MAX_AIR_SUPPLY: i32 = 300;
 const MAX_FREEZE_TICKS: i32 = 140;
 
+const ENV_WATER: u16 = 1 << 0;
+const ENV_LAVA: u16 = 1 << 1;
+const ENV_FIRE: u16 = 1 << 2;
+const ENV_SOUL_FIRE: u16 = 1 << 3;
+const ENV_CACTUS: u16 = 1 << 4;
+const ENV_BERRY: u16 = 1 << 5;
+const ENV_POWDER_SNOW: u16 = 1 << 6;
+const ENV_MAGMA: u16 = 1 << 7;
+const ENV_SUFFOCATING: u16 = 1 << 8;
+
+/// Dense per-`BlockState` hazard/fluid/suffocation flags avoiding per-tick string and property allocations.
+fn env_block_flags(state_id: u32) -> u16 {
+    static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let regs = GameRegistries::global();
+        let props = BlockStateTable::global();
+        let total = regs.total_block_states() as usize;
+        let mut flags = vec![0u16; total];
+        for block_id in 0..regs.blocks.len() as u32 {
+            let Some(ident) = regs.blocks.get_key_by_id(block_id) else {
+                continue;
+            };
+            let name = ident.to_string();
+            let Some((start, count, _)) = regs.block_state_range(&name) else {
+                continue;
+            };
+            let mut base = 0u16;
+            if is_inherent_water_block(&name) {
+                base |= ENV_WATER;
+            }
+            match name.as_str() {
+                "minecraft:lava" => base |= ENV_LAVA,
+                "minecraft:fire" | "minecraft:campfire" => base |= ENV_FIRE,
+                "minecraft:soul_fire" | "minecraft:soul_campfire" => base |= ENV_SOUL_FIRE,
+                "minecraft:cactus" => base |= ENV_CACTUS,
+                "minecraft:sweet_berry_bush" => base |= ENV_BERRY,
+                "minecraft:powder_snow" => base |= ENV_POWDER_SNOW,
+                "minecraft:magma_block" => base |= ENV_MAGMA,
+                _ => {}
+            }
+            if is_suffocating_block(&name) {
+                base |= ENV_SUFFOCATING;
+            }
+            let end = (start + count) as usize;
+            for (offset, slot) in flags[start as usize..end].iter_mut().enumerate() {
+                let st = start + offset as u32;
+                let mut f = base;
+                if (f & ENV_WATER) == 0 && props.has_property(st, "waterlogged", "true") {
+                    f |= ENV_WATER;
+                }
+                *slot = f;
+            }
+        }
+        flags
+    });
+    table.get(state_id as usize).copied().unwrap_or(0)
+}
+
 type MetadataUpdate = (EntityId, String, Vec<(u8, EntityDataValue)>);
 
 impl ServerLevel {
     /// Runs one tick of environmental contact checks for all living entities.
     pub(super) fn tick_environment(&mut self) {
-        let targets: Vec<(EntityId, String)> = self
-            .entities
-            .query::<(
-                &EntityIdentity,
-                &ActivationState,
-                &LivingStats,
-                Option<&PlayerState>,
-            )>()
-            .iter()
-            .filter(|(_, act, living, player)| {
-                !living.dead
-                    && (player.is_some() || act.active)
-                    && !player.is_some_and(|p| p.game_mode == GameMode::Spectator)
-            })
-            .map(|(ident, _, _, _)| (ident.id, ident.dimension.clone()))
-            .collect();
-
         let regs = GameRegistries::global();
         let mut damages: Vec<(EntityId, DamageKind, f32)> = Vec::new();
-        self.profile
-            .count(crate::server::level::TickPhase::Environment, targets.len());
         let mut metadata_updates: Vec<MetadataUpdate> = Vec::new();
+        let mut checked = 0usize;
 
-        for (eid, dim) in targets {
-            let min_y = self
-                .dimensions
-                .get(&dim)
-                .map(|d| d.dimension_type.min_y)
-                .unwrap_or(-64);
-
-            let (
-                pos,
-                half_w,
-                height,
-                is_creative,
-                sneaking,
-                sprinting,
-                has_water_breathing,
-                respiration_lvl,
-                has_frost_walker,
-                has_leather_armor,
-            ) = {
-                let mut q = self
-                    .entities
-                    .query_one::<(&Transform, &Collider, Option<&PlayerState>)>(eid);
-                let Ok((tf, col, player_opt)) = q.get() else {
-                    continue;
-                };
-                let (
-                    is_creative,
-                    sneaking,
-                    sprinting,
-                    water_breathing,
-                    respiration,
-                    frost_walker,
-                    leather,
-                ) = if let Some(p) = player_opt {
-                    let wb = crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
-                        || crate::entity::has_effect(&p.effects, "minecraft:conduit_power");
-                    let helmet = p.inventory.get(5);
-                    let resp =
-                        crate::entity::mining::enchantment_level(helmet, "minecraft:respiration")
-                            .unwrap_or(0);
-                    let boots = p.inventory.get(8);
-                    let fw =
-                        crate::entity::mining::enchantment_level(boots, "minecraft:frost_walker")
-                            .unwrap_or(0)
-                            > 0;
-                    let has_leather = [5usize, 6, 7, 8].iter().any(|&slot| {
-                        let s = p.inventory.get(slot);
-                        !s.is_empty()
-                            && regs
-                                .items
-                                .get_key_by_id(s.item_id)
-                                .is_some_and(|k| k.to_string().contains("leather_"))
-                    });
-                    (
-                        p.game_mode == GameMode::Creative,
-                        p.sneaking,
-                        p.sprinting,
-                        wb,
-                        resp,
-                        fw,
-                        has_leather,
-                    )
-                } else {
-                    (false, false, false, false, 0, false, false)
-                };
-                (
-                    tf.position,
-                    col.half_width,
-                    col.height,
-                    is_creative,
-                    sneaking,
-                    sprinting,
-                    water_breathing,
-                    respiration,
-                    frost_walker,
-                    leather,
-                )
-            };
-
-            // 1. Void damage (applies to Creative too, per vanilla).
-            if pos.y < f64::from(min_y - 64) {
-                let trigger = if let Some(l) = self.entities.living_mut(eid) {
-                    l.void_timer = l.void_timer.saturating_add(1);
-                    if l.void_timer >= 10 {
-                        l.void_timer = 0;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if trigger {
-                    damages.push((eid, DamageKind::OutOfWorld, 4.0));
-                }
-            } else if let Some(l) = self.entities.living_mut(eid) {
-                l.void_timer = 0;
-            }
-
-            if is_creative {
-                continue;
-            }
-
-            // Sample eye block and AABB blocks synchronously via TickChunkCache.
-            let eye_y = pos.y + if sneaking { 1.27 } else { height * 0.85 };
-            let eye_bp = BlockPos::new(
-                pos.x.floor() as i32,
-                eye_y.floor() as i32,
-                pos.z.floor() as i32,
-            );
-            let eye_state = self.get_world_block_sync(&dim, eye_bp);
-            let eye_name = regs
-                .block_name_from_state(eye_state)
-                .unwrap_or_else(|| "minecraft:air".to_owned());
-
-            let min_bx = (pos.x - half_w + 0.001).floor() as i32;
-            let max_bx = (pos.x + half_w - 0.001).floor() as i32;
-            let min_by = (pos.y + 0.001).floor() as i32;
-            let max_by = (pos.y + height - 0.001).floor() as i32;
-            let min_bz = (pos.z - half_w + 0.001).floor() as i32;
-            let max_bz = (pos.z + half_w - 0.001).floor() as i32;
-
-            let mut in_water = is_water_block(&eye_name, eye_state);
-            let mut in_lava = false;
-            let mut in_fire = false;
-            let mut in_soul_fire = false;
-            let mut in_cactus = false;
-            let mut in_berry = false;
-            let mut in_powder_snow = false;
-
-            for bx in min_bx..=max_bx {
-                for by in min_by..=max_by {
-                    for bz in min_bz..=max_bz {
-                        let st = self.get_world_block_sync(&dim, BlockPos::new(bx, by, bz));
-                        if st == 0 {
-                            continue;
-                        }
-                        let Some(name) = regs.block_name_from_state(st) else {
-                            continue;
-                        };
-                        if is_water_block(&name, st) {
-                            in_water = true;
-                        } else if name == "minecraft:lava" {
-                            in_lava = true;
-                        } else if name == "minecraft:fire" || name == "minecraft:campfire" {
-                            in_fire = true;
-                        } else if name == "minecraft:soul_fire" || name == "minecraft:soul_campfire"
-                        {
-                            in_soul_fire = true;
-                        } else if name == "minecraft:cactus" {
-                            in_cactus = true;
-                        } else if name == "minecraft:sweet_berry_bush" {
-                            in_berry = true;
-                        } else if name == "minecraft:powder_snow" {
-                            in_powder_snow = true;
-                        }
-                    }
-                }
-            }
-
-            let below_bp = BlockPos::new(
-                pos.x.floor() as i32,
-                (pos.y - 0.1).floor() as i32,
-                pos.z.floor() as i32,
-            );
-            let below_state = self.get_world_block_sync(&dim, below_bp);
-            let on_magma = regs
-                .block_name_from_state(below_state)
-                .is_some_and(|n| n == "minecraft:magma_block");
-
-            let eye_submerged = is_water_block(&eye_name, eye_state);
-            let eye_suffocating = is_suffocating_block(&eye_name);
-
-            let mut entries: Vec<(u8, EntityDataValue)> = Vec::new();
+        {
+            let dimensions = &self.dimensions;
+            let fallback_chunks = &self.chunks;
             let current_tick = self.current_tick;
+            let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
 
-            if let Some(living) = self.entities.living_mut(eid) {
+            for (ident, act, tf, col, living, player_opt) in self.entities.query_mut::<(
+                &EntityIdentity,
+                &ActivationState,
+                &Transform,
+                &Collider,
+                &mut LivingStats,
+                Option<&PlayerState>,
+            )>() {
+                if living.dead
+                    || (player_opt.is_none() && !act.active)
+                    || player_opt.is_some_and(|p| p.game_mode == GameMode::Spectator)
+                {
+                    continue;
+                }
+                checked += 1;
+
+                let eid = ident.id;
+                let dim = ident.dimension.as_str();
+                let min_y = dimensions
+                    .get(dim)
+                    .map(|d| d.dimension_type.min_y)
+                    .unwrap_or(-64);
+                let pos = tf.position;
+                let half_w = col.half_width;
+                let height = col.height;
+                let (is_creative, sneaking, sprinting) = player_opt
+                    .map_or((false, false, false), |p| {
+                        (p.game_mode == GameMode::Creative, p.sneaking, p.sprinting)
+                    });
+
+                // 1. Void damage (applies to Creative too, per vanilla).
+                if pos.y < f64::from(min_y - 64) {
+                    living.void_timer = living.void_timer.saturating_add(1);
+                    if living.void_timer >= 10 {
+                        living.void_timer = 0;
+                        damages.push((eid, DamageKind::OutOfWorld, 4.0));
+                    }
+                } else {
+                    living.void_timer = 0;
+                }
+
+                if is_creative {
+                    continue;
+                }
+
+                // Sample eye block and AABB blocks synchronously via local chunk cache.
+                let eye_y = pos.y + if sneaking { 1.27 } else { height * 0.85 };
+                let eye_bp = BlockPos::new(
+                    pos.x.floor() as i32,
+                    eye_y.floor() as i32,
+                    pos.z.floor() as i32,
+                );
+                let cache = chunk_cache.for_dim(dim);
+                let eye_state = cache.get_block(eye_bp);
+                let eye_flags = env_block_flags(eye_state);
+
+                let min_bx = (pos.x - half_w + 0.001).floor() as i32;
+                let max_bx = (pos.x + half_w - 0.001).floor() as i32;
+                let min_by = (pos.y + 0.001).floor() as i32;
+                let max_by = (pos.y + height - 0.001).floor() as i32;
+                let min_bz = (pos.z - half_w + 0.001).floor() as i32;
+                let max_bz = (pos.z + half_w - 0.001).floor() as i32;
+
+                let mut body_flags = eye_flags & ENV_WATER;
+                for bx in min_bx..=max_bx {
+                    for by in min_by..=max_by {
+                        for bz in min_bz..=max_bz {
+                            let st = cache.get_block(BlockPos::new(bx, by, bz));
+                            if st != 0 {
+                                body_flags |= env_block_flags(st);
+                            }
+                        }
+                    }
+                }
+
+                let below_bp = BlockPos::new(
+                    pos.x.floor() as i32,
+                    (pos.y - 0.1).floor() as i32,
+                    pos.z.floor() as i32,
+                );
+                let below_state = cache.get_block(below_bp);
+                let on_magma = (env_block_flags(below_state) & ENV_MAGMA) != 0;
+
+                let eye_submerged = (eye_flags & ENV_WATER) != 0;
+                let eye_suffocating = (eye_flags & ENV_SUFFOCATING) != 0;
+                let in_water = (body_flags & ENV_WATER) != 0;
+                let in_lava = (body_flags & ENV_LAVA) != 0;
+                let in_fire = (body_flags & ENV_FIRE) != 0;
+                let in_soul_fire = (body_flags & ENV_SOUL_FIRE) != 0;
+                let in_cactus = (body_flags & ENV_CACTUS) != 0;
+                let in_berry = (body_flags & ENV_BERRY) != 0;
+                let in_powder_snow = (body_flags & ENV_POWDER_SNOW) != 0;
+
+                let mut entries: Vec<(u8, EntityDataValue)> = Vec::new();
+
                 // 2. Underwater drowning
                 let prev_air = living.air_supply;
-                if eye_submerged && !has_water_breathing {
-                    let should_dec = if respiration_lvl > 0 {
-                        coord_hash(
-                            current_tick as i64,
-                            eid,
-                            prev_air,
-                            i32::from(respiration_lvl),
-                        )
-                        .is_multiple_of(u64::from(respiration_lvl) + 1)
-                    } else {
-                        true
-                    };
-                    if should_dec {
-                        living.air_supply -= 1;
+                if eye_submerged {
+                    let has_water_breathing = player_opt.is_some_and(|p| {
+                        crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
+                            || crate::entity::has_effect(&p.effects, "minecraft:conduit_power")
+                    });
+                    if !has_water_breathing {
+                        let respiration_lvl = player_opt
+                            .and_then(|p| {
+                                crate::entity::mining::enchantment_level(
+                                    p.inventory.get(5),
+                                    "minecraft:respiration",
+                                )
+                            })
+                            .unwrap_or(0);
+                        let should_dec = if respiration_lvl > 0 {
+                            coord_hash(
+                                current_tick as i64,
+                                eid,
+                                prev_air,
+                                i32::from(respiration_lvl),
+                            )
+                            .is_multiple_of(u64::from(respiration_lvl) + 1)
+                        } else {
+                            true
+                        };
+                        if should_dec {
+                            living.air_supply -= 1;
+                        }
+                        if living.air_supply <= -20 {
+                            living.air_supply = 0;
+                            damages.push((eid, DamageKind::Drown, 2.0));
+                        }
                     }
-                    if living.air_supply <= -20 {
-                        living.air_supply = 0;
-                        damages.push((eid, DamageKind::Drown, 2.0));
-                    }
-                } else if !eye_submerged && living.air_supply < MAX_AIR_SUPPLY {
+                } else if living.air_supply < MAX_AIR_SUPPLY {
                     living.air_supply = (living.air_supply + 4).min(MAX_AIR_SUPPLY);
                 }
                 if living.air_supply != prev_air {
@@ -311,20 +291,45 @@ impl ServerLevel {
                 if in_berry {
                     damages.push((eid, DamageKind::SweetBerryBush, 1.0));
                 }
-                if on_magma && !sneaking && !has_frost_walker {
-                    damages.push((eid, DamageKind::HotFloor, 1.0));
+                if on_magma && !sneaking {
+                    let has_frost_walker = player_opt.is_some_and(|p| {
+                        crate::entity::mining::enchantment_level(
+                            p.inventory.get(8),
+                            "minecraft:frost_walker",
+                        )
+                        .unwrap_or(0)
+                            > 0
+                    });
+                    if !has_frost_walker {
+                        damages.push((eid, DamageKind::HotFloor, 1.0));
+                    }
                 }
 
                 // 6. Powder snow freezing
                 let prev_frozen = living.ticks_frozen;
-                if in_powder_snow && !has_leather_armor {
-                    living.ticks_frozen = (living.ticks_frozen + 1).min(MAX_FREEZE_TICKS);
-                    if living.ticks_frozen >= MAX_FREEZE_TICKS {
-                        living.freeze_timer = living.freeze_timer.saturating_add(1);
-                        if living.freeze_timer >= 40 {
-                            living.freeze_timer = 0;
-                            damages.push((eid, DamageKind::Freeze, 1.0));
+                if in_powder_snow {
+                    let has_leather_armor = player_opt.is_some_and(|p| {
+                        [5usize, 6, 7, 8].iter().any(|&slot| {
+                            let s = p.inventory.get(slot);
+                            !s.is_empty()
+                                && regs
+                                    .items
+                                    .get_key_by_id(s.item_id)
+                                    .is_some_and(|k| k.to_string().contains("leather_"))
+                        })
+                    });
+                    if !has_leather_armor {
+                        living.ticks_frozen = (living.ticks_frozen + 1).min(MAX_FREEZE_TICKS);
+                        if living.ticks_frozen >= MAX_FREEZE_TICKS {
+                            living.freeze_timer = living.freeze_timer.saturating_add(1);
+                            if living.freeze_timer >= 40 {
+                                living.freeze_timer = 0;
+                                damages.push((eid, DamageKind::Freeze, 1.0));
+                            }
                         }
+                    } else {
+                        living.ticks_frozen = (living.ticks_frozen - 2).max(0);
+                        living.freeze_timer = 0;
                     }
                 } else {
                     living.ticks_frozen = (living.ticks_frozen - 2).max(0);
@@ -336,12 +341,14 @@ impl ServerLevel {
                         EntityDataValue::VarInt(living.ticks_frozen),
                     ));
                 }
-            }
 
-            if !entries.is_empty() {
-                metadata_updates.push((eid, dim, entries));
+                if !entries.is_empty() {
+                    metadata_updates.push((eid, ident.dimension.clone(), entries));
+                }
             }
         }
+        self.profile
+            .count(crate::server::level::TickPhase::Environment, checked);
 
         for (eid, dim, entries) in metadata_updates {
             if let Ok(body) = encode_set_entity_data(eid, &entries) {
@@ -358,17 +365,24 @@ impl ServerLevel {
     }
 }
 
+fn is_inherent_water_block(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:water"
+            | "minecraft:bubble_column"
+            | "minecraft:kelp"
+            | "minecraft:kelp_plant"
+            | "minecraft:seagrass"
+            | "minecraft:tall_seagrass"
+    )
+}
+
+#[cfg(test)]
 fn is_water_block(name: &str, state_id: u32) -> bool {
-    if name == "minecraft:water"
-        || name == "minecraft:bubble_column"
-        || name == "minecraft:kelp"
-        || name == "minecraft:kelp_plant"
-        || name == "minecraft:seagrass"
-        || name == "minecraft:tall_seagrass"
-    {
+    if is_inherent_water_block(name) {
         return true;
     }
-    let props = crate::core::BlockStateTable::global().properties(state_id);
+    let props = BlockStateTable::global().properties(state_id);
     props.iter().any(|(k, v)| k == "waterlogged" && v == "true")
 }
 
@@ -425,4 +439,37 @@ fn is_suffocating_block(name: &str) -> bool {
         || name.contains("chest")
         || name.contains("lantern")
         || name.contains("flower"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_env_flags_match_all_registered_states() {
+        let regs = GameRegistries::global();
+        for state in 0..regs.total_block_states() {
+            let name = regs
+                .block_name_from_state(state)
+                .unwrap_or_else(|| "minecraft:air".to_owned());
+            let mut expected = 0u16;
+            if is_water_block(&name, state) {
+                expected |= ENV_WATER;
+            }
+            match name.as_str() {
+                "minecraft:lava" => expected |= ENV_LAVA,
+                "minecraft:fire" | "minecraft:campfire" => expected |= ENV_FIRE,
+                "minecraft:soul_fire" | "minecraft:soul_campfire" => expected |= ENV_SOUL_FIRE,
+                "minecraft:cactus" => expected |= ENV_CACTUS,
+                "minecraft:sweet_berry_bush" => expected |= ENV_BERRY,
+                "minecraft:powder_snow" => expected |= ENV_POWDER_SNOW,
+                "minecraft:magma_block" => expected |= ENV_MAGMA,
+                _ => {}
+            }
+            if is_suffocating_block(&name) {
+                expected |= ENV_SUFFOCATING;
+            }
+            assert_eq!(env_block_flags(state), expected, "state {state} ({name})");
+        }
+    }
 }

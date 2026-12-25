@@ -286,9 +286,19 @@ impl ServerLevel {
             .iter()
             .map(|ident| ident.id)
             .collect();
-        let mut removed = Vec::new();
         self.profile
             .count(crate::server::level::TickPhase::Projectiles, ids.len());
+        if ids.is_empty() {
+            return;
+        }
+        let mut removed = Vec::new();
+        let mut chunk_cache =
+            super::world_sim::OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
+        // Lazily built 16x16-chunk grid of living entities; avoids O(P * L) full scans when
+        // hundreds of arrows are airborne while keeping exact `hecs` iteration tie-breaking.
+        type LivingSpatialGrid = std::collections::HashMap<(i32, i32), Vec<(usize, hecs::Entity)>>;
+        let mut living_grid: Option<LivingSpatialGrid> = None;
+        let gameplay_tables = GameplayTables::global();
         for id in ids {
             let Some((data, dim, old_pos, old_vel)) = self
                 .entities
@@ -319,40 +329,88 @@ impl ServerLevel {
                 new_pos.y.floor() as i32,
                 new_pos.z.floor() as i32,
             );
-            let block_state = self.get_world_block_sync(&dim, block_pos);
-            let hit_block = GameplayTables::global().block_destroy_speed(block_state) >= 0.0
-                && block_state != 0
-                && GameplayTables::global().block_destroy_speed(block_state) > 0.0;
+            let block_state = chunk_cache.for_dim(&dim).get_block(block_pos);
+            let hit_block =
+                block_state != 0 && gameplay_tables.block_destroy_speed(block_state) > 0.0;
             if hit_block {
                 removed.push(id);
+                if matches!(
+                    data.kind,
+                    ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
+                ) {
+                    living_grid = None;
+                }
                 self.projectile_impact(id, &data, new_pos, dim.clone(), None)
                     .await;
                 continue;
             }
 
             // Entity collision (closest hit along the segment).
+            let grid = living_grid.get_or_insert_with(|| {
+                let mut buckets: std::collections::HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> =
+                    std::collections::HashMap::new();
+                for (seq, (handle, tf, col)) in self
+                    .entities
+                    .query::<hecs::With<(hecs::Entity, &Transform, &Collider), &LivingStats>>()
+                    .iter()
+                    .enumerate()
+                {
+                    let bounds = col.bounding_box(tf.position);
+                    let min_cx = (bounds.min_x.floor() as i32) >> 4;
+                    let max_cx = (bounds.max_x.floor() as i32) >> 4;
+                    let min_cz = (bounds.min_z.floor() as i32) >> 4;
+                    let max_cz = (bounds.max_z.floor() as i32) >> 4;
+                    for cx in min_cx..=max_cx {
+                        for cz in min_cz..=max_cz {
+                            buckets.entry((cx, cz)).or_default().push((seq, handle));
+                        }
+                    }
+                }
+                buckets
+            });
+
             let mut hit_entity = None;
             let mut best_t = 2.0f64;
-            for (other_ident, other_tf, other_col) in self
-                .entities
-                .query::<hecs::With<(&EntityIdentity, &Transform, &Collider), &LivingStats>>()
-                .iter()
-            {
-                if other_ident.id == id
-                    || other_ident.dimension != dim
-                    || data.shooter_id == Some(other_ident.id)
-                {
-                    continue;
-                }
-                if let Some(t) = segment_aabb_intersect(
-                    old_pos,
-                    new_pos,
-                    other_col.bounding_box(other_tf.position),
-                    0.3,
-                ) && t < best_t
-                {
-                    best_t = t;
-                    hit_entity = Some(other_ident.id);
+            let mut best_seq = usize::MAX;
+            let min_x = old_pos.x.min(new_pos.x);
+            let max_x = old_pos.x.max(new_pos.x);
+            let min_z = old_pos.z.min(new_pos.z);
+            let max_z = old_pos.z.max(new_pos.z);
+            let q_min_cx = ((min_x - 0.3).floor() as i32) >> 4;
+            let q_max_cx = ((max_x + 0.3).floor() as i32) >> 4;
+            let q_min_cz = ((min_z - 0.3).floor() as i32) >> 4;
+            let q_max_cz = ((max_z + 0.3).floor() as i32) >> 4;
+            for cx in q_min_cx..=q_max_cx {
+                for cz in q_min_cz..=q_max_cz {
+                    let Some(bucket) = grid.get(&(cx, cz)) else {
+                        continue;
+                    };
+                    for &(seq, handle) in bucket {
+                        let mut q = self
+                            .entities
+                            .query_handle::<(&EntityIdentity, &Transform, &Collider)>(handle);
+                        let Ok((other_ident, other_tf, other_col)) = q.get() else {
+                            continue;
+                        };
+                        let bounds = other_col.bounding_box(other_tf.position);
+                        if bounds.max_x + 0.3 < min_x
+                            || bounds.min_x - 0.3 > max_x
+                            || bounds.max_z + 0.3 < min_z
+                            || bounds.min_z - 0.3 > max_z
+                            || other_ident.id == id
+                            || other_ident.dimension != dim
+                            || data.shooter_id == Some(other_ident.id)
+                        {
+                            continue;
+                        }
+                        if let Some(t) = segment_aabb_intersect(old_pos, new_pos, bounds, 0.3)
+                            && (t < best_t || (t == best_t && seq < best_seq))
+                        {
+                            best_t = t;
+                            best_seq = seq;
+                            hit_entity = Some(other_ident.id);
+                        }
+                    }
                 }
             }
             // Also check End Crystals (2x2x2) and Ender Dragon (16x8x16) in `minecraft:the_end`.
@@ -413,11 +471,18 @@ impl ServerLevel {
             }
             if let Some(target) = hit_entity {
                 removed.push(id);
+                if matches!(
+                    data.kind,
+                    ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
+                ) {
+                    living_grid = None;
+                }
                 self.projectile_impact(id, &data, new_pos, dim.clone(), Some(target))
                     .await;
                 continue;
             }
 
+            let mut expired = false;
             if let Some((tf, velocity, p)) =
                 self.entities
                     .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(id)
@@ -427,9 +492,10 @@ impl ServerLevel {
                 p.age += 1;
                 if p.age > 400 {
                     removed.push(id);
+                    expired = true;
                 }
             }
-            if !removed.contains(&id) {
+            if !expired {
                 let yaw = if new_vel.x == 0.0 && new_vel.z == 0.0 {
                     0.0
                 } else {

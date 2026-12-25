@@ -66,10 +66,16 @@ pub struct TrackedEntity {
     pub synced_head_yaw: i8,
     pub synced_on_ground: bool,
     pub ticks_since_full_sync: u16,
+    seen_gen: u64,
 }
 
 impl TrackedEntity {
-    fn new(ident: &EntityIdentity, transform: Transform, tracking_range_chunks: i32) -> Self {
+    fn new(
+        ident: &EntityIdentity,
+        transform: Transform,
+        tracking_range_chunks: i32,
+        seen_gen: u64,
+    ) -> Self {
         let pos = transform.position;
         let range_blocks = f64::from(tracking_range_chunks.max(1) * 16);
         let yaw = pack_angle_byte(transform.yaw);
@@ -89,6 +95,7 @@ impl TrackedEntity {
             synced_head_yaw: yaw,
             synced_on_ground: transform.on_ground,
             ticks_since_full_sync: 0,
+            seen_gen,
         }
     }
 }
@@ -128,6 +135,8 @@ pub struct SpatialEntityTracker {
     observing: HashMap<EntityId, HashSet<EntityId>>,
     /// Largest tracking range (in chunks) currently present among tracked entities.
     max_tracking_range_chunks: i32,
+    /// Monotonic generation counter to detect removals without scanning `entities` per tracked ID.
+    sync_gen: u64,
 }
 
 impl SpatialEntityTracker {
@@ -172,27 +181,15 @@ impl SpatialEntityTracker {
     /// Only entities that are new, removed, or moved are re-evaluated against local chunk buckets.
     pub fn sync_dimension(&mut self, entities: &EntityStore, dim_id: &str) -> TrackerSyncDiff {
         let mut diff = TrackerSyncDiff::default();
-
-        // 1. Detect entities removed from this dimension
-        let removed_ids: Vec<EntityId> = self
-            .tracked
-            .keys()
-            .copied()
-            .filter(|&id| entities.identity(id).is_none_or(|e| e.dimension != dim_id))
-            .collect();
-        for id in removed_ids {
-            let former_observers = self.remove_entity(id);
-            for obs in former_observers {
-                if entities
-                    .identity(obs)
-                    .is_some_and(|e| e.dimension == dim_id && e.kind == EntityKind::Player)
-                {
-                    diff.left.push((obs, id));
-                }
-            }
+        self.sync_gen = self.sync_gen.wrapping_add(1);
+        if self.sync_gen == 0 {
+            self.sync_gen = 1;
         }
+        let epoch = self.sync_gen;
+        let prev_tracked = self.tracked.len();
+        let mut seen_existing = 0usize;
 
-        // 2. Insert new entities and update moved entities' buckets
+        // 1. Insert new entities, update moved entities' buckets, and stamp live tracked entries.
         let mut dirty_entities: Vec<EntityId> = Vec::new();
         let mut dirty_players: Vec<EntityId> = Vec::new();
 
@@ -205,6 +202,8 @@ impl SpatialEntityTracker {
             let is_player = ident.kind == EntityKind::Player;
 
             if let Some(entry) = self.tracked.get_mut(&ident.id) {
+                entry.seen_gen = epoch;
+                seen_existing += 1;
                 if entry.position != pos {
                     let old_chunk = entry.chunk;
                     entry.position = pos;
@@ -232,7 +231,7 @@ impl SpatialEntityTracker {
                 if range_chunks > self.max_tracking_range_chunks {
                     self.max_tracking_range_chunks = range_chunks;
                 }
-                let entry = TrackedEntity::new(ident, *transform, range_chunks);
+                let entry = TrackedEntity::new(ident, *transform, range_chunks, epoch);
                 self.by_chunk.entry(chunk).or_default().push(ident.id);
                 if is_player {
                     self.player_chunks.entry(chunk).or_default().push(ident.id);
@@ -243,7 +242,29 @@ impl SpatialEntityTracker {
             }
         }
 
+        // 2. Remove entities absent from `dim_id` (skipped completely on ticks with 0 removals).
+        if seen_existing < prev_tracked {
+            let removed_ids: Vec<EntityId> = self
+                .tracked
+                .iter()
+                .filter(|(_, entry)| entry.seen_gen != epoch)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in removed_ids {
+                let former_observers = self.remove_entity(id);
+                for obs in former_observers {
+                    if entities
+                        .identity(obs)
+                        .is_some_and(|e| e.dimension == dim_id && e.kind == EntityKind::Player)
+                    {
+                        diff.left.push((obs, id));
+                    }
+                }
+            }
+        }
+
         // 3. Recompute observers for every new or moved entity (local player_chunks scan)
+        let mut desired: HashSet<EntityId> = HashSet::new();
         for target_id in dirty_entities {
             let Some((target_chunk, target_pos, radius, range_sq)) =
                 self.tracked.get(&target_id).map(|t| {
@@ -258,7 +279,7 @@ impl SpatialEntityTracker {
                 continue;
             };
 
-            let mut desired: HashSet<EntityId> = HashSet::new();
+            desired.clear();
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
                     let cpos = ChunkPos::new(target_chunk.x + dx, target_chunk.z + dz);
@@ -375,13 +396,15 @@ impl SpatialEntityTracker {
         diff
     }
 
-    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty entity and returns
-    /// `(observers, packets)` for zero-copy delivery.
-    pub fn encode_transform_update(
+    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty entity into caller-owned
+    /// storage, returning a borrowed observer set without allocating a temporary `Vec<EntityId>`.
+    pub(super) fn encode_transform_update_into(
         &mut self,
         entity_id: EntityId,
         transform: Transform,
-    ) -> Option<(Vec<EntityId>, Vec<OutboundPacket>)> {
+        out_packets: &mut Vec<OutboundPacket>,
+    ) -> Option<&HashSet<EntityId>> {
+        out_packets.clear();
         let tracked = self.tracked.get_mut(&entity_id)?;
         tracked.ticks_since_full_sync = tracked.ticks_since_full_sync.saturating_add(1);
 
@@ -409,9 +432,8 @@ impl SpatialEntityTracker {
         let force_full =
             delta.is_none() || tracked.ticks_since_full_sync >= FULL_SYNC_INTERVAL_TICKS;
 
-        let mut pkts = Vec::with_capacity(2);
         if force_full {
-            pkts.push(OutboundPacket::new(
+            out_packets.push(OutboundPacket::new(
                 ids::PLAY_CB_ENTITY_POSITION_SYNC,
                 encode_entity_position_sync(entity_id, pos, yaw, pitch, on_ground),
             ));
@@ -426,7 +448,7 @@ impl SpatialEntityTracker {
             let ground_changed = on_ground != tracked.synced_on_ground;
 
             if pos_changed && rot_changed {
-                pkts.push(OutboundPacket::new(
+                out_packets.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_POS_ROT,
                     encode_move_entity_pos_rot(entity_id, dx, dy, dz, yaw, pitch, on_ground),
                 ));
@@ -435,14 +457,14 @@ impl SpatialEntityTracker {
                 tracked.synced_pitch = pitch_b;
                 tracked.synced_on_ground = on_ground;
             } else if pos_changed {
-                pkts.push(OutboundPacket::new(
+                out_packets.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_POS,
                     encode_move_entity_pos(entity_id, dx, dy, dz, on_ground),
                 ));
                 tracked.synced_base = VecDeltaCodec::apply_delta(tracked.synced_base, dx, dy, dz);
                 tracked.synced_on_ground = on_ground;
             } else if rot_changed || ground_changed {
-                pkts.push(OutboundPacket::new(
+                out_packets.push(OutboundPacket::new(
                     ids::PLAY_CB_MOVE_ENTITY_ROT,
                     encode_move_entity_rot(entity_id, yaw, pitch, on_ground),
                 ));
@@ -453,19 +475,30 @@ impl SpatialEntityTracker {
         }
 
         if yaw_b != tracked.synced_head_yaw || force_full {
-            pkts.push(OutboundPacket::new(
+            out_packets.push(OutboundPacket::new(
                 ids::PLAY_CB_ROTATE_HEAD,
                 encode_rotate_head(entity_id, yaw),
             ));
             tracked.synced_head_yaw = yaw_b;
         }
 
-        if pkts.is_empty() {
+        if out_packets.is_empty() {
             return None;
         }
 
-        let observers: Vec<EntityId> = tracked.observers.iter().copied().collect();
-        Some((observers, pkts))
+        Some(&tracked.observers)
+    }
+
+    /// Encodes the minimal MC 26.3 movement packet(s) for a dirty entity and returns
+    /// `(observers, packets)` for zero-copy delivery.
+    pub fn encode_transform_update(
+        &mut self,
+        entity_id: EntityId,
+        transform: Transform,
+    ) -> Option<(Vec<EntityId>, Vec<OutboundPacket>)> {
+        let mut pkts = Vec::with_capacity(2);
+        let observers = self.encode_transform_update_into(entity_id, transform, &mut pkts)?;
+        Some((observers.iter().copied().collect(), pkts))
     }
 }
 
@@ -608,5 +641,23 @@ mod tests {
         let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
         assert!(diff.entered.contains(&(1, 2)));
         assert!(!diff.entered.contains(&(1, 3)));
+    }
+
+    #[test]
+    fn tracker_detects_removal_when_new_entity_spawns_same_tick() {
+        let mut tracker = SpatialEntityTracker::new();
+        let mut entities = EntityStore::new();
+        spawn_player_at(&mut entities, 1, 0.0, 0.0);
+        spawn_mob_at(&mut entities, 2, MobKind::Pig, Vec3::new(8.0, 64.0, 0.0));
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.entered.contains(&(1, 2)));
+
+        // Remove mob 2 and spawn mob 3 in the same tick (total count unchanged).
+        assert!(entities.despawn(2));
+        spawn_mob_at(&mut entities, 3, MobKind::Pig, Vec3::new(10.0, 64.0, 0.0));
+        let diff = tracker.sync_dimension(&entities, "minecraft:overworld");
+        assert!(diff.left.contains(&(1, 2)));
+        assert!(diff.entered.contains(&(1, 3)));
+        assert_eq!(tracker.tracked_count(), 2);
     }
 }

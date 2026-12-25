@@ -414,6 +414,7 @@ impl ServerLevel {
         {
             let dimensions = &self.dimensions;
             let fallback_chunks = &self.chunks;
+            let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
             let (world, cmd, pending_despawns) = self.entities.split_mut();
 
             for (handle, (ident, tf, velocity, col, act, item_data)) in world.query_mut::<(
@@ -434,19 +435,16 @@ impl ServerLevel {
                 let old_pos = tf.position;
                 self.profile
                     .count(crate::server::level::TickPhase::Items, 1);
+
                 let old_on_ground = tf.on_ground;
                 let aabb = col.bounding_box(old_pos);
 
                 // Step vanilla ItemEntity physics: gravity -> AABB collision -> air/ground drag.
                 let mut vel = velocity.0;
                 vel.y -= ITEM_GRAVITY;
+                let cache = chunk_cache.for_dim(dim);
                 let res = resolve_aabb_movement(aabb, vel, |bp| {
-                    light_table.is_solid(super::world_sim::block_sync_in(
-                        dimensions,
-                        fallback_chunks,
-                        dim,
-                        bp,
-                    ))
+                    light_table.is_solid(cache.get_block(bp))
                 });
                 let new_pos = Vec3::new(
                     old_pos.x + res.delta.x,

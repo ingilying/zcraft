@@ -117,6 +117,7 @@ impl ServerLevel {
         {
             let dimensions = &self.dimensions;
             let fallback_chunks = &self.chunks;
+            let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
             let (world, cmd, pending_despawns) = self.entities.split_mut();
 
             for (handle, (ident, tf, velocity, orb)) in world.query_mut::<(
@@ -174,12 +175,7 @@ impl ServerLevel {
                 }
 
                 let next_pos = Vec3::new(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
-                let below = super::world_sim::block_sync_in(
-                    dimensions,
-                    fallback_chunks,
-                    dim,
-                    next_pos.block_pos(),
-                );
+                let below = chunk_cache.get_block(dim, next_pos.block_pos());
                 let final_pos = if below != 0 && vel.y < 0.0 {
                     vel.y = 0.0;
                     Vec3::new(next_pos.x, pos.y, next_pos.z)
@@ -187,9 +183,11 @@ impl ServerLevel {
                     next_pos
                 };
 
-                tf.position = final_pos;
+                if final_pos.distance_squared(pos) > 1e-10 {
+                    tf.position = final_pos;
+                    tf.dirty = true;
+                }
                 velocity.0 = vel;
-                tf.dirty = true;
                 orb.age_ticks += 1;
                 orb.pickup_delay = orb.pickup_delay.saturating_sub(1);
             }

@@ -19,6 +19,221 @@ use crate::world::{
 
 use super::{DimensionWorld, OutboundPacket, ServerLevel};
 
+/// Reusable single-dimension cache of loaded [`ChunkHandle`]s for synchronous read-only block
+/// queries (e.g. A* pathfinding, environment checks, item physics).
+///
+/// Only `Some(handle)` is cached so unloaded chunks are always re-checked if newly loaded, and
+/// block reads still go through the live `Chunk` lock so in-place block writes remain visible.
+pub(in crate::server::level) struct ChunkReadCache<'a> {
+    chunks: &'a crate::world::ChunkManager,
+    last: Option<(crate::core::ChunkPos, crate::world::ChunkHandle)>,
+    handles: std::collections::HashMap<crate::core::ChunkPos, crate::world::ChunkHandle>,
+}
+
+impl<'a> ChunkReadCache<'a> {
+    pub(in crate::server::level) fn new(chunks: &'a crate::world::ChunkManager) -> Self {
+        Self {
+            chunks,
+            last: None,
+            handles: std::collections::HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn chunk_handle(&mut self, cpos: crate::core::ChunkPos) -> Option<&crate::world::ChunkHandle> {
+        if let Some((last_pos, _)) = &self.last
+            && *last_pos == cpos
+        {
+            return self.last.as_ref().map(|(_, h)| h);
+        }
+        if let Some(handle) = self.handles.get(&cpos) {
+            self.last = Some((cpos, handle.clone()));
+            return self.last.as_ref().map(|(_, h)| h);
+        }
+        let handle = self.chunks.get_loaded_sync(cpos)?;
+        self.handles.insert(cpos, handle.clone());
+        self.last = Some((cpos, handle));
+        self.last.as_ref().map(|(_, h)| h)
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn get_block(&mut self, pos: BlockPos) -> u32 {
+        let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle.read().expect("chunk lock poisoned").get_block(
+            usize::from(lx),
+            pos.y,
+            usize::from(lz),
+        )
+    }
+}
+
+/// Multi-dimension wrapper around [`ChunkReadCache`] for synchronous loops spanning dimensions.
+pub(in crate::server::level) struct DimChunkCache<'a> {
+    dimensions: &'a std::collections::HashMap<String, DimensionWorld>,
+    fallback: &'a crate::world::ChunkManager,
+    last_dim: String,
+    cache: Option<ChunkReadCache<'a>>,
+}
+
+impl<'a> DimChunkCache<'a> {
+    pub(in crate::server::level) fn new(
+        dimensions: &'a std::collections::HashMap<String, DimensionWorld>,
+        fallback: &'a crate::world::ChunkManager,
+    ) -> Self {
+        Self {
+            dimensions,
+            fallback,
+            last_dim: String::new(),
+            cache: None,
+        }
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn for_dim(&mut self, dim_id: &str) -> &mut ChunkReadCache<'a> {
+        if self.cache.is_none() || self.last_dim != dim_id {
+            self.last_dim.clear();
+            self.last_dim.push_str(dim_id);
+            let chunks = self
+                .dimensions
+                .get(dim_id)
+                .map(|d| d.chunks.as_ref())
+                .unwrap_or(self.fallback);
+            self.cache = Some(ChunkReadCache::new(chunks));
+        }
+        self.cache.as_mut().expect("chunk cache initialized")
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn get_block(&mut self, dim_id: &str, pos: BlockPos) -> u32 {
+        self.for_dim(dim_id).get_block(pos)
+    }
+}
+
+/// Owned single-dimension chunk handle cache (`Arc<ChunkManager>`) usable across `&mut self` calls.
+///
+/// Caches only `Some(ChunkHandle)`; live `Chunk` locks are still acquired on reads so any in-place
+/// block mutation (e.g. doors opened mid-tick) is observed immediately.
+pub(in crate::server::level) struct OwnedChunkReadCache {
+    chunks: std::sync::Arc<crate::world::ChunkManager>,
+    last: Option<(crate::core::ChunkPos, crate::world::ChunkHandle)>,
+    handles: std::collections::HashMap<crate::core::ChunkPos, crate::world::ChunkHandle>,
+}
+
+impl OwnedChunkReadCache {
+    pub(in crate::server::level) fn new(
+        chunks: std::sync::Arc<crate::world::ChunkManager>,
+    ) -> Self {
+        Self {
+            chunks,
+            last: None,
+            handles: std::collections::HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn chunk_handle(&mut self, cpos: crate::core::ChunkPos) -> Option<&crate::world::ChunkHandle> {
+        if let Some((last_pos, _)) = &self.last
+            && *last_pos == cpos
+        {
+            return self.last.as_ref().map(|(_, h)| h);
+        }
+        if let Some(handle) = self.handles.get(&cpos) {
+            self.last = Some((cpos, handle.clone()));
+            return self.last.as_ref().map(|(_, h)| h);
+        }
+        let handle = self.chunks.get_loaded_sync(cpos)?;
+        self.handles.insert(cpos, handle.clone());
+        self.last = Some((cpos, handle));
+        self.last.as_ref().map(|(_, h)| h)
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn is_loaded(&mut self, cpos: crate::core::ChunkPos) -> bool {
+        self.chunk_handle(cpos).is_some()
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn get_block(&mut self, pos: BlockPos) -> u32 {
+        let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle.read().expect("chunk lock poisoned").get_block(
+            usize::from(lx),
+            pos.y,
+            usize::from(lz),
+        )
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn get_sky_light(&mut self, pos: BlockPos) -> u8 {
+        let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {
+            return 0;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        if !chunk.has_skylight() {
+            return 0;
+        }
+        if pos.y < chunk.min_y() || pos.y >= chunk.max_y() {
+            return 15;
+        }
+        let sec_idx = ((pos.y - chunk.min_y()) >> 4) as usize;
+        let ly = ((pos.y - chunk.min_y()) & 15) as usize;
+        let lx = (pos.x & 15) as usize;
+        let lz = (pos.z & 15) as usize;
+        chunk
+            .sky_light()
+            .and_then(|l| l.get(sec_idx))
+            .map_or(15, |layer| layer.get(lx, ly, lz))
+    }
+}
+
+/// Owned multi-dimension chunk handle cache usable across `&mut ServerLevel` mutations and awaits.
+pub(in crate::server::level) struct OwnedDimChunkCache {
+    by_dim: std::collections::HashMap<String, OwnedChunkReadCache>,
+    fallback: OwnedChunkReadCache,
+}
+
+impl OwnedDimChunkCache {
+    pub(in crate::server::level) fn new(
+        dimensions: &std::collections::HashMap<String, DimensionWorld>,
+        fallback: &std::sync::Arc<crate::world::ChunkManager>,
+    ) -> Self {
+        let by_dim = dimensions
+            .iter()
+            .map(|(k, d)| {
+                (
+                    k.clone(),
+                    OwnedChunkReadCache::new(std::sync::Arc::clone(&d.chunks)),
+                )
+            })
+            .collect();
+        Self {
+            by_dim,
+            fallback: OwnedChunkReadCache::new(std::sync::Arc::clone(fallback)),
+        }
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn for_dim(&mut self, dim_id: &str) -> &mut OwnedChunkReadCache {
+        self.by_dim.get_mut(dim_id).unwrap_or(&mut self.fallback)
+    }
+
+    #[inline]
+    pub(in crate::server::level) fn get_sky_light_if_dim(
+        &mut self,
+        dim_id: &str,
+        pos: BlockPos,
+    ) -> u8 {
+        self.by_dim
+            .get_mut(dim_id)
+            .map_or(0, |c| c.get_sky_light(pos))
+    }
+}
+
 /// Synchronously reads a loaded block state using disjoint borrows of `dimensions` and fallback
 /// `chunks` so callers can iterate `EntityStore::split_mut()` without conflicting with `&self`.
 pub(in crate::server::level) fn block_sync_in(

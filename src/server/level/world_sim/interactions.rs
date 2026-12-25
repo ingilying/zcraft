@@ -532,39 +532,83 @@ impl ServerLevel {
 
     /// Checks entities standing on pressure plates each tick and powers them.
     pub(in crate::server::level) async fn tick_pressure_plates(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum TriggerBlock {
+            None,
+            PressurePlate,
+            Tripwire,
+        }
+        static TRIGGERS: std::sync::OnceLock<Vec<TriggerBlock>> = std::sync::OnceLock::new();
+        let triggers = TRIGGERS.get_or_init(|| {
+            let regs = GameRegistries::global();
+            let mut table = vec![TriggerBlock::None; regs.total_block_states() as usize];
+            for block_id in 0..regs.blocks.len() as u32 {
+                let Some(ident) = regs.blocks.get_key_by_id(block_id) else {
+                    continue;
+                };
+                let name = ident.to_string();
+                let kind = if name.ends_with("_pressure_plate") {
+                    TriggerBlock::PressurePlate
+                } else if name == "minecraft:tripwire" {
+                    TriggerBlock::Tripwire
+                } else {
+                    continue;
+                };
+                if let Some((start, count, _)) = regs.block_state_range(&name) {
+                    table[start as usize..(start + count) as usize].fill(kind);
+                }
+            }
+            table
+        });
+
         let regs = GameRegistries::global();
         let table = BlockStateTable::global();
-        let positions: Vec<(String, BlockPos)> = self
-            .entities
-            .query::<(&EntityIdentity, &Transform, &ActivationState)>()
-            .iter()
-            .filter(|(ident, _, act)| act.active || ident.kind == EntityKind::Player)
-            .map(|(ident, tf, _)| (ident.dimension.clone(), tf.position.block_pos()))
-            .collect();
+        let mut triggered: Vec<(String, BlockPos, u32, TriggerBlock)> = Vec::new();
+        let mut checked = 0usize;
+        {
+            let mut chunk_cache = super::DimChunkCache::new(&self.dimensions, &self.chunks);
+            for (ident, tf, act) in self
+                .entities
+                .query::<(&EntityIdentity, &Transform, &ActivationState)>()
+                .iter()
+            {
+                if !act.active && ident.kind != EntityKind::Player {
+                    continue;
+                }
+                checked += 1;
+                let pos = tf.position.block_pos();
+                let state = chunk_cache.get_block(&ident.dimension, pos);
+                if state == 0 {
+                    continue;
+                }
+                let kind = triggers
+                    .get(state as usize)
+                    .copied()
+                    .unwrap_or(TriggerBlock::None);
+                if kind != TriggerBlock::None {
+                    triggered.push((ident.dimension.clone(), pos, state, kind));
+                }
+            }
+        }
 
-        self.profile.count(
-            crate::server::level::TickPhase::BlockEntities,
-            positions.len(),
-        );
-        for (dim, pos) in positions {
-            let state = self.get_world_block_sync(&dim, pos);
+        self.profile
+            .count(crate::server::level::TickPhase::BlockEntities, checked);
+        for (dim, pos, state, kind) in triggered {
             let Some(name) = regs.block_name_from_state(state) else {
                 continue;
             };
-            if name.ends_with("_pressure_plate") {
-                let mut props = table.properties(state);
-                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
-                if !powered {
+            if kind == TriggerBlock::PressurePlate {
+                if !table.has_property(state, "powered", "true") {
+                    let mut props = table.properties(state);
                     set_prop(&mut props, "powered", "true".to_owned());
                     if let Some(new_state) = table.state_id(&name, &props) {
                         self.set_world_block_in(&dim, pos, new_state).await;
                     }
                     self.schedule_dim_tick(&dim, pos, TickKind::Block, 20, TickPriority::High);
                 }
-            } else if name == "minecraft:tripwire" {
-                let mut props = table.properties(state);
-                let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
-                if !powered {
+            } else if kind == TriggerBlock::Tripwire {
+                if !table.has_property(state, "powered", "true") {
+                    let mut props = table.properties(state);
                     set_prop(&mut props, "powered", "true".to_owned());
                     if let Some(new_state) = table.state_id(&name, &props) {
                         self.set_world_block_in(&dim, pos, new_state).await;

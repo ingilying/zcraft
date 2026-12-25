@@ -168,9 +168,8 @@ impl ServerLevel {
 
         let current: HashMap<EntityId, (String, Vec3)> = self
             .entities
-            .query::<(&EntityIdentity, &Transform)>()
+            .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
             .iter()
-            .filter(|(ident, _)| ident.kind == EntityKind::Player)
             .map(|(ident, tf)| (ident.id, (ident.dimension.clone(), tf.position)))
             .collect();
 
