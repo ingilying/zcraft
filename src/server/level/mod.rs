@@ -1026,7 +1026,11 @@ impl ServerLevel {
             self.profile.mark(TickPhase::Items);
             self.tick_experience_orbs();
             self.profile.mark(TickPhase::Experience);
-            self.tick_fluid_push();
+            let pushed = systems::movement::push_by_water(
+                &mut self.entities,
+                world_sim::DimChunkCache::new(&self.dimensions, &self.chunks),
+            );
+            self.profile.count(TickPhase::FluidPush, pushed);
             self.profile.mark(TickPhase::FluidPush);
             self.tick_vehicles();
             self.profile.mark(TickPhase::Vehicles);

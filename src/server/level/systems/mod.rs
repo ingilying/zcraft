@@ -2,6 +2,7 @@
 pub(super) mod activation;
 pub(super) mod cooldown;
 pub(super) mod mining;
+pub(super) mod movement;
 pub(super) mod survival;
 
 #[cfg(test)]

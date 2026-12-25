@@ -5,6 +5,7 @@
 mod end_portal;
 mod falling;
 mod fluid_redstone;
+pub(super) use fluid_redstone::fluid_level_of;
 mod interactions;
 mod mining;
 mod piston_tnt;
