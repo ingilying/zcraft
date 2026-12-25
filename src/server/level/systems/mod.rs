@@ -4,11 +4,12 @@ pub(super) mod cooldown;
 pub(super) mod mining;
 pub(super) mod mob_ai;
 pub(super) mod movement;
+pub(super) mod projectile;
 pub(super) mod survival;
 
 #[cfg(test)]
 mod tests {
-    use super::{mob_ai::Perception, survival};
+    use super::{mob_ai::Perception, projectile::LivingTargets, survival};
     use crate::core::{BlockPos, Vec3};
     use crate::entity::{EntityId, EntityStore, GameMode, PlayerBundle};
     use crate::world::{DIM_OVERWORLD, DIM_THE_NETHER};
@@ -77,5 +78,30 @@ mod tests {
             .collect();
         assert_eq!(visible, [1, 2, 4]);
         assert_eq!(targets, [1, 4]);
+    }
+
+    #[test]
+    fn projectile_ties_keep_query_order_across_chunk_boundary() {
+        let mut entities = EntityStore::new();
+        add_player(&mut entities, 1, DIM_OVERWORLD, 13., GameMode::Survival);
+        add_player(&mut entities, 2, DIM_THE_NETHER, 14., GameMode::Survival);
+        for id in [9, 3] {
+            add_player(&mut entities, id, DIM_OVERWORLD, 16., GameMode::Survival);
+        }
+        let grid = LivingTargets::collect(&entities);
+        let hit = |entities: &EntityStore| {
+            grid.closest_hit(
+                entities,
+                10,
+                Some(1),
+                DIM_OVERWORLD,
+                Vec3::new(12., 1., 0.),
+                Vec3::new(18., 1., 0.),
+            )
+            .map(|(id, _)| id)
+        };
+        assert_eq!(hit(&entities), Some(9));
+        entities.despawn(9);
+        assert_eq!(hit(&entities), Some(3));
     }
 }
