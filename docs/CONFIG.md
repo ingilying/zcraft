@@ -61,6 +61,14 @@ Applies to every dimension unless overridden under `[worlds."<dimension>"]`.
 | `generator` | string | `"noise"` | `"noise"` (vanilla overworld/nether/end), `"superflat"`, or `"void"`. |
 | `seed` | integer (optional) | unset | World seed. When omitted, a random seed is generated for new worlds and stored in `level.dat`. |
 | `chunk_unload_delay_secs` | integer (seconds) | `60` | Grace period before an unused chunk is unloaded. |
+| `max_path_searches_per_tick` | nonnegative integer | `24` | Maximum A* searches started per simulation tick in each dimension actor. |
+| `max_stroll_starts_per_tick` | nonnegative integer | `160` | Maximum new random stroll destinations chosen per simulation tick in each dimension actor. |
+
+Each limit applies independently. Zero suspends new requests of that kind. Mobs still
+update combat, timers and movement along valid existing paths. A mob waiting for a
+new path can pause until a slot becomes available. The oldest requests get priority
+on the next simulation tick if the mob still needs the work. Each A* search retains
+its 512-node limit. Search costs vary with terrain, so tick duration can still vary.
 
 ### `[world_defaults.anti_xray]`
 
@@ -95,7 +103,7 @@ Sparse overrides keyed by canonical dimension id:
 
 Any key may be omitted; omitted keys inherit from `[world_defaults]`. Supported keys:
 `view_distance`, `simulation_distance`, `generator`, `seed`, `chunk_unload_delay_secs`,
-`anti_xray`, `entity_activation_range`.
+`max_path_searches_per_tick`, `max_stroll_starts_per_tick`, `anti_xray`, `entity_activation_range`.
 
 ```toml
 [worlds."minecraft:the_nether"]
@@ -135,6 +143,8 @@ simulation_distance = 6
 generator = "noise"
 seed = 123456789
 chunk_unload_delay_secs = 60
+max_path_searches_per_tick = 24
+max_stroll_starts_per_tick = 160
 
 [world_defaults.anti_xray]
 enabled = true
