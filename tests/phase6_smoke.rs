@@ -1190,3 +1190,102 @@ async fn nether_end_anvil_roundtrip_preserves_16_sections_and_no_skylight() {
     drop(guard);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let target = Vec3::new(12.5, -48.0, 8.5);
+    level.set_entity_transform(1, target, None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let zombies: Vec<_> = (7..=9)
+        .map(|z| {
+            level
+                .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, f64::from(z) + 0.5))
+                .unwrap()
+        })
+        .collect();
+    level.ai_budget.max_path_searches = 1;
+    for started in 1..=3 {
+        level.tick().await;
+        assert_eq!(level.ai_work().path_searches, 1);
+        assert_eq!(level.ai_work().paths_deferred, 3 - started);
+        assert_eq!(
+            level.ai_work().oldest_path_ticks,
+            if started < 3 { started as u32 } else { 0 }
+        );
+        assert_eq!(
+            zombies
+                .iter()
+                .filter(|&&id| !level.mob_path(id).unwrap().is_empty())
+                .count(),
+            started
+        );
+    }
+    level.ai_budget.max_path_searches = 0;
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(13.5, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_creeper_swell(creeper, 1, 1);
+    for _ in 0..14 {
+        level.tick().await;
+    }
+    assert_eq!(level.ai_work().path_searches, 0);
+    assert_eq!(level.ai_work().paths_deferred, 3);
+    assert_eq!(level.mob_creeper_state(creeper).unwrap().0, 15);
+    let before = level.entity_position(zombies[0]).unwrap();
+    level.tick_rate.set_frozen(true);
+    level.tick().await;
+    assert_eq!(level.ai_work(), Default::default());
+    assert_eq!(level.entity_position(zombies[0]), Some(before));
+    level.tick_rate.set_frozen(false);
+    level.tick().await;
+    assert!(
+        level
+            .entity_position(zombies[0])
+            .unwrap()
+            .distance_squared(target)
+            < before.distance_squared(target)
+    );
+    level.ai_budget = zcraft::server::level::AiBudget::UNLIMITED;
+    level.tick().await;
+    assert_eq!(level.ai_work().path_searches, 3);
+    assert_eq!(level.ai_work().paths_deferred, 0);
+}
+
+#[tokio::test]
+async fn idle_strolls_have_an_independent_start_budget() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for x in 5..8 {
+        level
+            .spawn_mob(MobKind::Pig, Vec3::new(f64::from(x) + 0.5, -48.0, 8.5))
+            .unwrap();
+    }
+    level.ai_budget.max_stroll_starts = 1;
+    level.ai_budget.max_path_searches = 0;
+    for _ in 0..39 {
+        level.tick().await;
+    }
+    for pending in (0..3).rev() {
+        level.tick().await;
+        assert_eq!(level.ai_work().stroll_starts, 1);
+        assert_eq!(level.ai_work().strolls_deferred, pending);
+        assert_eq!(
+            level.ai_work().oldest_stroll_ticks,
+            if pending > 0 { 3 - pending as u32 } else { 0 }
+        );
+    }
+}
