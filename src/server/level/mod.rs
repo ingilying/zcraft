@@ -2075,10 +2075,6 @@ impl ServerLevel {
         }
     }
 
-    /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
-    /// observers (advancing each entity's `synced_base` to its current position), then
-    /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
-    /// at the exact latest position without double-applying the same tick's delta.
     /// Returns `(total_queued_packets, total_queued_bytes, max_single_player_packets)` across all
     /// connected players.
     pub fn outbound_backlog(&self) -> (usize, usize, usize) {
@@ -2103,28 +2099,16 @@ impl ServerLevel {
         }
     }
 
+    /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
+    /// observers (advancing each entity's `synced_base` to its current position), then
+    /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
+    /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
-        let mut changed = 0;
-        let mut packets = Vec::with_capacity(2);
-        for (ident, tf) in self
-            .entities
-            .query_mut::<(&EntityIdentity, &mut Transform)>()
-        {
-            if !tf.dirty {
-                continue;
-            }
-            tf.dirty = false;
-            changed += 1;
-            if let Some(dim) = self.dimensions.get_mut(&ident.dimension)
-                && let Some(observers) =
-                    dim.runtime
-                        .tracker
-                        .encode_transform_update_into(ident.id, *tf, &mut packets)
-            {
-                self.net
-                    .send_slice_to_many(observers.iter().copied(), &packets);
-            }
-        }
+        let changed = systems::replication::flush_transforms(
+            &mut self.entities,
+            &mut self.dimensions,
+            &self.net,
+        );
         self.profile.count(TickPhase::Replication, changed);
 
         let dim_ids: Vec<String> = self.dimensions.keys().cloned().collect();

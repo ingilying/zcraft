@@ -5,6 +5,7 @@ pub(super) mod mining;
 pub(super) mod mob_ai;
 pub(super) mod movement;
 pub(super) mod projectile;
+pub(super) mod replication;
 pub(super) mod survival;
 
 #[cfg(test)]
