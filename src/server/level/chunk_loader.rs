@@ -229,6 +229,10 @@ impl PlayerChunkLoaderManager {
         state.max_unacknowledged_batches = MAX_UNACKNOWLEDGED_BATCHES_ACKED;
     }
 
+    pub(super) fn player_count(&self) -> usize {
+        self.players.len()
+    }
+
     /// Advances all players' chunk loading and batch sending state machines for one tick.
     ///
     /// Completely non-blocking: submits bounded background generation batches to `chunks` and

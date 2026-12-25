@@ -129,6 +129,8 @@ impl ServerLevel {
                 ),
             )>() {
                 let dim = &ident.dimension;
+                self.profile
+                    .count(crate::server::level::TickPhase::Experience, 1);
                 if orb.age_ticks >= XP_ORB_DESPAWN_TICKS {
                     cmd.despawn(handle);
                     pending_despawns.push(ident.id);

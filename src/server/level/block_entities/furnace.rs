@@ -54,6 +54,8 @@ impl ServerLevel {
                     .map(move |&pos| (dim.clone(), pos))
             })
             .collect();
+        self.profile
+            .count(crate::server::level::TickPhase::BlockEntities, active.len());
         for (dim, pos) in active {
             let Some(mut be) = self.read_block_entity(&dim, pos).await else {
                 self.unmark_furnace_active(&dim, pos);

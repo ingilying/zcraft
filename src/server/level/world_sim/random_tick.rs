@@ -58,6 +58,8 @@ impl ServerLevel {
             }
         }
 
+        self.profile
+            .count(crate::server::level::TickPhase::WorldSimulation, work.len());
         for (dim, pos) in work {
             self.random_tick_block(&dim, pos).await;
         }

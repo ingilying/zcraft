@@ -427,6 +427,10 @@ impl ServerLevel {
             .filter(|(_, p)| p.open_menu.is_some())
             .map(|(ident, _)| ident.id)
             .collect();
+        self.profile.count(
+            crate::server::level::TickPhase::BlockEntities,
+            open_players.len(),
+        );
         for pid in open_players {
             if !self.is_menu_still_valid(pid).await {
                 self.force_close_container(pid).await;

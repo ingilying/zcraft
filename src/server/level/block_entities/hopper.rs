@@ -34,6 +34,10 @@ impl ServerLevel {
                     }
                 }
             }
+            self.profile.count(
+                crate::server::level::TickPhase::BlockEntities,
+                hoppers.len(),
+            );
             for pos in hoppers {
                 let state = self.get_world_block_sync(&dim, pos);
                 let properties = BlockStateTable::global().properties(state);

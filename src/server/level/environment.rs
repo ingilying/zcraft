@@ -50,6 +50,8 @@ impl ServerLevel {
 
         let regs = GameRegistries::global();
         let mut damages: Vec<(EntityId, DamageKind, f32)> = Vec::new();
+        self.profile
+            .count(crate::server::level::TickPhase::Environment, targets.len());
         let mut metadata_updates: Vec<MetadataUpdate> = Vec::new();
 
         for (eid, dim) in targets {

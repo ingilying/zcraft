@@ -278,6 +278,9 @@ impl ServerLevel {
             .collect();
 
         let mut updates: Vec<(String, BlockPos, EntityId, u8)> = Vec::new();
+        self.profile
+            .count(crate::server::level::TickPhase::Mining, active.len());
+
         let mut to_break = Vec::new();
         let mut to_rollback: Vec<(EntityId, BlockPos, u32)> = Vec::new();
 

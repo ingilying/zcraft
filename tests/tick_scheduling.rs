@@ -456,3 +456,45 @@ async fn empty_server_saves_once_and_resumes_on_join() {
     assert!(!level.is_paused_when_empty());
     assert_eq!(level.current_tick, paused_at + 1);
 }
+
+#[tokio::test]
+async fn level_profile_separates_frozen_and_normal_work_and_bounds_history() {
+    use zcraft::server::level::TickPhase;
+    let (mut level, handle) = make_in_memory_level();
+    level.tick().await;
+    assert!(level.tick_profile().is_empty());
+    level.set_tick_profiling(true);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::from_u128(1),
+        name: "Profiler".into(),
+        properties: vec![],
+        view_distance: 2,
+        tx,
+    });
+    level.tick().await;
+    let profile = level.tick_profile();
+    let stage = |phase| profile.iter().find(|s| s.phase == phase).unwrap();
+    assert_eq!(stage(TickPhase::Input).mean_work, 1.);
+    assert_eq!(stage(TickPhase::Survival).mean_work, 1.);
+    assert_eq!(stage(TickPhase::Pathfinding).mean_work, 0.);
+    level.tick_rate.set_frozen(true);
+    for _ in 0..257 {
+        level.tick().await;
+    }
+    let frozen = level.tick_profile();
+    assert!(
+        frozen
+            .iter()
+            .all(|s| s.samples == 256 && s.p95_ms <= s.p99_ms)
+    );
+    assert!(
+        frozen
+            .iter()
+            .any(|s| s.phase == TickPhase::Input && s.mean_work == 0.)
+    );
+    assert!(!frozen.iter().any(|s| s.phase == TickPhase::MobAi));
+    level.set_tick_profiling(false);
+    assert!(level.tick_profile().is_empty());
+}

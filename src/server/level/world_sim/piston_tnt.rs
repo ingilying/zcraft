@@ -175,6 +175,8 @@ impl ServerLevel {
                     break;
                 };
                 processed += 1;
+                self.profile
+                    .count(crate::server::level::TickPhase::WorldSimulation, 1);
 
                 // Only execute block events in loaded chunks.
                 let chunk_loaded = self
@@ -426,6 +428,7 @@ impl ServerLevel {
                     &mut PrimedTntData,
                 ),
             )>() {
+                self.profile.count(crate::server::level::TickPhase::Tnt, 1);
                 let dim = &ident.dimension;
                 let pos = tf.position;
                 let mut vel = velocity.0;

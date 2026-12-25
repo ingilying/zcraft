@@ -198,6 +198,8 @@ impl ServerLevel {
             self.entities
                 .query_mut::<(&EntityIdentity, &mut Transform, &mut Velocity, &VehicleData)>()
         {
+            self.profile
+                .count(crate::server::level::TickPhase::Vehicles, 1);
             if vehicle.kind != VehicleKind::Minecart {
                 continue;
             }

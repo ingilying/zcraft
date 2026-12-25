@@ -3,13 +3,16 @@ pub(super) mod mining;
 
 use crate::entity::{EntityStore, LivingStats, PlayerState};
 
-pub(super) fn tick_cooldowns(entities: &mut EntityStore) {
+pub(super) fn tick_cooldowns(entities: &mut EntityStore) -> usize {
+    let mut count = 0;
     for living in entities.query_mut::<&mut LivingStats>() {
+        count += 1;
         living.invulnerable_ticks = living.invulnerable_ticks.saturating_sub(1);
     }
     for player in entities.query_mut::<&mut PlayerState>() {
         player.portal_cooldown = player.portal_cooldown.saturating_sub(1);
     }
+    count
 }
 
 #[cfg(test)]

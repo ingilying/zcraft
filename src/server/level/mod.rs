@@ -19,6 +19,7 @@ mod mob_ai;
 mod net;
 mod player_data;
 mod player_state;
+mod profile;
 mod projectiles;
 mod region;
 mod spawner;
@@ -41,6 +42,7 @@ pub use dimension::{
 };
 pub use net::PacketBroadcaster;
 pub use player_data::{SavedJoinState, peek_saved_player_join_state};
+pub use profile::{PhaseStats, TickPhase};
 pub use region::{
     DEFAULT_REGION_MERGE_DISTANCE, RegionEntitySnapshot, RegionPartitioner, RegionScheduler,
     RegionTickDelta, RegionWorkItem, TickRegion,
@@ -417,6 +419,7 @@ pub struct ServerLevel {
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
     pub(super) sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
+    profile: profile::Profiler,
     pub current_tick: u64,
     pub day_time: i64,
     pub level_data: LevelData,
@@ -479,6 +482,7 @@ impl ServerLevel {
             activation_players: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
+            profile: profile::Profiler::default(),
             current_tick: 0,
             day_time: 1000,
             level_data: LevelData::default(),
@@ -877,6 +881,7 @@ impl ServerLevel {
     /// 8. Sync & flush (`flush_dirty_transforms`)
     pub async fn tick(&mut self) {
         let start = Instant::now();
+        self.profile.begin(start);
         self.net.begin_tick_batch();
 
         // 1. Input batch processing (always runs, even when frozen or empty-paused)
@@ -887,7 +892,10 @@ impl ServerLevel {
             self.pending_actions.push(action);
             drained += 1;
         }
+        self.profile
+            .count(TickPhase::Input, self.pending_actions.len());
         self.drain_pending_actions().await;
+        self.profile.mark(TickPhase::Input);
 
         // Whole-server empty pause (vanilla `pauseWhenEmptySeconds`):
         // autosave once on entering pause, then only sweep idle chunks & accept joins.
@@ -905,7 +913,10 @@ impl ServerLevel {
                     let _ = self.autosave().await;
                 }
                 self.sweep_idle_chunks().await;
+                self.profile.mark(TickPhase::Pause);
                 self.net.flush_tick_batch();
+                self.profile.mark(TickPhase::Replication);
+                self.profile.finish();
                 let elapsed_ns = start.elapsed().as_nanos() as u64;
                 self.metrics.record_tick(elapsed_ns);
                 return;
@@ -932,13 +943,20 @@ impl ServerLevel {
                 .values()
                 .all(|d| d.runtime.empty_ticks >= EMPTY_DIMENSION_PAUSE_TICKS);
 
+        self.profile.mark(TickPhase::Pause);
         // Frozen world (`TickRateManager`): keep player responsiveness & transforms,
         // pause world time, weather, scheduled ticks, and non-player simulation.
         if !self.tick_rate.runs_normally() {
+            self.profile
+                .count(TickPhase::Partitions, self.entities.len());
             self.sync_dimension_entity_partitions();
+            self.profile.mark(TickPhase::Partitions);
             self.tick_player_mining().await;
+            self.profile.mark(TickPhase::Mining);
             self.flush_dirty_transforms();
             self.net.flush_tick_batch();
+            self.profile.mark(TickPhase::Replication);
+            self.profile.finish();
             let elapsed_ns = start.elapsed().as_nanos() as u64;
             self.metrics.record_tick(elapsed_ns);
             return;
@@ -948,21 +966,28 @@ impl ServerLevel {
         self.tick_weather().await;
         self.current_tick += 1;
         self.day_time += 1;
+        self.profile.mark(TickPhase::Clock);
+        self.profile
+            .count(TickPhase::Partitions, self.entities.len());
         self.sync_dimension_entity_partitions();
+        self.profile.mark(TickPhase::Partitions);
 
         // Periodic client time sync every 20 ticks (secondary dimensions receive SyncClock from Overworld).
         if self.current_tick.is_multiple_of(TIME_SYNC_INTERVAL_TICKS)
             && (self.coordinator_tx.is_none() || self.primary_dimension_id() == DIM_OVERWORLD)
         {
             self.broadcast_time_sync();
+            self.profile.mark(TickPhase::Clock);
         }
 
         // 3. Scheduled ticks (vanilla order: block_ticks -> fluid_ticks)
         self.process_block_ticks().await;
         self.process_fluid_ticks().await;
+        self.profile.mark(TickPhase::ScheduledBlocks);
 
         // 4. Chunk source ticks (player chunk streaming, random ticks, natural spawning, idle chunk sweep)
         self.tick_player_chunk_loaders();
+        self.profile.mark(TickPhase::ChunkStreaming);
         self.tick_random_blocks().await;
         if !all_dims_empty_paused {
             self.tick_natural_spawning().await;
@@ -971,24 +996,41 @@ impl ServerLevel {
 
         // 5. Block events (deduplicated FIFO, e.g. pistons)
         self.run_block_events().await;
+        self.profile.mark(TickPhase::WorldSimulation);
 
         // 6. Entities & 7. Block entities (paused when all dimensions exceed emptyTime >= 300)
         if !all_dims_empty_paused {
             self.tick_dragon_fight().await;
-            systems::tick_cooldowns(&mut self.entities);
+            self.profile.mark(TickPhase::WorldSimulation);
+            let living = systems::tick_cooldowns(&mut self.entities);
+            self.profile.count(TickPhase::Cooldowns, living);
+            self.profile.mark(TickPhase::Cooldowns);
             self.update_entity_activation();
+            self.profile.mark(TickPhase::Activation);
             self.tick_player_mining().await;
+            self.profile.mark(TickPhase::Mining);
             self.tick_player_survival();
+            self.profile.mark(TickPhase::Survival);
             self.tick_environment();
+            self.profile.mark(TickPhase::Environment);
             self.tick_item_entities();
+            self.profile.mark(TickPhase::Items);
             self.tick_experience_orbs();
+            self.profile.mark(TickPhase::Experience);
             self.tick_fluid_push();
+            self.profile.mark(TickPhase::FluidPush);
             self.tick_vehicles();
+            self.profile.mark(TickPhase::Vehicles);
             self.tick_villager_restock();
+            self.profile.mark(TickPhase::Villagers);
             self.tick_mobs().await;
+            self.profile.mark(TickPhase::MobAi);
             self.tick_projectiles().await;
+            self.profile.mark(TickPhase::Projectiles);
             self.tick_falling_blocks().await;
+            self.profile.mark(TickPhase::FallingBlocks);
             self.tick_primed_tnt().await;
+            self.profile.mark(TickPhase::Tnt);
 
             // 7. Block entities & open container validity
             self.tick_open_menus().await;
@@ -996,11 +1038,13 @@ impl ServerLevel {
             self.tick_workstations().await;
             self.tick_hoppers().await;
             self.tick_pressure_plates().await;
+            self.profile.mark(TickPhase::BlockEntities);
         }
 
         // 8. Sync & batch flush
         self.flush_dirty_transforms();
         self.net.flush_tick_batch();
+        self.profile.mark(TickPhase::Replication);
 
         // Consume one sprint tick if tick-sprinting is active.
         self.tick_rate.consume_sprint_tick();
@@ -1013,8 +1057,10 @@ impl ServerLevel {
                 .is_multiple_of(self.autosave_interval_ticks)
         {
             let _ = self.autosave().await;
+            self.profile.mark(TickPhase::Autosave);
         }
 
+        self.profile.finish();
         let elapsed_ns = start.elapsed().as_nanos() as u64;
         let tick = self.metrics.record_tick(elapsed_ns);
         if tick.is_multiple_of(200) {
@@ -1626,6 +1672,10 @@ impl ServerLevel {
     fn tick_player_chunk_loaders(&mut self) {
         for dim in self.dimensions.values_mut() {
             let chunks = Arc::clone(&dim.chunks);
+            self.profile.count(
+                TickPhase::ChunkStreaming,
+                dim.runtime.chunk_loader.player_count(),
+            );
             dim.runtime.chunk_loader.tick(&chunks, &self.net);
         }
     }
@@ -1853,6 +1903,7 @@ impl ServerLevel {
                 dirty.push((ident.id, ident.dimension.clone(), *tf));
             }
         }
+        self.profile.count(TickPhase::Replication, dirty.len());
 
         for (entity_id, dim_id, tf) in dirty {
             let update = self

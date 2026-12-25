@@ -432,6 +432,8 @@ impl ServerLevel {
                 }
                 let dim = &ident.dimension;
                 let old_pos = tf.position;
+                self.profile
+                    .count(crate::server::level::TickPhase::Items, 1);
                 let old_on_ground = tf.on_ground;
                 let aabb = col.bounding_box(old_pos);
 

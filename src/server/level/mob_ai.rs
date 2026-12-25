@@ -922,6 +922,9 @@ impl ServerLevel {
             .map(|(ident, _)| ident.id)
             .collect();
 
+        self.profile
+            .count(crate::server::level::TickPhase::MobAi, mob_ids.len());
+
         let mut melee_attacks = Vec::new();
         let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
@@ -1708,6 +1711,7 @@ impl ServerLevel {
                         BlockPathTypeTable::global().type_id(self.get_world_block_sync(&dim_id, p))
                             == path_type::RAIL
                     });
+                let path_start = self.profile.start_path();
                 let path = find_path_with_neighbors(
                     start_block,
                     goal_block,
@@ -1751,6 +1755,7 @@ impl ServerLevel {
                         }
                     },
                 );
+                self.profile.end_path(path_start);
                 if let Some(path) = path
                     && let Some((nav, combat)) = self
                         .entities

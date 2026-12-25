@@ -135,6 +135,11 @@ pub enum DimensionMessage {
     BroadcastPacket(OutboundPacket),
     /// Synchronizes global world time from the coordinator.
     SyncClock { current_tick: u64, day_time: i64 },
+    /// Start a fresh timing window or release profiling storage.
+    SetTickProfiling(bool),
+    QueryTickProfile {
+        reply: oneshot::Sender<Vec<super::PhaseStats>>,
+    },
     /// Queries a read-only summary of this dimension's runtime state.
     QuerySummary {
         reply: oneshot::Sender<DimensionSummary>,
@@ -156,6 +161,20 @@ pub struct DimensionHandle {
 impl DimensionHandle {
     pub fn send(&self, msg: DimensionMessage) -> bool {
         self.tx.send(msg).is_ok()
+    }
+
+    /// Queue a change to profiling on this dimension only.
+    pub fn set_tick_profiling(&self, enabled: bool) -> bool {
+        self.send(DimensionMessage::SetTickProfiling(enabled))
+    }
+
+    /// Snapshot the completed ticks in this actor's profiling window.
+    pub async fn tick_profile(&self) -> Option<Vec<super::PhaseStats>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DimensionMessage::QueryTickProfile { reply })
+            .ok()?;
+        rx.await.ok()
     }
 
     pub async fn summary(&self) -> Option<DimensionSummary> {
@@ -810,6 +829,10 @@ impl DimensionActor {
                 self.level.current_tick = current_tick;
                 self.level.day_time = day_time;
                 self.level.broadcast_time_sync();
+            }
+            DimensionMessage::SetTickProfiling(enabled) => self.level.set_tick_profiling(enabled),
+            DimensionMessage::QueryTickProfile { reply } => {
+                let _ = reply.send(self.level.tick_profile());
             }
             DimensionMessage::QuerySummary { reply } => {
                 let player_count = self
@@ -1570,5 +1593,27 @@ mod tests {
         receive(&mut dest).await;
         assert!(!source.level.has_entity(1));
         assert!(dest.level.has_entity(1));
+    }
+
+    #[tokio::test]
+    async fn profile_is_scoped_to_the_requested_actor() {
+        let (coord, _, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        let handle = coord.dimension(DIM_OVERWORLD).unwrap();
+        assert!(handle.set_tick_profiling(true));
+        receive(&mut source).await;
+        source.level.tick().await;
+        dest.level.tick().await;
+        let (profile, ()) = tokio::join!(handle.tick_profile(), receive(&mut source));
+        assert!(
+            profile
+                .unwrap()
+                .iter()
+                .any(|s| s.phase == crate::server::level::TickPhase::Survival && s.mean_work == 1.)
+        );
+        assert!(dest.level.tick_profile().is_empty());
+        assert!(handle.set_tick_profiling(false));
+        receive(&mut source).await;
+        assert!(source.level.tick_profile().is_empty());
     }
 }

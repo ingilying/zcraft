@@ -28,6 +28,8 @@ impl ServerLevel {
                     )
                 })
                 .unwrap_or_default();
+            self.profile
+                .count(crate::server::level::TickPhase::ScheduledBlocks, due.len());
             for tick in due {
                 match tick.kind {
                     TickKind::Redstone => self.process_redstone_tick(&dim, tick.pos).await,
@@ -53,6 +55,8 @@ impl ServerLevel {
                     )
                 })
                 .unwrap_or_default();
+            self.profile
+                .count(crate::server::level::TickPhase::ScheduledBlocks, due.len());
             for tick in due {
                 self.process_fluid_tick(&dim, tick.pos).await;
             }
@@ -297,6 +301,8 @@ impl ServerLevel {
             if !act.active || !matches!(ident.kind, EntityKind::Item | EntityKind::Mob) {
                 continue;
             }
+            self.profile
+                .count(crate::server::level::TickPhase::FluidPush, 1);
             let dim = &ident.dimension;
             let bp = tf.position.block_pos();
             let st = super::block_sync_in(dimensions, fallback_chunks, dim, bp);

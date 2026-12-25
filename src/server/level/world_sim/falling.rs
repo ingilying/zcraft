@@ -151,6 +151,8 @@ impl ServerLevel {
                     &mut FallingBlockData,
                 ),
             )>() {
+                self.profile
+                    .count(crate::server::level::TickPhase::FallingBlocks, 1);
                 let dim = &ident.dimension;
                 let pos = tf.position;
                 let new_vy = (vel.0.y - 0.04) * 0.98;

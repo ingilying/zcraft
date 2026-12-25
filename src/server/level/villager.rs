@@ -128,6 +128,8 @@ impl ServerLevel {
         }
         for (core, villager) in self.entities.query_mut::<(&MobCore, &mut VillagerState)>() {
             if core.mob_kind == MobKind::Villager {
+                self.profile
+                    .count(crate::server::level::TickPhase::Villagers, 1);
                 villager.trade_uses.clear();
             }
         }

@@ -217,6 +217,8 @@ impl ServerLevel {
             &mut ActivationState,
             Option<&MobCore>,
         )>() {
+            self.profile
+                .count(crate::server::level::TickPhase::Activation, 1);
             let is_hostile = mob.is_some_and(|m| m.mob_kind.is_hostile());
             let range = activation_range(
                 dimensions

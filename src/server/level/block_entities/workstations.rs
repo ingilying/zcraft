@@ -767,6 +767,10 @@ impl ServerLevel {
                     continue;
                 };
                 let guard = handle.read().expect("chunk lock poisoned");
+                self.profile.count(
+                    crate::server::level::TickPhase::BlockEntities,
+                    guard.block_entities().len(),
+                );
                 for (&bpos, be) in guard.block_entities() {
                     match be {
                         BlockEntity::BrewingStand {

@@ -782,6 +782,7 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
         while rx.try_recv().is_ok() {}
     }
 
+    level.set_tick_profiling(true);
     let live_count = level.entity_count();
     let mut durations = Vec::with_capacity(ticks);
     for _ in 0..ticks {
@@ -793,6 +794,12 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
         }
     }
     durations.sort();
+    for stage in level.tick_profile() {
+        println!(
+            "  {:?} n={} mean={:.3} p95={:.3} p99={:.3} ms work={:.1}",
+            stage.phase, stage.samples, stage.mean_ms, stage.p95_ms, stage.p99_ms, stage.mean_work
+        );
+    }
     let avg_ms = durations.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / ticks as f64;
     let p95_ms = durations[(ticks * 95) / 100].as_secs_f64() * 1000.0;
     let p99_ms = durations[(ticks * 99) / 100].as_secs_f64() * 1000.0;

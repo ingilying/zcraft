@@ -894,6 +894,8 @@ impl ServerLevel {
             Option<&mut crate::entity::UsingItem>,
         )>() {
             let id = ident.id;
+            self.profile
+                .count(crate::server::level::TickPhase::Survival, 1);
             let is_overworld = ident.dimension == crate::world::DIM_OVERWORLD;
             let on_ground = tf.on_ground;
             player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);

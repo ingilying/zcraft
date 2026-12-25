@@ -542,6 +542,10 @@ impl ServerLevel {
             .map(|(ident, tf, _)| (ident.dimension.clone(), tf.position.block_pos()))
             .collect();
 
+        self.profile.count(
+            crate::server::level::TickPhase::BlockEntities,
+            positions.len(),
+        );
         for (dim, pos) in positions {
             let state = self.get_world_block_sync(&dim, pos);
             let Some(name) = regs.block_name_from_state(state) else {

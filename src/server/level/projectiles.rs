@@ -287,6 +287,8 @@ impl ServerLevel {
             .map(|ident| ident.id)
             .collect();
         let mut removed = Vec::new();
+        self.profile
+            .count(crate::server::level::TickPhase::Projectiles, ids.len());
         for id in ids {
             let Some((data, dim, old_pos, old_vel)) = self
                 .entities
