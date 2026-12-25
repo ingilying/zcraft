@@ -785,6 +785,8 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
     }
 
     level.set_tick_profiling(true);
+    level.set_replication_profiling(std::env::var_os("ZCRAFT_PROFILE_REPLICATION").is_some());
+    let growths = level.outbound_buffer_growths();
     let live_count = level.entity_count();
     let mut durations = Vec::with_capacity(ticks);
     for _ in 0..ticks {
@@ -796,6 +798,14 @@ async fn bench_hecs_mixed_entities(total_entities: usize, ticks: usize) {
         }
     }
     durations.sort();
+    assert!(
+        receivers.iter().all(|rx| !rx.was_overflowed()),
+        "mixed workload lost a client to backpressure"
+    );
+    println!(
+        "  outbound buffer growths={}",
+        level.outbound_buffer_growths() - growths
+    );
     for stage in level.tick_profile() {
         println!(
             "  {:?} n={} mean={:.3} p95={:.3} p99={:.3} ms work={:.1}",

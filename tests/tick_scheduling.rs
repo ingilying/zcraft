@@ -481,6 +481,24 @@ async fn level_profile_separates_frozen_and_normal_work_and_bounds_history() {
     assert_eq!(stage(TickPhase::Input).mean_work, 1.);
     assert_eq!(stage(TickPhase::Survival).mean_work, 1.);
     assert_eq!(stage(TickPhase::Pathfinding).mean_work, 0.);
+    assert!(
+        !profile
+            .iter()
+            .any(|s| s.phase == TickPhase::ReplicationTransforms)
+    );
+    level.set_replication_profiling(true);
+    level.tick().await;
+    let detailed = level.tick_profile();
+    for phase in [
+        TickPhase::ReplicationTransforms,
+        TickPhase::ReplicationVisibility,
+        TickPhase::ReplicationFlush,
+    ] {
+        assert_eq!(
+            detailed.iter().find(|s| s.phase == phase).unwrap().samples,
+            1
+        );
+    }
     level.tick_rate.set_frozen(true);
     for _ in 0..257 {
         level.tick().await;
