@@ -7,11 +7,10 @@ use std::sync::atomic::Ordering;
 
 use crate::core::{ChunkPos, TICKS_PER_SECOND, Vec3};
 use crate::entity::{
-    ActivationState, EntityId, EntityIdentity, EntityKind, MobCombatTarget, MobCore, PlayerState,
-    Transform, entity_from_nbt, entity_to_nbt,
+    EntityId, EntityIdentity, EntityKind, MobCombatTarget, PlayerState, Transform, entity_from_nbt,
+    entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
-use crate::server::config::EntityActivationConfig;
 
 use super::ServerLevel;
 
@@ -21,238 +20,15 @@ const CHUNK_SWEEP_INTERVAL_TICKS: u64 = 20;
 /// Extra chunk ring kept loaded around every player beyond their view distance.
 const CHUNK_KEEP_MARGIN: i32 = 1;
 
-/// Ticks an entity stays active after its last in-range player left (wake-up immunity).
-const WAKE_UP_IMMUNITY_TICKS: u64 = 20;
-
-/// Largest chunk radius still served by the per-chunk player buckets; wider activation ranges
-/// fall back to a flat scan of the dimension's players.
-const MAX_BUCKET_RADIUS: i32 = 4;
-
-/// Player counts up to this are cheaper to scan flat than to look up per chunk.
-const FLAT_SCAN_MAX_PLAYERS: usize = 16;
-
-/// Player positions of one dimension, bucketed by chunk for range queries.
-#[derive(Debug, Default)]
-struct PlayerIndex {
-    flat: Vec<Vec3>,
-    by_chunk: HashMap<ChunkPos, Vec<Vec3>>,
-}
-
-impl PlayerIndex {
-    fn insert(&mut self, position: Vec3) {
-        self.flat.push(position);
-        self.by_chunk
-            .entry(position.block_pos().chunk_pos())
-            .or_default()
-            .push(position);
-    }
-
-    /// Whether any player is within `range` blocks of `position`.
-    fn within(&self, position: Vec3, range: f64) -> bool {
-        let range_sq = range * range;
-        let radius = (range / 16.0).ceil() as i32;
-        if radius > MAX_BUCKET_RADIUS || self.flat.len() <= FLAT_SCAN_MAX_PLAYERS {
-            return self
-                .flat
-                .iter()
-                .any(|p| p.distance_squared(position) <= range_sq);
-        }
-        let chunk = position.block_pos().chunk_pos();
-        for cx in (chunk.x - radius)..=(chunk.x + radius) {
-            for cz in (chunk.z - radius)..=(chunk.z + radius) {
-                if let Some(players) = self.by_chunk.get(&ChunkPos::new(cx, cz))
-                    && players
-                        .iter()
-                        .any(|p| p.distance_squared(position) <= range_sq)
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-}
-
-/// Activation range in blocks for an entity, or `None` when it is always active (players).
-fn activation_range(
-    cfg: Option<&EntityActivationConfig>,
-    kind: EntityKind,
-    is_hostile_mob: bool,
-) -> Option<f64> {
-    let cfg = cfg?;
-    let blocks = match kind {
-        EntityKind::Player => return None,
-        EntityKind::Item
-        | EntityKind::Projectile
-        | EntityKind::FallingBlock
-        | EntityKind::PrimedTnt
-        | EntityKind::ExperienceOrb
-        | EntityKind::Vehicle => cfg.items,
-        EntityKind::Mob => {
-            if is_hostile_mob {
-                cfg.monsters
-            } else {
-                cfg.animals
-            }
-        }
-    };
-    Some(f64::from(blocks))
-}
-
-/// Chunks of one dimension whose entities must be re-evaluated this tick.
-#[derive(Debug, Default)]
-enum DirtyChunks {
-    /// Nothing changed: only new / moved entities need a re-check.
-    #[default]
-    None,
-    /// A player joined, left, or changed dimension: re-check everything.
-    All,
-    /// Players moved: re-check the chunks around their old and new positions.
-    Around(HashSet<ChunkPos>),
-}
-
-impl DirtyChunks {
-    fn mark_all(&mut self) {
-        *self = Self::All;
-    }
-
-    fn mark_around(&mut self, position: Vec3, radius: i32) {
-        if matches!(self, Self::All) {
-            return;
-        }
-        let chunk = position.block_pos().chunk_pos();
-        let set = match self {
-            Self::Around(set) => set,
-            _ => {
-                *self = Self::Around(HashSet::new());
-                match self {
-                    Self::Around(set) => set,
-                    _ => unreachable!(),
-                }
-            }
-        };
-        for cx in (chunk.x - radius)..=(chunk.x + radius) {
-            for cz in (chunk.z - radius)..=(chunk.z + radius) {
-                set.insert(ChunkPos::new(cx, cz));
-            }
-        }
-    }
-
-    fn contains(&self, chunk: ChunkPos) -> bool {
-        match self {
-            Self::None => false,
-            Self::All => true,
-            Self::Around(set) => set.contains(&chunk),
-        }
-    }
-}
-
-/// Largest chunk radius (around a moved player) that can still affect an entity's activation.
-fn dirty_radius(cfg: &EntityActivationConfig) -> i32 {
-    let max_range = cfg.monsters.max(cfg.animals).max(cfg.misc).max(cfg.items);
-    (f64::from(max_range) / 16.0).ceil() as i32 + 1
-}
-
 impl ServerLevel {
-    /// Recomputes `Entity::active` from player distances: an entity is active while at least
-    /// one player of its dimension is within its activation range, plus a short wake-up
-    /// immunity window afterwards so entities do not flap at the range boundary. Inactive
-    /// entities skip mob AI and item timers (including despawn aging).
-    ///
-    /// Work is incremental: an entity is only re-evaluated when it is new, when it moved, or
-    /// when a player moved / joined / left near its chunk. Players are bucketed per chunk, so
-    /// a re-checked entity only looks at the buckets covering its activation range.
     pub(super) fn update_entity_activation(&mut self) {
-        let now = self.current_tick;
-
-        let current: HashMap<EntityId, (String, Vec3)> = self
-            .entities
-            .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
-            .iter()
-            .map(|(ident, tf)| (ident.id, (ident.dimension.clone(), tf.position)))
-            .collect();
-
-        let mut index: HashMap<String, PlayerIndex> = HashMap::new();
-        for (dim, position) in current.values() {
-            index.entry(dim.clone()).or_default().insert(*position);
-        }
-
-        // Chunks whose entities can change state because a player appeared, vanished, or moved
-        let mut dirty: HashMap<String, DirtyChunks> = HashMap::new();
-        for (id, (dim, position)) in &current {
-            match self.activation_players.get(id) {
-                None => dirty.entry(dim.clone()).or_default().mark_all(),
-                Some((prev_dim, prev_pos)) if prev_dim != dim => {
-                    dirty.entry(dim.clone()).or_default().mark_all();
-                    dirty.entry(prev_dim.clone()).or_default().mark_all();
-                }
-                Some((_, prev_pos)) if prev_pos != position => {
-                    let radius = self
-                        .dimensions
-                        .get(dim)
-                        .map(|d| dirty_radius(&d.entity_activation))
-                        .unwrap_or(1);
-                    let entry = dirty.entry(dim.clone()).or_default();
-                    entry.mark_around(*prev_pos, radius);
-                    entry.mark_around(*position, radius);
-                }
-                _ => {}
-            }
-        }
-        for (id, (prev_dim, _)) in &self.activation_players {
-            if !current.contains_key(id) {
-                dirty.entry(prev_dim.clone()).or_default().mark_all();
-            }
-        }
-        self.activation_players = current;
-
-        let dimensions = &self.dimensions;
-        let dirty = &dirty;
-
-        for (ident, tf, act, mob) in self.entities.query_mut::<(
-            &EntityIdentity,
-            &Transform,
-            &mut ActivationState,
-            Option<&MobCore>,
-        )>() {
-            self.profile
-                .count(crate::server::level::TickPhase::Activation, 1);
-            let is_hostile = mob.is_some_and(|m| m.mob_kind.is_hostile());
-            let range = activation_range(
-                dimensions
-                    .get(&ident.dimension)
-                    .map(|d| &d.entity_activation),
-                ident.kind,
-                is_hostile,
-            );
-            let Some(range) = range else {
-                act.active = true;
-                continue;
-            };
-
-            let chunk = tf.position.block_pos().chunk_pos();
-            let needs_check = act.dirty
-                || tf.dirty
-                // Immunity window expired: re-check whether a player is still in range
-                || (act.active && act.active_until_tick <= now)
-                || dirty
-                    .get(&ident.dimension)
-                    .is_some_and(|d| d.contains(chunk));
-            if !needs_check {
-                continue;
-            }
-            act.dirty = false;
-
-            let within = index
-                .get(&ident.dimension)
-                .is_some_and(|players| players.within(tf.position, range));
-            if within {
-                act.active = true;
-                act.active_until_tick = now + WAKE_UP_IMMUNITY_TICKS;
-            } else {
-                act.active = now < act.active_until_tick;
-            }
-        }
+        let count = super::systems::activation::update(
+            &mut self.entities,
+            &self.dimensions,
+            &mut self.activation_players,
+            self.current_tick,
+        );
+        self.profile.count(super::TickPhase::Activation, count);
     }
 
     /// Number of non-player entities currently inside `chunk_pos` of `dim_id`.
@@ -473,8 +249,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::entity::MobKind;
+    use crate::entity::{ActivationState, MobCore, MobKind};
     use crate::protocol::packets::ids;
+    use crate::server::level::systems::activation::WAKE_UP_IMMUNITY_TICKS;
     use crate::server::level::{OutboundReceiver, outbound_channel};
     use crate::server::tick::TickMetrics;
     use crate::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
