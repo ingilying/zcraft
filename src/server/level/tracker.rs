@@ -392,19 +392,16 @@ impl SpatialEntityTracker {
                         diff.entered.push((pid, target_id));
                     }
                 }
-                let stale: Vec<EntityId> = target
-                    .observers
-                    .iter()
-                    .copied()
-                    .filter(|pid| !desired.contains(pid))
-                    .collect();
-                for pid in stale {
-                    target.observers.remove(&pid);
+                target.observers.retain(|&pid| {
+                    if desired.contains(&pid) {
+                        return true;
+                    }
                     if let Some(set) = self.observing.get_mut(&pid) {
                         set.remove(&target_id);
                     }
                     diff.left.push((pid, target_id));
-                }
+                    false
+                });
             }
         }
 
@@ -420,63 +417,48 @@ impl SpatialEntityTracker {
                 .max_tracking_range_chunks
                 .max(DEFAULT_TRACKING_RANGE_CHUNKS)
                 + 1;
-            let mut nearby_candidates: Vec<EntityId> = Vec::new();
             for dz in -search_radius..=search_radius {
                 for dx in -search_radius..=search_radius {
                     let cpos = ChunkPos::new(p_chunk.x + dx, p_chunk.z + dz);
-                    if let Some(bucket) = self.by_chunk.get(&cpos) {
-                        for &eid in bucket {
-                            if eid != player_id {
-                                nearby_candidates.push(eid);
+                    let Some(bucket) = self.by_chunk.get(&cpos) else {
+                        continue;
+                    };
+                    for &eid in bucket {
+                        if eid == player_id {
+                            continue;
+                        }
+                        let Some(target) = self.tracked.get_mut(&eid) else {
+                            continue;
+                        };
+                        if target.position.distance_squared(p_pos) <= target.tracking_range_sq {
+                            if target.observers.insert(player_id) {
+                                self.observing.entry(player_id).or_default().insert(eid);
+                                diff.entered.push((player_id, eid));
                             }
+                        } else if target.observers.remove(&player_id) {
+                            if let Some(set) = self.observing.get_mut(&player_id) {
+                                set.remove(&eid);
+                            }
+                            diff.left.push((player_id, eid));
                         }
                     }
                 }
             }
 
-            for eid in nearby_candidates {
-                if let Some(target) = self.tracked.get_mut(&eid) {
-                    let in_range =
-                        target.position.distance_squared(p_pos) <= target.tracking_range_sq;
-                    if in_range {
-                        if target.observers.insert(player_id) {
-                            self.observing.entry(player_id).or_default().insert(eid);
-                            diff.entered.push((player_id, eid));
+            // A teleport can leave previously watched entities outside all scanned buckets.
+            if let Some(watched) = self.observing.get_mut(&player_id) {
+                watched.retain(|&eid| {
+                    let Some(target) = self.tracked.get_mut(&eid) else {
+                        return false;
+                    };
+                    if target.position.distance_squared(p_pos) > target.tracking_range_sq {
+                        if target.observers.remove(&player_id) {
+                            diff.left.push((player_id, eid));
                         }
-                    } else if target.observers.remove(&player_id) {
-                        if let Some(set) = self.observing.get_mut(&player_id) {
-                            set.remove(&eid);
-                        }
-                        diff.left.push((player_id, eid));
+                        return false;
                     }
-                }
-            }
-
-            // O(local) prune of any previously observed entity that fell out of range (e.g. teleport).
-            let far_left: Vec<EntityId> = self
-                .observing
-                .get(&player_id)
-                .map(|watched| {
-                    watched
-                        .iter()
-                        .copied()
-                        .filter(|eid| {
-                            self.tracked.get(eid).is_none_or(|t| {
-                                t.position.distance_squared(p_pos) > t.tracking_range_sq
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            for eid in far_left {
-                if let Some(set) = self.observing.get_mut(&player_id) {
-                    set.remove(&eid);
-                }
-                if let Some(target) = self.tracked.get_mut(&eid)
-                    && target.observers.remove(&player_id)
-                {
-                    diff.left.push((player_id, eid));
-                }
+                    true
+                });
             }
         }
 
@@ -656,6 +638,23 @@ mod tests {
         assert!(diff.entered.is_empty());
         assert!(diff.left.contains(&(1, 2)));
         assert!(diff.left.contains(&(2, 1)));
+    }
+
+    #[test]
+    fn teleport_prunes_stationary_targets_once_and_allows_reentry() {
+        let mut tracker = SpatialEntityTracker::new();
+        let mut entities = EntityStore::new();
+        spawn_player_at(&mut entities, 1, 0.0, 0.0);
+        spawn_mob_at(&mut entities, 2, MobKind::Zombie, Vec3::new(4.0, 64.0, 0.0));
+        let dim = "minecraft:overworld";
+        assert_eq!(tracker.sync_dimension(&entities, dim).entered, vec![(1, 2)]);
+        entities.set_position(1, Vec3::new(1024.0, 64.0, 0.0));
+        assert_eq!(tracker.sync_dimension(&entities, dim).left, vec![(1, 2)]);
+        assert!(tracker.observers_of(2).unwrap().is_empty());
+        assert!(tracker.observing[&1].is_empty());
+        assert!(tracker.sync_dimension(&entities, dim).left.is_empty());
+        entities.set_position(1, Vec3::new(0.0, 64.0, 0.0));
+        assert_eq!(tracker.sync_dimension(&entities, dim).entered, vec![(1, 2)]);
     }
 
     #[test]
