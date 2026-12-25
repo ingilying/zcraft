@@ -2097,6 +2097,11 @@ impl ServerLevel {
         self.net.outbound_backlog()
     }
 
+    /// Cumulative capacity increases of per-player outbound packet vectors.
+    pub fn outbound_buffer_growths(&self) -> u64 {
+        self.net.buffer_growths()
+    }
+
     fn evict_overflowed_connections(&mut self) {
         loop {
             let evicted = self.net.take_overflowed();

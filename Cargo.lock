@@ -1972,6 +1972,7 @@ dependencies = [
  "rayon",
  "reqwest",
  "rsa",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha1",

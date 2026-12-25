@@ -8,7 +8,7 @@
 //! either limit, its sender is closed and marked overflowed so `ServerLevel` evicts the session
 //! without stalling other players or allowing unbounded memory growth.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -142,22 +142,9 @@ impl OutboundSender {
         }
 
         let len = pkt.body.len();
-        let mut cur = self.state.queued_bytes.load(Ordering::Acquire);
-        loop {
-            let next = cur.saturating_add(len);
-            if next > self.state.max_bytes {
-                self.state.mark_overflow();
-                return Err(OutboundSendError::Overflow);
-            }
-            match self.state.queued_bytes.compare_exchange_weak(
-                cur,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(observed) => cur = observed,
-            }
+        if !self.reserve_bytes(len) {
+            self.state.mark_overflow();
+            return Err(OutboundSendError::Overflow);
         }
 
         match self.tx.try_send(pkt) {
@@ -173,6 +160,34 @@ impl OutboundSender {
                 Err(OutboundSendError::Closed)
             }
         }
+    }
+
+    fn reserve_bytes(&self, len: usize) -> bool {
+        self.state
+            .queued_bytes
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                cur.checked_add(len)
+                    .filter(|&next| next <= self.state.max_bytes)
+            })
+            .is_ok()
+    }
+
+    // Reserve the whole FIFO once. A concurrent sender may have used part of the budget
+    // since staging. Fall back to individual sends in that case to preserve overflow semantics.
+    fn try_flush_batch(&self, buf: &mut PlayerBatchBuf) -> bool {
+        if buf.packets.len() < 2 || self.is_closed() {
+            return false;
+        }
+        let Ok(slots) = self.tx.try_reserve_many(buf.packets.len()) else {
+            return false;
+        };
+        if !self.reserve_bytes(buf.bytes) {
+            return false;
+        }
+        for (slot, pkt) in slots.zip(buf.packets.drain(..)) {
+            slot.send(pkt);
+        }
+        true
     }
 
     /// Marks this queue as overflowed and wakes any waiting connection writer task.
@@ -268,9 +283,10 @@ struct PlayerBatchBuf {
 #[derive(Default)]
 struct BatchState {
     batching: bool,
-    buffers: HashMap<EntityId, PlayerBatchBuf>,
+    buffers: FxHashMap<EntityId, PlayerBatchBuf>,
     overflowed: Vec<EntityId>,
     flush_count: u64,
+    buffer_growths: u64,
 }
 
 impl BatchState {
@@ -281,6 +297,15 @@ impl BatchState {
     }
 
     fn push_for(&mut self, entity_id: EntityId, tx: &OutboundSender, pkt: OutboundPacket) {
+        self.push_packets(entity_id, tx, std::iter::once(pkt));
+    }
+
+    fn push_packets(
+        &mut self,
+        entity_id: EntityId,
+        tx: &OutboundSender,
+        packets: impl ExactSizeIterator<Item = OutboundPacket>,
+    ) {
         if tx.is_closed() {
             if tx.is_overflowed() {
                 self.record_overflow(entity_id);
@@ -288,20 +313,27 @@ impl BatchState {
             return;
         }
         let buf = self.buffers.entry(entity_id).or_default();
-        let used_packets = buf.packets.len().saturating_add(tx.queued_packets());
-        let next_bytes = buf
-            .bytes
-            .saturating_add(tx.queued_bytes())
-            .saturating_add(pkt.body.len());
-        if used_packets >= tx.max_packets() || next_bytes > tx.max_bytes() {
+        let packet_budget = tx.max_packets() - tx.queued_packets();
+        let byte_budget = tx.max_bytes() - tx.queued_bytes();
+        if buf.packets.len().saturating_add(packets.len()) <= packet_budget {
+            for pkt in packets {
+                if buf.bytes.saturating_add(pkt.body.len()) > byte_budget {
+                    tx.mark_overflow();
+                    break;
+                }
+                buf.bytes += pkt.body.len();
+                self.buffer_growths += u64::from(buf.packets.len() == buf.packets.capacity());
+                buf.packets.push(pkt);
+            }
+            if !tx.is_overflowed() {
+                return;
+            }
+        } else {
             tx.mark_overflow();
-            buf.packets.clear();
-            buf.bytes = 0;
-            self.record_overflow(entity_id);
-            return;
         }
-        buf.bytes = buf.bytes.saturating_add(pkt.body.len());
-        buf.packets.push(pkt);
+        buf.packets.clear();
+        buf.bytes = 0;
+        self.record_overflow(entity_id);
     }
 }
 
@@ -309,7 +341,7 @@ impl BatchState {
 /// with per-tick batch buffering (`suspendFlushing` / `resumeFlushing`) and backpressure tracking.
 #[derive(Default)]
 pub struct PacketBroadcaster {
-    connections: HashMap<EntityId, OutboundSender>,
+    connections: FxHashMap<EntityId, OutboundSender>,
     batch: Mutex<BatchState>,
 }
 
@@ -339,29 +371,28 @@ impl PacketBroadcaster {
                     continue;
                 }
                 if let Some(tx) = self.connections.get(&entity_id) {
-                    let mut sent_any = false;
-                    for pkt in buf.packets.drain(..) {
-                        match tx.send(pkt) {
-                            Ok(()) => {
-                                flushed_packets += 1;
-                                sent_any = true;
+                    let count = buf.packets.len();
+                    if tx.try_flush_batch(buf) {
+                        flushed_packets += count;
+                        flushed_any_player = true;
+                    } else {
+                        for pkt in buf.packets.drain(..) {
+                            match tx.send(pkt) {
+                                Ok(()) => {
+                                    flushed_packets += 1;
+                                    flushed_any_player = true;
+                                }
+                                Err(OutboundSendError::Overflow) => {
+                                    newly_overflowed.push(entity_id);
+                                    break;
+                                }
+                                Err(OutboundSendError::Closed) => break,
                             }
-                            Err(OutboundSendError::Overflow) => {
-                                newly_overflowed.push(entity_id);
-                                break;
-                            }
-                            Err(OutboundSendError::Closed) => break,
                         }
                     }
-                    buf.packets.clear();
-                    buf.bytes = 0;
-                    if sent_any {
-                        flushed_any_player = true;
-                    }
-                } else {
-                    buf.packets.clear();
-                    buf.bytes = 0;
                 }
+                buf.packets.clear();
+                buf.bytes = 0;
             }
             for id in newly_overflowed {
                 state.record_overflow(id);
@@ -412,6 +443,10 @@ impl PacketBroadcaster {
     /// Returns `true` while per-tick batch buffering is active.
     pub fn is_batching(&self) -> bool {
         self.batch.lock().is_ok_and(|s| s.batching)
+    }
+
+    pub(super) fn buffer_growths(&self) -> u64 {
+        self.batch.lock().map_or(0, |state| state.buffer_growths)
     }
 
     /// Returns the number of tick-end batch flushes that delivered at least one packet.
@@ -476,9 +511,7 @@ impl PacketBroadcaster {
         if let Ok(mut state) = self.batch.lock()
             && state.batching
         {
-            for pkt in pkts {
-                state.push_for(entity_id, tx, pkt.clone());
-            }
+            state.push_packets(entity_id, tx, pkts.iter().cloned());
             return;
         }
         for pkt in pkts {
@@ -524,9 +557,7 @@ impl PacketBroadcaster {
         {
             for entity_id in targets {
                 if let Some(tx) = self.connections.get(&entity_id) {
-                    for pkt in pkts {
-                        state.push_for(entity_id, tx, pkt.clone());
-                    }
+                    state.push_packets(entity_id, tx, pkts.iter().cloned());
                 }
             }
             return;
@@ -569,9 +600,7 @@ impl PacketBroadcaster {
             && state.batching
         {
             for (&entity_id, tx) in &self.connections {
-                for pkt in pkts {
-                    state.push_for(entity_id, tx, pkt.clone());
-                }
+                state.push_packets(entity_id, tx, pkts.iter().cloned());
             }
             return;
         }
@@ -748,6 +777,65 @@ mod tests {
             assert_eq!(received.id, 42);
             assert_eq!(received.body.len(), 4096);
             assert_eq!(received.body.as_ptr(), expected_ptr);
+        }
+    }
+
+    #[test]
+    fn batch_reservation_falls_back_if_another_sender_consumes_budget() {
+        // Hit the packet cap and the byte cap separately after the batch is staged.
+        for (packets, bytes) in [(2, 64), (8, 4)] {
+            let mut net = PacketBroadcaster::new();
+            let (tx, mut rx) = outbound_channel_with_limits(packets, bytes);
+            net.insert(1, tx.clone());
+            net.begin_tick_batch();
+            net.send_slice_to(
+                1,
+                &[
+                    OutboundPacket::new(2, vec![1, 2]),
+                    OutboundPacket::new(3, vec![3, 4]),
+                ],
+            );
+            tx.send(OutboundPacket::new(1, vec![5, 6])).unwrap();
+            assert_eq!(net.flush_tick_batch(), 1);
+            assert_eq!(net.take_overflowed(), vec![1]);
+            assert_eq!(rx.queued_bytes(), 4);
+            assert_eq!(rx.try_recv().unwrap().id, 1);
+            assert_eq!(rx.try_recv().unwrap().id, 2);
+            assert_eq!(rx.queued_bytes(), 0);
+            assert_eq!(rx.queued_packets(), 0);
+        }
+    }
+
+    #[test]
+    fn shared_slice_respects_each_observers_byte_limit_and_reuses_capacity() {
+        let mut net = PacketBroadcaster::new();
+        let (slow, slow_rx) = outbound_channel_with_limits(8, 3);
+        let (fast, mut fast_rx) = outbound_channel_with_limits(2, 4);
+        net.insert(1, slow);
+        net.insert(2, fast);
+        let pkts = [
+            OutboundPacket::new(2, vec![1, 2]),
+            OutboundPacket::new(3, vec![3, 4]),
+        ];
+        let mut growths = 0;
+        for round in 0..2 {
+            net.begin_tick_batch();
+            net.send_slice_to_many([1, 2], &pkts);
+            assert_eq!(net.flush_tick_batch(), 2);
+            assert_eq!(net.take_overflowed(), vec![1]);
+            assert_eq!(slow_rx.queued_packets(), 0);
+            assert_eq!(fast_rx.queued_bytes(), 4);
+            for packet in &pkts {
+                let received = fast_rx.try_recv().unwrap();
+                assert_eq!(received.id, packet.id);
+                assert_eq!(received.body.as_ptr(), packet.body.as_ptr());
+            }
+            assert_eq!(fast_rx.queued_bytes(), 0);
+            if round == 0 {
+                growths = net.buffer_growths();
+            } else {
+                assert_eq!(net.buffer_growths(), growths);
+            }
         }
     }
 
