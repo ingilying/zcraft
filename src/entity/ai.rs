@@ -22,6 +22,7 @@ pub enum MobKind {
     Cat,
     IronGolem,
     Zombie,
+    ZombieVillager,
     Skeleton,
     Creeper,
     Spider,
@@ -53,6 +54,7 @@ impl MobKind {
             "cat" => Some(Self::Cat),
             "iron_golem" => Some(Self::IronGolem),
             "zombie" => Some(Self::Zombie),
+            "zombie_villager" => Some(Self::ZombieVillager),
             "skeleton" => Some(Self::Skeleton),
             "creeper" => Some(Self::Creeper),
             "spider" => Some(Self::Spider),
@@ -85,6 +87,7 @@ impl MobKind {
             Self::Cat => "minecraft:cat",
             Self::IronGolem => "minecraft:iron_golem",
             Self::Zombie => "minecraft:zombie",
+            Self::ZombieVillager => "minecraft:zombie_villager",
             Self::Skeleton => "minecraft:skeleton",
             Self::Creeper => "minecraft:creeper",
             Self::Spider => "minecraft:spider",
@@ -116,6 +119,7 @@ impl MobKind {
             Self::Bat => MobCategory::Ambient,
             Self::GlowSquid => MobCategory::UndergroundWaterCreature,
             Self::Zombie
+            | Self::ZombieVillager
             | Self::Skeleton
             | Self::Creeper
             | Self::Spider
@@ -147,6 +151,7 @@ impl MobKind {
             Self::IronGolem => 100.0,
             Self::Villager
             | Self::Zombie
+            | Self::ZombieVillager
             | Self::Skeleton
             | Self::Creeper
             | Self::ZombifiedPiglin
@@ -161,6 +166,7 @@ impl MobKind {
         matches!(
             self,
             Self::Zombie
+                | Self::ZombieVillager
                 | Self::Skeleton
                 | Self::Creeper
                 | Self::Spider
@@ -182,7 +188,7 @@ impl MobKind {
     pub fn burns_in_daylight(self) -> bool {
         matches!(
             self,
-            Self::Zombie | Self::Skeleton | Self::Drowned | Self::Phantom
+            Self::Zombie | Self::ZombieVillager | Self::Skeleton | Self::Drowned | Self::Phantom
         )
     }
 
@@ -190,6 +196,7 @@ impl MobKind {
         match self {
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
             Self::Zombie
+            | Self::ZombieVillager
             | Self::Skeleton
             | Self::Creeper
             | Self::ZombifiedPiglin
@@ -219,7 +226,7 @@ impl MobKind {
             Self::Guardian => 6.0,
             Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
             Self::Wolf | Self::MagmaCube => 4.0,
-            Self::Zombie | Self::Drowned | Self::Phantom => 3.0,
+            Self::Zombie | Self::ZombieVillager | Self::Drowned | Self::Phantom => 3.0,
             Self::Spider | Self::Endermite => 2.0,
             _ => 0.0,
         }
@@ -243,6 +250,7 @@ impl MobKind {
             Self::Phantom => (0.45, 0.5),
             Self::Villager | Self::Witch => (0.3, 1.95),
             Self::Zombie
+            | Self::ZombieVillager
             | Self::Skeleton
             | Self::ZombifiedPiglin
             | Self::Piglin
@@ -401,6 +409,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         ],
         MobKind::IronGolem => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
         MobKind::Zombie
+        | MobKind::ZombieVillager
         | MobKind::Spider
         | MobKind::Endermite
         | MobKind::WitherSkeleton
@@ -439,6 +448,9 @@ pub struct MobData {
     /// Runtime goal ownership; rebuilt from current conditions after loading.
     pub goal_selector: GoalSelector,
     pub target_entity: Option<EntityId>,
+    /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
+    pub hurt_by_target: Option<EntityId>,
+    pub hurt_by_ticks: u16,
     /// UUID of the persisted target, resolved to a live `target_entity` after loading.
     pub target_uuid: Option<uuid::Uuid>,
     pub path: Vec<BlockPos>,
@@ -506,6 +518,8 @@ impl MobData {
             mob_kind,
             goal_selector: GoalSelector::default(),
             target_entity: None,
+            hurt_by_target: None,
+            hurt_by_ticks: 0,
             target_uuid: None,
             path: Vec::new(),
             path_index: 0,

@@ -2,7 +2,10 @@
 
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
 use crate::core::{GameRegistries, Identifier, Vec3};
-use crate::entity::{EntityId, GameMode, ItemStack, knockback_velocity};
+use crate::entity::{EntityId, GameMode, ItemStack, MobKind, knockback_velocity};
+use crate::protocol::entity_data::{
+    DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
+};
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_remove_entities,
     encode_set_entity_motion, encode_set_health, ids, obfuscate_seed,
@@ -10,6 +13,14 @@ use crate::protocol::packets::{
 use crate::world::noise::coord_hash;
 
 use super::{OutboundPacket, ServerLevel};
+
+fn zombie_infection_chance(difficulty: u8) -> u8 {
+    match difficulty {
+        2 => 50,
+        3 => 100,
+        _ => 0,
+    }
+}
 
 impl ServerLevel {
     /// Applies durability loss to the player's currently selected weapon/item (`amount` points),
@@ -673,13 +684,63 @@ impl ServerLevel {
             ));
         }
 
-        // Hurt-triggered mob reactions: Enderman anger, ZombifiedPiglin pack aggro, passive Panic
+        // HurtByTargetGoal remembers the attacker and wakes nearby zombies of the same class.
         if !died && attacker_id.is_some() {
             let mob_info = self
                 .entities
                 .get(&victim_id)
                 .and_then(|e| e.mob.as_ref().map(|m| (m.mob_kind, e.dimension.clone())));
             if let Some((mob_kind, dim)) = mob_info {
+                if matches!(
+                    mob_kind,
+                    MobKind::Zombie
+                        | MobKind::ZombieVillager
+                        | MobKind::Drowned
+                        | MobKind::Skeleton
+                        | MobKind::WitherSkeleton
+                ) && let Some(aid) = attacker_id
+                    && self.entities.get(&aid).is_some_and(|attacker| {
+                        attacker.dimension == dim
+                            && attacker.living.is_some_and(|living| !living.dead)
+                    })
+                {
+                    if let Some(mob) = self
+                        .entities
+                        .get_mut(&victim_id)
+                        .and_then(|entity| entity.mob.as_mut())
+                    {
+                        mob.hurt_by_target = Some(aid);
+                        mob.hurt_by_ticks = 300;
+                        mob.repath_cooldown = 0;
+                    }
+                    if matches!(
+                        mob_kind,
+                        MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned
+                    ) {
+                        for entity in self.entities.values_mut() {
+                            if entity.id == victim_id || entity.id == aid || entity.dimension != dim
+                            {
+                                continue;
+                            }
+                            let pos = entity.transform.position;
+                            if (pos.x - victim_pos.x).abs() > 35.0
+                                || (pos.z - victim_pos.z).abs() > 35.0
+                                || (pos.y - victim_pos.y).abs() > 10.0
+                            {
+                                continue;
+                            }
+                            if let Some(other) = entity.mob.as_mut()
+                                && other.mob_kind == mob_kind
+                                && other.target_entity.is_none()
+                                && other.hurt_by_target.is_none()
+                            {
+                                other.hurt_by_target = Some(aid);
+                                other.hurt_by_ticks = 300;
+                                other.repath_cooldown = 0;
+                            }
+                        }
+                    }
+                }
                 match mob_kind {
                     crate::entity::MobKind::Enderman => {
                         self.anger_enderman(victim_id);
@@ -741,6 +802,32 @@ impl ServerLevel {
                 }
             } else {
                 let victim_dim = self.entity_dimension(victim_id).to_owned();
+                let villager_data = self
+                    .entities
+                    .get(&victim_id)
+                    .and_then(|entity| entity.mob.as_ref())
+                    .filter(|mob| mob.mob_kind == MobKind::Villager)
+                    .cloned();
+                let infection_chance = zombie_infection_chance(self.level_data.difficulty);
+                let infected = villager_data.as_ref().is_some_and(|_| {
+                    attacker_id
+                        .and_then(|aid| self.entities.get(&aid))
+                        .and_then(|entity| entity.mob.as_ref())
+                        .is_some_and(|mob| {
+                            matches!(
+                                mob.mob_kind,
+                                MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned
+                            )
+                        })
+                        && infection_chance > 0
+                        && coord_hash(
+                            self.current_tick as i64,
+                            victim_id,
+                            attacker_id.unwrap_or_default(),
+                            victim_pos.x as i32,
+                        ) % 100
+                            < u64::from(infection_chance)
+                });
                 self.entities.remove(&victim_id);
                 self.broadcast_in_dimension(
                     &victim_dim,
@@ -749,6 +836,42 @@ impl ServerLevel {
                         encode_remove_entities(&[victim_id]),
                     ),
                 );
+                if infected
+                    && let Some(villager) = villager_data
+                    && let Some(converted_id) =
+                        self.spawn_mob_in(&victim_dim, MobKind::ZombieVillager, victim_pos)
+                {
+                    if let Some(mob) = self
+                        .entities
+                        .get_mut(&converted_id)
+                        .and_then(|entity| entity.mob.as_mut())
+                    {
+                        mob.villager_profession = villager.villager_profession;
+                        mob.villager_level = villager.villager_level;
+                        mob.villager_xp = villager.villager_xp;
+                        mob.trade_uses = villager.trade_uses;
+                        mob.is_baby = villager.is_baby;
+                        mob.persistence_required = villager.persistence_required;
+                    }
+                    let mut metadata = vec![(
+                        DATA_ZOMBIE_VILLAGER_DATA,
+                        EntityDataValue::VillagerData {
+                            villager_type: 2,
+                            profession: villager.villager_profession,
+                            level: villager.villager_level,
+                        },
+                    )];
+                    if villager.is_baby {
+                        metadata.push((DATA_AGEABLE_BABY, EntityDataValue::Boolean(true)));
+                    }
+                    if let Ok(encoded) = encode_set_entity_data(converted_id, &metadata) {
+                        self.broadcast_in_dimension(
+                            &victim_dim,
+                            OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, encoded),
+                        );
+                    }
+                    return true;
+                }
                 // Roll data-driven vanilla entity death drops (`loot_table/entities/<mob>.json`)
                 if let Some(key) = GameRegistries::global()
                     .entity_types

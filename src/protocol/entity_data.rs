@@ -33,6 +33,7 @@ pub const DATA_ENDERMAN_CREEPY: u8 = 17;
 pub const DATA_ENDERMAN_STARED_AT: u8 = 18;
 pub const DATA_VILLAGER_UNHAPPY_COUNTER: u8 = 18;
 pub const DATA_VILLAGER_DATA: u8 = 19;
+pub const DATA_ZOMBIE_VILLAGER_DATA: u8 = 20;
 pub const DATA_DRAGON_PHASE: u8 = 16;
 
 pub const POSE_STANDING: u8 = 0;

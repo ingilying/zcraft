@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicI32;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use zcraft::api::DamageKind;
 use zcraft::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, Vec3};
 use zcraft::entity::ai::MobGoal;
 use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind, ProjectileKind};
@@ -619,6 +620,122 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
         level.tick().await;
     }
     assert!(level.entities[&zombie].mob.as_ref().unwrap().aggressive);
+}
+
+#[tokio::test]
+async fn hurt_zombie_retaliates_and_alerts_nearby_zombies() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Attacker").await;
+    let _rx2 = join(&mut level, &handle, 2, "Closer").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for (id, x) in [(1, 12.5), (2, 5.5)] {
+        let entity = level.entities.get_mut(&id).unwrap();
+        entity.player.as_mut().unwrap().game_mode = GameMode::Survival;
+        entity.set_transform(Vec3::new(x, -48.0, 8.5), None, None, true);
+    }
+    let victim = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(6.5, -48.0, 8.5))
+        .unwrap();
+    let ally = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(7.5, -48.0, 8.5))
+        .unwrap();
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    assert!(level.hurt(victim, Some(1), DamageKind::Melee, 1.0));
+    assert_eq!(
+        level.entities[&ally].mob.as_ref().unwrap().hurt_by_target,
+        Some(1)
+    );
+    assert_eq!(
+        level.entities[&skeleton]
+            .mob
+            .as_ref()
+            .unwrap()
+            .hurt_by_target,
+        None
+    );
+    level.tick().await;
+    assert_eq!(
+        level.entities[&victim].mob.as_ref().unwrap().target_entity,
+        Some(1)
+    );
+    assert_eq!(
+        level.entities[&ally].mob.as_ref().unwrap().target_entity,
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn zombie_kill_infects_villager_only_at_eligible_difficulty() {
+    for difficulty in [1_u8, 3] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Builder").await;
+        level.level_data.difficulty = difficulty;
+        level.day_time = 18_000;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        let zombie = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(6.5, -48.0, 8.5))
+            .unwrap();
+        let villager = level
+            .spawn_mob(MobKind::Villager, Vec3::new(7.5, -48.0, 8.5))
+            .unwrap();
+        {
+            let mob = level
+                .entities
+                .get_mut(&villager)
+                .unwrap()
+                .mob
+                .as_mut()
+                .unwrap();
+            mob.villager_profession = 5;
+            mob.villager_level = 3;
+            mob.villager_xp = 72;
+            mob.trade_uses = vec![2, 4];
+            mob.is_baby = true;
+        }
+        assert!(level.hurt(villager, Some(zombie), DamageKind::Melee, 100.0));
+        assert!(!level.entities.contains_key(&villager));
+        let converted: Vec<_> = level
+            .entities
+            .values()
+            .filter(|entity| {
+                entity
+                    .mob
+                    .as_ref()
+                    .is_some_and(|mob| mob.mob_kind == MobKind::ZombieVillager)
+            })
+            .collect();
+        if difficulty == 3 {
+            assert_eq!(converted.len(), 1);
+            let mob = converted[0].mob.as_ref().unwrap();
+            assert_eq!(
+                (mob.villager_profession, mob.villager_level, mob.villager_xp),
+                (5, 3, 72)
+            );
+            assert_eq!(mob.trade_uses, vec![2, 4]);
+            assert!(mob.is_baby);
+            assert_eq!(
+                GameRegistries::global()
+                    .entity_types
+                    .get_key_by_id(converted[0].entity_type_id)
+                    .unwrap()
+                    .to_string(),
+                "minecraft:zombie_villager"
+            );
+        } else {
+            assert!(converted.is_empty());
+        }
+    }
 }
 
 #[tokio::test]

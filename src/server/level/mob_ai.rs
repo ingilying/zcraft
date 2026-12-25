@@ -14,8 +14,8 @@ use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for
 use crate::entity::{Entity, EntityId, EntityKind, GameMode, MobKind, ProjectileKind};
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
-    DATA_MOB_FLAGS, DATA_SHARED_FLAGS, DATA_VILLAGER_DATA, EntityDataValue, FLAG_ON_FIRE,
-    encode_set_entity_data,
+    DATA_MOB_FLAGS, DATA_SHARED_FLAGS, DATA_VILLAGER_DATA, DATA_ZOMBIE_VILLAGER_DATA,
+    EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
 };
 use crate::protocol::packets::{
     encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
@@ -605,11 +605,15 @@ impl ServerLevel {
         );
         self.entities.insert(id, mob);
         self.broadcast_in_dimension(dim_id, add_pkt);
-        if mob_kind == MobKind::Villager
+        if matches!(mob_kind, MobKind::Villager | MobKind::ZombieVillager)
             && let Ok(meta) = encode_set_entity_data(
                 id,
                 &[(
-                    DATA_VILLAGER_DATA,
+                    if mob_kind == MobKind::Villager {
+                        DATA_VILLAGER_DATA
+                    } else {
+                        DATA_ZOMBIE_VILLAGER_DATA
+                    },
                     EntityDataValue::VillagerData {
                         villager_type: 2, // plains
                         profession: 0,
@@ -867,6 +871,10 @@ impl ServerLevel {
                 mob.attack_cooldown = mob.attack_cooldown.saturating_sub(1);
                 mob.ranged_cooldown = mob.ranged_cooldown.saturating_sub(1);
                 mob.angry_ticks = mob.angry_ticks.saturating_sub(1);
+                mob.hurt_by_ticks = mob.hurt_by_ticks.saturating_sub(1);
+                if mob.hurt_by_ticks == 0 {
+                    mob.hurt_by_target = None;
+                }
                 mob.panic_ticks = mob.panic_ticks.saturating_sub(1);
                 mob.love_ticks = mob.love_ticks.saturating_sub(1);
                 mob.stroll_cooldown = mob.stroll_cooldown.saturating_sub(1);
@@ -997,7 +1005,9 @@ impl ServerLevel {
             }
             if nearest.is_none() {
                 let target_kinds: &[MobKind] = match mob_kind {
-                    MobKind::Zombie | MobKind::Drowned => &[MobKind::Villager, MobKind::IronGolem],
+                    MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned => {
+                        &[MobKind::Villager, MobKind::IronGolem]
+                    }
                     MobKind::Skeleton => &[MobKind::IronGolem],
                     MobKind::WitherSkeleton => &[MobKind::IronGolem, MobKind::Piglin],
                     _ => &[],
@@ -1036,6 +1046,38 @@ impl ServerLevel {
                         break;
                     }
                 }
+            }
+            if matches!(
+                mob_kind,
+                MobKind::Zombie
+                    | MobKind::ZombieVillager
+                    | MobKind::Drowned
+                    | MobKind::Skeleton
+                    | MobKind::WitherSkeleton
+            ) && let Some(attacker) = self
+                .entities
+                .get(&mob_id)
+                .and_then(|entity| entity.mob.as_ref())
+                .filter(|mob| mob.hurt_by_ticks > 0)
+                .and_then(|mob| mob.hurt_by_target)
+                .and_then(|attacker_id| self.entities.get(&attacker_id))
+                .filter(|attacker| {
+                    attacker.dimension == dim_id
+                        && attacker.living.is_some_and(|living| !living.dead)
+                })
+                .filter(|attacker| {
+                    mob_kind != MobKind::Drowned
+                        || !is_daytime
+                        || GameRegistries::global()
+                            .block_name_from_state(self.get_world_block_sync(
+                                &dim_id,
+                                attacker.transform.position.block_pos(),
+                            ))
+                            .as_deref()
+                            == Some("minecraft:water")
+                })
+            {
+                nearest = Some((attacker.id, attacker.transform.position, false));
             }
 
             // Target rules are evaluated before the goal selector chooses a control owner.
@@ -1105,7 +1147,11 @@ impl ServerLevel {
             }
             if matches!(
                 mob_kind,
-                MobKind::Zombie | MobKind::Drowned | MobKind::Skeleton | MobKind::WitherSkeleton
+                MobKind::Zombie
+                    | MobKind::ZombieVillager
+                    | MobKind::Drowned
+                    | MobKind::Skeleton
+                    | MobKind::WitherSkeleton
             ) && let Some(mob) = self.entities.get_mut(&mob_id).and_then(|e| e.mob.as_mut())
             {
                 mob.attack_goal_ticks = if combat_goal.is_some() {
@@ -1114,7 +1160,7 @@ impl ServerLevel {
                     0
                 };
                 let aggressive = match mob_kind {
-                    MobKind::Zombie | MobKind::Drowned => {
+                    MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned => {
                         mob.attack_goal_ticks >= 5 && mob.attack_cooldown < 10
                     }
                     _ => combat_goal.is_some(),
