@@ -361,23 +361,16 @@ impl ServerLevel {
                 .transform(victim_id)
                 .map(|tf| tf.yaw)
                 .unwrap_or(0.0);
-            let shield_raised = self
-                .with_player(victim_id, |p| {
-                    p.using_item.as_ref().is_some_and(|u| {
-                        crate::core::GameRegistries::global()
-                            .items
-                            .get_key_by_id(u.item_id)
-                            .is_some_and(|k| k.to_string() == "minecraft:shield")
-                    })
-                })
-                .unwrap_or(false);
-            if shield_raised
-                && crate::entity::combat::shield_blocks_attack(
-                    victim_yaw,
-                    (victim_pos.x, victim_pos.y, victim_pos.z),
-                    (attacker_pos.x, attacker_pos.y, attacker_pos.z),
-                )
-            {
+            if let Some(shield_use) = self.item_use(victim_id).filter(|u| {
+                crate::core::GameRegistries::global()
+                    .items
+                    .get_key_by_id(u.item_id)
+                    .is_some_and(|k| k.to_string() == "minecraft:shield")
+            }) && crate::entity::combat::shield_blocks_attack(
+                victim_yaw,
+                (victim_pos.x, victim_pos.y, victim_pos.z),
+                (attacker_pos.x, attacker_pos.y, attacker_pos.z),
+            ) {
                 let attacker_axe = attacker_id
                     .and_then(|aid| self.with_player(aid, |p| p.inventory.held_item().clone()))
                     .is_some_and(|stack| {
@@ -397,7 +390,6 @@ impl ServerLevel {
                         crate::protocol::packets::encode_entity_event(victim_id, 30),
                     ));
                     if let Some(p) = self.entities.player_mut(victim_id) {
-                        p.using_item = None;
                         p.shield_cooldown_ticks = 100;
                     }
                     if let Ok(group) = Identifier::parse("minecraft:shield") {
@@ -409,29 +401,11 @@ impl ServerLevel {
                             ),
                         );
                     }
-                    let victim_dim = self.entity_dimension(victim_id).to_owned();
-                    self.broadcast_in_dimension(
-                        &victim_dim,
-                        OutboundPacket::new(
-                            ids::PLAY_CB_SET_ENTITY_DATA,
-                            crate::protocol::entity_data::encode_set_entity_data(
-                                victim_id,
-                                &[(
-                                    crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                                    crate::protocol::entity_data::EntityDataValue::Byte(0),
-                                )],
-                            )
-                            .unwrap_or_default(),
-                        ),
-                    );
+                    self.take_item_use(victim_id);
                 } else {
                     // Damage shield durability.
                     if let Some(p) = self.entities.player_mut(victim_id) {
-                        let slot = p
-                            .using_item
-                            .as_ref()
-                            .map(|u| u.slot)
-                            .unwrap_or(crate::entity::OFFHAND_SLOT);
+                        let slot = shield_use.slot;
                         let mut shield = p.inventory.get(slot).clone();
                         let max = shield
                             .components()
@@ -441,6 +415,7 @@ impl ServerLevel {
                         let damage_value = shield.components().damage.unwrap_or(0) + 1;
                         if damage_value >= max {
                             p.inventory.set(slot, ItemStack::empty());
+                            self.take_item_use(victim_id);
                         } else {
                             shield.components_mut().damage = Some(damage_value);
                             p.inventory.set(slot, shield);
@@ -607,7 +582,7 @@ impl ServerLevel {
             }
         }
         if died {
-            self.cancel_mining(victim_id);
+            self.cancel_player_actions(victim_id);
         }
         let player_name = self.entities.player(victim_id).map(|p| p.name.clone());
 

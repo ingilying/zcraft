@@ -428,7 +428,7 @@ impl ServerLevel {
             }
         }
 
-        self.cancel_mining(entity_id);
+        self.cancel_player_actions(entity_id);
         // 2. Update authoritative player state
         if let Some((ident, tf, vel, player)) = self.entities.query_one_mut::<(
             &mut crate::entity::EntityIdentity,

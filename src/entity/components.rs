@@ -189,7 +189,6 @@ impl PlayerBundle {
                 next_container_id: 1,
                 open_menu: None,
                 ticks_since_last_attack: 0,
-                using_item: None,
                 effects: Vec::new(),
                 xp_level: 0,
                 xp_progress: 0.0,

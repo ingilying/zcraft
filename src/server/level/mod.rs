@@ -1353,7 +1353,7 @@ impl ServerLevel {
     }
 
     fn handle_player_leave(&mut self, entity_id: EntityId) {
-        self.cancel_mining(entity_id);
+        self.cancel_player_actions(entity_id);
         if let Some(menu) = self
             .entities
             .player_mut(entity_id)

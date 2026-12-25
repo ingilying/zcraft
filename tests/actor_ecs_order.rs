@@ -303,6 +303,15 @@ async fn transfer_cancels_mining_even_with_identical_destination_block() {
     level
         .set_world_block_in(DIM_THE_NETHER, TARGET, stone)
         .await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap())
+        })
+        .unwrap();
+    use_item(&h, 1);
+    level.tick().await;
+    assert!(level.item_use(1).is_some());
     mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
     level.tick().await;
     assert!(level.mining_session(1).is_some());
@@ -311,11 +320,123 @@ async fn transfer_cancels_mining_even_with_identical_destination_block() {
             .transfer_player_dimension(1, DIM_THE_NETHER, Some(spawn))
             .await
     );
+    assert!(level.item_use(1).is_none());
     assert!(level.mining_session(1).is_none());
     mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
     level.tick().await;
     assert_eq!(
         level.get_world_block_in(DIM_THE_NETHER, TARGET).await,
         stone
+    );
+}
+
+fn use_item(h: &LevelHandle, hand: i32) {
+    h.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand,
+        sequence: 1,
+        y_rot: 0.,
+        x_rot: 0.,
+    });
+}
+
+#[tokio::test]
+async fn food_interruption_and_completion_consume_at_most_once() {
+    let (mut level, h, _rx) = miner().await;
+    level.with_living_mut(1, |l| l.food = 10).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:cooked_beef", 2).unwrap(),
+            )
+        })
+        .unwrap();
+    use_item(&h, 0);
+    level.tick().await;
+    assert_eq!(level.item_use(1).unwrap().ticks, 1);
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 1,
+    });
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 0,
+    });
+    level.tick().await;
+    assert!(level.item_use(1).is_none());
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.held_item().count),
+        Some(2)
+    );
+    use_item(&h, 0);
+    for _ in 0..32 {
+        level.tick().await;
+    }
+    assert!(level.item_use(1).is_none());
+    h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+    level.tick().await;
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.held_item().count),
+        Some(1)
+    );
+    assert_eq!(level.entity_living(1).unwrap().food, 18);
+}
+
+#[tokio::test]
+async fn bow_release_requires_charge_and_is_idempotent() {
+    let (mut level, h, _rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            p.inventory
+                .set(37, ItemStack::from_name("minecraft:arrow", 3).unwrap());
+        })
+        .unwrap();
+    for (ticks, remaining) in [(1, 3), (4, 2)] {
+        use_item(&h, 0);
+        for _ in 0..ticks {
+            level.tick().await;
+        }
+        for _ in 0..2 {
+            h.send(LevelAction::PlayerReleaseUse { entity_id: 1 });
+        }
+        level.tick_rate.set_frozen(true);
+        level.tick().await;
+        level.tick_rate.set_frozen(false);
+        assert!(level.item_use(1).is_none());
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.get(37).count),
+            Some(remaining)
+        );
+        assert_eq!(
+            level
+                .find_entities_by_kind(zcraft::entity::EntityKind::Projectile)
+                .len(),
+            usize::from(3 - remaining)
+        );
+    }
+}
+
+#[tokio::test]
+async fn death_interrupts_item_use() {
+    let (mut level, h, _rx) = miner().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bow", 1).unwrap())
+        })
+        .unwrap();
+    use_item(&h, 0);
+    level.tick().await;
+    assert!(level.item_use(1).is_some());
+    level.hurt(1, None, zcraft::api::DamageKind::Generic, 1000.);
+    assert!(level.entity_living(1).unwrap().dead);
+    assert!(
+        level
+            .entities
+            .get_comp::<zcraft::entity::UsingItem>(1)
+            .is_none()
     );
 }

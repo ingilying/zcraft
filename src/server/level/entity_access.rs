@@ -25,6 +25,14 @@ impl ServerLevel {
             .map(|s| (*s).clone())
     }
 
+    /// Snapshot of the active item use, if the player still holds the same item.
+    pub fn item_use(&self, id: EntityId) -> Option<crate::entity::UsingItem> {
+        let session = self.entities.get_comp::<crate::entity::UsingItem>(id)?;
+        session
+            .matches(&self.entities.player(id)?.0)
+            .then(|| (*session).clone())
+    }
+
     /// Total number of live entities currently owned by this level.
     pub fn entity_count(&self) -> usize {
         self.entities.len()
@@ -54,7 +62,7 @@ impl ServerLevel {
     pub fn set_entity_dimension(&mut self, id: EntityId, dim: impl Into<String>) -> bool {
         let dim = dim.into();
         if self.entity_dimension(id) != dim {
-            self.cancel_mining(id);
+            self.cancel_player_actions(id);
         }
         self.entities.set_dimension(id, dim)
     }

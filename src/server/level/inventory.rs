@@ -41,17 +41,7 @@ impl ServerLevel {
         if let Some(player) = self.entities.player_mut(entity_id) {
             player.inventory.selected_hotbar = slot.min(8);
             player.ticks_since_last_attack = 0;
-            player.using_item = None;
-            self.cancel_mining(entity_id);
-        }
-        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-            entity_id,
-            &[(
-                crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                crate::protocol::entity_data::EntityDataValue::Byte(0),
-            )],
-        ) {
-            self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+            self.cancel_player_actions(entity_id);
         }
         self.broadcast_player_equipment(entity_id);
     }

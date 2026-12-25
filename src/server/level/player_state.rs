@@ -712,12 +712,15 @@ impl ServerLevel {
         if !usable {
             return;
         }
-        player.using_item = Some(crate::entity::UsingItem {
-            hand,
-            slot,
-            item_id: stack.item_id,
-            ticks: 0,
-        });
+        self.entities.insert_one(
+            entity_id,
+            crate::entity::UsingItem {
+                hand,
+                slot,
+                item_id: stack.item_id,
+                ticks: 0,
+            },
+        );
         let flag = if hand == 1 { 0x02 } else { 0x01 };
         if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
             entity_id,
@@ -730,27 +733,34 @@ impl ServerLevel {
         }
     }
 
-    pub(super) fn handle_release_use(&mut self, entity_id: EntityId) {
-        let using = self
-            .entities
-            .player_mut(entity_id)
-            .and_then(|p| p.using_item.take());
-        if using.is_none() {
-            return;
-        }
-        let flag_pkt = crate::protocol::entity_data::encode_set_entity_data(
-            entity_id,
+    /// End an action without invoking release effects such as firing a charged bow.
+    pub(super) fn cancel_player_actions(&mut self, id: EntityId) {
+        self.cancel_mining(id);
+        self.take_item_use(id);
+    }
+
+    pub(super) fn take_item_use(&mut self, id: EntityId) -> Option<crate::entity::UsingItem> {
+        let session = self.entities.remove_one::<crate::entity::UsingItem>(id)?;
+        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+            id,
             &[(
                 crate::protocol::entity_data::DATA_LIVING_FLAGS,
                 crate::protocol::entity_data::EntityDataValue::Byte(0),
             )],
-        )
-        .map(|body| OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body))
-        .ok();
-        if let Some(pkt) = flag_pkt {
-            self.broadcast(pkt);
+        ) {
+            self.broadcast_in_dimension(
+                &self.entity_dimension(id),
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
         }
-        if let Some(using) = using {
+        Some(session)
+    }
+
+    pub(super) fn handle_release_use(&mut self, entity_id: EntityId) {
+        let Some(using) = self.take_item_use(entity_id) else {
+            return;
+        };
+        if self.with_player(entity_id, |p| using.matches(p)) == Some(true) {
             let name = crate::core::GameRegistries::global()
                 .items
                 .get_key_by_id(using.item_id)
@@ -867,7 +877,7 @@ impl ServerLevel {
         let mut expired_effects: Vec<(EntityId, u32)> = Vec::new();
         let mut pose_updates: Vec<EntityId> = Vec::new();
         let mut starve_ids: Vec<EntityId> = Vec::new();
-        let mut cancel_use: Vec<EntityId> = Vec::new();
+        let mut ended_use: Vec<EntityId> = Vec::new();
         let mut completed_use: Vec<(EntityId, usize, Vec<u8>)> = Vec::new();
         let mut potion_uses: Vec<(EntityId, Option<String>)> = Vec::new();
         let mut periodic_effects: Vec<(EntityId, String, i32)> = Vec::new();
@@ -876,11 +886,12 @@ impl ServerLevel {
         let mut overworld_sleeping_ready = 0usize;
         let mut sleeping_ids: Vec<EntityId> = Vec::new();
 
-        for (ident, tf, living, player) in self.entities.query_mut::<(
+        for (ident, tf, living, player, using) in self.entities.query_mut::<(
             &EntityIdentity,
             &Transform,
             &mut LivingStats,
             &mut PlayerState,
+            Option<&mut crate::entity::UsingItem>,
         )>() {
             let id = ident.id;
             let is_overworld = ident.dimension == crate::world::DIM_OVERWORLD;
@@ -938,11 +949,11 @@ impl ServerLevel {
             player.effects = retained;
 
             // Active item use (eating/bow/shield).
-            if let Some(mut using) = player.using_item.take() {
-                let stack = player.inventory.get(using.slot).clone();
-                if stack.is_empty() || stack.item_id != using.item_id {
-                    cancel_use.push(id);
+            if let Some(using) = using {
+                if !using.matches(player) {
+                    ended_use.push(id);
                 } else {
+                    let stack = player.inventory.get(using.slot);
                     using.ticks = using.ticks.saturating_add(1);
                     let props = crate::core::GameplayTables::global().item_props(stack.item_id);
                     let name = crate::core::GameRegistries::global()
@@ -955,6 +966,8 @@ impl ServerLevel {
                         && using.ticks >= u32::from(props.eat_ticks))
                         || (name == "minecraft:milk_bucket" && using.ticks >= 32);
                     if finish {
+                        ended_use.push(id);
+                        let stack = stack.clone();
                         if name == "minecraft:milk_bucket" {
                             let cleared: Vec<u32> =
                                 player.effects.drain(..).map(|ef| ef.effect_id).collect();
@@ -1014,8 +1027,6 @@ impl ServerLevel {
                         if name.contains("potion") {
                             potion_uses.push((id, stack.components().potion_id.clone()));
                         }
-                    } else {
-                        player.using_item = Some(using);
                     }
                 }
             }
@@ -1057,6 +1068,10 @@ impl ServerLevel {
             }
         }
 
+        // Structural changes are safe once the survival query has ended.
+        for id in ended_use {
+            self.take_item_use(id);
+        }
         let mut wither_targets = Vec::new();
         for (id, name, amplifier) in periodic_effects {
             match name.as_str() {
@@ -1122,17 +1137,6 @@ impl ServerLevel {
             );
             self.broadcast(pkt);
         }
-        for id in cancel_use {
-            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                id,
-                &[(
-                    crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                    crate::protocol::entity_data::EntityDataValue::Byte(0),
-                )],
-            ) {
-                self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
-            }
-        }
         for (id, potion) in potion_uses {
             self.apply_potion_effects_for_use(id, potion);
         }
@@ -1155,15 +1159,6 @@ impl ServerLevel {
                 ));
             }
             self.broadcast_player_equipment(id);
-            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
-                id,
-                &[(
-                    crate::protocol::entity_data::DATA_LIVING_FLAGS,
-                    crate::protocol::entity_data::EntityDataValue::Byte(0),
-                )],
-            ) {
-                self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
-            }
         }
         for id in starve_ids {
             self.hurt(id, None, crate::api::DamageKind::Generic, 1.0);

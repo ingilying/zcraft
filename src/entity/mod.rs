@@ -163,6 +163,18 @@ pub struct UsingItem {
     pub ticks: u32,
 }
 
+impl UsingItem {
+    pub(crate) fn matches(&self, player: &PlayerData) -> bool {
+        let slot = if self.hand == 1 {
+            OFFHAND_SLOT
+        } else {
+            player.inventory.selected_slot_index()
+        };
+        let stack = player.inventory.get(slot);
+        self.slot == slot && !stack.is_empty() && stack.item_id == self.item_id
+    }
+}
+
 /// High-level entity classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
@@ -194,7 +206,6 @@ pub struct PlayerData {
     pub next_container_id: u8,
     pub open_menu: Option<OpenMenu>,
     pub ticks_since_last_attack: u32,
-    pub using_item: Option<UsingItem>,
     pub effects: Vec<ActiveEffect>,
     pub xp_level: i32,
     pub xp_progress: f32,

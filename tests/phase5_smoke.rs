@@ -805,18 +805,27 @@ async fn combat_armor_shield_and_eating() {
             player
                 .inventory
                 .set(45, ItemStack::from_name("minecraft:shield", 1).unwrap());
-            player.using_item = Some(zcraft::entity::UsingItem {
-                hand: 1,
-                slot: 45,
-                item_id: ItemStack::from_name("minecraft:shield", 1).unwrap().item_id,
-                ticks: 5,
-            });
         })
         .unwrap();
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 2,
+        hand: 1,
+        sequence: 1,
+        y_rot: 0.0,
+        x_rot: 0.0,
+    });
     let before = level.entity_health(2).unwrap();
-    // Attacker at z=3 (in front of victim looking +Z yaw 0).
-    level.hurt(2, Some(1), zcraft::api::DamageKind::Melee, 6.0);
+    handle.send(LevelAction::PlayerAttack {
+        attacker_id: 1,
+        target_id: 2,
+    });
+    tick(&mut level).await;
+    assert!(level.item_use(2).is_some());
     assert_eq!(level.entity_health(2), Some(before));
+    assert_eq!(
+        level.with_player(2, |p| p.inventory.get(45).components().damage),
+        Some(Some(1))
+    );
 
     // Eating steak: start use, tick 32, food restored and EntityEvent(9) emitted.
     level.with_living_mut(1, |l| l.food = 12).unwrap();
@@ -1095,17 +1104,20 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     level
         .with_player_mut(2, |bob| {
             let shield = ItemStack::from_name("minecraft:shield", 1).unwrap();
-            let shield_id = shield.item_id;
             bob.inventory.set(45, shield);
-            bob.using_item = Some(zcraft::entity::UsingItem {
-                hand: 1,
-                slot: 45,
-                item_id: shield_id,
-                ticks: 4,
-            });
         })
         .unwrap();
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 2,
+        hand: 1,
+        sequence: 1,
+        y_rot: 0.0,
+        x_rot: 0.0,
+    });
+    tick(&mut level).await;
+    assert!(level.item_use(2).is_some());
     level.hurt(2, Some(1), zcraft::api::DamageKind::Melee, 8.0);
+    assert!(level.item_use(2).is_none());
     let bob_pkts = drain(&mut rx2);
     assert!(
         bob_pkts
