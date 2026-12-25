@@ -14,10 +14,10 @@ use crate::core::{
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{
-    ActivationState, Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, GameMode,
-    GuardianState, HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget, MobCore,
-    MobKind, MobNavigation, PlayerState, ProjectileData, ProjectileKind, SkeletonRangedState,
-    Tameable, Transform, build_mob_entity,
+    Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, GameMode, GuardianState,
+    HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget, MobCore, MobKind,
+    MobNavigation, PlayerState, ProjectileData, ProjectileKind, SkeletonRangedState, Tameable,
+    Transform, build_mob_entity,
 };
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
@@ -30,29 +30,11 @@ use crate::protocol::packets::{
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
+use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data, spatial_cell};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
 type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
-
-#[inline]
-fn spatial_cell(pos: Vec3) -> (i32, i32) {
-    ((pos.x.floor() as i32) >> 5, (pos.z.floor() as i32) >> 5)
-}
-
-fn player_wearing_gold_armor_data(player: &crate::entity::PlayerData) -> bool {
-    let regs = GameRegistries::global();
-    for slot in 5..=8 {
-        let stack = player.inventory.get(slot);
-        if !stack.is_empty()
-            && let Some(name) = regs.items.get_key_by_id(stack.item_id)
-            && name.to_string().starts_with("minecraft:golden_")
-        {
-            return true;
-        }
-    }
-    false
-}
 
 /// Explosive blast resistance check: bedrock, obsidian, and end_portal_frame are blast-proof.
 fn is_blast_resistant(state_id: u32) -> bool {
@@ -884,110 +866,17 @@ impl ServerLevel {
     /// Ticks multi-dimension modular mob AI (`GoalSelector`), 3D pathfinding, daylight burning,
     /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
-        let mut survival_players: Vec<(EntityId, String, Vec3, bool)> = Vec::new();
-        let mut survival_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        // Living non-spectator players (including Creative) for Tempt/Panic goals.
-        let mut visible_players: Vec<(EntityId, String, Vec3)> = Vec::new();
-        let mut visible_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-
-        for (ident, tf, living, player) in self
-            .entities
-            .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
-            .iter()
-        {
-            if living.dead || player.game_mode == GameMode::Spectator {
-                continue;
-            }
-            let cell = spatial_cell(tf.position);
-            let vis_idx = visible_players.len();
-            visible_players.push((ident.id, ident.dimension.clone(), tf.position));
-            visible_grid.entry(cell).or_default().push(vis_idx);
-
-            if matches!(player.game_mode, GameMode::Survival | GameMode::Adventure) {
-                let surv_idx = survival_players.len();
-                survival_players.push((
-                    ident.id,
-                    ident.dimension.clone(),
-                    tf.position,
-                    player_wearing_gold_armor_data(player),
-                ));
-                survival_grid.entry(cell).or_default().push(surv_idx);
-            }
-        }
-
-        // Species and entity handles are stable until deferred effects run. Spatial 32x32-block
-        // cells (searched over 3x3 = >=32 blocks) cover the 16-block target range even after
-        // intra-tick strolls while querying live transforms and preserving query-order ties.
-        let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
-        let mut villagers_grid: HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> = HashMap::new();
-        let mut golems_grid: HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> = HashMap::new();
-        let mut piglins_grid: HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> = HashMap::new();
-        let mut has_active_golem = false;
-        for (seq, (handle, ident, tf, act, living, core)) in self
-            .entities
-            .query::<(
-                hecs::Entity,
-                &EntityIdentity,
-                &Transform,
-                &ActivationState,
-                &LivingStats,
-                &MobCore,
-            )>()
-            .iter()
-            .enumerate()
-        {
-            if ident.kind == EntityKind::Mob && act.active {
-                active_mobs.push((ident.id, handle));
-                if core.mob_kind == MobKind::IronGolem {
-                    has_active_golem = true;
-                }
-            }
-            if !living.dead {
-                match core.mob_kind {
-                    MobKind::Villager => {
-                        villagers_grid
-                            .entry(spatial_cell(tf.position))
-                            .or_default()
-                            .push((seq, handle));
-                    }
-                    MobKind::IronGolem => {
-                        golems_grid
-                            .entry(spatial_cell(tf.position))
-                            .or_default()
-                            .push((seq, handle));
-                    }
-                    MobKind::Piglin => {
-                        piglins_grid
-                            .entry(spatial_cell(tf.position))
-                            .or_default()
-                            .push((seq, handle));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let hostile_grid: HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> = if has_active_golem {
-            let mut grid: HashMap<(i32, i32), Vec<(usize, hecs::Entity)>> = HashMap::new();
-            for (seq, (handle, tf, living, core)) in self
-                .entities
-                .query::<(hecs::Entity, &Transform, &LivingStats, &MobCore)>()
-                .iter()
-                .enumerate()
-            {
-                if !living.dead
-                    && core.mob_kind.is_hostile()
-                    && !matches!(core.mob_kind, MobKind::Creeper | MobKind::Ghast)
-                {
-                    grid.entry(spatial_cell(tf.position))
-                        .or_default()
-                        .push((seq, handle));
-                }
-            }
-            grid
-        } else {
-            HashMap::new()
-        };
-
+        let Perception {
+            survival_players,
+            survival_grid,
+            visible_players,
+            visible_grid,
+            active_mobs,
+            villagers_grid,
+            golems_grid,
+            piglins_grid,
+            hostile_grid,
+        } = Perception::collect(&self.entities);
         self.profile
             .count(crate::server::level::TickPhase::MobAi, active_mobs.len());
 

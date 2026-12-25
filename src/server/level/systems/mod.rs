@@ -2,12 +2,13 @@
 pub(super) mod activation;
 pub(super) mod cooldown;
 pub(super) mod mining;
+pub(super) mod mob_ai;
 pub(super) mod movement;
 pub(super) mod survival;
 
 #[cfg(test)]
 mod tests {
-    use super::survival;
+    use super::{mob_ai::Perception, survival};
     use crate::core::{BlockPos, Vec3};
     use crate::entity::{EntityId, EntityStore, GameMode, PlayerBundle};
     use crate::world::{DIM_OVERWORLD, DIM_THE_NETHER};
@@ -50,5 +51,31 @@ mod tests {
         assert_eq!(effects.starve_ids, [1]);
         assert_eq!(entities.living_mut(1).unwrap().health, health);
         assert!(survival::advance(&mut entities).starve_ids.is_empty());
+    }
+
+    #[test]
+    fn perception_separates_visible_players_from_attack_targets() {
+        let mut entities = EntityStore::new();
+        for (id, mode) in [
+            (1, GameMode::Survival),
+            (2, GameMode::Creative),
+            (3, GameMode::Spectator),
+            (4, GameMode::Adventure),
+            (5, GameMode::Survival),
+        ] {
+            add_player(&mut entities, id, DIM_OVERWORLD, -0.5, mode);
+        }
+        entities.living_mut(5).unwrap().dead = true;
+        let view = Perception::collect(&entities);
+        let visible: Vec<_> = view.visible_grid[&(-1, 0)]
+            .iter()
+            .map(|&i| view.visible_players[i].0)
+            .collect();
+        let targets: Vec<_> = view.survival_grid[&(-1, 0)]
+            .iter()
+            .map(|&i| view.survival_players[i].0)
+            .collect();
+        assert_eq!(visible, [1, 2, 4]);
+        assert_eq!(targets, [1, 4]);
     }
 }
