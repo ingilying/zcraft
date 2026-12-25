@@ -5,6 +5,7 @@
 //! lock-free inside the 20 TPS tick loop.
 
 mod activation;
+mod ai_budget;
 mod block_entities;
 mod chunk_loader;
 mod combat;
@@ -32,6 +33,8 @@ mod weather;
 mod world_sim;
 mod xp_orb;
 
+pub use super::config::AiBudget;
+pub use ai_budget::AiWork;
 pub use chunk_loader::PlayerChunkLoaderManager;
 pub use coordinator::{
     CoordinatorEvent, CrossDimensionTransfer, DimensionActor, DimensionHandle, DimensionMessage,
@@ -426,6 +429,10 @@ pub struct ServerLevel {
     pub(super) sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
     transform_packets: Vec<OutboundPacket>,
+    pub ai_budget: AiBudget,
+    ai_work: AiWork,
+    path_queue: ai_budget::WorkQueue,
+    stroll_queue: ai_budget::WorkQueue,
     navigation_scratch: mob_ai::NavigationScratch,
     profile: profile::Profiler,
     pub current_tick: u64,
@@ -491,6 +498,10 @@ impl ServerLevel {
             sim_blocks: SimulationBlocks::load(),
             metrics,
             transform_packets: Vec::with_capacity(2),
+            ai_budget: AiBudget::default(),
+            ai_work: AiWork::default(),
+            path_queue: Default::default(),
+            stroll_queue: Default::default(),
             navigation_scratch: Default::default(),
             profile: profile::Profiler::default(),
             current_tick: 0,
@@ -892,6 +903,7 @@ impl ServerLevel {
     pub async fn tick(&mut self) {
         let start = Instant::now();
         self.profile.begin(start);
+        self.ai_work = AiWork::default();
         self.net.begin_tick_batch();
 
         // 1. Input batch processing (always runs, even when frozen or empty-paused)

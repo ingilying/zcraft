@@ -33,14 +33,14 @@ use crate::world::{
 pub use auth::{DEFAULT_SESSION_SERVER_URL, MojangAuthClient, VerifiedProfile};
 pub use command::{CommandTree, execute_command, permission};
 pub use config::{
-    AntiXrayConfig, AntiXrayMode, ConfigError, EntityActivationConfig, GeneratorKind,
+    AiBudget, AntiXrayConfig, AntiXrayMode, ConfigError, EntityActivationConfig, GeneratorKind,
     GlobalServerConfig, MINIMAL_DEFAULT_TOML, ServerConfig, WorldDefaultsConfig,
     WorldOverrideConfig, ZCraftConfig,
 };
 pub use connection::SharedServerState;
 pub use eula::{EULA_FILE_NAME, EULA_URL, EulaError, check_eula};
 pub use level::{
-    CoordinatorEvent, CrossDimensionTransfer, DEFAULT_OUTBOUND_MAX_BYTES,
+    AiWork, CoordinatorEvent, CrossDimensionTransfer, DEFAULT_OUTBOUND_MAX_BYTES,
     DEFAULT_OUTBOUND_MAX_PACKETS, DEFAULT_REGION_MERGE_DISTANCE, DimensionActor, DimensionHandle,
     DimensionMessage, DimensionRuntime, DimensionSummary, DimensionWorld, END_SPAWN_POS,
     LevelAction, LevelHandle, LevelRouter, NETHER_SPAWN_POS, OutboundPacket, OutboundReceiver,
@@ -344,35 +344,37 @@ impl ZCraftServer {
         let dragon_killed = Arc::new(std::sync::atomic::AtomicBool::new(
             loaded_level_data.dragon_killed,
         ));
-        let configure_actor = |actor: &mut DimensionActor, save_level_dat: bool| {
-            let lvl = actor.level_mut();
-            lvl.set_gameplay_data(Arc::clone(&gameplay));
-            if let Some(table) = &spawn_table {
-                lvl.set_spawn_table(Arc::clone(table));
-            }
-            lvl.enforce_op = config.enforce_op;
-            lvl.default_game_mode = config.default_game_mode;
-            lvl.dragon_killed = Arc::clone(&dragon_killed);
-            lvl.pause_when_empty_seconds = config.pause_when_empty_seconds;
-            for op in &config.ops {
-                lvl.add_op(op.clone());
-            }
-            for op in &persisted_ops {
-                lvl.add_op(op.clone());
-            }
-            lvl.set_player_data_dir(player_data_dir.clone());
-            if save_level_dat {
-                lvl.set_ops_path(ops_path.clone());
-            }
-            lvl.apply_level_data(
-                loaded_level_data.clone(),
+        let configure_actor =
+            |actor: &mut DimensionActor, world: &WorldDefaultsConfig, save_level_dat: bool| {
+                let lvl = actor.level_mut();
+                lvl.ai_budget = world.ai_budget();
+                lvl.set_gameplay_data(Arc::clone(&gameplay));
+                if let Some(table) = &spawn_table {
+                    lvl.set_spawn_table(Arc::clone(table));
+                }
+                lvl.enforce_op = config.enforce_op;
+                lvl.default_game_mode = config.default_game_mode;
+                lvl.dragon_killed = Arc::clone(&dragon_killed);
+                lvl.pause_when_empty_seconds = config.pause_when_empty_seconds;
+                for op in &config.ops {
+                    lvl.add_op(op.clone());
+                }
+                for op in &persisted_ops {
+                    lvl.add_op(op.clone());
+                }
+                lvl.set_player_data_dir(player_data_dir.clone());
                 if save_level_dat {
-                    level_dat_path.clone()
-                } else {
-                    None
-                },
-            );
-        };
+                    lvl.set_ops_path(ops_path.clone());
+                }
+                lvl.apply_level_data(
+                    loaded_level_data.clone(),
+                    if save_level_dat {
+                        level_dat_path.clone()
+                    } else {
+                        None
+                    },
+                );
+            };
 
         // Preload the Overworld spawn area before returning from `bind` so the first player login
         // hits warm chunks + terrain cache, and so login never races an in-flight background preload.
@@ -391,6 +393,7 @@ impl ZCraftServer {
             );
         }
 
+        let overworld_config = config.resolve_world(DIM_OVERWORLD);
         let overworld_world = DimensionWorld {
             id: DIM_OVERWORLD.to_owned(),
             dimension_type: dim_types.overworld(),
@@ -399,10 +402,11 @@ impl ZCraftServer {
             is_flat,
             spawn_pos: overworld_spawn,
             chunks: Arc::clone(&chunks),
-            entity_activation: config.resolve_world(DIM_OVERWORLD).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_OVERWORLD).chunk_unload_delay_secs,
+            entity_activation: overworld_config.entity_activation_range,
+            chunk_unload_delay_secs: overworld_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime::default(),
         };
+        let nether_config = config.resolve_world(DIM_THE_NETHER);
         let nether_world = DimensionWorld {
             id: DIM_THE_NETHER.to_owned(),
             dimension_type: nether_dim_type,
@@ -411,10 +415,11 @@ impl ZCraftServer {
             is_flat: false,
             spawn_pos: NETHER_SPAWN_POS,
             chunks: Arc::clone(&nether_chunks),
-            entity_activation: config.resolve_world(DIM_THE_NETHER).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_THE_NETHER).chunk_unload_delay_secs,
+            entity_activation: nether_config.entity_activation_range,
+            chunk_unload_delay_secs: nether_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime::default(),
         };
+        let end_config = config.resolve_world(DIM_THE_END);
         let end_world = DimensionWorld {
             id: DIM_THE_END.to_owned(),
             dimension_type: end_dim_type,
@@ -423,8 +428,8 @@ impl ZCraftServer {
             is_flat: false,
             spawn_pos: END_SPAWN_POS,
             chunks: Arc::clone(&end_chunks),
-            entity_activation: config.resolve_world(DIM_THE_END).entity_activation_range,
-            chunk_unload_delay_secs: config.resolve_world(DIM_THE_END).chunk_unload_delay_secs,
+            entity_activation: end_config.entity_activation_range,
+            chunk_unload_delay_secs: end_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime::default(),
         };
 
@@ -434,7 +439,7 @@ impl ZCraftServer {
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
-        configure_actor(&mut overworld_actor, true);
+        configure_actor(&mut overworld_actor, &overworld_config, true);
 
         let (mut nether_actor, nether_handle) = DimensionActor::new(
             nether_world,
@@ -442,7 +447,7 @@ impl ZCraftServer {
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
-        configure_actor(&mut nether_actor, false);
+        configure_actor(&mut nether_actor, &nether_config, false);
 
         let (mut end_actor, end_handle) = DimensionActor::new(
             end_world,
@@ -450,7 +455,7 @@ impl ZCraftServer {
             Arc::clone(&next_entity_id),
             internal_shutdown_tx.clone(),
         );
-        configure_actor(&mut end_actor, false);
+        configure_actor(&mut end_actor, &end_config, false);
 
         let router = LevelRouter::new(overworld_handle.clone());
         router.register_dimension(nether_handle.clone());

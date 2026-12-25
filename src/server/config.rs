@@ -112,6 +112,29 @@ impl Default for GlobalServerConfig {
     }
 }
 
+/// Limits per ServerLevel simulation tick. Zero pauses new work of that kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiBudget {
+    pub max_path_searches: usize,
+    pub max_stroll_starts: usize,
+}
+
+impl Default for AiBudget {
+    fn default() -> Self {
+        Self {
+            max_path_searches: 24,
+            max_stroll_starts: 160,
+        }
+    }
+}
+
+impl AiBudget {
+    pub const UNLIMITED: Self = Self {
+        max_path_searches: usize::MAX,
+        max_stroll_starts: usize::MAX,
+    };
+}
+
 /// `[world_defaults]` section of `zcraft.toml` (overridable per dimension under `[worlds.<id>]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -126,6 +149,8 @@ pub struct WorldDefaultsConfig {
     pub chunk_unload_delay_secs: u64,
     pub anti_xray: AntiXrayConfig,
     pub entity_activation_range: EntityActivationConfig,
+    pub max_path_searches_per_tick: usize,
+    pub max_stroll_starts_per_tick: usize,
 }
 
 impl Default for WorldDefaultsConfig {
@@ -138,6 +163,8 @@ impl Default for WorldDefaultsConfig {
             chunk_unload_delay_secs: 60,
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
+            max_path_searches_per_tick: AiBudget::default().max_path_searches,
+            max_stroll_starts_per_tick: AiBudget::default().max_stroll_starts,
         }
     }
 }
@@ -153,9 +180,18 @@ pub struct WorldOverrideConfig {
     pub chunk_unload_delay_secs: Option<u64>,
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
+    pub max_path_searches_per_tick: Option<usize>,
+    pub max_stroll_starts_per_tick: Option<usize>,
 }
 
 impl WorldDefaultsConfig {
+    pub fn ai_budget(&self) -> AiBudget {
+        AiBudget {
+            max_path_searches: self.max_path_searches_per_tick,
+            max_stroll_starts: self.max_stroll_starts_per_tick,
+        }
+    }
+
     /// Merges a sparse per-dimension override on top of these defaults.
     pub fn apply_override(&self, ov: &WorldOverrideConfig) -> Self {
         Self {
@@ -170,6 +206,12 @@ impl WorldDefaultsConfig {
                 .anti_xray
                 .clone()
                 .unwrap_or_else(|| self.anti_xray.clone()),
+            max_path_searches_per_tick: ov
+                .max_path_searches_per_tick
+                .unwrap_or(self.max_path_searches_per_tick),
+            max_stroll_starts_per_tick: ov
+                .max_stroll_starts_per_tick
+                .unwrap_or(self.max_stroll_starts_per_tick),
             entity_activation_range: ov
                 .entity_activation_range
                 .unwrap_or(self.entity_activation_range),
@@ -377,6 +419,8 @@ view_distance = 8
 simulation_distance = 6
 generator = "noise"
 seed = 123456789
+max_path_searches_per_tick = 7
+max_stroll_starts_per_tick = 80
 
 [world_defaults.anti_xray]
 enabled = true
@@ -385,6 +429,7 @@ max_y = 48
 
 [worlds."minecraft:the_nether"]
 view_distance = 5
+max_stroll_starts_per_tick = 0
 generator = "void"
 
 [worlds."minecraft:the_nether".anti_xray]
@@ -407,6 +452,20 @@ max_y = 32
 
         let nether = cfg.resolve_world("minecraft:the_nether");
         assert_eq!(nether.view_distance, 5);
+        assert_eq!(
+            overworld.ai_budget(),
+            AiBudget {
+                max_path_searches: 7,
+                max_stroll_starts: 80
+            }
+        );
+        assert_eq!(
+            nether.ai_budget(),
+            AiBudget {
+                max_path_searches: 7,
+                max_stroll_starts: 0
+            }
+        );
         assert_eq!(nether.simulation_distance, 6); // inherited from defaults
         assert_eq!(nether.generator, GeneratorKind::Void);
         assert_eq!(nether.seed, Some(123456789)); // inherited from defaults
@@ -426,6 +485,7 @@ max_y = 32
         let created = ZCraftConfig::load_or_create(&path).unwrap();
         assert!(path.exists());
         assert_eq!(created.world_defaults.seed, None);
+        assert_eq!(created.world_defaults.ai_budget(), AiBudget::default());
         let written = fs::read_to_string(&path).unwrap();
         assert_eq!(written, MINIMAL_DEFAULT_TOML);
         assert!(!written.contains("compression_threshold"));

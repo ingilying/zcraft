@@ -908,6 +908,8 @@ impl ServerLevel {
         } = &mut scratch;
         let mut dim_id = String::new();
 
+        self.path_queue.begin(self.ai_budget.max_path_searches);
+        self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
         for (mob_id, mob_handle) in active_mobs {
             let (
                 mob_kind,
@@ -1579,7 +1581,7 @@ impl ServerLevel {
                 } else if active_goal == Some(MobGoal::RandomStroll) {
                     let target_wp = if let Some(wp) = active_waypoint {
                         Some(wp)
-                    } else if stroll_ready {
+                    } else if stroll_ready && self.stroll_queue.admit(mob_handle) {
                         let h = crate::world::noise::coord_hash(
                             self.current_tick as i64,
                             mob_id,
@@ -1691,7 +1693,14 @@ impl ServerLevel {
             }
 
             // 5. Bounded A* through the full target acquisition range. Cache nodes & heights lazily.
-            if needs_repath {
+            if needs_repath && !self.path_queue.admit(mob_handle) {
+                // Only follow the previous path while pursuing the same live target.
+                // The usual waypoint, collision and stuck checks below still apply.
+                if active_waypoint.is_none() || self.mob_target(mob_id).flatten() != Some(target_id)
+                {
+                    continue;
+                }
+            } else if needs_repath {
                 let start_block = if matches!(
                     nav_kind,
                     NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
@@ -1942,6 +1951,16 @@ impl ServerLevel {
             }
         }
 
+        (
+            self.ai_work.path_searches,
+            self.ai_work.paths_deferred,
+            self.ai_work.oldest_path_ticks,
+        ) = self.path_queue.finish();
+        (
+            self.ai_work.stroll_starts,
+            self.ai_work.strolls_deferred,
+            self.ai_work.oldest_stroll_ticks,
+        ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
 
         // Apply deferred side effects
