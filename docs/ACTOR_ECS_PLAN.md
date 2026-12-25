@@ -24,6 +24,18 @@
 
 本轮最终复测通过 218 项库测试和 53 项集成测试，覆盖 actor_ecs_order、known_issues_regression、phase5_smoke、phase7_smoke、server_integration 与 tick_scheduling。两项默认忽略的压力测试未执行。P5 的参数、汇总和原始输出见[性能对照](ACTOR_ECS_BENCHMARK.md)。
 
+## 第三批实施记录（P4.1 + P5.1 + P5.2）
+
+- **P4.1 跨维度交接异常恢复**：新增 `level/coordinator/handoff.rs`，为每次交接分配递增迁移编号 `TransferTicket` 和共享原子所有权状态机（`Source -> InTransit -> Destination | Closed`），锁仅覆盖状态跃迁、不跨 `await`。`Handoff` 通过 `transfer_timeout`（默认 10 秒，`ServerCoordinator::set_transfer_timeout` 可配）与 `Drop` 守卫处理超时和调用方取消：目标已认领时即使确认丢失或 future 被取消仍发布新所有者，禁止重复认领；未认领时自动向源维度投递 `Restore` 再按序回放暂存输入，迟到的 `Extract` / `Install` 均被关闭后的票据拒绝。`LevelRouter::transfer_backlog()` 暴露迁移中玩家数、总积压与单玩家最长队列。
+- **P5.1 分系统 Tick 性能分析**：新增 `level/profile.rs`，提供默认关闭的 256-tick 滚动窗口统计（`ServerLevel::set_tick_profiling` / `tick_profile` 及按维度生效的 `DimensionHandle::set_tick_profiling` / `tick_profile`），输出每个 `TickPhase` 的样本数、`mean_ms`、`p95_ms`、`p99_ms` 和阶段工作量，并将 `Pathfinding` 从 `MobAi` 耗时中单独剥离避免重复记账。
+- **P5.2 ECS 热路径优化（保持行为等价）**：
+  - `level/mob_ai.rs` + `entity/ai.rs`：目标搜索改用 32×32 空间格（3×3 邻域覆盖 ≥32 格，兼容同 tick 漫步移动，按原始查询序号保序决胜并实时读取 `hecs::Entity` 组件）；合并生物主循环首轮组件读取并跳过无开门记录的门关闭扫描；引入 `OwnedDimChunkCache` 与 `find_path_with_context` + `PathScratch`，在单次寻路内共享区块句柄、高度缓存与 A* 容器；用 `PathBlock` 查表替换剩余 `"minecraft:water"` 字符串分配，射线视线检测移除临时 `HashSet`。
+  - `level/projectiles.rs`：懒构建 16×16 区块活体网格（按原始遍历序号保序决胜，`EnderPearl`/`LargeFireball` 命中时失效重建），消除 996 支箭×3,532 活体的 O(P×L) 全量扫描与循环内 `removed.contains` 线性扫描。
+  - `level/environment.rs` + `core/block_states.rs`：新增零分配 `BlockStateTable::has_property` 与全状态位标志查表 `env_block_flags`（含全注册表一致性单测），将 `tick_environment` 重写为单趟 `query_mut` + `DimChunkCache` 消除 `Vec<(EntityId, String)>` 与每方块字符串/属性分配。
+  - `level/world_sim/interactions.rs` / `fluid_redstone.rs` / `inventory.rs` / `xp_orb.rs`：压力板/绊线与流体推力改用查表和区块句柄缓存，静止经验球不再每 tick 无条件置 `tf.dirty = true`。
+  - `level/tracker.rs` + `level/mod.rs`：新增零分配 `encode_transform_update_into` 复用包缓冲并借用观察者集合，`sync_dimension` 通过 `sync_gen` 世代戳在无实体移除的 tick 跳过全量移除回查并复用 `desired` 集合。
+- **验证与性能**：通过 `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` 与 `git diff --check`。库测试 **227 项通过**（其中 1 项回环端口用例在沙箱外单独复测，2 项压力测试默认忽略），覆盖 `coordinator` 11 项、`profile`、`tracker`、`block_states`、`environment` 与 `mob_ai` 全注册表一致单测；Rust 集成测试 **105 项通过**（`actor_ecs_order` 10、`end_progression` 6、`known_issues_regression` 6、`phase5_smoke` 7、`phase6_smoke` 30、`phase7_smoke` 7、`phase8_gameplay_smoke` 11、`placement_validation` 4、`server_integration` 14、`tick_scheduling` 10）；6 个 Java/Paper 互操作测试集因本机未安装 JDK 未运行。交替三轮压测显示 5,000 实体中位 MSPT 由 **13.91 ms 降至 5.42 ms**（-61.0%），10,000 实体由 **35.83 ms 降至 10.85 ms**（-69.7%，p99 由 102.95 ms 降至 23.16 ms，无一 tick 超过 50 ms 预算），详见[性能对照](ACTOR_ECS_BENCHMARK.md)。
+
 ## 运行时边界
 
 | 归属 | 负责 | 约束 |
@@ -99,7 +111,7 @@ cargo test --test actor_ecs_order
 - [x] 在 `LevelRouter` 中把玩家路由表示为 Active 或 Moving。路由选择与同步入队在同一临界区完成，锁内不 await。切入迁移态后缓存该玩家的新动作，保留 FIFO 和连接代次。设置队列上限，溢出时按断线清理，禁止静默丢弃后继续游戏。
 - [x] 将 TransferOut 作为有序屏障放入源维度输入队列，在它之前的动作执行后才取出实体和连接。屏障不额外推进世界 tick。源端失败时恢复原路由并按序回放暂存输入。
 - [x] 目标端安装实体、索引和连接后通过 oneshot 确认。在确认前不发布新路由。成功时在同一临界区内先投递暂存动作再开放直达，更新 coordinator 的 entity_routes、global_players。迁移中收到 Leave 时记录终止标记，后续动作拒收，最终所有者只清理一次。
-- [ ] 修改仅返回 bool 的转移发送路径，发送失败时取回消息中的实体和连接，目标拒收也要返还载荷。保留源位置及恢复信息，回装确认后再恢复路由。确认丢失时通过迁移编号核实目标是否已接管，禁止盲目复制。无法确认归属时关闭该会话并记录故障，进程崩溃恢复另立方案。
+- [x] 修改仅返回 bool 的转移发送路径，发送失败时取回消息中的实体和连接，目标拒收也要返还载荷。保留源位置及恢复信息，回装确认后再恢复路由。确认丢失时通过迁移编号核实目标是否已接管，禁止盲目复制。无法确认归属时关闭该会话并记录故障，进程崩溃恢复另立方案。
 
 验收在 coordinator 单测中用通道屏障控制取出前、安装前、确认前各窗口，分别注入切槽、移动、离开和目标关闭。断言动作不丢不重、稳定状态仅一个所有者、路由与 UUID 索引一致、断线无残留。运行以下命令。
 
@@ -114,7 +126,7 @@ cargo test --test actor_ecs_order
 
 - [x] 在 P0 之前的提交和 P4 工作区按相同条件复测。运行 `cargo run --release --locked --example stress_bench -- --actor-ecs`，记录机器、构建版本、在线玩家数、混合实体 5k / 10k 的实际存活数与 MSPT。每组至少三次，保留原始输出。
 - [x] 在 `examples/stress_bench.rs` 增加固定输入的连续动作负载，分别模拟空闲、持续挖掘和频繁开始取消。采集逐 tick 耗时和动作入队到 tick 刷新完成的耗时，报告 p50、p95、p99 和最大积压。新增负载也要在迁移前版本运行，不能用混合实体均值推断输入延迟。
-- [ ] 仅当分析显示计算占主要成本时，在 `level/region.rs` 试验只读快照并行计算。按稳定顺序回到维度线程重新校验和提交。先选独立的 AI 感知计算，保留串行路径。禁止工作线程直接修改世界、发送协议包或执行可取消回调。
+- [ ] 仅当分析显示计算占主要成本时，在 `level/region.rs` 试验只读快照并行计算。按稳定顺序回到维度线程重新校验和提交。先选独立的 AI 感知计算，保留串行路径。禁止工作线程直接修改世界、发送协议包或执行可取消回调。（注：P5.2 热路径优化后 10,000 实体单线程中位 MSPT 已降至 10.85 ms、p99 23.16 ms，远低于 50 ms 预算，当前保持串行，优先推进 P6 System 拆分后再按更高规模实测决定是否启用并行。）
 - [ ] 固定输入对比串行和并行的逐 tick 状态、事件顺序及包序列。任何语义差异均阻止启用。若收益未超出重复测量波动或输入尾延迟恶化，保留串行实现。
 
 ## 合并与回退

@@ -136,3 +136,435 @@
 [6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
     MSPT avg=73.92 ms | p95=117.19 ms | p99=198.11 ms | max=261.62 ms | Process RSS: 0.0 MiB
 ```
+
+---
+
+# P5.1 + P5.2 分阶段分析与 ECS 热路径优化对照
+
+在 macOS arm64 上使用 `rustc 1.99.1`、Cargo release（`--release --locked --example stress_bench -- --actor-ecs`），对**基线（`e3cc527` 仅接入 P5.1 分阶段计时）**与**优化后（P4.1 + P5.1 + P5.2 工作区）**执行三轮交替测试（`before-1 / after-1 / before-2 / after-2 / before-3 / after-3`）。下表取三轮结果的中位数，单位为毫秒。
+
+## 连续动作（50 玩家 × 200 tick）
+
+| 场景 | 版本 | Tick p50 | Tick p95 | Tick p99 | 确认 p50 | 确认 p95 | 确认 p99 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 空闲 | 优化前 | 0.284 | 0.323 | 0.329 | — | — | — |
+| 空闲 | 优化后 | 0.246 | 0.283 | 0.290 | — | — | — |
+| 持续挖掘 | 优化前 | 0.330 | 0.356 | 0.593 | 0.331 | 0.358 | 0.595 |
+| 持续挖掘 | 优化后 | 0.290 | 0.338 | 0.572 | 0.291 | 0.341 | 0.573 |
+| 反复开始与取消 | 优化前 | 0.621 | 0.668 | 0.708 | 0.622 | 0.670 | 0.710 |
+| 反复开始与取消 | 优化后 | 0.567 | 0.596 | 0.642 | 0.568 | 0.597 | 0.645 |
+
+## 混合实体（200 tick，开启分阶段采样）
+
+| 起始实体数 | 版本 | 平均 MSPT | Tick p95 | Tick p99 | Tick max | 加速比（avg） |
+|---|---|---:|---:|---:|---:|---:|
+| 5000 | 优化前 | 13.91 | 25.12 | 50.54 | 54.94 | — |
+| 5000 | 优化后 | 5.42 | 8.60 | 13.45 | 15.10 | **2.57×** (-61.0%) |
+| 10000 | 优化前 | 35.83 | 58.14 | 102.95 | 118.27 | — |
+| 10000 | 优化后 | 10.85 | 16.61 | 23.16 | 27.58 | **3.30×** (-69.7%) |
+
+## 10,000 实体分阶段耗时对照（三轮中位数）
+
+| 阶段 | 优化前 mean | 优化前 p99 | 优化前 work | 优化后 mean | 优化后 p99 | 优化后 work |
+|---|---:|---:|---:|---:|---:|---:|
+| Partitions | 0.343 | 0.555 | 8944.7 | 0.334 | 0.479 | 8944.7 |
+| WorldSimulation | 0.308 | 0.580 | 0.0 | 0.300 | 0.561 | 0.0 |
+| Activation | 0.221 | 0.728 | 8944.7 | 0.207 | 0.715 | 8944.7 |
+| Environment | 1.299 | 1.715 | 1445.3 | 0.240 | 0.320 | 1445.3 |
+| Items | 0.621 | 0.728 | 906.8 | 0.327 | 0.405 | 906.8 |
+| Experience | 0.382 | 0.574 | 1870.3 | 0.349 | 0.542 | 1870.3 |
+| FluidPush | 0.450 | 0.525 | 2301.9 | 0.108 | 0.134 | 2301.9 |
+| MobAi | 16.519 | 22.540 | 1395.3 | 4.577 | 7.234 | 1395.3 |
+| Pathfinding | 9.670 | 72.859 | 12.2 | 1.674 | 11.758 | 12.2 |
+| Projectiles | 2.177 | 24.874 | 94.6 | 0.497 | 5.798 | 94.6 |
+| BlockEntities | 0.681 | 0.856 | 0.0 | 0.140 | 0.203 | 2782.6 |
+| Replication | 3.143 | 6.074 | 2764.2 | 2.037 | 3.962 | 1009.9 |
+
+> 注：优化后补全了 `BlockEntities`（压力板/方块实体检查数）、`Cooldowns` 与 `ChunkStreaming` 的 `work` 计数；`Replication` 工作量由 2764.2 降至 1009.9 是因为静止经验球不再无条件置 `tf.dirty = true`。其余模拟阶段的 `work` 完全一致，验证了行为等价性。
+
+## 结论
+
+1. 5,000 与 10,000 混合实体场景均远超预期目标（目标 ≤ 20 ms / ≤ 45 ms，实测中位 **5.42 ms / 10.85 ms**）。
+2. 在 10,000 实体三轮共 600 个 tick 中，单 tick 最大耗时 40.27 ms（中位 max 27.58 ms，p99 23.16 ms），无一 tick 超出 20 TPS 的 50 ms 预算。
+3. 连续玩家动作（空闲 / 持续挖掘 / 反复开始取消）的 p50/p95/p99 延迟亦同步降低，且 `max_unacked_after_tick` 保持为 0。
+4. 当前单线程模拟仍有近 4× 预算余量，暂不引入并行模拟复杂度；下一步优先推进 **P6 System 拆分**，随后再针对 `MobAi` / `Replication` 评估更高实体规模下的并行收益。
+
+## 交替测量原始输出
+
+### p5-before-1
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.296/0.517/0.530 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.344/0.361/0.625 enqueue-to-flush=0.345/0.362/0.627 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.625/0.644/0.672 enqueue-to-flush=0.626/0.646/0.674 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.002 p95=0.003 p99=0.004 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.168 p95=0.220 p99=0.231 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  WorldSimulation n=200 mean=0.289 p95=0.409 p99=0.473 ms work=0.0
+  Cooldowns n=200 mean=0.004 p95=0.005 p99=0.006 ms work=0.0
+  Activation n=200 mean=0.116 p95=0.340 p99=0.415 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.002 p99=0.004 ms work=50.0
+  Environment n=200 mean=0.636 p95=0.749 p99=0.804 ms work=745.1
+  Items n=200 mean=0.301 p95=0.337 p99=0.358 ms work=446.9
+  Experience n=200 mean=0.185 p95=0.216 p99=0.283 ms work=927.5
+  FluidPush n=200 mean=0.221 p95=0.243 p99=0.254 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=4.927 p95=6.455 p99=6.961 ms work=695.1
+  Pathfinding n=200 mean=4.703 p95=13.711 p99=32.927 ms work=6.0
+  Projectiles n=200 mean=0.602 p95=6.460 p99=7.177 ms work=47.1
+  FallingBlocks n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.341 p95=0.380 p99=0.401 ms work=0.0
+  Replication n=200 mean=1.413 p95=2.021 p99=2.806 ms work=1376.0
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=13.91 ms | p95=25.12 ms | p99=45.62 ms | max=54.94 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.003 p95=0.004 p99=0.005 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.337 p95=0.457 p99=0.531 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.001 p95=0.002 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.001 p95=0.001 p99=0.001 ms work=0.0
+  WorldSimulation n=200 mean=0.300 p95=0.340 p99=0.540 ms work=0.0
+  Cooldowns n=200 mean=0.009 p95=0.010 p99=0.010 ms work=0.0
+  Activation n=200 mean=0.216 p95=0.250 p99=0.728 ms work=8944.7
+  Mining n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.002 p95=0.003 p99=0.004 ms work=50.0
+  Environment n=200 mean=1.272 p95=1.560 p99=1.699 ms work=1445.3
+  Items n=200 mean=0.607 p95=0.680 p99=0.691 ms work=906.8
+  Experience n=200 mean=0.374 p95=0.433 p99=0.533 ms work=1870.3
+  FluidPush n=200 mean=0.442 p95=0.487 p99=0.503 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=16.124 p95=19.361 p99=20.892 ms work=1395.3
+  Pathfinding n=200 mean=9.525 p95=27.732 p99=69.113 ms work=12.2
+  Projectiles n=200 mean=2.039 p95=22.516 p99=24.475 ms work=94.6
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.672 p95=0.782 p99=0.856 ms work=0.0
+  Replication n=200 mean=3.131 p95=4.528 p99=5.367 ms work=2764.2
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=35.06 ms | p95=53.79 ms | p99=96.68 ms | max=118.27 ms | Process RSS: 0.0 MiB
+```
+
+### p5-after-1
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.262/0.416/0.432 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.290/0.346/0.545 enqueue-to-flush=0.291/0.348/0.547 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.567/0.596/0.642 enqueue-to-flush=0.568/0.597/0.645 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Pause n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Partitions n=200 mean=0.168 p95=0.222 p99=0.233 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.000 p99=0.001 ms work=50.0
+  WorldSimulation n=200 mean=0.283 p95=0.315 p99=0.444 ms work=0.0
+  Cooldowns n=200 mean=0.001 p95=0.002 p99=0.003 ms work=1782.0
+  Activation n=200 mean=0.108 p95=0.119 p99=0.379 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.001 p99=0.001 ms work=50.0
+  Environment n=200 mean=0.127 p95=0.149 p99=0.153 ms work=745.1
+  Items n=200 mean=0.165 p95=0.182 p99=0.192 ms work=446.9
+  Experience n=200 mean=0.183 p95=0.197 p99=0.283 ms work=927.5
+  FluidPush n=200 mean=0.064 p95=0.071 p99=0.074 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=1.966 p95=2.929 p99=3.131 ms work=695.1
+  Pathfinding n=200 mean=0.841 p95=2.464 p99=6.141 ms work=6.0
+  Projectiles n=200 mean=0.229 p95=2.518 p99=2.581 ms work=47.1
+  FallingBlocks n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  BlockEntities n=200 mean=0.089 p95=0.107 p99=0.114 ms work=1409.6
+  Replication n=200 mean=0.897 p95=1.343 p99=1.828 ms work=506.9
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=5.12 ms | p95=7.71 ms | p99=11.86 ms | max=12.18 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.002 p95=0.002 p99=0.003 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Partitions n=200 mean=0.334 p95=0.441 p99=0.469 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.001 ms work=50.0
+  WorldSimulation n=200 mean=0.295 p95=0.332 p99=0.518 ms work=0.0
+  Cooldowns n=200 mean=0.004 p95=0.005 p99=0.005 ms work=3532.0
+  Activation n=200 mean=0.205 p95=0.225 p99=0.705 ms work=8944.7
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.002 p99=0.003 ms work=50.0
+  Environment n=200 mean=0.238 p95=0.296 p99=0.298 ms work=1445.3
+  Items n=200 mean=0.324 p95=0.372 p99=0.377 ms work=906.8
+  Experience n=200 mean=0.346 p95=0.381 p99=0.526 ms work=1870.3
+  FluidPush n=200 mean=0.107 p95=0.118 p99=0.125 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=4.442 p95=6.327 p99=6.727 ms work=1395.3
+  Pathfinding n=200 mean=1.620 p95=4.629 p99=11.758 ms work=12.2
+  Projectiles n=200 mean=0.497 p95=5.332 p99=5.798 ms work=94.6
+  FallingBlocks n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  BlockEntities n=200 mean=0.137 p95=0.156 p99=0.170 ms work=2782.6
+  Replication n=200 mean=1.939 p95=2.953 p99=3.802 ms work=1009.9
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=10.49 ms | p95=15.85 ms | p99=22.59 ms | max=26.07 ms | Process RSS: 0.0 MiB
+```
+
+### p5-before-2
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.284/0.323/0.329 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.330/0.347/0.593 enqueue-to-flush=0.331/0.348/0.595 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.621/0.668/0.711 enqueue-to-flush=0.622/0.670/0.712 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Pause n=200 mean=0.003 p95=0.005 p99=0.012 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.177 p95=0.233 p99=0.410 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.001 p95=0.002 p99=0.003 ms work=0.0
+  ChunkStreaming n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  WorldSimulation n=200 mean=0.311 p95=0.427 p99=0.762 ms work=0.0
+  Cooldowns n=200 mean=0.005 p95=0.006 p99=0.010 ms work=0.0
+  Activation n=200 mean=0.121 p95=0.355 p99=0.421 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Survival n=200 mean=0.002 p95=0.004 p99=0.005 ms work=50.0
+  Environment n=200 mean=0.673 p95=0.813 p99=1.787 ms work=745.1
+  Items n=200 mean=0.319 p95=0.344 p99=0.816 ms work=446.9
+  Experience n=200 mean=0.199 p95=0.232 p99=0.306 ms work=927.5
+  FluidPush n=200 mean=0.230 p95=0.255 p99=0.318 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=5.186 p95=6.639 p99=10.098 ms work=695.1
+  Pathfinding n=200 mean=5.319 p95=17.225 p99=37.070 ms work=6.0
+  Projectiles n=200 mean=0.625 p95=6.739 p99=7.479 ms work=47.1
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.370 p95=0.441 p99=0.747 ms work=0.0
+  Replication n=200 mean=1.559 p95=2.283 p99=3.002 ms work=1376.0
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=15.10 ms | p95=28.81 ms | p99=60.87 ms | max=64.49 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  Pause n=200 mean=0.004 p95=0.007 p99=0.010 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.353 p95=0.484 p99=0.558 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.001 p95=0.002 p99=0.004 ms work=0.0
+  ChunkStreaming n=200 mean=0.001 p95=0.002 p99=0.002 ms work=0.0
+  WorldSimulation n=200 mean=0.322 p95=0.505 p99=0.608 ms work=0.0
+  Cooldowns n=200 mean=0.009 p95=0.011 p99=0.013 ms work=0.0
+  Activation n=200 mean=0.227 p95=0.400 p99=0.742 ms work=8944.7
+  Mining n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  Survival n=200 mean=0.003 p95=0.005 p99=0.005 ms work=50.0
+  Environment n=200 mean=1.348 p95=1.720 p99=1.969 ms work=1445.3
+  Items n=200 mean=0.633 p95=0.695 p99=0.847 ms work=906.8
+  Experience n=200 mean=0.404 p95=0.481 p99=0.666 ms work=1870.3
+  FluidPush n=200 mean=0.477 p95=0.519 p99=1.109 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=17.429 p95=23.417 p99=32.467 ms work=1395.3
+  Pathfinding n=200 mean=10.036 p95=29.784 p99=72.859 ms work=12.2
+  Projectiles n=200 mean=2.474 p95=24.978 p99=34.893 ms work=94.6
+  FallingBlocks n=200 mean=0.001 p95=0.002 p99=0.002 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.720 p95=0.842 p99=1.172 ms work=0.0
+  Replication n=200 mean=3.431 p95=5.224 p99=7.006 ms work=2764.2
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=37.88 ms | p95=71.62 ms | p99=103.47 ms | max=164.07 ms | Process RSS: 0.0 MiB
+```
+
+### p5-after-2
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.246/0.283/0.290 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.279/0.295/0.572 enqueue-to-flush=0.280/0.297/0.573 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.588/0.670/0.694 enqueue-to-flush=0.589/0.672/0.695 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.001 p95=0.002 p99=0.006 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Partitions n=200 mean=0.174 p95=0.233 p99=0.245 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.002 ms work=50.0
+  WorldSimulation n=200 mean=0.293 p95=0.421 p99=0.475 ms work=0.0
+  Cooldowns n=200 mean=0.002 p95=0.003 p99=0.005 ms work=1782.0
+  Activation n=200 mean=0.111 p95=0.336 p99=0.369 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.002 p99=0.004 ms work=50.0
+  Environment n=200 mean=0.132 p95=0.155 p99=0.170 ms work=745.1
+  Items n=200 mean=0.173 p95=0.192 p99=0.285 ms work=446.9
+  Experience n=200 mean=0.192 p95=0.221 p99=0.291 ms work=927.5
+  FluidPush n=200 mean=0.067 p95=0.074 p99=0.077 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=2.099 p95=2.986 p99=3.711 ms work=695.1
+  Pathfinding n=200 mean=0.883 p95=2.719 p99=6.249 ms work=6.0
+  Projectiles n=200 mean=0.240 p95=2.641 p99=2.701 ms work=47.1
+  FallingBlocks n=200 mean=0.002 p95=0.000 p99=0.002 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.093 p95=0.121 p99=0.142 ms work=1409.6
+  Replication n=200 mean=0.970 p95=1.657 p99=1.997 ms work=506.9
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=5.44 ms | p95=8.60 ms | p99=14.09 ms | max=26.35 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.002 p95=0.003 p99=0.007 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.002 ms work=0.0
+  Partitions n=200 mean=0.330 p95=0.444 p99=0.510 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.001 ms work=50.0
+  WorldSimulation n=200 mean=0.300 p95=0.354 p99=0.561 ms work=0.0
+  Cooldowns n=200 mean=0.004 p95=0.006 p99=0.007 ms work=3532.0
+  Activation n=200 mean=0.211 p95=0.393 p99=0.723 ms work=8944.7
+  Mining n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.002 p95=0.004 p99=0.005 ms work=50.0
+  Environment n=200 mean=0.244 p95=0.295 p99=0.335 ms work=1445.3
+  Items n=200 mean=0.332 p95=0.379 p99=0.465 ms work=906.8
+  Experience n=200 mean=0.354 p95=0.411 p99=0.542 ms work=1870.3
+  FluidPush n=200 mean=0.109 p95=0.125 p99=0.134 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=4.577 p95=6.692 p99=7.234 ms work=1395.3
+  Pathfinding n=200 mean=1.687 p95=5.154 p99=11.796 ms work=12.2
+  Projectiles n=200 mean=0.517 p95=5.515 p99=6.244 ms work=94.6
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.145 p95=0.168 p99=0.220 ms work=2782.6
+  Replication n=200 mean=2.037 p95=3.169 p99=3.962 ms work=1009.9
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=10.85 ms | p95=16.61 ms | p99=23.16 ms | max=27.58 ms | Process RSS: 0.0 MiB
+```
+
+### p5-before-3
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.283/0.292/0.298 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.330/0.356/0.591 enqueue-to-flush=0.331/0.358/0.593 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.620/0.703/0.708 enqueue-to-flush=0.621/0.705/0.710 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.002 p95=0.003 p99=0.004 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.166 p95=0.226 p99=0.233 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  WorldSimulation n=200 mean=0.285 p95=0.328 p99=0.482 ms work=0.0
+  Cooldowns n=200 mean=0.004 p95=0.005 p99=0.005 ms work=0.0
+  Activation n=200 mean=0.112 p95=0.121 p99=0.386 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.001 p99=0.003 ms work=50.0
+  Environment n=200 mean=0.629 p95=0.749 p99=0.809 ms work=745.1
+  Items n=200 mean=0.298 p95=0.337 p99=0.359 ms work=446.9
+  Experience n=200 mean=0.181 p95=0.208 p99=0.292 ms work=927.5
+  FluidPush n=200 mean=0.221 p95=0.245 p99=0.253 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=4.795 p95=6.406 p99=7.012 ms work=695.1
+  Pathfinding n=200 mean=4.875 p95=14.294 p99=35.211 ms work=6.0
+  Projectiles n=200 mean=0.585 p95=6.395 p99=6.709 ms work=47.1
+  FallingBlocks n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  BlockEntities n=200 mean=0.337 p95=0.381 p99=0.413 ms work=0.0
+  Replication n=200 mean=1.375 p95=1.909 p99=2.568 ms work=1376.0
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=13.87 ms | p95=24.65 ms | p99=50.54 ms | max=52.11 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.003 p95=0.004 p99=0.005 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Partitions n=200 mean=0.343 p95=0.514 p99=0.555 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.001 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.001 p95=0.001 p99=0.001 ms work=0.0
+  WorldSimulation n=200 mean=0.308 p95=0.350 p99=0.580 ms work=0.0
+  Cooldowns n=200 mean=0.009 p95=0.010 p99=0.010 ms work=0.0
+  Activation n=200 mean=0.221 p95=0.246 p99=0.708 ms work=8944.7
+  Mining n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.002 p95=0.003 p99=0.003 ms work=50.0
+  Environment n=200 mean=1.299 p95=1.644 p99=1.715 ms work=1445.3
+  Items n=200 mean=0.621 p95=0.685 p99=0.728 ms work=906.8
+  Experience n=200 mean=0.382 p95=0.448 p99=0.574 ms work=1870.3
+  FluidPush n=200 mean=0.450 p95=0.504 p99=0.525 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=16.519 p95=20.826 p99=22.540 ms work=1395.3
+  Pathfinding n=200 mean=9.670 p95=28.175 p99=74.388 ms work=12.2
+  Projectiles n=200 mean=2.177 p95=23.921 p99=24.874 ms work=94.6
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.681 p95=0.818 p99=0.847 ms work=0.0
+  Replication n=200 mean=3.143 p95=4.432 p99=6.074 ms work=2764.2
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=35.83 ms | p95=58.14 ms | p99=102.95 ms | max=115.45 ms | Process RSS: 0.0 MiB
+```
+
+### p5-after-3
+
+```text
+=== ZCraft Stress & Performance Benchmark (release) ===
+
+[actions] idle players=50 ticks=200 p50/p95/p99 ms tick=0.233/0.247/0.249 enqueue-to-flush=n/a max_unacked_after_tick=0
+[actions] mining players=50 ticks=200 p50/p95/p99 ms tick=0.293/0.338/0.612 enqueue-to-flush=0.295/0.341/0.614 max_unacked_after_tick=0
+[actions] restart players=50 ticks=200 p50/p95/p99 ms tick=0.559/0.581/0.593 enqueue-to-flush=0.561/0.582/0.595 max_unacked_after_tick=0
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.001 p95=0.002 p99=0.006 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Partitions n=200 mean=0.175 p95=0.230 p99=0.236 ms work=4471.5
+  ScheduledBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  ChunkStreaming n=200 mean=0.000 p95=0.001 p99=0.002 ms work=50.0
+  WorldSimulation n=200 mean=0.294 p95=0.420 p99=0.485 ms work=0.0
+  Cooldowns n=200 mean=0.002 p95=0.004 p99=0.005 ms work=1782.0
+  Activation n=200 mean=0.113 p95=0.125 p99=0.393 ms work=4471.5
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.001 p95=0.003 p99=0.005 ms work=50.0
+  Environment n=200 mean=0.131 p95=0.150 p99=0.157 ms work=745.1
+  Items n=200 mean=0.170 p95=0.192 p99=0.194 ms work=446.9
+  Experience n=200 mean=0.189 p95=0.214 p99=0.280 ms work=927.5
+  FluidPush n=200 mean=0.065 p95=0.074 p99=0.076 ms work=1141.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=2.075 p95=3.220 p99=3.597 ms work=695.1
+  Pathfinding n=200 mean=0.884 p95=2.790 p99=6.077 ms work=6.0
+  Projectiles n=200 mean=0.229 p95=2.503 p99=2.570 ms work=47.1
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.094 p95=0.117 p99=0.138 ms work=1409.6
+  Replication n=200 mean=0.998 p95=1.466 p99=1.920 ms work=506.9
+[6b] hecs ECS Mixed Workload (5000 entities: 50 players + 1732 mobs + 1732 items + 990 XP orbs + 496 projectiles, 200 ticks):
+    MSPT avg=5.42 ms | p95=8.72 ms | p99=13.45 ms | max=15.10 ms | Process RSS: 0.0 MiB
+
+  Input n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Pause n=200 mean=0.002 p95=0.003 p99=0.007 ms work=0.0
+  Clock n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Partitions n=200 mean=0.360 p95=0.465 p99=0.479 ms work=8944.7
+  ScheduledBlocks n=200 mean=0.001 p95=0.001 p99=0.004 ms work=0.0
+  ChunkStreaming n=200 mean=0.001 p95=0.001 p99=0.002 ms work=50.0
+  WorldSimulation n=200 mean=0.301 p95=0.499 p99=0.594 ms work=0.0
+  Cooldowns n=200 mean=0.004 p95=0.006 p99=0.007 ms work=3532.0
+  Activation n=200 mean=0.207 p95=0.218 p99=0.715 ms work=8944.7
+  Mining n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Survival n=200 mean=0.002 p95=0.003 p99=0.005 ms work=50.0
+  Environment n=200 mean=0.240 p95=0.286 p99=0.320 ms work=1445.3
+  Items n=200 mean=0.327 p95=0.377 p99=0.405 ms work=906.8
+  Experience n=200 mean=0.349 p95=0.401 p99=0.557 ms work=1870.3
+  FluidPush n=200 mean=0.108 p95=0.122 p99=0.137 ms work=2301.9
+  Vehicles n=200 mean=0.000 p95=0.000 p99=0.001 ms work=0.0
+  Villagers n=200 mean=0.000 p95=0.000 p99=0.000 ms work=0.0
+  MobAi n=200 mean=4.728 p95=6.568 p99=9.195 ms work=1395.3
+  Pathfinding n=200 mean=1.674 p95=5.218 p99=11.751 ms work=12.2
+  Projectiles n=200 mean=0.496 p95=5.444 p99=5.564 ms work=94.6
+  FallingBlocks n=200 mean=0.000 p95=0.001 p99=0.002 ms work=0.0
+  Tnt n=200 mean=0.000 p95=0.001 p99=0.001 ms work=0.0
+  BlockEntities n=200 mean=0.140 p95=0.164 p99=0.203 ms work=2782.6
+  Replication n=200 mean=2.061 p95=3.286 p99=4.147 ms work=1009.9
+[6b] hecs ECS Mixed Workload (10000 entities: 50 players + 3482 mobs + 3482 items + 1990 XP orbs + 996 projectiles, 200 ticks):
+    MSPT avg=11.00 ms | p95=18.44 ms | p99=31.02 ms | max=40.27 ms | Process RSS: 0.0 MiB
+```
