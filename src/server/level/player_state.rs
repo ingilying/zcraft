@@ -10,7 +10,7 @@ use crate::protocol::entity_data::{
 };
 use crate::protocol::packets::{encode_swing_animation, ids};
 
-use super::{ENTITY_TRACKING_RANGE_SQ, OutboundPacket, ServerLevel};
+use super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
     /// Sends any non-default persisted player state (game mode, abilities, position, health, XP,
@@ -103,12 +103,10 @@ impl ServerLevel {
     }
 
     pub(super) fn broadcast_player_equipment(&mut self, entity_id: EntityId) {
-        let Some((dim, pos)) = self
+        let Some(dim) = self
             .entities
-            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
-            .get()
-            .ok()
-            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
+            .identity(entity_id)
+            .map(|ident| ident.dimension.clone())
         else {
             return;
         };
@@ -120,13 +118,7 @@ impl ServerLevel {
             ids::PLAY_CB_SET_EQUIPMENT,
             encode_set_equipment(entity_id, &slots),
         );
-        self.broadcast_within_range_in_dimension(
-            &dim,
-            pos,
-            entity_id,
-            ENTITY_TRACKING_RANGE_SQ,
-            pkt,
-        );
+        self.broadcast_to_observers(&dim, entity_id, false, pkt);
     }
 
     pub(super) fn broadcast_player_equipment_to_others(&mut self, entity_id: EntityId) {
@@ -138,12 +130,10 @@ impl ServerLevel {
         entity_id: EntityId,
         entries: &[(u8, EntityDataValue)],
     ) {
-        let Some((dim, pos)) = self
+        let Some(dim) = self
             .entities
-            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
-            .get()
-            .ok()
-            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
+            .identity(entity_id)
+            .map(|ident| ident.dimension.clone())
         else {
             return;
         };
@@ -151,13 +141,7 @@ impl ServerLevel {
             return;
         };
         let pkt = OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body);
-        self.broadcast_within_range_in_dimension(
-            &dim,
-            pos,
-            entity_id,
-            ENTITY_TRACKING_RANGE_SQ,
-            pkt,
-        );
+        self.broadcast_to_observers(&dim, entity_id, false, pkt);
     }
 
     fn player_pose_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {
@@ -318,8 +302,10 @@ impl ServerLevel {
                     EntityDataValue::OptionalBlockPos(None),
                 )],
             ) {
-                self.broadcast_in_dimension(
+                self.broadcast_to_observers(
                     &dim,
+                    entity_id,
+                    true,
                     OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
                 );
             }
@@ -333,12 +319,10 @@ impl ServerLevel {
         if let Some(player) = self.entities.player_mut(entity_id) {
             player.ticks_since_last_attack = 0;
         }
-        let Some((dim, pos)) = self
+        let Some(dim) = self
             .entities
-            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
-            .get()
-            .ok()
-            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
+            .identity(entity_id)
+            .map(|ident| ident.dimension.clone())
         else {
             return;
         };
@@ -346,13 +330,7 @@ impl ServerLevel {
             ids::PLAY_CB_SWING_ANIMATION,
             encode_swing_animation(entity_id, 0, 1, 6),
         );
-        self.broadcast_within_range_in_dimension(
-            &dim,
-            pos,
-            entity_id,
-            ENTITY_TRACKING_RANGE_SQ,
-            pkt,
-        );
+        self.broadcast_to_observers(&dim, entity_id, false, pkt);
     }
 
     pub(super) fn handle_player_abilities(&mut self, entity_id: EntityId, flags: u8) {
@@ -729,7 +707,13 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Byte(flag),
             )],
         ) {
-            self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+            let dim = self.entity_dimension(entity_id).to_owned();
+            self.broadcast_to_observers(
+                &dim,
+                entity_id,
+                true,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
         }
     }
 
@@ -748,8 +732,11 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Byte(0),
             )],
         ) {
-            self.broadcast_in_dimension(
-                &self.entity_dimension(id),
+            let dim = self.entity_dimension(id).to_owned();
+            self.broadcast_to_observers(
+                &dim,
+                id,
+                true,
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
         }
@@ -1133,32 +1120,45 @@ impl ServerLevel {
             self.send_to(id, OutboundPacket::new(ids::PLAY_CB_SET_HEALTH, body));
         }
         for (id, effect_id) in expired_effects {
+            let dim = self.entity_dimension(id).to_owned();
             let pkt = OutboundPacket::new(
                 ids::PLAY_CB_REMOVE_MOB_EFFECT,
                 crate::protocol::packets::encode_remove_mob_effect(id, effect_id),
             );
-            self.broadcast(pkt);
+            self.broadcast_to_observers(&dim, id, true, pkt);
         }
         for (id, potion) in potion_uses {
             self.apply_potion_effects_for_use(id, potion);
         }
         for (id, _slot, slot_pkt) in completed_use {
+            let dim = self.entity_dimension(id).to_owned();
             self.send_to(
                 id,
                 OutboundPacket::new(ids::PLAY_CB_CONTAINER_SET_SLOT, slot_pkt),
             );
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_ENTITY_EVENT,
-                crate::protocol::packets::encode_entity_event(id, 9),
-            ));
+            self.broadcast_to_observers(
+                &dim,
+                id,
+                true,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(id, 9),
+                ),
+            );
             if let Some(sound_id) =
                 crate::core::GameplayTables::global().sound_event_id("minecraft:entity.player.burp")
             {
                 let pos = self.player_pos(id);
-                self.broadcast(OutboundPacket::new(
-                    ids::PLAY_CB_SOUND,
-                    crate::protocol::packets::encode_sound(sound_id, 0, pos, 0.5, 1.0, 0),
-                ));
+                self.broadcast_within_range_in_dimension(
+                    &dim,
+                    pos,
+                    -1,
+                    16.0 * 16.0,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SOUND,
+                        crate::protocol::packets::encode_sound(sound_id, 0, pos, 0.5, 1.0, 0),
+                    ),
+                );
             }
             self.broadcast_player_equipment(id);
         }
@@ -1167,9 +1167,15 @@ impl ServerLevel {
         }
         for id in pose_updates {
             if let Some(entries) = self.player_pose_entries(id) {
+                let dim = self.entity_dimension(id).to_owned();
                 let body = crate::protocol::entity_data::encode_set_entity_data(id, &entries)
                     .unwrap_or_default();
-                self.broadcast(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+                self.broadcast_to_observers(
+                    &dim,
+                    id,
+                    true,
+                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                );
             }
         }
         for id in elytra_damage_ids {

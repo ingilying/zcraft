@@ -6,14 +6,12 @@
 
 use uuid::Uuid;
 
+use super::super::ServerLevel;
 use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
 use crate::entity::{
     ActivationState, Collider, EntityIdentity, EntityKind, FallingBlockBundle, FallingBlockData,
     ItemStack, Transform, Velocity,
 };
-use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
-
-use super::super::{OutboundPacket, ServerLevel};
 
 /// Returns `true` if the block name is affected by gravity.
 pub fn is_gravity_block(name: &str) -> bool {
@@ -113,23 +111,7 @@ impl ServerLevel {
                 },
             },
         );
-        self.broadcast_in_dimension(
-            dim,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity_full(
-                    eid,
-                    uuid,
-                    entity_type_id as i32,
-                    spawn_pos,
-                    Vec3::ZERO,
-                    0.0,
-                    0.0,
-                    0.0,
-                    state as i32,
-                ),
-            ),
-        );
+        self.track_spawned_entity(dim, eid);
         true
     }
 
@@ -233,10 +215,7 @@ impl ServerLevel {
         self.entities.flush_commands();
 
         for (eid, dim, land_bp, block_state_id, drop_as_item) in landed {
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
-            );
+            self.untrack_and_notify_removed(&dim, &[eid]);
             if drop_as_item {
                 if let Some(name) = GameRegistries::global().block_name_from_state(block_state_id)
                     && let Some(stack) = ItemStack::from_name(&name, 1)

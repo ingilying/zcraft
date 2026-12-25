@@ -1,5 +1,6 @@
 //! Inventory slots, creative mode edits, container clicks, item drops, and `ItemEntity` pickup.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use uuid::Uuid;
@@ -12,8 +13,7 @@ use crate::entity::{
     ItemEntityData, ItemStack, LivingStats, PlayerState, Transform, Velocity,
 };
 use crate::protocol::packets::{
-    encode_container_set_content, encode_container_set_slot, encode_remove_entities,
-    encode_take_item_entity, ids,
+    encode_container_set_content, encode_container_set_slot, encode_take_item_entity, ids,
 };
 use crate::world::{BlockLightTable, DIM_OVERWORLD};
 
@@ -369,9 +369,9 @@ impl ServerLevel {
                 },
             },
         );
-        // Sync via SpatialEntityTracker so observers receive exactly one AddEntity + SetEntityData
-        // bundle and won't get a duplicate AddEntity at tick-end flush.
-        self.sync_dimension_tracker(dim_id);
+        // Register in O(1) via SpatialEntityTracker so observers receive exactly one AddEntity +
+        // SetEntityData bundle and won't get a duplicate AddEntity at tick-end flush.
+        self.track_spawned_entity(dim_id, id);
         Some(id)
     }
 
@@ -546,8 +546,10 @@ impl ServerLevel {
 
             let picked = original_count.saturating_sub(leftover.count);
             if picked > 0 {
-                self.broadcast_in_dimension(
+                self.broadcast_to_observers(
                     &item_dim,
+                    collector_id,
+                    true,
                     OutboundPacket::new(
                         ids::PLAY_CB_TAKE_ITEM_ENTITY,
                         encode_take_item_entity(item_id, collector_id, i32::from(picked)),
@@ -566,11 +568,14 @@ impl ServerLevel {
         }
         self.entities.flush_commands();
 
-        for (dim, id) in removed_broadcasts {
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
-            );
+        if !removed_broadcasts.is_empty() {
+            let mut removed_by_dim: HashMap<String, Vec<EntityId>> = HashMap::new();
+            for (dim, id) in removed_broadcasts {
+                removed_by_dim.entry(dim).or_default().push(id);
+            }
+            for (dim, ids_to_remove) in removed_by_dim {
+                self.untrack_and_notify_removed(&dim, &ids_to_remove);
+            }
         }
     }
 

@@ -8,9 +8,7 @@ use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, PlayerState, Transform,
     VehicleBundle, VehicleData, VehicleKind, Velocity,
 };
-use crate::protocol::packets::{
-    encode_add_entity_full, encode_move_vehicle, encode_set_passengers, ids,
-};
+use crate::protocol::packets::{encode_move_vehicle, encode_set_passengers, ids};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -53,23 +51,7 @@ impl ServerLevel {
                 },
             },
         );
-        self.broadcast_in_dimension(
-            dim,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity_full(
-                    eid,
-                    uuid,
-                    entity_type_id as i32,
-                    pos,
-                    Vec3::ZERO,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0,
-                ),
-            ),
-        );
+        self.track_spawned_entity(dim, eid);
         eid
     }
 
@@ -96,13 +78,19 @@ impl ServerLevel {
             tf.dirty = true;
             p.riding_vehicle_id = Some(vehicle_id);
         }
-        self.broadcast_in_dimension(
-            &dim,
-            OutboundPacket::new(
-                ids::PLAY_CB_SET_PASSENGERS,
-                encode_set_passengers(vehicle_id, &[player_id]),
-            ),
+        let pkt = OutboundPacket::new(
+            ids::PLAY_CB_SET_PASSENGERS,
+            encode_set_passengers(vehicle_id, &[player_id]),
         );
+        let passenger_already_observing = self
+            .dimensions
+            .get(&dim)
+            .and_then(|d| d.runtime.tracker.observers_of(vehicle_id))
+            .is_some_and(|obs| obs.contains(&player_id));
+        self.broadcast_to_observers(&dim, vehicle_id, false, pkt.clone());
+        if !passenger_already_observing {
+            self.send_to(player_id, pkt);
+        }
         true
     }
 
@@ -121,13 +109,19 @@ impl ServerLevel {
             v.left_paddle = false;
             v.right_paddle = false;
         }
-        self.broadcast_in_dimension(
-            &dim,
-            OutboundPacket::new(
-                ids::PLAY_CB_SET_PASSENGERS,
-                encode_set_passengers(vehicle_id, &[]),
-            ),
+        let pkt = OutboundPacket::new(
+            ids::PLAY_CB_SET_PASSENGERS,
+            encode_set_passengers(vehicle_id, &[]),
         );
+        let passenger_already_observing = self
+            .dimensions
+            .get(&dim)
+            .and_then(|d| d.runtime.tracker.observers_of(vehicle_id))
+            .is_some_and(|obs| obs.contains(&player_id));
+        self.broadcast_to_observers(&dim, vehicle_id, false, pkt.clone());
+        if !passenger_already_observing {
+            self.send_to(player_id, pkt);
+        }
     }
 
     /// Handles `ServerboundMoveVehicle (34)` from a mounted player.

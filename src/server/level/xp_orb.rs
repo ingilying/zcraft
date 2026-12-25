@@ -1,6 +1,8 @@
 //! Real `ExperienceOrb` entities (MC 26.3 `AddEntity (1)` with `minecraft:experience_orb`),
 //! magnetic player attraction, and `minecraft:mending` durability repair (Phase 8 Step 10).
 
+use std::collections::HashMap;
+
 use uuid::Uuid;
 
 use crate::core::{GameRegistries, GameplayTables, Identifier, Vec3};
@@ -8,8 +10,7 @@ use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, ExperienceOrbBundle,
     ExperienceOrbData, GameMode, LivingStats, OFFHAND_SLOT, PlayerState, Transform, Velocity,
 };
-use crate::protocol::entity_data::{EntityDataValue, encode_set_entity_data};
-use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, encode_sound, ids};
+use crate::protocol::packets::{encode_sound, ids};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -71,30 +72,7 @@ impl ServerLevel {
                     },
                 },
             );
-            self.broadcast_in_dimension(
-                dim,
-                OutboundPacket::new(
-                    ids::PLAY_CB_ADD_ENTITY,
-                    encode_add_entity_full(
-                        eid,
-                        uuid,
-                        entity_type_id as i32,
-                        pos,
-                        vel,
-                        0.0,
-                        0.0,
-                        0.0,
-                        chunk,
-                    ),
-                ),
-            );
-            // Sync XP value metadata (index 8 in MC 26.3 ExperienceOrb).
-            if let Ok(body) = encode_set_entity_data(eid, &[(8, EntityDataValue::VarInt(chunk))]) {
-                self.broadcast_in_dimension(
-                    dim,
-                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
-                );
-            }
+            self.track_spawned_entity(dim, eid);
             spawned.push(eid);
         }
         spawned
@@ -194,18 +172,13 @@ impl ServerLevel {
         }
         self.entities.flush_commands();
 
+        let mut removed_by_dim: HashMap<String, Vec<EntityId>> = HashMap::new();
         for (eid, dim) in despawned {
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
-            );
+            removed_by_dim.entry(dim).or_default().push(eid);
         }
 
         for (eid, pid, dim, ppos, xp_value) in pickups {
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
-            );
+            removed_by_dim.entry(dim.clone()).or_default().push(eid);
             let remaining_xp = self.apply_mending_repair(pid, xp_value);
             if remaining_xp > 0 {
                 self.add_xp(pid, remaining_xp);
@@ -213,14 +186,21 @@ impl ServerLevel {
             if let Some(sound_id) =
                 GameplayTables::global().sound_event_id("minecraft:entity.experience_orb.pickup")
             {
-                self.broadcast_in_dimension(
+                self.broadcast_within_range_in_dimension(
                     &dim,
+                    ppos,
+                    -1,
+                    16.0 * 16.0,
                     OutboundPacket::new(
                         ids::PLAY_CB_SOUND,
                         encode_sound(sound_id, 0, ppos, 0.2, 1.0, self.current_tick as i64),
                     ),
                 );
             }
+        }
+
+        for (dim, ids_to_remove) in removed_by_dim {
+            self.untrack_and_notify_removed(&dim, &ids_to_remove);
         }
     }
 

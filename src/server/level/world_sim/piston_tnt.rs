@@ -2,16 +2,14 @@
 
 use uuid::Uuid;
 
+use super::super::ServerLevel;
+use super::super::dimension::BlockEvent;
+use super::interactions::set_prop;
 use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, PrimedTntBundle,
     PrimedTntData, Transform, Velocity,
 };
-use crate::protocol::packets::{encode_add_entity_full, encode_remove_entities, ids};
-
-use super::super::dimension::BlockEvent;
-use super::super::{OutboundPacket, ServerLevel};
-use super::interactions::set_prop;
 
 /// Vanilla piston push limit.
 pub const MAX_PISTON_PUSH_BLOCKS: usize = 12;
@@ -390,23 +388,7 @@ impl ServerLevel {
                 },
             },
         );
-        self.broadcast_in_dimension(
-            dim,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity_full(
-                    eid,
-                    uuid,
-                    entity_type_id as i32,
-                    spawn_pos,
-                    vel,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0,
-                ),
-            ),
-        );
+        self.track_spawned_entity(dim, eid);
         eid
     }
 
@@ -466,10 +448,7 @@ impl ServerLevel {
         self.entities.flush_commands();
 
         for (eid, dim, pos, source_id) in detonations {
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[eid])),
-            );
+            self.untrack_and_notify_removed(&dim, &[eid]);
             // Chain-ignite nearby TNT blocks before explosion removes them.
             let center_bp = pos.block_pos();
             let mut chain_tnt: Vec<BlockPos> = Vec::new();

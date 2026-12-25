@@ -352,8 +352,10 @@ impl ServerLevel {
 
         for (eid, dim, entries) in metadata_updates {
             if let Ok(body) = encode_set_entity_data(eid, &entries) {
-                self.broadcast_in_dimension(
+                self.broadcast_to_observers(
                     &dim,
+                    eid,
+                    true,
                     OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
                 );
             }

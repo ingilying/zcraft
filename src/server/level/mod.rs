@@ -69,15 +69,17 @@ use crate::api::{
 };
 use crate::core::{BlockPos, ChunkPos, Direction, Vec3};
 use crate::entity::{
-    CreeperState, EnderDragonFight, EntityId, EntityIdentity, EntityStore, GameMode, HandEquipment,
-    ItemEntityData, ItemStack, LivingStats, PlayerBundle, PlayerState, Transform, Velocity,
-    calculate_fall_damage,
+    Ageable, CreeperState, EnderDragonFight, EntityId, EntityIdentity, EntityStore,
+    ExperienceOrbData, FallingBlockData, GameMode, HandEquipment, ItemEntityData, ItemStack,
+    LivingStats, MobCore, MobKind, PlayerBundle, PlayerState, ProjectileData, Transform,
+    VehicleData, Velocity, VillagerState, calculate_fall_damage,
 };
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
     encode_chunk_batch_finished, encode_forget_level_chunk, encode_player_info_add_with_gamemode,
     encode_player_info_remove, encode_remove_entities, encode_rotate_head,
-    encode_set_chunk_cache_center, encode_set_time, encode_system_chat, ids,
+    encode_set_chunk_cache_center, encode_set_entity_motion, encode_set_passengers,
+    encode_set_time, encode_system_chat, ids,
 };
 use crate::world::{
     BiomeSpawnTable, ChunkManager, DIM_OVERWORLD, DimensionTypeDef, GameplayDataPack, LevelData,
@@ -1667,12 +1669,15 @@ impl ServerLevel {
             }
         });
 
-        if let Some((_old_chunk, new_chunk, radius)) = chunk_change
-            && let Some(dim) = self.dimensions.get_mut(&dim_id)
-        {
+        if let Some(dim) = self.dimensions.get_mut(&dim_id) {
             dim.runtime
-                .chunk_loader
-                .update_player(entity_id, new_chunk, radius, &self.net);
+                .tracker
+                .update_entity_position(entity_id, position);
+            if let Some((_old_chunk, new_chunk, radius)) = chunk_change {
+                dim.runtime
+                    .chunk_loader
+                    .update_player(entity_id, new_chunk, radius, &self.net);
+            }
         }
     }
 
@@ -1727,9 +1732,9 @@ impl ServerLevel {
         }
     }
 
-    /// Builds the atomic spawn packet bundle (`AddEntity` + initial metadata/equipment + `RotateHead`)
-    /// wrapped in MC 26.3 `BundleDelimiter` frames for an entity entering a player's view.
-    fn build_entity_spawn_bundle(&self, target_id: EntityId) -> Vec<OutboundPacket> {
+    /// Builds the raw spawn packet sequence (`AddEntity` + initial metadata/equipment + `RotateHead`
+    /// for players) for an entity entering a player's view, without outer `BundleDelimiter` framing.
+    fn build_entity_spawn_packets(&self, target_id: EntityId) -> Vec<OutboundPacket> {
         let mut q = self.entities.query_one::<(
             &EntityIdentity,
             &Transform,
@@ -1738,9 +1743,41 @@ impl ServerLevel {
             Option<&PlayerState>,
             Option<&HandEquipment>,
             Option<&CreeperState>,
+            Option<&ProjectileData>,
+            Option<&ExperienceOrbData>,
+            Option<&FallingBlockData>,
+            Option<&MobCore>,
+            Option<&VillagerState>,
+            Option<&Ageable>,
+            Option<&VehicleData>,
         )>(target_id);
-        let Ok((ident, tf, vel, item_opt, player_opt, hand_opt, creeper_opt)) = q.get() else {
+        let Ok((
+            ident,
+            tf,
+            vel,
+            item_opt,
+            player_opt,
+            hand_opt,
+            creeper_opt,
+            proj_opt,
+            orb_opt,
+            falling_opt,
+            mob_opt,
+            villager_opt,
+            age_opt,
+            vehicle_opt,
+        )) = q.get()
+        else {
             return Vec::new();
+        };
+        let spawn_data = if let Some(proj) = proj_opt {
+            proj.shooter_id.unwrap_or(0)
+        } else if let Some(orb) = orb_opt {
+            orb.value
+        } else if let Some(fb) = falling_opt {
+            fb.block_state_id as i32
+        } else {
+            0
         };
         let mut pkts = Vec::with_capacity(4);
         pkts.push(OutboundPacket::new(
@@ -1754,9 +1791,26 @@ impl ServerLevel {
                 tf.yaw,
                 tf.pitch,
                 tf.yaw,
-                0,
+                spawn_data,
             ),
         ));
+        if proj_opt.is_some() {
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_SET_ENTITY_MOTION,
+                encode_set_entity_motion(ident.id, vel.0),
+            ));
+        }
+        if let Some(orb) = orb_opt
+            && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                ident.id,
+                &[(
+                    8,
+                    crate::protocol::entity_data::EntityDataValue::VarInt(orb.value),
+                )],
+            )
+        {
+            pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+        }
         if let Some(item) = item_opt
             && let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
                 ident.id,
@@ -1815,27 +1869,59 @@ impl ServerLevel {
                 ),
             ));
         }
-        if let Some(creeper) = creeper_opt
-            && (creeper.powered || creeper.swell_dir == 1)
+        let mut mob_metadata = Vec::new();
+        if let Some(mob) = mob_opt
+            && matches!(mob.mob_kind, MobKind::Villager | MobKind::ZombieVillager)
         {
-            let mut metadata = Vec::new();
+            let (profession, level) = villager_opt
+                .map(|v| (v.profession, v.level))
+                .unwrap_or((0, 1));
+            mob_metadata.push((
+                if mob.mob_kind == MobKind::Villager {
+                    crate::protocol::entity_data::DATA_VILLAGER_DATA
+                } else {
+                    crate::protocol::entity_data::DATA_ZOMBIE_VILLAGER_DATA
+                },
+                crate::protocol::entity_data::EntityDataValue::VillagerData {
+                    villager_type: 2, // plains
+                    profession,
+                    level,
+                },
+            ));
+        }
+        if age_opt.is_some_and(|a| a.is_baby) {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_AGEABLE_BABY,
+                crate::protocol::entity_data::EntityDataValue::Boolean(true),
+            ));
+        }
+        if let Some(creeper) = creeper_opt {
             if creeper.powered {
-                metadata.push((
+                mob_metadata.push((
                     crate::protocol::entity_data::DATA_CREEPER_IS_POWERED,
                     crate::protocol::entity_data::EntityDataValue::Boolean(true),
                 ));
             }
             if creeper.swell_dir == 1 {
-                metadata.push((
+                mob_metadata.push((
                     crate::protocol::entity_data::DATA_CREEPER_SWELL_DIR,
                     crate::protocol::entity_data::EntityDataValue::VarInt(1),
                 ));
             }
-            if let Ok(body) =
-                crate::protocol::entity_data::encode_set_entity_data(ident.id, &metadata)
-            {
-                pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
-            }
+        }
+        if !mob_metadata.is_empty()
+            && let Ok(body) =
+                crate::protocol::entity_data::encode_set_entity_data(ident.id, &mob_metadata)
+        {
+            pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
+        }
+        if let Some(vehicle) = vehicle_opt
+            && let Some(passenger_id) = vehicle.passenger_id
+        {
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_SET_PASSENGERS,
+                encode_set_passengers(ident.id, &[passenger_id]),
+            ));
         }
         let id = ident.id;
         let yaw = tf.yaw;
@@ -1846,12 +1932,88 @@ impl ServerLevel {
                 ids::PLAY_CB_SET_EQUIPMENT,
                 crate::protocol::entity_data::encode_set_equipment(id, &slots),
             ));
+            pkts.push(OutboundPacket::new(
+                ids::PLAY_CB_ROTATE_HEAD,
+                encode_rotate_head(id, yaw),
+            ));
         }
-        pkts.push(OutboundPacket::new(
-            ids::PLAY_CB_ROTATE_HEAD,
-            encode_rotate_head(id, yaw),
-        ));
-        wrap_in_bundles(pkts)
+        pkts
+    }
+
+    /// Registers a newly spawned entity in `dim_id`'s `SpatialEntityTracker` in O(1) time
+    /// and immediately delivers its spawn bundle only to online players within tracking range.
+    pub(super) fn track_spawned_entity(&mut self, dim_id: &str, entity_id: EntityId) {
+        let Some((ident, tf)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.clone(), *tf))
+        else {
+            return;
+        };
+        let observers = {
+            let Some(dim) = self.dimensions.get_mut(dim_id) else {
+                return;
+            };
+            dim.runtime.tracker.track_entity(&ident, tf)
+        };
+        if observers.is_empty() {
+            return;
+        }
+        let bundle = wrap_in_bundles(self.build_entity_spawn_packets(entity_id));
+        if !bundle.is_empty() {
+            self.net.send_slice_to_many(observers, &bundle);
+        }
+    }
+
+    /// Removes `entity_ids` from `dim_id`'s `SpatialEntityTracker` immediately and sends
+    /// compact per-observer `RemoveEntities` packets only to players who were observing them.
+    pub(super) fn untrack_and_notify_removed(&mut self, dim_id: &str, entity_ids: &[EntityId]) {
+        if entity_ids.is_empty() {
+            return;
+        }
+        let mut by_observer: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+        if let Some(dim) = self.dimensions.get_mut(dim_id) {
+            for &eid in entity_ids {
+                for obs in dim.runtime.tracker.remove_entity(eid) {
+                    by_observer.entry(obs).or_default().push(eid);
+                }
+            }
+        }
+        for (observer, targets) in by_observer {
+            self.net.send_to(
+                observer,
+                OutboundPacket::new(
+                    ids::PLAY_CB_REMOVE_ENTITIES,
+                    encode_remove_entities(&targets),
+                ),
+            );
+        }
+    }
+
+    /// Sends an entity-scoped packet (`SetEntityData`, `SetEquipment`, `SetPassengers`,
+    /// `HurtAnimation`, etc.) only to current `SpatialEntityTracker` observers of `entity_id`
+    /// (plus `entity_id` itself when `include_self` is `true`).
+    pub(super) fn broadcast_to_observers(
+        &self,
+        dim_id: &str,
+        entity_id: EntityId,
+        include_self: bool,
+        pkt: OutboundPacket,
+    ) {
+        if let Some(observers) = self
+            .dimensions
+            .get(dim_id)
+            .and_then(|d| d.runtime.tracker.observers_of(entity_id))
+        {
+            for &obs in observers {
+                self.net.send_to(obs, pkt.clone());
+            }
+        }
+        if include_self {
+            self.net.send_to(entity_id, pkt);
+        }
     }
 
     /// Reconciles `SpatialEntityTracker` for `dim_id`, sending bundled `AddEntity` sequences
@@ -1864,17 +2026,30 @@ impl ServerLevel {
             dim.runtime.tracker.sync_dimension(&self.entities, dim_id)
         };
 
-        // Group newly-entered targets by target_id so the spawn bundle is encoded once per target.
+        // Encode each newly-entered target's spawn packets once (zero-copy `Bytes`), then wrap
+        // each observer's combined spawn packets in one `BundleDelimiter` batch per 4096 packets.
         if !diff.entered.is_empty() {
             let mut by_target: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
             for (observer, target) in diff.entered {
                 by_target.entry(target).or_default().push(observer);
             }
+            let mut by_observer: HashMap<EntityId, Vec<OutboundPacket>> = HashMap::new();
             for (target_id, observers) in by_target {
-                let bundle = self.build_entity_spawn_bundle(target_id);
-                if !bundle.is_empty() {
-                    self.net.send_slice_to_many(observers, &bundle);
+                let raw = self.build_entity_spawn_packets(target_id);
+                if raw.is_empty() {
+                    continue;
                 }
+                for observer in observers {
+                    by_observer
+                        .entry(observer)
+                        .or_default()
+                        .extend(raw.iter().cloned());
+                }
+            }
+            for (observer, pkts) in by_observer {
+                let bundled = wrap_in_bundles(pkts);
+                self.net
+                    .send_slice_to_many(std::iter::once(observer), &bundled);
             }
         }
 
@@ -1896,6 +2071,10 @@ impl ServerLevel {
         }
     }
 
+    /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
+    /// observers (advancing each entity's `synced_base` to its current position), then
+    /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
+    /// at the exact latest position without double-applying the same tick's delta.
     /// Returns `(total_queued_packets, total_queued_bytes, max_single_player_packets)` across all
     /// connected players.
     pub fn outbound_backlog(&self) -> (usize, usize, usize) {
@@ -1920,10 +2099,6 @@ impl ServerLevel {
         }
     }
 
-    /// Tick-end diff sync: first emits minimal MC 26.3 delta movement packets to existing
-    /// observers (advancing each entity's `synced_base` to its current position), then
-    /// reconciles spatial visibility buckets so newly-entered observers receive `AddEntity`
-    /// at the exact latest position without double-applying the same tick's delta.
     fn flush_dirty_transforms(&mut self) {
         let mut changed = 0;
         let mut packets = Vec::with_capacity(2);

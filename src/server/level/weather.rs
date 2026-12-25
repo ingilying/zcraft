@@ -11,9 +11,7 @@ use crate::entity::{
 use crate::protocol::entity_data::{
     DATA_CREEPER_IS_POWERED, EntityDataValue, encode_set_entity_data,
 };
-use crate::protocol::packets::{
-    encode_add_entity_full, encode_game_event, encode_remove_entities, encode_sound, ids,
-};
+use crate::protocol::packets::{encode_add_entity_full, encode_game_event, encode_sound, ids};
 use crate::world::DIM_OVERWORLD;
 use crate::world::noise::coord_hash;
 
@@ -129,8 +127,11 @@ impl ServerLevel {
             .ok()
             .and_then(|id| regs.entity_types.id_of(&id))
             .unwrap_or(0);
-        self.broadcast_in_dimension(
+        self.broadcast_within_range_in_dimension(
             dim,
+            pos,
+            -1,
+            128.0 * 128.0,
             OutboundPacket::new(
                 ids::PLAY_CB_ADD_ENTITY,
                 encode_add_entity_full(
@@ -149,8 +150,11 @@ impl ServerLevel {
         if let Some(sound_id) =
             GameplayTables::global().sound_event_id("minecraft:entity.lightning_bolt.thunder")
         {
-            self.broadcast_in_dimension(
+            self.broadcast_within_range_in_dimension(
                 dim,
+                pos,
+                -1,
+                160.0 * 160.0,
                 OutboundPacket::new(
                     ids::PLAY_CB_SOUND,
                     encode_sound(sound_id, 0, pos, 10.0, 0.9, self.current_tick as i64),
@@ -178,8 +182,10 @@ impl ServerLevel {
                         tid,
                         &[(DATA_CREEPER_IS_POWERED, EntityDataValue::Boolean(true))],
                     ) {
-                        self.broadcast_in_dimension(
+                        self.broadcast_to_observers(
                             dim,
+                            tid,
+                            false,
                             OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
                         );
                     }
@@ -187,25 +193,13 @@ impl ServerLevel {
                 Some(MobKind::Pig) => {
                     // Lightning converts Pig -> Zombified Piglin.
                     self.entities.despawn(tid);
-                    self.broadcast_in_dimension(
-                        dim,
-                        OutboundPacket::new(
-                            ids::PLAY_CB_REMOVE_ENTITIES,
-                            encode_remove_entities(&[tid]),
-                        ),
-                    );
+                    self.untrack_and_notify_removed(dim, &[tid]);
                     let _ = self.spawn_mob_in(dim, MobKind::ZombifiedPiglin, tpos);
                 }
                 Some(MobKind::Villager) => {
                     // Lightning converts Villager -> Witch.
                     self.entities.despawn(tid);
-                    self.broadcast_in_dimension(
-                        dim,
-                        OutboundPacket::new(
-                            ids::PLAY_CB_REMOVE_ENTITIES,
-                            encode_remove_entities(&[tid]),
-                        ),
-                    );
+                    self.untrack_and_notify_removed(dim, &[tid]);
                     let _ = self.spawn_mob_in(dim, MobKind::Witch, tpos);
                 }
                 _ => {
@@ -234,13 +228,7 @@ impl ServerLevel {
                 p.fishing_bobber_id = None;
             }
             if let Some((dim, bpos)) = bobber_info {
-                self.broadcast_in_dimension(
-                    &dim,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_REMOVE_ENTITIES,
-                        encode_remove_entities(&[bobber_id]),
-                    ),
-                );
+                self.untrack_and_notify_removed(&dim, &[bobber_id]);
                 let in_water = {
                     let st = self.get_world_block_sync(&dim, bpos.block_pos());
                     let st_below =

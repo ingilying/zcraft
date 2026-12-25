@@ -1,5 +1,6 @@
 //! Arrow and thrown projectile spawning, physics, and hit resolution (Phase 5 Step 10).
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use uuid::Uuid;
@@ -9,9 +10,7 @@ use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, ProjectileBundle,
     ProjectileData, ProjectileKind, Transform, Velocity, launch_velocity, segment_aabb_intersect,
 };
-use crate::protocol::packets::{
-    encode_add_entity_full, encode_remove_entities, encode_set_entity_motion, ids,
-};
+use crate::protocol::packets::ids;
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -51,7 +50,6 @@ impl ServerLevel {
             .ok()
             .and_then(|ident| GameRegistries::global().entity_types.id_of(&ident))
             .unwrap_or(0);
-        let type_id = entity_type_id as i32;
         self.entities.spawn_bundle(
             id,
             uuid,
@@ -61,7 +59,7 @@ impl ServerLevel {
                     uuid,
                     entity_type_id,
                     kind: EntityKind::Projectile,
-                    dimension: dim,
+                    dimension: dim.clone(),
                 },
                 transform: Transform::new(pos, yaw, pitch, false),
                 velocity: Velocity(velocity),
@@ -77,24 +75,7 @@ impl ServerLevel {
                 },
             },
         );
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity_full(
-                id,
-                uuid,
-                type_id,
-                pos,
-                velocity,
-                yaw,
-                pitch,
-                yaw,
-                shooter_id.unwrap_or(0),
-            ),
-        ));
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_SET_ENTITY_MOTION,
-            encode_set_entity_motion(id, velocity),
-        ));
+        self.track_spawned_entity(&dim, id);
         Some(id)
     }
 
@@ -113,7 +94,6 @@ impl ServerLevel {
             .ok()
             .and_then(|ident| GameRegistries::global().entity_types.id_of(&ident))
             .unwrap_or(0);
-        let type_id = entity_type_id as i32;
         self.entities.spawn_bundle(
             id,
             uuid,
@@ -139,22 +119,7 @@ impl ServerLevel {
                 },
             },
         );
-        self.broadcast_in_dimension(
-            dim_id,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity_full(
-                    id, uuid, type_id, origin, velocity, 0.0, 0.0, 0.0, shooter_id,
-                ),
-            ),
-        );
-        self.broadcast_in_dimension(
-            dim_id,
-            OutboundPacket::new(
-                ids::PLAY_CB_SET_ENTITY_MOTION,
-                encode_set_entity_motion(id, velocity),
-            ),
-        );
+        self.track_spawned_entity(dim_id, id);
         Some(id)
     }
 
@@ -208,6 +173,7 @@ impl ServerLevel {
                 },
             },
         );
+        self.track_spawned_entity(&dim, id);
         self.play_ender_eye_sound(&dim, origin, "minecraft:entity.ender_eye.launch", 0.4);
     }
 
@@ -262,6 +228,7 @@ impl ServerLevel {
             )
         };
         self.entities.despawn(id);
+        self.untrack_and_notify_removed(&dim, &[id]);
         self.play_ender_eye_sound(&dim, position, "minecraft:entity.ender_eye.death", 1.0);
         if let Some(stack) = drop {
             self.spawn_item_entity_in(&dim, stack, position, 10);
@@ -291,7 +258,7 @@ impl ServerLevel {
         if ids.is_empty() {
             return;
         }
-        let mut removed = Vec::new();
+        let mut removed: Vec<(String, EntityId)> = Vec::new();
         let mut chunk_cache =
             super::world_sim::OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
         // Lazily built 16x16-chunk grid of living entities; avoids O(P * L) full scans when
@@ -333,7 +300,7 @@ impl ServerLevel {
             let hit_block =
                 block_state != 0 && gameplay_tables.block_destroy_speed(block_state) > 0.0;
             if hit_block {
-                removed.push(id);
+                removed.push((dim.clone(), id));
                 if matches!(
                     data.kind,
                     ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
@@ -458,19 +425,19 @@ impl ServerLevel {
                 }
             }
             if let Some(cid) = hit_crystal {
-                removed.push(id);
+                removed.push((dim.clone(), id));
                 self.destroy_end_crystal(cid).await;
                 continue;
             }
             if hit_dragon {
-                removed.push(id);
+                removed.push((dim.clone(), id));
                 let speed = new_vel.x.hypot(new_vel.y).hypot(new_vel.z).max(0.5);
                 let dmg = ((speed * f64::from(data.damage)).ceil() as f32).max(1.0);
                 self.damage_ender_dragon(data.shooter_id, dmg, true).await;
                 continue;
             }
             if let Some(target) = hit_entity {
-                removed.push(id);
+                removed.push((dim.clone(), id));
                 if matches!(
                     data.kind,
                     ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
@@ -482,46 +449,34 @@ impl ServerLevel {
                 continue;
             }
 
-            let mut expired = false;
             if let Some((tf, velocity, p)) =
                 self.entities
                     .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(id)
             {
                 velocity.0 = new_vel;
-                tf.position = new_pos;
                 p.age += 1;
                 if p.age > 400 {
-                    removed.push(id);
-                    expired = true;
-                }
-            }
-            if !expired {
-                let yaw = if new_vel.x == 0.0 && new_vel.z == 0.0 {
-                    0.0
+                    removed.push((dim, id));
                 } else {
-                    (new_vel.x).atan2(new_vel.z).to_degrees() as f32
-                };
-                self.broadcast_chunk_in_dimension(
-                    &dim,
-                    block_pos.chunk_pos(),
-                    OutboundPacket::new(
-                        ids::PLAY_CB_ENTITY_POSITION_SYNC,
-                        crate::protocol::packets::encode_entity_position_sync(
-                            id, new_pos, yaw, 0.0, false,
-                        ),
-                    ),
-                );
+                    let yaw = if new_vel.x == 0.0 && new_vel.z == 0.0 {
+                        0.0
+                    } else {
+                        (new_vel.x).atan2(new_vel.z).to_degrees() as f32
+                    };
+                    tf.set_transform(new_pos, Some(yaw), Some(0.0), false);
+                }
             }
         }
         if !removed.is_empty() {
-            for &id in &removed {
+            let mut removed_by_dim: HashMap<String, Vec<EntityId>> = HashMap::new();
+            for (dim, id) in removed {
                 self.entities.queue_despawn(id);
+                removed_by_dim.entry(dim).or_default().push(id);
             }
             self.entities.flush_commands();
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_REMOVE_ENTITIES,
-                encode_remove_entities(&removed),
-            ));
+            for (dim, ids_to_remove) in removed_by_dim {
+                self.untrack_and_notify_removed(&dim, &ids_to_remove);
+            }
         }
     }
 

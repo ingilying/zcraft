@@ -11,10 +11,9 @@ use crate::entity::{
     Transform, entity_from_nbt, entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
-use crate::protocol::packets::{encode_add_entity, encode_remove_entities, ids};
 use crate::server::config::EntityActivationConfig;
 
-use super::{OutboundPacket, ServerLevel};
+use super::ServerLevel;
 
 /// How often idle chunks are swept for unloading (1 second).
 const CHUNK_SWEEP_INTERVAL_TICKS: u64 = 20;
@@ -361,27 +360,9 @@ impl ServerLevel {
                             ident.uuid = uuid;
                         }
                     }
-                    let entity_type_id = builder
-                        .get::<&EntityIdentity>()
-                        .map_or(0, |i| i.entity_type_id);
-                    let tf = builder
-                        .get::<&Transform>()
-                        .copied()
-                        .unwrap_or_else(|| Transform::new(Vec3::ZERO, 0.0, 0.0, true));
                     restored_any = true;
-                    let add_pkt = OutboundPacket::new(
-                        ids::PLAY_CB_ADD_ENTITY,
-                        encode_add_entity(
-                            id,
-                            uuid,
-                            entity_type_id as i32,
-                            tf.position,
-                            tf.yaw,
-                            tf.pitch,
-                        ),
-                    );
                     self.entities.spawn_builder(id, uuid, &mut builder);
-                    self.broadcast_chunk_in_dimension(&dim_id, *pos, add_pkt);
+                    self.track_spawned_entity(&dim_id, id);
                 }
             }
 
@@ -461,13 +442,7 @@ impl ServerLevel {
                 for &id in &unloaded {
                     self.entities.despawn(id);
                 }
-                self.broadcast_in_dimension(
-                    &dim_id,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_REMOVE_ENTITIES,
-                        encode_remove_entities(&unloaded),
-                    ),
-                );
+                self.untrack_and_notify_removed(&dim_id, &unloaded);
             }
 
             // 4. Unload the chunks themselves (dirty chunks, including stored entities, are saved),
@@ -499,6 +474,7 @@ mod tests {
 
     use super::*;
     use crate::entity::MobKind;
+    use crate::protocol::packets::ids;
     use crate::server::level::{OutboundReceiver, outbound_channel};
     use crate::server::tick::TickMetrics;
     use crate::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
@@ -702,7 +678,9 @@ mod tests {
         level.current_tick = 40;
         level.sweep_idle_chunks().await;
 
-        // Unloaded, not deleted: gone from the level and from clients, kept in the chunk NBT
+        // Unloaded, not deleted: gone from the level, kept in the chunk NBT.
+        // Because chunk (20, 20) was outside the player's tracking range, the player never
+        // observed `mob` and must not receive a spurious `RemoveEntities` packet for it.
         assert!(!level.entities.contains_key(&mob));
         assert!(level.entities.contains_key(&near));
         let removed: Vec<i32> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -715,7 +693,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect();
-        assert!(removed.contains(&mob));
+        assert!(!removed.contains(&mob));
         assert!(
             !chunks
                 .loaded_positions()
@@ -725,14 +703,10 @@ mod tests {
         );
 
         // Player walks over: the chunk loads again and the mob comes back
-        {
-            let (tf, player) = level
-                .entities
-                .query_one_mut::<(&mut Transform, &mut PlayerState)>(1)
-                .unwrap();
-            tf.position = mob_pos;
+        level.set_entity_position(1, mob_pos);
+        level.with_player_mut(1, |player| {
             player.current_chunk = ChunkPos::new(20, 20);
-        }
+        });
         while rx.try_recv().is_ok() {}
         level.current_tick = 60;
         level.sweep_idle_chunks().await;

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::EntityId;
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_add_entity,
-    encode_game_event, encode_remove_entities, encode_set_chunk_cache_center,
-    encode_set_default_spawn_position, encode_set_time, ids, obfuscate_seed,
+    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_game_event,
+    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
+    obfuscate_seed,
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
@@ -376,7 +376,7 @@ impl ServerLevel {
         };
         let dest_chunk = dest_pos.block_pos().chunk_pos();
 
-        let Some((old_dim, player_uuid, entity_type_id, game_mode, view_distance, yaw, pitch)) = ({
+        let Some((old_dim, game_mode, view_distance, yaw, pitch)) = ({
             let mut q = self.entities.query_one::<(
                 &crate::entity::EntityIdentity,
                 &crate::entity::Transform,
@@ -385,8 +385,6 @@ impl ServerLevel {
             q.get().ok().map(|(ident, tf, p)| {
                 (
                     ident.dimension.clone(),
-                    ident.uuid,
-                    ident.entity_type_id,
                     p.game_mode,
                     p.view_distance,
                     respawn_yaw.unwrap_or(tf.yaw),
@@ -397,35 +395,9 @@ impl ServerLevel {
             return false;
         };
 
-        // 1. Despawn from old dimension viewers and despawn old-dimension entities from this client
+        // 1. Untrack from old dimension so only former observers receive `RemoveEntities`
         if old_dim != target_dim {
-            let remove_self = OutboundPacket::new(
-                ids::PLAY_CB_REMOVE_ENTITIES,
-                encode_remove_entities(&[entity_id]),
-            );
-            let mut old_dim_entity_ids = Vec::new();
-            for other in self
-                .entities
-                .query::<&crate::entity::EntityIdentity>()
-                .iter()
-            {
-                if other.id == entity_id || other.dimension != old_dim {
-                    continue;
-                }
-                old_dim_entity_ids.push(other.id);
-                if let Some(other_tx) = self.net.get(other.id) {
-                    let _ = other_tx.send(remove_self.clone());
-                }
-            }
-            if !old_dim_entity_ids.is_empty() {
-                self.send_to(
-                    entity_id,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_REMOVE_ENTITIES,
-                        encode_remove_entities(&old_dim_entity_ids),
-                    ),
-                );
-            }
+            self.untrack_and_notify_removed(&old_dim, &[entity_id]);
         }
 
         self.cancel_player_actions(entity_id);
@@ -535,46 +507,9 @@ impl ServerLevel {
         );
         self.sync_inventory(entity_id);
 
-        // 5. Spawn entities in the target dimension to this player and vice versa
+        // 5. Sync target dimension visibility via `SpatialEntityTracker` (visibility-scoped bundles)
         if old_dim != target_dim {
-            let spawn_self = OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity(
-                    entity_id,
-                    player_uuid,
-                    entity_type_id as i32,
-                    dest_pos,
-                    yaw,
-                    pitch,
-                ),
-            );
-            let mut target_spawns = Vec::new();
-            for (other, tf) in self
-                .entities
-                .query::<(&crate::entity::EntityIdentity, &crate::entity::Transform)>()
-                .iter()
-            {
-                if other.id == entity_id || other.dimension != target_dim {
-                    continue;
-                }
-                target_spawns.push(OutboundPacket::new(
-                    ids::PLAY_CB_ADD_ENTITY,
-                    encode_add_entity(
-                        other.id,
-                        other.uuid,
-                        other.entity_type_id as i32,
-                        tf.position,
-                        tf.yaw,
-                        tf.pitch,
-                    ),
-                ));
-                if let Some(other_tx) = self.net.get(other.id) {
-                    let _ = other_tx.send(spawn_self.clone());
-                }
-            }
-            for pkt in target_spawns {
-                self.send_to(entity_id, pkt);
-            }
+            self.sync_dimension_tracker(target_dim);
         }
 
         if target_dim == DIM_THE_END {

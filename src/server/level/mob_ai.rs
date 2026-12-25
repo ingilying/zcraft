@@ -21,12 +21,11 @@ use crate::entity::{
 };
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
-    DATA_MOB_FLAGS, DATA_SHARED_FLAGS, DATA_VILLAGER_DATA, DATA_ZOMBIE_VILLAGER_DATA,
-    EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data, encode_set_equipment,
+    DATA_MOB_FLAGS, DATA_SHARED_FLAGS, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
+    encode_set_equipment,
 };
 use crate::protocol::packets::{
-    encode_add_entity, encode_explode, encode_level_particles, encode_remove_entities,
-    encode_section_blocks_update, ids,
+    encode_explode, encode_level_particles, encode_section_blocks_update, ids,
 };
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
@@ -645,7 +644,7 @@ impl ServerLevel {
         self.spawn_mob_in(DIM_OVERWORLD, mob_kind, position)
     }
 
-    /// Spawns a mob in `dim_id` and broadcasts `AddEntity` (+ initial metadata) to dimension players.
+    /// Spawns a mob in `dim_id` and registers it in `SpatialEntityTracker` for observer delivery.
     pub fn spawn_mob_in(
         &mut self,
         dim_id: &str,
@@ -657,52 +656,10 @@ impl ServerLevel {
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let uuid = Uuid::new_v4();
-        let mut entity_type_id = 0u32;
         self.entities.with_spawn_builder(id, uuid, |builder| {
-            entity_type_id =
-                build_mob_entity(builder, id, uuid, dim_id.to_owned(), mob_kind, position);
+            build_mob_entity(builder, id, uuid, dim_id.to_owned(), mob_kind, position);
         });
-        let add_pkt = OutboundPacket::new(
-            ids::PLAY_CB_ADD_ENTITY,
-            encode_add_entity(id, uuid, entity_type_id as i32, position, 0.0, 0.0),
-        );
-        self.broadcast_in_dimension(dim_id, add_pkt);
-        if let Some(main_hand) = self
-            .entities
-            .get_comp::<HandEquipment>(id)
-            .map(|h| h.main_hand.clone())
-            && !main_hand.is_empty()
-        {
-            self.broadcast_in_dimension(
-                dim_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_SET_EQUIPMENT,
-                    encode_set_equipment(id, &[(0, main_hand)]),
-                ),
-            );
-        }
-        if matches!(mob_kind, MobKind::Villager | MobKind::ZombieVillager)
-            && let Ok(meta) = encode_set_entity_data(
-                id,
-                &[(
-                    if mob_kind == MobKind::Villager {
-                        DATA_VILLAGER_DATA
-                    } else {
-                        DATA_ZOMBIE_VILLAGER_DATA
-                    },
-                    EntityDataValue::VillagerData {
-                        villager_type: 2, // plains
-                        profession: 0,
-                        level: 1,
-                    },
-                )],
-            )
-        {
-            self.broadcast_in_dimension(
-                dim_id,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, meta),
-            );
-        }
+        self.track_spawned_entity(dim_id, id);
         Some(id)
     }
 
@@ -757,8 +714,10 @@ impl ServerLevel {
                 },
             );
         }
-        self.broadcast_in_dimension(
+        self.broadcast_to_observers(
             &dim,
+            id,
+            false,
             OutboundPacket::new(
                 ids::PLAY_CB_SET_EQUIPMENT,
                 encode_set_equipment(id, &[(0, stack)]),
@@ -1799,15 +1758,6 @@ impl ServerLevel {
                         {
                             tf.set_transform(next_pos, Some(yaw), Some(0.0), true);
                         }
-                        self.broadcast_in_dimension(
-                            &dim_id,
-                            OutboundPacket::new(
-                                ids::PLAY_CB_ENTITY_POSITION_SYNC,
-                                crate::protocol::packets::encode_entity_position_sync(
-                                    mob_id, next_pos, yaw, 0.0, true,
-                                ),
-                            ),
-                        );
                     } else if let Some(nav) = self
                         .entities
                         .query_handle_mut::<&mut MobNavigation>(mob_handle)
@@ -2094,8 +2044,10 @@ impl ServerLevel {
         // Apply deferred side effects
         for (dim, eid, entries) in metadata_broadcasts {
             if let Ok(body) = encode_set_entity_data(eid, &entries) {
-                self.broadcast_in_dimension(
+                self.broadcast_to_observers(
                     &dim,
+                    eid,
+                    false,
                     OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
                 );
             }
@@ -2113,8 +2065,11 @@ impl ServerLevel {
                 16,
                 portal_particle,
             );
-            self.broadcast_in_dimension(
+            self.broadcast_within_range_in_dimension(
                 &dim,
+                pos,
+                -1,
+                64.0 * 64.0,
                 OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
             );
         }
@@ -2143,13 +2098,7 @@ impl ServerLevel {
         }
         for (dim, creeper_id, pos, radius) in explosions {
             self.entities.despawn(creeper_id);
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(
-                    ids::PLAY_CB_REMOVE_ENTITIES,
-                    encode_remove_entities(&[creeper_id]),
-                ),
-            );
+            self.untrack_and_notify_removed(&dim, &[creeper_id]);
             self.trigger_explosion(&dim, Some(creeper_id), pos, radius, true)
                 .await;
         }
@@ -2481,8 +2430,10 @@ impl ServerLevel {
             mob_id,
             &[(DATA_ENDERMAN_CREEPY, EntityDataValue::Boolean(true))],
         ) {
-            self.broadcast_in_dimension(
+            self.broadcast_to_observers(
                 &dim,
+                mob_id,
+                false,
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
         }
@@ -2508,8 +2459,10 @@ impl ServerLevel {
         if let Ok(body) =
             encode_set_entity_data(id, &[(DATA_AGEABLE_BABY, EntityDataValue::Boolean(true))])
         {
-            self.broadcast_in_dimension(
+            self.broadcast_to_observers(
                 dim_id,
+                id,
+                false,
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
         }

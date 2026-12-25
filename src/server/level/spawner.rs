@@ -7,14 +7,13 @@ use crate::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
 use crate::entity::{
     EntityId, EntityIdentity, GameMode, LivingStats, MobCore, MobKind, PlayerState, Transform,
 };
-use crate::protocol::packets::{encode_remove_entities, ids};
 use crate::world::noise::Xoroshiro128PlusPlus;
 use crate::world::{
     DIM_OVERWORLD, DespawnDecision, MobCategory, can_creature_spawn, can_monster_spawn,
     evaluate_despawn_sphere,
 };
 
-use super::{OutboundPacket, ServerLevel};
+use super::ServerLevel;
 
 const MIN_SPAWN_DIST_SQ: f64 = 24.0 * 24.0;
 const MAX_SPAWN_DIST_SQ: f64 = 128.0 * 128.0;
@@ -94,12 +93,15 @@ impl ServerLevel {
             }
         }
 
-        for (dim, id) in to_despawn {
-            self.entities.despawn(id);
-            self.broadcast_in_dimension(
-                &dim,
-                OutboundPacket::new(ids::PLAY_CB_REMOVE_ENTITIES, encode_remove_entities(&[id])),
-            );
+        if !to_despawn.is_empty() {
+            let mut by_dim: HashMap<String, Vec<EntityId>> = HashMap::new();
+            for (dim, id) in to_despawn {
+                self.entities.despawn(id);
+                by_dim.entry(dim).or_default().push(id);
+            }
+            for (dim, ids_to_remove) in by_dim {
+                self.untrack_and_notify_removed(&dim, &ids_to_remove);
+            }
         }
     }
 

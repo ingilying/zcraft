@@ -38,10 +38,16 @@ impl ServerLevel {
                 .push(ActiveEffect::new(effect_id, duration, amplifier));
         }
         let flags = 0x02 | 0x04;
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_UPDATE_MOB_EFFECT,
-            encode_update_mob_effect(entity_id, effect_id, amplifier, duration, flags),
-        ));
+        let dim = self.entity_dimension(entity_id).to_owned();
+        self.broadcast_to_observers(
+            &dim,
+            entity_id,
+            true,
+            OutboundPacket::new(
+                ids::PLAY_CB_UPDATE_MOB_EFFECT,
+                encode_update_mob_effect(entity_id, effect_id, amplifier, duration, flags),
+            ),
+        );
         self.sync_player_attributes(entity_id);
     }
 
@@ -54,10 +60,16 @@ impl ServerLevel {
                 .effects
                 .retain(|effect| effect.effect_id != effect_id);
         }
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_REMOVE_MOB_EFFECT,
-            encode_remove_mob_effect(entity_id, effect_id),
-        ));
+        let dim = self.entity_dimension(entity_id).to_owned();
+        self.broadcast_to_observers(
+            &dim,
+            entity_id,
+            true,
+            OutboundPacket::new(
+                ids::PLAY_CB_REMOVE_MOB_EFFECT,
+                encode_remove_mob_effect(entity_id, effect_id),
+            ),
+        );
         self.sync_player_attributes(entity_id);
     }
 
@@ -71,11 +83,17 @@ impl ServerLevel {
                 ids
             })
             .unwrap_or_default();
+        let dim = self.entity_dimension(entity_id).to_owned();
         for effect_id in ids_removed {
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_REMOVE_MOB_EFFECT,
-                encode_remove_mob_effect(entity_id, effect_id),
-            ));
+            self.broadcast_to_observers(
+                &dim,
+                entity_id,
+                true,
+                OutboundPacket::new(
+                    ids::PLAY_CB_REMOVE_MOB_EFFECT,
+                    encode_remove_mob_effect(entity_id, effect_id),
+                ),
+            );
         }
         self.sync_player_attributes(entity_id);
     }

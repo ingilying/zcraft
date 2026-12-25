@@ -1038,6 +1038,19 @@ async fn despawn_sphere_immediately_removes_distant_non_persistent_mobs() {
         level.has_entity(near_zombie),
         "mob within 32 blocks must stay alive"
     );
+    // Steve never observed `far_zombie` (outside 64-block tracking range), so he must not receive
+    // a spurious `RemoveEntities` for it.
+    let pkts = drain(&mut rx);
+    assert!(!pkts.iter().any(|p| p.id == ids::PLAY_CB_REMOVE_ENTITIES));
+
+    // Moving the observed `near_zombie` beyond the 128-block despawn sphere removes it and sends
+    // `RemoveEntities` to Steve because he was observing it.
+    level.set_entity_position(near_zombie, Vec3::new(200.5, -48.0, 0.5));
+    level.tick().await;
+    assert!(
+        !level.has_entity(near_zombie),
+        "observed mob moved > 128 blocks away must despawn immediately"
+    );
     let pkts = drain(&mut rx);
     assert!(pkts.iter().any(|p| p.id == ids::PLAY_CB_REMOVE_ENTITIES));
 }

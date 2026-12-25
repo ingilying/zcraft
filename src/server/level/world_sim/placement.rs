@@ -203,8 +203,10 @@ impl ServerLevel {
                                     ),
                                 ],
                             ) {
-                                self.broadcast_in_dimension(
+                                self.broadcast_to_observers(
                                     &dim,
+                                    entity_id,
+                                    true,
                                     OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
                                 );
                             }

@@ -11,8 +11,8 @@ use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
 };
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_remove_entities,
-    encode_set_entity_motion, encode_set_health, ids, obfuscate_seed,
+    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_set_entity_motion,
+    encode_set_health, ids, obfuscate_seed,
 };
 use crate::world::noise::coord_hash;
 
@@ -268,8 +268,10 @@ impl ServerLevel {
         }
         if crit {
             let _ = strength;
-            self.broadcast_in_dimension(
+            self.broadcast_to_observers(
                 &attacker_dim,
+                attacker_id,
+                true,
                 OutboundPacket::new(
                     ids::PLAY_CB_ANIMATE,
                     crate::protocol::packets::encode_animate(attacker_id, 1),
@@ -380,15 +382,26 @@ impl ServerLevel {
                                 .get_key_by_id(stack.item_id)
                                 .is_some_and(|k| k.to_string().ends_with("_axe"))
                     });
-                self.broadcast(OutboundPacket::new(
-                    ids::PLAY_CB_ENTITY_EVENT,
-                    crate::protocol::packets::encode_entity_event(victim_id, 29),
-                ));
-                if attacker_axe {
-                    self.broadcast(OutboundPacket::new(
+                let victim_dim = self.entity_dimension(victim_id).to_owned();
+                self.broadcast_to_observers(
+                    &victim_dim,
+                    victim_id,
+                    true,
+                    OutboundPacket::new(
                         ids::PLAY_CB_ENTITY_EVENT,
-                        crate::protocol::packets::encode_entity_event(victim_id, 30),
-                    ));
+                        crate::protocol::packets::encode_entity_event(victim_id, 29),
+                    ),
+                );
+                if attacker_axe {
+                    self.broadcast_to_observers(
+                        &victim_dim,
+                        victim_id,
+                        true,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_ENTITY_EVENT,
+                            crate::protocol::packets::encode_entity_event(victim_id, 30),
+                        ),
+                    );
                     if let Some(p) = self.entities.player_mut(victim_id) {
                         p.shield_cooldown_ticks = 100;
                     }
@@ -586,10 +599,12 @@ impl ServerLevel {
         }
         let player_name = self.entities.player(victim_id).map(|p| p.name.clone());
 
+        let victim_dim = self.entity_dimension(victim_id).to_owned();
         if totem_used {
-            let dim = self.entity_dimension(victim_id).to_owned();
-            self.broadcast_in_dimension(
-                &dim,
+            self.broadcast_to_observers(
+                &victim_dim,
+                victim_id,
+                true,
                 OutboundPacket::new(
                     ids::PLAY_CB_ENTITY_EVENT,
                     crate::protocol::packets::encode_entity_event(victim_id, 35),
@@ -618,34 +633,50 @@ impl ServerLevel {
             .transform(victim_id)
             .map(|tf| tf.yaw)
             .unwrap_or(0.0);
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_HURT_ANIMATION,
-            crate::protocol::packets::encode_hurt_animation(victim_id, victim_yaw),
-        ));
-        self.broadcast(OutboundPacket::new(
-            ids::PLAY_CB_DAMAGE_EVENT,
-            crate::protocol::packets::encode_damage_event(
-                victim_id,
-                0,
-                attacker_id,
-                attacker_id,
-                Some(victim_pos),
+        self.broadcast_to_observers(
+            &victim_dim,
+            victim_id,
+            true,
+            OutboundPacket::new(
+                ids::PLAY_CB_HURT_ANIMATION,
+                crate::protocol::packets::encode_hurt_animation(victim_id, victim_yaw),
             ),
-        ));
+        );
+        self.broadcast_to_observers(
+            &victim_dim,
+            victim_id,
+            true,
+            OutboundPacket::new(
+                ids::PLAY_CB_DAMAGE_EVENT,
+                crate::protocol::packets::encode_damage_event(
+                    victim_id,
+                    0,
+                    attacker_id,
+                    attacker_id,
+                    Some(victim_pos),
+                ),
+            ),
+        );
         if let Some(sound_id) =
             crate::core::GameplayTables::global().sound_event_id("minecraft:entity.player.hurt")
         {
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_SOUND,
-                crate::protocol::packets::encode_sound(
-                    sound_id,
-                    0, // master
-                    victim_pos,
-                    1.0,
-                    0.8,
-                    self.current_tick as i64,
+            self.broadcast_within_range_in_dimension(
+                &victim_dim,
+                victim_pos,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SOUND,
+                    crate::protocol::packets::encode_sound(
+                        sound_id,
+                        0, // master
+                        victim_pos,
+                        1.0,
+                        0.8,
+                        self.current_tick as i64,
+                    ),
                 ),
-            ));
+            );
         }
 
         // HurtByTargetGoal remembers the attacker and wakes nearby zombies of the same class.
@@ -753,10 +784,15 @@ impl ServerLevel {
         {
             let kb = knockback_velocity(attacker_pos, victim_pos, 0.4);
             self.entities.set_velocity(victim_id, kb);
-            self.broadcast(OutboundPacket::new(
-                ids::PLAY_CB_SET_ENTITY_MOTION,
-                encode_set_entity_motion(victim_id, kb),
-            ));
+            self.broadcast_to_observers(
+                &victim_dim,
+                victim_id,
+                true,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_ENTITY_MOTION,
+                    encode_set_entity_motion(victim_id, kb),
+                ),
+            );
         }
 
         if died {
@@ -803,13 +839,7 @@ impl ServerLevel {
                             < u64::from(infection_chance)
                 });
                 self.entities.despawn(victim_id);
-                self.broadcast_in_dimension(
-                    &victim_dim,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_REMOVE_ENTITIES,
-                        encode_remove_entities(&[victim_id]),
-                    ),
-                );
+                self.untrack_and_notify_removed(&victim_dim, &[victim_id]);
                 if infected
                     && let Some((villager, is_baby, persistence_required)) = villager_data
                     && let Some(converted_id) =
@@ -840,8 +870,10 @@ impl ServerLevel {
                         metadata.push((DATA_AGEABLE_BABY, EntityDataValue::Boolean(true)));
                     }
                     if let Ok(encoded) = encode_set_entity_data(converted_id, &metadata) {
-                        self.broadcast_in_dimension(
+                        self.broadcast_to_observers(
                             &victim_dim,
+                            converted_id,
+                            false,
                             OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, encoded),
                         );
                     }

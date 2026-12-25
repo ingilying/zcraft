@@ -45,7 +45,12 @@ impl ServerLevel {
 
     /// Removes an entity directly by ID, returning `true` if it existed.
     pub fn remove_entity(&mut self, id: EntityId) -> bool {
-        self.entities.despawn(id)
+        let dim = self.entity_dimension(id).to_owned();
+        let removed = self.entities.despawn(id);
+        if removed && let Some(d) = self.dimensions.get_mut(&dim) {
+            d.runtime.tracker.remove_entity(id);
+        }
+        removed
     }
 
     /// Returns the persistent UUID of an entity, if present.
@@ -61,8 +66,12 @@ impl ServerLevel {
     /// Updates an entity's dimension string directly.
     pub fn set_entity_dimension(&mut self, id: EntityId, dim: impl Into<String>) -> bool {
         let dim = dim.into();
-        if self.entity_dimension(id) != dim {
+        let old_dim = self.entity_dimension(id).to_owned();
+        if old_dim != dim {
             self.cancel_player_actions(id);
+            if let Some(d) = self.dimensions.get_mut(&old_dim) {
+                d.runtime.tracker.remove_entity(id);
+            }
         }
         self.entities.set_dimension(id, dim)
     }
@@ -127,13 +136,28 @@ impl ServerLevel {
         pitch: Option<f32>,
         on_ground: bool,
     ) -> bool {
-        self.entities
-            .set_transform(id, position, yaw, pitch, on_ground)
+        let updated = self
+            .entities
+            .set_transform(id, position, yaw, pitch, on_ground);
+        if updated {
+            let dim = self.entity_dimension(id).to_owned();
+            if let Some(d) = self.dimensions.get_mut(&dim) {
+                d.runtime.tracker.update_entity_position(id, position);
+            }
+        }
+        updated
     }
 
     /// Sets an entity's world-space position without altering rotation or groundedness.
     pub fn set_entity_position(&mut self, id: EntityId, position: Vec3) -> bool {
-        self.entities.set_position(id, position)
+        let updated = self.entities.set_position(id, position);
+        if updated {
+            let dim = self.entity_dimension(id).to_owned();
+            if let Some(d) = self.dimensions.get_mut(&dim) {
+                d.runtime.tracker.update_entity_position(id, position);
+            }
+        }
+        updated
     }
 
     /// Sets an entity's `on_ground` flag directly.

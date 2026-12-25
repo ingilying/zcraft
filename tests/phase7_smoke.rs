@@ -468,3 +468,173 @@ async fn region_scheduler_four_clusters_parallel_matches_serial_deterministicall
         assert_eq!(entities_s.position(id), entities_p.position(id));
     }
 }
+
+#[tokio::test]
+async fn p8_visibility_scoped_entity_replication_and_outbound_backpressure_eviction() {
+    use zcraft::entity::{ItemStack, ProjectileKind};
+    use zcraft::server::level::outbound_channel_with_limits;
+
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let (shutdown_tx, _) = watch::channel(false);
+    let (mut level, handle) = ServerLevel::new(
+        chunks,
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(100)),
+        shutdown_tx,
+    );
+    level.natural_spawning_enabled = false;
+
+    let (tx_alice, mut rx_alice) = outbound_channel();
+    let (tx_bob, mut rx_bob) = outbound_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::new_v4(),
+        name: "Alice".into(),
+        properties: Vec::new(),
+        view_distance: 2,
+        tx: tx_alice,
+    });
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 2,
+        uuid: Uuid::new_v4(),
+        name: "Bob".into(),
+        properties: Vec::new(),
+        view_distance: 2,
+        tx: tx_bob,
+    });
+    level.tick().await;
+
+    // Move Bob 200 blocks away from Alice (well outside 64-block tracking range).
+    level.set_entity_position(1, Vec3::new(0.5, -48.0, 0.5));
+    level.set_entity_position(2, Vec3::new(200.5, -48.0, 0.5));
+    level.tick().await;
+    drain(&mut rx_alice);
+    drain(&mut rx_bob);
+
+    // Spawn 4 different entity categories right near Alice.
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(6.5, -48.0, 0.5))
+        .expect("spawn zombie");
+    let arrow = level
+        .spawn_projectile_in(
+            DIM_OVERWORLD,
+            1,
+            ProjectileKind::Arrow,
+            Vec3::new(4.5, -40.0, 0.5),
+            Vec3::new(0.2, 0.1, 0.0),
+        )
+        .expect("spawn arrow");
+    let orbs = level.spawn_experience_orbs(DIM_OVERWORLD, Vec3::new(10.5, -48.0, 0.5), 3);
+    assert_eq!(orbs.len(), 1);
+    let item = level
+        .spawn_item_entity(
+            ItemStack::from_name("minecraft:diamond", 1).unwrap(),
+            Vec3::new(8.5, -48.0, 0.5),
+            40,
+        )
+        .expect("spawn item");
+
+    // Alice immediately receives exactly 4 AddEntity packets (one per entity), Bob gets 0.
+    let alice_spawn_pkts = drain(&mut rx_alice);
+    let alice_add_count = alice_spawn_pkts
+        .iter()
+        .filter(|p| p.id == ids::PLAY_CB_ADD_ENTITY)
+        .count();
+    assert_eq!(
+        alice_add_count, 4,
+        "nearby observer must receive AddEntity for zombie, arrow, XP orb, and item"
+    );
+    assert!(
+        drain(&mut rx_bob).is_empty(),
+        "distant player outside 64 blocks must receive zero spawn packets"
+    );
+
+    // Tick once: Alice receives movement updates without any duplicate AddEntity; Bob still gets 0
+    // entity spawn/move/remove packets.
+    level.tick().await;
+    let alice_tick_pkts = drain(&mut rx_alice);
+    assert_eq!(
+        alice_tick_pkts
+            .iter()
+            .filter(|p| p.id == ids::PLAY_CB_ADD_ENTITY)
+            .count(),
+        0,
+        "tick-end tracker sync must never duplicate AddEntity for already-tracked spawns"
+    );
+    assert!(
+        alice_tick_pkts.iter().any(|p| matches!(
+            p.id,
+            ids::PLAY_CB_MOVE_ENTITY_POS
+                | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
+                | ids::PLAY_CB_ENTITY_POSITION_SYNC
+        )),
+        "nearby observer must receive delta movement for moving projectile/orb"
+    );
+    let bob_tick_pkts = drain(&mut rx_bob);
+    assert!(
+        !bob_tick_pkts.iter().any(|p| matches!(
+            p.id,
+            ids::PLAY_CB_ADD_ENTITY
+                | ids::PLAY_CB_REMOVE_ENTITIES
+                | ids::PLAY_CB_MOVE_ENTITY_POS
+                | ids::PLAY_CB_MOVE_ENTITY_POS_ROT
+                | ids::PLAY_CB_MOVE_ENTITY_ROT
+                | ids::PLAY_CB_ENTITY_POSITION_SYNC
+        )),
+        "distant player must not receive entity spawn, movement, or removal packets"
+    );
+    let _ = (zombie, arrow, item);
+
+    // Backpressure eviction: join two slow clients (one packet-capped, one byte-capped).
+    let (slow_pkt_tx, slow_pkt_rx) = outbound_channel_with_limits(8, 1024 * 1024);
+    let (slow_byte_tx, slow_byte_rx) = outbound_channel_with_limits(4096, 128);
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 3,
+        uuid: Uuid::new_v4(),
+        name: "SlowPkt".into(),
+        properties: Vec::new(),
+        view_distance: 2,
+        tx: slow_pkt_tx,
+    });
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 4,
+        uuid: Uuid::new_v4(),
+        name: "SlowByte".into(),
+        properties: Vec::new(),
+        view_distance: 2,
+        tx: slow_byte_tx,
+    });
+    // Initial join + a small burst of broadcasts overflows both capped queues without stalling tick.
+    level.tick().await;
+    for _ in 0..16 {
+        level.broadcast(OutboundPacket::new(
+            ids::PLAY_CB_SYSTEM_CHAT,
+            vec![b'x'; 64],
+        ));
+    }
+    level.tick().await;
+
+    assert!(slow_pkt_rx.was_overflowed());
+    assert!(slow_byte_rx.was_overflowed());
+    assert!(
+        !level.has_entity(3),
+        "packet-cap overflowed client must be evicted on tick"
+    );
+    assert!(
+        !level.has_entity(4),
+        "byte-cap overflowed client must be evicted on tick"
+    );
+    assert!(level.has_entity(1), "healthy player Alice must stay online");
+    assert!(level.has_entity(2), "healthy player Bob must stay online");
+
+    // Healthy players continue receiving broadcasts cleanly after slow clients are evicted.
+    drain(&mut rx_alice);
+    level.broadcast(OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, vec![b'o'; 8]));
+    assert!(
+        drain(&mut rx_alice)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_SYSTEM_CHAT)
+    );
+}
