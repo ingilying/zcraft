@@ -1011,7 +1011,7 @@ impl ServerLevel {
         if !all_dims_empty_paused {
             self.tick_dragon_fight().await;
             self.profile.mark(TickPhase::WorldSimulation);
-            let living = systems::tick_cooldowns(&mut self.entities);
+            let living = systems::cooldown::tick_cooldowns(&mut self.entities);
             self.profile.count(TickPhase::Cooldowns, living);
             self.profile.mark(TickPhase::Cooldowns);
             self.update_entity_activation();
