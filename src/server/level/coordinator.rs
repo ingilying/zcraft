@@ -5,6 +5,9 @@
 //! Cross-dimension travel transfers `Entity` ownership atomically over channels through
 //! `ServerCoordinator`, issuing the full MC 26.3 `Respawn` + chunk view + tracker rebuild sequence.
 
+mod handoff;
+use handoff::{Handoff, TransferTicket};
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, RwLock};
@@ -104,14 +107,22 @@ pub enum DimensionMessage {
         connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
         send_respawn_protocol: bool,
     },
-    /// The actor returns the original payload if a local ID or UUID already exists.
+    /// Ordered extraction into the shared transfer receipt.
+    Extract {
+        ticket: Arc<TransferTicket>,
+        target: String,
+        reply: oneshot::Sender<bool>,
+    },
     Install {
-        transfer: Box<CrossDimensionTransfer>,
-        // None restores the original transform and cooldown after a rejected handoff.
-        arrival: Option<PortalArrival>,
+        ticket: Arc<TransferTicket>,
+        arrival: PortalArrival,
         override_yaw: Option<f32>,
         send_respawn_protocol: bool,
-        reply: oneshot::Sender<Result<(), Box<CrossDimensionTransfer>>>,
+        reply: oneshot::Sender<bool>,
+    },
+    Restore {
+        transfer: Box<CrossDimensionTransfer>,
+        reply: oneshot::Sender<bool>,
     },
     /// Requests that this actor extract an entity and hand ownership to another dimension.
     TransferOut {
@@ -157,31 +168,6 @@ impl DimensionHandle {
             return None;
         }
         rx.await.ok()
-    }
-
-    async fn install(
-        &self,
-        transfer: Box<CrossDimensionTransfer>,
-        // None restores the original transform and cooldown after a rejected handoff.
-        arrival: Option<PortalArrival>,
-        override_yaw: Option<f32>,
-        send_respawn_protocol: bool,
-    ) -> Result<(), Option<Box<CrossDimensionTransfer>>> {
-        let (reply, rx) = oneshot::channel();
-        if let Err(err) = self.tx.send(DimensionMessage::Install {
-            transfer,
-            arrival,
-            override_yaw,
-            send_respawn_protocol,
-            reply,
-        }) {
-            let DimensionMessage::Install { transfer, .. } = err.0 else {
-                unreachable!()
-            };
-            return Err(Some(transfer));
-        }
-        // A dropped reply gives no proof the entity is safe to reconstruct.
-        rx.await.map_err(|_| None)?.map_err(Some)
     }
 
     pub async fn transfer_out(
@@ -292,6 +278,20 @@ impl LevelRouter {
             .write()
             .expect("routes lock poisoned")
             .remove(&entity_id);
+    }
+
+    /// (moving players, buffered actions, longest per-player queue), including terminal leaves.
+    pub fn transfer_backlog(&self) -> (usize, usize, usize) {
+        let routes = self.player_routes.read().expect("routes lock poisoned");
+        routes
+            .values()
+            .filter_map(|route| match route {
+                PlayerRoute::Moving(queue) => Some(queue.len()),
+                PlayerRoute::Active(_) => None,
+            })
+            .fold((0, 0, 0), |(moving, total, longest), n| {
+                (moving + 1, total + n, longest.max(n))
+            })
     }
 
     /// Hold the route lock through synchronous enqueue, never across an await.
@@ -498,44 +498,103 @@ impl DimensionActor {
         }
     }
 
-    fn restore_transfer(&mut self, transfer: CrossDimensionTransfer) {
-        if let Some(tx) = transfer.connection {
-            self.level.net.insert(transfer.entity.id, tx);
+    fn extract_entity(
+        &mut self,
+        entity_id: EntityId,
+        target_dimension: String,
+        target_pos: Option<Vec3>,
+    ) -> Option<CrossDimensionTransfer> {
+        self.level.cancel_player_actions(entity_id);
+        self.level
+            .entities
+            .take_for_transfer(entity_id)
+            .map(|entity| {
+                let observers = self
+                    .level
+                    .dimensions
+                    .get_mut(&self.dim_id)
+                    .map(|d| {
+                        d.runtime.chunk_loader.remove_player(entity_id);
+                        d.runtime.tracker.remove_entity(entity_id)
+                    })
+                    .unwrap_or_default();
+                if !observers.is_empty() {
+                    self.level.net.send_to_many(
+                        observers,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_REMOVE_ENTITIES,
+                            encode_remove_entities(&[entity_id]),
+                        ),
+                    );
+                }
+                let connection = self.level.net.remove(entity_id);
+                // Despawn old-dimension entities on the departing client
+                if let Some(tx) = &connection {
+                    let old_ids: Vec<EntityId> = self.level.entities.keys().copied().collect();
+                    if !old_ids.is_empty() {
+                        let _ = tx.send(OutboundPacket::new(
+                            ids::PLAY_CB_REMOVE_ENTITIES,
+                            encode_remove_entities(&old_ids),
+                        ));
+                    }
+                }
+                self.level.sync_dimension_entity_partitions();
+                CrossDimensionTransfer {
+                    entity,
+                    target_dimension: target_dimension.clone(),
+                    target_pos: target_pos.unwrap_or_else(|| default_spawn_for(&target_dimension)),
+                    connection,
+                }
+            })
+    }
+
+    fn has_conflict(&self, entity: &TransferredEntity) -> bool {
+        self.level.entities.contains(entity.id)
+            || self.level.entities.id_by_uuid(entity.uuid).is_some()
+    }
+
+    fn attach_entity(
+        &mut self,
+        entity: TransferredEntity,
+        connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
+    ) {
+        if let Some(tx) = connection {
+            self.level.net.insert(entity.id, tx);
         }
-        self.level.entities.spawn_transferred(transfer.entity);
+        self.level.entities.spawn_transferred(entity);
+    }
+
+    fn restore_transfer(&mut self, transfer: CrossDimensionTransfer) {
+        self.attach_entity(transfer.entity, transfer.connection);
         self.level.sync_dimension_entity_partitions();
         self.level.sync_dimension_tracker(&self.dim_id);
     }
 
-    async fn install_entity(
-        &mut self,
-        entity: TransferredEntity,
-        arrival: PortalArrival,
-        override_yaw: Option<f32>,
-        connection: Option<mpsc::UnboundedSender<OutboundPacket>>,
-        send_respawn_protocol: bool,
-    ) {
-        let id = entity.id;
+    async fn resolve_arrival(&mut self, arrival: PortalArrival) -> Vec3 {
         let default_spawn = self
             .level
             .dimensions
             .get(&self.dim_id)
             .map(|d| d.spawn_pos)
             .unwrap_or_else(|| default_spawn_for(&self.dim_id));
-        let dest_pos = match arrival {
+        match arrival {
             PortalArrival::Direct(pos) => pos.unwrap_or(default_spawn),
             PortalArrival::NetherPortal(pos) => {
                 self.level.nether_portal_arrival(&self.dim_id, pos).await
             }
             PortalArrival::EndEntry => self.level.prepare_end_entry().await,
             PortalArrival::EndExit => default_spawn,
-        };
-        let dest_chunk = dest_pos.block_pos().chunk_pos();
-
-        if let Some(tx) = connection {
-            self.level.net.insert(id, tx);
         }
-        self.level.entities.spawn_transferred(entity);
+    }
+
+    async fn finish_install(
+        &mut self,
+        id: EntityId,
+        dest_pos: Vec3,
+        override_yaw: Option<f32>,
+        send_respawn_protocol: bool,
+    ) {
+        let dest_chunk = dest_pos.block_pos().chunk_pos();
         let (player_meta, yaw, pitch) = self
             .level
             .entities
@@ -677,45 +736,53 @@ impl DimensionActor {
                 connection,
                 send_respawn_protocol,
             } => {
-                self.install_entity(
-                    entity,
-                    arrival,
-                    override_yaw,
-                    connection,
-                    send_respawn_protocol,
-                )
-                .await;
+                if self.has_conflict(&entity) {
+                    return;
+                }
+                let id = entity.id;
+                let dest_pos = self.resolve_arrival(arrival).await;
+                self.attach_entity(entity, connection);
+                self.finish_install(id, dest_pos, override_yaw, send_respawn_protocol)
+                    .await;
+            }
+            DimensionMessage::Extract {
+                ticket,
+                target,
+                reply,
+            } => {
+                self.level.drain_pending_actions().await;
+                let _ = reply.send(ticket.extract(self, target));
             }
             DimensionMessage::Install {
-                transfer,
+                ticket,
                 arrival,
                 override_yaw,
                 send_respawn_protocol,
                 reply,
             } => {
-                if self.level.entities.contains(transfer.entity.id)
-                    || self
-                        .level
-                        .entities
-                        .id_by_uuid(transfer.entity.uuid)
-                        .is_some()
-                {
-                    let _ = reply.send(Err(transfer));
+                if !ticket.pending() {
                     return;
                 }
-                if let Some(arrival) = arrival {
-                    self.install_entity(
-                        transfer.entity,
-                        arrival,
+                let dest_pos = self.resolve_arrival(arrival).await;
+                if ticket.install(self) {
+                    self.finish_install(
+                        ticket.entity_id,
+                        dest_pos,
                         override_yaw,
-                        transfer.connection,
                         send_respawn_protocol,
                     )
                     .await;
+                    let _ = reply.send(true);
                 } else {
+                    let _ = reply.send(false);
+                }
+            }
+            DimensionMessage::Restore { transfer, reply } => {
+                let accepted = !self.has_conflict(&transfer.entity);
+                if accepted {
                     self.restore_transfer(*transfer);
                 }
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(accepted);
             }
             DimensionMessage::TransferOut {
                 entity_id,
@@ -725,51 +792,10 @@ impl DimensionActor {
             } => {
                 // TransferOut is a FIFO barrier. Do not advance world time here.
                 self.level.drain_pending_actions().await;
-                self.level.cancel_player_actions(entity_id);
-                let transfer = self
-                    .level
-                    .entities
-                    .take_for_transfer(entity_id)
-                    .map(|entity| {
-                        let observers = self
-                            .level
-                            .dimensions
-                            .get_mut(&self.dim_id)
-                            .map(|d| {
-                                d.runtime.chunk_loader.remove_player(entity_id);
-                                d.runtime.tracker.remove_entity(entity_id)
-                            })
-                            .unwrap_or_default();
-                        if !observers.is_empty() {
-                            self.level.net.send_to_many(
-                                observers,
-                                OutboundPacket::new(
-                                    ids::PLAY_CB_REMOVE_ENTITIES,
-                                    encode_remove_entities(&[entity_id]),
-                                ),
-                            );
-                        }
-                        let connection = self.level.net.remove(entity_id);
-                        // Despawn old-dimension entities on the departing client
-                        if let Some(tx) = &connection {
-                            let old_ids: Vec<EntityId> =
-                                self.level.entities.keys().copied().collect();
-                            if !old_ids.is_empty() {
-                                let _ = tx.send(OutboundPacket::new(
-                                    ids::PLAY_CB_REMOVE_ENTITIES,
-                                    encode_remove_entities(&old_ids),
-                                ));
-                            }
-                        }
-                        self.level.sync_dimension_entity_partitions();
-                        CrossDimensionTransfer {
-                            entity,
-                            target_dimension: target_dimension.clone(),
-                            target_pos: target_pos
-                                .unwrap_or_else(|| default_spawn_for(&target_dimension)),
-                            connection,
-                        }
-                    });
+                if reply.is_closed() {
+                    return;
+                }
+                let transfer = self.extract_entity(entity_id, target_dimension, target_pos);
                 if let Err(Some(transfer)) = reply.send(transfer) {
                     self.restore_transfer(transfer);
                 }
@@ -843,6 +869,7 @@ struct GlobalPlayerEntry {
 /// routing players, global chat, Tab-list, clock sync, and cross-dimension transfers between them.
 pub struct ServerCoordinator {
     dimensions: HashMap<String, DimensionHandle>,
+    transfer_timeout: std::time::Duration,
     entity_routes: HashMap<EntityId, String>,
     router: Option<LevelRouter>,
     event_tx: mpsc::UnboundedSender<CoordinatorEvent>,
@@ -857,6 +884,7 @@ impl ServerCoordinator {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             dimensions: HashMap::new(),
+            transfer_timeout: handoff::TRANSFER_TIMEOUT,
             entity_routes: HashMap::new(),
             router: None,
             event_tx,
@@ -865,6 +893,11 @@ impl ServerCoordinator {
             tasks: Vec::new(),
             shutdown_tx,
         }
+    }
+
+    /// Bound each delivery or rollback wait. The default is ten seconds.
+    pub fn set_transfer_timeout(&mut self, timeout: std::time::Duration) {
+        self.transfer_timeout = timeout;
     }
 
     pub fn with_router(mut self, router: LevelRouter) -> Self {
@@ -932,6 +965,9 @@ impl ServerCoordinator {
             return false;
         };
         let entity_id = entity.id;
+        if self.entity_routes.contains_key(&entity_id) {
+            return false;
+        }
         let pos = entity.position;
         if handle.send(DimensionMessage::TransferIn {
             entity,
@@ -975,10 +1011,10 @@ impl ServerCoordinator {
         entity_id: EntityId,
         from_dim: &str,
         target_dim: &str,
-        mut arrival: PortalArrival,
+        arrival: PortalArrival,
         send_respawn_protocol: bool,
     ) -> bool {
-        let mut target_dim = normalize_dimension_id(target_dim)
+        let target_dim = normalize_dimension_id(target_dim)
             .unwrap_or(target_dim)
             .to_owned();
         if from_dim == target_dim {
@@ -987,7 +1023,7 @@ impl ServerCoordinator {
         let Some(from_handle) = self.dimensions.get(from_dim).cloned() else {
             return false;
         };
-        let Some(mut to_handle) = self.dimensions.get(&target_dim).cloned() else {
+        let Some(to_handle) = self.dimensions.get(&target_dim).cloned() else {
             return false;
         };
         if let Some(router) = &self.router
@@ -995,65 +1031,9 @@ impl ServerCoordinator {
         {
             return false;
         }
-        let Some(transfer) = from_handle.transfer_out(entity_id, &target_dim, None).await else {
-            if from_handle.tx.is_closed()
-                || self
-                    .router
-                    .as_ref()
-                    .is_some_and(|r| !r.finish_transfer(entity_id, &from_handle))
-            {
-                self.abandon_route(entity_id);
-            }
-            return false;
-        };
-        let mut override_yaw = None;
-        if matches!(arrival, PortalArrival::EndExit)
-            && let Some((dim, pos, yaw)) = transfer.entity.respawn_point.as_ref()
-            && let Some(handle) = self.dimensions.get(dim)
-            && let Some(stand) = end_exit_spawn(&handle.chunks, dim, *pos).await
-        {
-            target_dim.clone_from(dim);
-            to_handle = handle.clone();
-            override_yaw = Some(*yaw);
-            arrival = PortalArrival::Direct(Some(stand));
-        }
-        let outcome = to_handle
-            .install(
-                Box::new(transfer),
-                Some(arrival),
-                override_yaw,
-                send_respawn_protocol,
-            )
-            .await;
-        let installed = outcome.is_ok();
-        if let Err(rejected) = outcome {
-            // Only an explicitly returned payload can be installed again.
-            let restored = if let Some(transfer) = rejected {
-                from_handle
-                    .install(transfer, None, None, false)
-                    .await
-                    .is_ok()
-            } else {
-                false
-            };
-            if !restored {
-                self.abandon_route(entity_id);
-                return false;
-            }
-            to_handle = from_handle;
-            target_dim = from_dim.to_owned();
-        }
-        if let Some(router) = &self.router
-            && !router.finish_transfer(entity_id, &to_handle)
-        {
-            self.abandon_route(entity_id);
-            return false;
-        }
-        if let Some(entry) = self.global_players.get_mut(&entity_id) {
-            entry.dim_id.clone_from(&target_dim);
-        }
-        self.entity_routes.insert(entity_id, target_dim);
-        installed
+        Handoff::new(self, entity_id, from_handle, to_handle)
+            .run(arrival, send_respawn_protocol)
+            .await
     }
 
     fn abandon_route(&mut self, id: EntityId) {
@@ -1483,5 +1463,112 @@ mod tests {
             Ok(DimensionMessage::Action(LevelAction::PlayerLeave { .. }))
         ));
         assert!(source.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_handoff_rejects_late_install_and_replays_after_restore() {
+        let (mut coord, router, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        let mut transfer = Box::pin(coord.transfer_entity(1, DIM_THE_NETHER, NETHER_SPAWN_POS));
+        let late = tokio::select! {
+            _=&mut transfer=>panic!("completed before install"),
+            msg=async {
+                receive(&mut source).await;
+                router.send(select(7));
+                dest.rx.recv().await.unwrap()
+            }=>msg,
+        };
+        assert_eq!(router.transfer_backlog(), (1, 1, 1));
+        drop(transfer);
+        assert_eq!(router.transfer_backlog(), (0, 0, 0));
+        assert_eq!(coord.entity_dimension(1), Some(DIM_OVERWORLD));
+        dest.enqueue_or_handle_message(late).await;
+        assert!(!dest.level.has_entity(1));
+        receive(&mut source).await;
+        receive(&mut source).await;
+        source.level.drain_pending_actions().await;
+        assert_eq!(
+            source.level.with_player(1, |p| p.inventory.selected_hotbar),
+            Some(7)
+        );
+        assert_eq!(
+            source.level.entities.id_by_uuid(Uuid::from_u128(1)),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_install_reply_uses_receipt_and_rejects_duplicate_claim() {
+        let (mut coord, router, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        let (ok, ()) = tokio::join!(
+            coord.transfer_entity(1, DIM_THE_NETHER, NETHER_SPAWN_POS),
+            async {
+                receive(&mut source).await;
+                let Some(DimensionMessage::Install {
+                    ticket,
+                    arrival,
+                    override_yaw,
+                    send_respawn_protocol,
+                    reply,
+                }) = dest.rx.recv().await
+                else {
+                    panic!("expected install")
+                };
+                let pos = dest.resolve_arrival(arrival).await;
+                assert!(ticket.install(&mut dest));
+                assert!(!ticket.install(&mut dest));
+                dest.finish_install(1, pos, override_yaw, send_respawn_protocol)
+                    .await;
+                router.send(select(3));
+                drop(reply);
+            }
+        );
+        assert!(ok);
+        assert_eq!(coord.entity_dimension(1), Some(DIM_THE_NETHER));
+        assert!(!source.level.has_entity(1));
+        assert_eq!(dest.level.entity_count(), 1);
+        receive(&mut dest).await;
+        dest.level.drain_pending_actions().await;
+        assert_eq!(
+            dest.level.with_player(1, |p| p.inventory.selected_hotbar),
+            Some(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_extraction_cannot_remove_player_on_a_later_tick() {
+        let (mut coord, router, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        coord.transfer_timeout = std::time::Duration::ZERO;
+        assert!(
+            !coord
+                .transfer_entity(1, DIM_THE_NETHER, NETHER_SPAWN_POS)
+                .await
+        );
+        receive(&mut source).await;
+        assert!(source.level.has_entity(1));
+        assert_eq!(router.transfer_backlog(), (0, 0, 0));
+        assert!(dest.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_destination_claim_keeps_new_owner() {
+        let (mut coord, router, mut source, mut dest) = transfer_fixture();
+        receive(&mut source).await;
+        let mut transfer = Box::pin(coord.transfer_entity(1, DIM_THE_NETHER, NETHER_SPAWN_POS));
+        tokio::select! {
+            _=&mut transfer=>panic!("reply not yet polled"),
+            ()=async {
+                receive(&mut source).await;
+                receive(&mut dest).await;
+            }=>{},
+        }
+        drop(transfer);
+        assert_eq!(coord.entity_dimension(1), Some(DIM_THE_NETHER));
+        router.send(select(4));
+        receive(&mut dest).await;
+        assert!(!source.level.has_entity(1));
+        assert!(dest.level.has_entity(1));
     }
 }
