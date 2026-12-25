@@ -497,7 +497,7 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let server_task = tokio::spawn(async move { server.run(shutdown_rx).await.unwrap() });
 
-    // Background Rust bot that connects after VanillaBot joins and exercises:
+    // Background Rust bot that waits for VanillaBot to join before exercising:
     // Bundle(AddEntity), MoveEntityPos(54), MoveEntityPosRot(55), EntityPositionSync(35), RemoveEntities(78).
     let bot_task = tokio::spawn(async move {
         use tokio::net::TcpStream;
@@ -508,7 +508,6 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
         };
         use zcraft::protocol::{PacketFramer, PacketReader};
 
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let Ok(mut stream) = TcpStream::connect(addr).await else {
             return;
         };
@@ -560,6 +559,26 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
         let _ = framer
             .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
             .await;
+
+        // The JVM can take longer to start than the entire movement sequence.
+        // Join broadcasts and the initial tab list both include the observing player.
+        loop {
+            let (id, body) = framer
+                .read_packet(&mut stream)
+                .await
+                .expect("BotMover disconnected before VanillaBot joined");
+            if id != ids::PLAY_CB_PLAYER_INFO_UPDATE {
+                continue;
+            }
+            let mut info = PacketReader::new(&body);
+            if info.read_u8().unwrap() & 1 == 0 || info.read_varint().unwrap() < 1 {
+                continue;
+            }
+            let _uuid = info.read_uuid().unwrap();
+            if info.read_string(16).unwrap() == "VanillaBot" {
+                break;
+            }
+        }
 
         // Repeat movement sequence a few times so VanillaBot sees every packet once it enters phase7 loop.
         for iter in 1..=8u32 {
