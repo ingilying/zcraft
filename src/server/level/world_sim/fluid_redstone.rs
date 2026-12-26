@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::core::{BlockPos, Direction, GameRegistries};
 
+use crate::entity::physics::{fluid_cell, is_water as water_state};
 use crate::entity::{EntityIdentity, Transform};
 use crate::world::{
     DIM_OVERWORLD, MAX_SCHEDULED_TICKS_PER_TICK, TickKind, TickPriority, evaluate_redstone_power,
@@ -13,7 +14,98 @@ use crate::world::{
 
 use super::super::ServerLevel;
 
+fn column_cell(state: u32) -> bool {
+    matches!(
+        GameRegistries::global().block_name_static_from_state(state),
+        Some("minecraft:water" | "minecraft:bubble_column")
+    ) && fluid_level_of(state) == 0
+}
+
 impl ServerLevel {
+    pub(super) fn column_change(&self, dim: &str, pos: BlockPos, state: u32) -> Option<(u32, u64)> {
+        if !column_cell(state) {
+            return None;
+        }
+        let regs = GameRegistries::global();
+        let below = self.get_world_block_sync(dim, pos.relative(Direction::Down));
+        let current = fluid_cell(state)?.bubble_down;
+        let desired = match regs.block_name_static_from_state(below) {
+            Some("minecraft:bubble_column") => fluid_cell(below)?.bubble_down,
+            Some("minecraft:magma_block") => Some(true),
+            Some("minecraft:soul_sand") => Some(false),
+            _ => None,
+        };
+        if current == desired {
+            return None;
+        }
+        let target = if let Some(down) = desired {
+            let drag = if down { "true" } else { "false" };
+            crate::core::BlockStateTable::global()
+                .state_id_from_str_pairs("minecraft:bubble_column", &[("drag", drag)])?
+        } else {
+            regs.block_state_id("minecraft:water")?
+        };
+        let delay =
+            if current.is_some() || fluid_cell(below).is_some_and(|c| c.bubble_down.is_some()) {
+                5
+            } else {
+                20
+            };
+        Some((target, delay))
+    }
+
+    /// Re-evaluate the support at execution time. Only source water and
+    /// existing columns are replaceable, never waterlogged blocks.
+    async fn update_bubble_column(&mut self, dim: &str, mut pos: BlockPos, state: u32) {
+        let Some((target, _)) = self.column_change(dim, pos, state) else {
+            return;
+        };
+        loop {
+            let state = self.get_world_block_sync(dim, pos);
+            if !column_cell(state) || state == target {
+                break;
+            }
+            self.set_world_block_in(dim, pos, target).await;
+            pos = pos.relative(Direction::Up);
+        }
+    }
+
+    /// Water beside or above lava solidifies the lava cell. Lava falling
+    /// into water is handled separately at the destination during spread.
+    async fn solidify_lava(&mut self, dim: &str, pos: BlockPos, state: u32) -> bool {
+        let regs = GameRegistries::global();
+        let soul_soil = regs.block_name_static_from_state(
+            self.get_world_block_sync(dim, pos.relative(Direction::Down)),
+        ) == Some("minecraft:soul_soil");
+        for dir in [
+            Direction::Up,
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let nb = self.get_world_block_sync(dim, pos.relative(dir));
+            let product = if water_state(nb) {
+                if fluid_level_of(state) == 0 {
+                    "minecraft:obsidian"
+                } else {
+                    "minecraft:cobblestone"
+                }
+            } else if soul_soil
+                && regs.block_name_static_from_state(nb) == Some("minecraft:blue_ice")
+            {
+                "minecraft:basalt"
+            } else {
+                continue;
+            };
+            if let Some(id) = regs.block_state_id(product) {
+                self.set_world_block_in(dim, pos, id).await;
+                return true;
+            }
+        }
+        false
+    }
+
     pub(in crate::server::level) async fn process_block_ticks(&mut self) {
         let dims: Vec<String> = self.dimensions.keys().cloned().collect();
         for dim in dims {
@@ -69,33 +161,43 @@ impl ServerLevel {
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
-        let is_water = name == "minecraft:water";
+        let is_water = matches!(name.as_str(), "minecraft:water" | "minecraft:bubble_column");
         let is_lava = name == "minecraft:lava";
         if !is_water && !is_lava {
             return;
         }
+        if is_lava && self.solidify_lava(dim, pos, state).await {
+            return;
+        }
         let mut level = fluid_level_of(state);
-        let max_dist = if is_water {
-            7
-        } else if dim == "minecraft:the_nether" {
-            7
+        let drop_off = if is_lava && dim != crate::world::DIM_THE_NETHER {
+            2
         } else {
-            3
+            1
+        };
+        let liquid_name = if is_water {
+            "minecraft:water"
+        } else {
+            "minecraft:lava"
+        };
+        let same_fluid = |id| {
+            if is_water {
+                water_state(id)
+            } else {
+                GameRegistries::global().block_name_static_from_state(id) == Some("minecraft:lava")
+            }
         };
 
         let state_with_level = |lvl: u32| -> u32 {
             crate::core::BlockStateTable::global()
-                .state_id(&name, &[("level".to_owned(), lvl.min(15).to_string())])
+                .state_id_from_str_pairs(liquid_name, &[("level", &lvl.min(15).to_string())])
                 .unwrap_or(state)
         };
 
         // 1. Non-source fluid: verify upstream support and drain/recalculate if disconnected.
         if level > 0 {
             let above_state = self.get_world_block_sync(dim, pos.relative(Direction::Up));
-            let above_same = GameRegistries::global()
-                .block_name_from_state(above_state)
-                .as_deref()
-                == Some(name.as_str());
+            let above_same = same_fluid(above_state);
 
             let expected_level: Option<u32> = if is_water && self.can_form_water_source(dim, pos) {
                 Some(0)
@@ -110,19 +212,15 @@ impl ServerLevel {
                     Direction::East,
                 ] {
                     let ns = self.get_world_block_sync(dim, pos.relative(dir));
-                    if GameRegistries::global()
-                        .block_name_from_state(ns)
-                        .as_deref()
-                        == Some(name.as_str())
-                    {
+                    if same_fluid(ns) {
                         let nlevel = fluid_level_of(ns);
                         let eff = if nlevel >= 8 { 0 } else { nlevel };
                         min_nb = Some(min_nb.map_or(eff, |m| m.min(eff)));
                     }
                 }
                 min_nb.and_then(|m| {
-                    let next = m + 1;
-                    (next <= max_dist).then_some(next)
+                    let next = m + drop_off;
+                    (next <= 7).then_some(next)
                 })
             };
 
@@ -146,8 +244,12 @@ impl ServerLevel {
         let below_pos = pos.relative(Direction::Down);
         let below_state = self.get_world_block_sync(dim, below_pos);
         let below_name = GameRegistries::global().block_name_from_state(below_state);
-        let is_fluid_block =
-            |n: &Option<String>| matches!(n.as_deref(), Some("minecraft:water" | "minecraft:lava"));
+        let is_fluid_block = |n: &Option<String>| {
+            matches!(
+                n.as_deref(),
+                Some("minecraft:water" | "minecraft:bubble_column" | "minecraft:lava")
+            )
+        };
         if is_air_block(below_state) || is_washable_block(below_state) {
             if !is_air_block(below_state) {
                 self.drop_washed_block(dim, below_pos, below_state);
@@ -157,7 +259,7 @@ impl ServerLevel {
             return;
         }
         if is_fluid_block(&below_name)
-            && !(is_water && below_name.as_deref() == Some("minecraft:water"))
+            && !(is_water && water_state(below_state))
             && !(is_lava && below_name.as_deref() == Some("minecraft:lava"))
         {
             let new_block = if is_lava {
@@ -179,12 +281,12 @@ impl ServerLevel {
             return;
         }
 
-        // 3. Flow horizontally (falling fluid `level >= 8` spreads outward at `level = 1`).
+        // 3. Flow horizontally (falling fluid spreads from full height).
         let eff_level = if level >= 8 { 0 } else { level };
-        if eff_level >= max_dist {
+        if eff_level + drop_off > 7 {
             return;
         }
-        let next_level = eff_level + 1;
+        let next_level = eff_level + drop_off;
         for dir in [
             Direction::North,
             Direction::South,
@@ -205,11 +307,6 @@ impl ServerLevel {
                 };
                 self.set_world_block_in(dim, next_pos, state_with_level(lvl))
                     .await;
-            } else if matches!(next_name.as_deref(), Some("minecraft:water")) && is_lava {
-                if let Some(new_state) = GameRegistries::global().block_state_id("minecraft:stone")
-                {
-                    self.set_world_block_in(dim, next_pos, new_state).await;
-                }
             } else if matches!(next_name.as_deref(), Some("minecraft:lava")) && is_water {
                 let nlevel = fluid_level_of(next_state);
                 let solid = if nlevel == 0 {
@@ -237,12 +334,8 @@ impl ServerLevel {
     /// (`level == 0`) AND the block below is either solid or a `minecraft:water` source.
     fn can_form_water_source(&self, dim: &str, pos: BlockPos) -> bool {
         let below_state = self.get_world_block_sync(dim, pos.relative(Direction::Down));
-        let below_supports = crate::world::BlockLightTable::global().is_solid(below_state)
-            || (GameRegistries::global()
-                .block_name_from_state(below_state)
-                .as_deref()
-                == Some("minecraft:water")
-                && fluid_level_of(below_state) == 0);
+        let below_supports = crate::world::BlockLightTable::global().is_top_face_full(below_state)
+            || (water_state(below_state) && fluid_level_of(below_state) == 0);
         if !below_supports {
             return false;
         }
@@ -254,12 +347,7 @@ impl ServerLevel {
             Direction::East,
         ] {
             let ns = self.get_world_block_sync(dim, pos.relative(dir));
-            if GameRegistries::global()
-                .block_name_from_state(ns)
-                .as_deref()
-                == Some("minecraft:water")
-                && fluid_level_of(ns) == 0
-            {
+            if water_state(ns) && fluid_level_of(ns) == 0 {
                 sources += 1;
                 if sources >= 2 {
                     return true;
@@ -591,6 +679,14 @@ impl ServerLevel {
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
+        if column_cell(state) {
+            self.update_bubble_column(dim, pos, state).await;
+            return;
+        }
+        if name == "minecraft:lava" {
+            self.solidify_lava(dim, pos, state).await;
+            return;
+        }
         if super::falling::is_gravity_block(&name) {
             let _ = self.try_start_falling_block(dim, pos).await;
             return;
@@ -868,13 +964,8 @@ fn is_air_block(state_id: u32) -> bool {
     )
 }
 
-pub(in crate::server::level) fn fluid_level_of(state_id: u32) -> u32 {
-    crate::core::BlockStateTable::global()
-        .properties(state_id)
-        .iter()
-        .find(|(k, _)| k == "level")
-        .and_then(|(_, v)| v.parse::<u32>().ok())
-        .unwrap_or(0)
+fn fluid_level_of(state: u32) -> u32 {
+    fluid_cell(state).map_or(0, |cell| u32::from(cell.level))
 }
 
 fn is_washable_block(state_id: u32) -> bool {

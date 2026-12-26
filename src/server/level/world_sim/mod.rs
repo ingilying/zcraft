@@ -397,10 +397,21 @@ impl ServerLevel {
         if let Some(delay) = delay {
             self.schedule_dim_tick(dim, pos, TickKind::Fluid, delay, TickPriority::Normal);
         }
+        let regs = GameRegistries::global();
+        let new_name = regs.block_name_static_from_state(block_state_id);
+        let lava = new_name == Some("minecraft:lava");
+        let coolant = crate::entity::physics::is_water(block_state_id)
+            || matches!(new_name, Some("minecraft:blue_ice" | "minecraft:soul_soil"));
+        if lava {
+            self.schedule_dim_tick(dim, pos, TickKind::Block, 1, TickPriority::Normal);
+        }
         // Always wake adjacent fluids on any block change (handles both opening space and plugging sources).
         for dir in Direction::ALL {
             let nb = pos.relative(dir);
             let nb_id = self.get_world_block_in(dim, nb).await;
+            if coolant && regs.block_name_static_from_state(nb_id) == Some("minecraft:lava") {
+                self.schedule_dim_tick(dim, nb, TickKind::Block, 1, TickPriority::Normal);
+            }
             if let Some(nb_delay) = self.fluid_delay_in(dim, nb_id) {
                 self.schedule_dim_tick(dim, nb, TickKind::Fluid, nb_delay, TickPriority::Normal);
             }
@@ -458,9 +469,18 @@ impl ServerLevel {
             }
         }
 
-        // Schedule gravity check on this block and the block directly above it.
+        // Check bubble column support and gravity on this block and the block directly above it.
         for check_pos in [pos, pos.offset(0, 1, 0)] {
             let st = self.get_world_block_sync(dim, check_pos);
+            if let Some((_, delay)) = self.column_change(dim, check_pos, st) {
+                self.schedule_dim_tick(
+                    dim,
+                    check_pos,
+                    TickKind::Block,
+                    delay,
+                    TickPriority::Normal,
+                );
+            }
             if let Some(name) = GameRegistries::global().block_name_from_state(st)
                 && falling::is_gravity_block(&name)
             {
@@ -472,7 +492,7 @@ impl ServerLevel {
     fn fluid_delay_in(&self, dim: &str, state_id: u32) -> Option<u64> {
         let name = GameRegistries::global().block_name_from_state(state_id)?;
         match name.as_str() {
-            "minecraft:water" => Some(crate::world::WATER_TICK_DELAY),
+            "minecraft:water" | "minecraft:bubble_column" => Some(crate::world::WATER_TICK_DELAY),
             "minecraft:lava" => Some(if dim == "minecraft:the_nether" {
                 10
             } else {

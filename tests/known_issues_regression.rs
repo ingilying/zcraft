@@ -730,3 +730,86 @@ async fn item_buoyancy_uses_submerged_depth_and_side_contact() {
     assert!(level.entity_velocity(edge).unwrap().y > 0.);
     assert!(level.entity_velocity(shallow).unwrap().y < 0.);
 }
+
+#[tokio::test]
+async fn bubble_column_follows_support_and_stops_at_waterlogged_slab() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Diver");
+    level.tick().await;
+    let block = |name| GameRegistries::global().block_state_id(name).unwrap();
+    let props = BlockStateTable::global();
+    let base = BlockPos::new(7, -49, 7);
+    let water = block("minecraft:water");
+    let slab = props.with_property(block("minecraft:oak_slab"), "waterlogged", "true");
+    for y in 1..=3 {
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            level
+                .set_world_block(base.offset(dx, y, dz), block("minecraft:glass"))
+                .await;
+        }
+        level.set_world_block(base.offset(0, y, 0), water).await;
+    }
+    level.set_world_block(base.offset(0, 4, 0), slab).await;
+    for (support, ticks, expected) in [
+        ("minecraft:soul_sand", 21, Some("false")),
+        ("minecraft:magma_block", 6, Some("true")),
+        ("minecraft:stone", 6, None),
+    ] {
+        level.set_world_block(base, block(support)).await;
+        for _ in 0..ticks {
+            level.tick().await;
+        }
+        for y in 1..=3 {
+            let state = level.get_world_block(base.offset(0, y, 0)).await;
+            if let Some(drag) = expected {
+                assert!(
+                    props.has_property(state, "drag", drag),
+                    "{support} at {y}, state {state}"
+                );
+            } else {
+                assert_eq!(state, water);
+            }
+        }
+        assert_eq!(level.get_world_block(base.offset(0, 4, 0)).await, slab);
+    }
+}
+
+#[tokio::test]
+async fn lava_reacts_at_the_correct_cell_for_each_contact_direction() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Builder");
+    level.tick().await;
+    let block = |name| GameRegistries::global().block_state_id(name).unwrap();
+    let lava = block("minecraft:lava");
+    let water = block("minecraft:water");
+    let flow = BlockStateTable::global().with_property(lava, "level", "2");
+    for (x, liquid, result) in [
+        (3, lava, "minecraft:obsidian"),
+        (7, flow, "minecraft:cobblestone"),
+        (11, lava, "minecraft:basalt"),
+    ] {
+        let p = BlockPos::new(x, -48, 5);
+        level.set_world_block(p, liquid).await;
+        let neighbor = if x == 11 {
+            level
+                .set_world_block(p.offset(0, -1, 0), block("minecraft:soul_soil"))
+                .await;
+            block("minecraft:blue_ice")
+        } else {
+            water
+        };
+        level.set_world_block(p.offset(1, 0, 0), neighbor).await;
+        level.tick().await;
+        assert_eq!(level.get_world_block(p).await, block(result));
+        assert_eq!(level.get_world_block(p.offset(1, 0, 0)).await, neighbor);
+    }
+    let below = BlockPos::new(7, -48, 12);
+    level.set_world_block(below, water).await;
+    let above = below.offset(0, 1, 0);
+    level.set_world_block(above, lava).await;
+    for _ in 0..31 {
+        level.tick().await;
+    }
+    assert_eq!(level.get_world_block(below).await, block("minecraft:stone"));
+    assert_eq!(level.get_world_block(above).await, lava);
+}
