@@ -333,6 +333,9 @@ pub struct VehicleData {
     pub passenger_id: Option<EntityId>,
     pub left_paddle: bool,
     pub right_paddle: bool,
+    /// Number of consecutive ticks with water above the boat rim.
+    pub submerged_ticks: u8,
+    pub was_airborne: bool,
 }
 
 #[cfg(test)]

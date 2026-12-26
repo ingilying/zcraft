@@ -630,7 +630,11 @@ async fn boats_float_horses_land_and_carts_stop_at_walls() {
     level
         .set_world_block(BlockPos::new(4, -48, 4), block("minecraft:water"))
         .await;
-    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, Vec3::new(4.5, -48., 4.5));
+    let boat = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Boat,
+        Vec3::new(4.5, -47.55, 4.5),
+    );
     let horse = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Horse, Vec3::new(9.5, -45., 9.5));
     let rail = BlockStateTable::global()
         .state_id(
@@ -651,7 +655,7 @@ async fn boats_float_horses_land_and_carts_stop_at_walls() {
         Vec3::new(8.5, -48., 4.5),
     );
     level.tick().await;
-    assert!(level.entity_position(boat).unwrap().y > -48.);
+    assert!(level.entity_position(boat).unwrap().y > -47.55);
     assert!((level.entity_position(cart).unwrap().x - 8.51).abs() < 1e-6);
     assert_eq!(level.entity_velocity(cart).unwrap().x, 0.);
     for _ in 0..16 {
@@ -887,4 +891,36 @@ async fn submerged_sprinting_surface_swimming_and_low_clearance_crawl() {
     level.tick().await;
     assert_eq!(level.entity_position(1).unwrap().x, 8.5);
     assert_eq!(pose(&level), (false, POSE_STANDING, 1.62));
+}
+
+#[tokio::test]
+async fn boat_submersion_timer_resets_then_ejects_after_sixty_ticks() {
+    use zcraft::{entity::VehicleKind, world::DIM_OVERWORLD};
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Passenger");
+    level.tick().await;
+    let pos = Vec3::new(8.5, -48., 8.5);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(pos.block_pos(), water).await;
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, pos);
+    assert!(level.mount_vehicle(1, boat));
+    let riding = |level: &ServerLevel| level.with_player(1, |p| p.riding_vehicle_id).unwrap();
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    level.set_entity_position(boat, Vec3::new(8.5, -47.55, 8.5));
+    level.tick().await;
+    level.set_entity_position(boat, pos);
+    for _ in 0..59 {
+        level.tick().await;
+    }
+    assert_eq!(riding(&level), Some(boat));
+    level.tick().await;
+    assert_eq!(riding(&level), None);
+    assert!(!level.mount_vehicle(1, boat));
+    level.set_entity_position(boat, Vec3::new(8.5, -47.55, 8.5));
+    level.tick().await;
+    assert!(level.mount_vehicle(1, boat));
 }
