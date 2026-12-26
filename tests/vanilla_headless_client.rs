@@ -8,8 +8,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use zcraft::server::{ServerConfig, ZCraftServer};
+
+// Each session compiles and boots a JVM alongside a server. Bound contention
+// so parallel startup doesn't consume the client's packet deadlines.
+static CLIENT_SLOTS: Semaphore = Semaphore::const_new(2);
 
 fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -112,6 +116,16 @@ async fn vanilla_minecraft_classes_fill_end_portal_in_survival() {
         .collect();
     let mut player = NbtCompound::new();
     player.insert("playerGameType", NbtTag::Int(0));
+    // Start above the portal interior so the client can drop onto the frame ring without
+    // crossing its collision shapes (the server rejects movement through solid blocks).
+    player.insert(
+        "Dimension",
+        NbtTag::String(zcraft::world::DIM_OVERWORLD.to_owned()),
+    );
+    player.insert(
+        "Pos",
+        NbtTag::List([3.5, -46.0, 3.5].into_iter().map(NbtTag::Double).collect()),
+    );
     player.insert("Inventory", NbtTag::List(ingredients));
     std::fs::write(
         player_path,
@@ -441,6 +455,7 @@ async fn vanilla_minecraft_classes_phase8_gameplay() {
 
 #[tokio::test]
 async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
+    let _slot = CLIENT_SLOTS.acquire().await.unwrap();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
     let mc_jar = paperweight.join("taskCache/codebook-minecraft.jar");
@@ -712,6 +727,7 @@ async fn run_vanilla_client_session(
     scenario: &'static str,
     paper: Option<(&Path, &Path)>,
 ) -> bool {
+    let _slot = CLIENT_SLOTS.acquire().await.unwrap();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let paperweight = manifest_dir.join("Paper/paper-server/.gradle/caches/paperweight");
     let mc_jar = paperweight.join("taskCache/codebook-minecraft.jar");
