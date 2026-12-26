@@ -446,3 +446,51 @@ async fn dropped_items_land_on_glass_and_bottom_slabs() {
         );
     }
 }
+
+#[tokio::test]
+async fn player_moves_check_walls_ground_and_water_before_damage() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Diver");
+    level.tick().await;
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(4, -48, 4), water).await;
+    level.set_entity_transform(1, Vec3::new(4.5, -41., 4.5), None, None, false);
+    let go = |position| {
+        handle.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position,
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        })
+    };
+    go(Vec3::new(4.5, -46., 4.5));
+    level.tick().await;
+    assert!(!level.entity_transform(1).unwrap().on_ground);
+    assert_eq!(level.entity_living(1).unwrap().fall_distance, 5.);
+    let bottom = Vec3::new(4.5, -48., 4.5);
+    go(bottom);
+    level.tick().await;
+    assert_eq!(level.entity_position(1), Some(bottom));
+    assert_eq!(level.entity_health(1), Some(20.));
+    assert_eq!(level.entity_living(1).unwrap().fall_distance, 0.);
+    level.with_living_mut(1, |l| l.fall_distance = 7.);
+    level.handle_player_move_status(1, None, None, true);
+    assert_eq!(level.entity_health(1), Some(20.));
+    assert_eq!(level.entity_living(1).unwrap().fall_distance, 0.);
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    level.set_world_block(BlockPos::new(5, -48, 4), glass).await;
+    go(Vec3::new(6.5, -48., 4.5));
+    level.tick().await;
+    assert_eq!(level.entity_position(1), Some(bottom));
+    assert!(
+        level
+            .with_player(1, |p| p.pending_teleport_id.is_some())
+            .unwrap()
+    );
+}

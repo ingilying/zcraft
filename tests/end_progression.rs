@@ -168,6 +168,16 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
         chunk_unload_delay_secs: 60,
         runtime: DimensionRuntime::default(),
     });
+    // Jump over the solid frame at z=14 before dropping into the portal.
+    for z in [13.5, 15.5] {
+        handle.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(15.5, -46.75, z),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+    }
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
         position: Vec3::new(15.5, -48.0, 15.5),

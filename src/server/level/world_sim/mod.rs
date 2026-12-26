@@ -57,6 +57,10 @@ impl<'a> ChunkReadCache<'a> {
         self.last.as_ref().map(|(_, h)| h)
     }
 
+    pub(in crate::server::level) fn is_loaded(&mut self, cpos: crate::core::ChunkPos) -> bool {
+        self.chunk_handle(cpos).is_some()
+    }
+
     #[inline]
     pub(in crate::server::level) fn get_block(&mut self, pos: BlockPos) -> u32 {
         let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {

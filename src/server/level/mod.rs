@@ -21,6 +21,7 @@ mod mob_physics;
 mod net;
 mod player_actions;
 mod player_data;
+mod player_movement;
 mod player_state;
 mod profile;
 mod projectiles;
@@ -77,7 +78,7 @@ use crate::entity::{
     Ageable, CreeperState, EnderDragonFight, EntityId, EntityIdentity, EntityStore,
     ExperienceOrbData, FallingBlockData, GameMode, HandEquipment, ItemEntityData, ItemStack,
     LivingStats, MobCore, MobKind, PlayerBundle, PlayerState, ProjectileData, Transform,
-    VehicleData, Velocity, VillagerState, calculate_fall_damage,
+    VehicleData, Velocity, VillagerState,
 };
 use crate::protocol::packets::{
     ClientboundPlayerPositionPacket, ProfileProperty, encode_add_entity_full,
@@ -1036,16 +1037,16 @@ impl ServerLevel {
             self.profile.mark(TickPhase::Survival);
             self.tick_environment();
             self.profile.mark(TickPhase::Environment);
-            self.tick_item_entities();
-            self.profile.mark(TickPhase::Items);
-            self.tick_experience_orbs();
-            self.profile.mark(TickPhase::Experience);
             let pushed = systems::movement::push_by_water(
                 &mut self.entities,
                 world_sim::DimChunkCache::new(&self.dimensions, &self.chunks),
             );
             self.profile.count(TickPhase::FluidPush, pushed);
             self.profile.mark(TickPhase::FluidPush);
+            self.tick_item_entities();
+            self.profile.mark(TickPhase::Items);
+            self.tick_experience_orbs();
+            self.profile.mark(TickPhase::Experience);
             self.tick_vehicles();
             self.profile.mark(TickPhase::Vehicles);
             self.tick_villager_restock();
@@ -1525,7 +1526,10 @@ impl ServerLevel {
         };
         self.events.dispatch(&mut ev);
 
-        if ev.cancelled {
+        let contact = (!ev.cancelled && player_movement::valid_motion(from, ev.to, yaw, pitch))
+            .then(|| self.player_contact(entity_id, from, ev.to, on_ground))
+            .flatten();
+        let Some(contact) = contact else {
             let tp_id = self.next_teleport_id();
             if let Some(player) = self.entities.player_mut(entity_id) {
                 player.pending_teleport_id = Some(tp_id);
@@ -1548,14 +1552,13 @@ impl ServerLevel {
                 OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, rollback.encode()),
             );
             return;
-        }
-
+        };
+        let on_ground = contact.grounded;
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
 
-        let (flying, sprinting, is_survival) = self
+        let (sprinting, is_survival) = self
             .with_player(entity_id, |p| {
                 (
-                    p.flying || p.fall_flying,
                     p.sprinting,
                     matches!(
                         p.game_mode,
@@ -1563,18 +1566,8 @@ impl ServerLevel {
                     ),
                 )
             })
-            .unwrap_or((false, false, false));
-        let in_water = {
-            let dim_str = self
-                .entities
-                .dimension(entity_id)
-                .unwrap_or_else(|| crate::world::DIM_OVERWORLD.to_owned());
-            let st = self.get_world_block_sync(&dim_str, ev.to.block_pos());
-            crate::core::GameRegistries::global()
-                .block_name_from_state(st)
-                .as_deref()
-                == Some("minecraft:water")
-        };
+            .unwrap_or((false, false));
+        let in_water = contact.water;
         let fall_damage = if let Some(living) = self.entities.living_mut(entity_id) {
             if is_survival {
                 let horiz_dist = ((ev.to.x - from.x).powi(2) + (ev.to.z - from.z).powi(2)).sqrt();
@@ -1590,25 +1583,12 @@ impl ServerLevel {
                     );
                 }
             }
-            if flying {
-                living.fall_distance = 0.0;
-                0.0
-            } else {
-                let dy = ev.to.y - from.y;
-                if dy < 0.0 {
-                    living.fall_distance += -dy;
-                }
-                if on_ground {
-                    let dmg = calculate_fall_damage(living.fall_distance);
-                    living.fall_distance = 0.0;
-                    dmg
-                } else {
-                    if dy > 0.0 {
-                        living.fall_distance = 0.0;
-                    }
-                    0.0
-                }
-            }
+            crate::entity::physics::track_fall(
+                &mut living.fall_distance,
+                ev.to.y - from.y,
+                on_ground,
+                contact.reset_fall,
+            )
         } else {
             0.0
         };
@@ -1629,32 +1609,28 @@ impl ServerLevel {
         pitch: Option<f32>,
         on_ground: bool,
     ) {
-        let Some((tf, living, player)) = self.entities.query_one_mut::<(
-            &mut Transform,
-            Option<&mut LivingStats>,
-            Option<&PlayerState>,
-        )>(entity_id) else {
+        let Some(pos) = self.entities.position(entity_id) else {
             return;
         };
-        let pos = tf.position;
-        tf.set_transform(pos, yaw, pitch, on_ground);
-
-        let flying = player.is_some_and(|p| p.flying);
-        let fall_damage = if let Some(living) = living {
-            if flying {
-                living.fall_distance = 0.0;
-                0.0
-            } else if on_ground {
-                let dmg = calculate_fall_damage(living.fall_distance);
-                living.fall_distance = 0.0;
-                dmg
-            } else {
-                0.0
-            }
-        } else {
-            0.0
+        if !player_movement::valid_motion(pos, pos, yaw, pitch) {
+            return;
+        }
+        let Some(contact) = self.player_contact(entity_id, pos, pos, on_ground) else {
+            return;
         };
-
+        let Some((tf, living)) = self
+            .entities
+            .query_one_mut::<(&mut Transform, &mut LivingStats)>(entity_id)
+        else {
+            return;
+        };
+        tf.set_transform(pos, yaw, pitch, contact.grounded);
+        let fall_damage = crate::entity::physics::track_fall(
+            &mut living.fall_distance,
+            0.,
+            contact.grounded,
+            contact.reset_fall,
+        );
         if fall_damage > 0.0 {
             self.hurt(entity_id, None, DamageKind::Fall, fall_damage);
         }
