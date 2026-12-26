@@ -69,11 +69,12 @@ impl CommandTree {
         // /seed
         tree.add_literal(0, "seed", true, permission::GAMEMASTER);
 
-        // /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]
+        // /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>] | /tp <player>
         let tp = tree.add_literal(0, "tp", false, permission::GAMEMASTER);
         let x = tree.add_arg(tp, "x", ArgParser::Double, false);
         let y = tree.add_arg(x, "y", ArgParser::Double, false);
         tree.add_arg(y, "z", ArgParser::Double, true);
+        tree.add_arg(tp, "player", ArgParser::SingleWord, true);
 
         // /dimension <overworld|nether|end>
         let dim = tree.add_literal(0, "dimension", false, permission::GAMEMASTER);
@@ -453,11 +454,16 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         return;
     }
 
+    if args.len() == 1 {
+        teleport_to_player(level, entity_id, args[0]).await;
+        return;
+    }
+
     if args.len() != 3 {
         send_reply(
             level,
             entity_id,
-            "Usage: /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>]",
+            "Usage: /tp <x> <y> <z> | /tp <dimension> [<x> <y> <z>] | /tp <player>",
         );
         return;
     }
@@ -478,10 +484,20 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         send_reply(level, entity_id, "Invalid teleport destination.");
         return;
     }
-    let Some(tf) = level.entity_transform(entity_id) else {
-        return;
-    };
     let new_pos = Vec3::new(x, y, z);
+    if teleport_entity_to(level, entity_id, new_pos) {
+        send_reply(
+            level,
+            entity_id,
+            &format!("Teleported to ({x:.1}, {y:.1}, {z:.1})"),
+        );
+    }
+}
+
+fn teleport_entity_to(level: &mut ServerLevel, entity_id: EntityId, new_pos: Vec3) -> bool {
+    let Some(tf) = level.entity_transform(entity_id) else {
+        return false;
+    };
     level.cancel_player_actions(entity_id);
     level.dismount_vehicle(entity_id);
     level.set_entity_velocity(entity_id, Vec3::ZERO);
@@ -492,10 +508,50 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         .unwrap_or(false);
     level.handle_player_move(entity_id, new_pos, None, None, grounded);
     level.send_player_position(entity_id, new_pos, tf.yaw, tf.pitch);
+    true
+}
+
+async fn teleport_to_player(level: &mut ServerLevel, entity_id: EntityId, target_name: &str) {
+    let target_lower = target_name.to_ascii_lowercase();
+    let found = level
+        .entities
+        .query::<(&EntityIdentity, &PlayerState, &Transform)>()
+        .iter()
+        .find(|(_, p, _)| p.name.to_ascii_lowercase() == target_lower)
+        .map(|(ident, p, tf)| (ident.dimension.clone(), p.name.clone(), tf.position));
+
+    if let Some((target_dim, resolved_name, pos)) = found {
+        let current_dim = level.entity_dimension(entity_id).to_owned();
+        let moved = if target_dim == current_dim {
+            teleport_entity_to(level, entity_id, pos)
+        } else {
+            level
+                .transfer_player_dimension(entity_id, &target_dim, Some(pos))
+                .await
+        };
+        if moved {
+            send_reply(level, entity_id, &format!("Teleported to {resolved_name}"));
+        } else {
+            send_reply(
+                level,
+                entity_id,
+                &format!("Could not teleport to {resolved_name}."),
+            );
+        }
+        return;
+    }
+
+    if let Some(coord_tx) = &level.coordinator_tx {
+        let _ = coord_tx.send(super::level::CoordinatorEvent::TeleportToPlayer {
+            requester_id: entity_id,
+            target_name: target_name.to_owned(),
+        });
+        return;
+    }
     send_reply(
         level,
         entity_id,
-        &format!("Teleported to ({x:.1}, {y:.1}, {z:.1})"),
+        &format!("No player named '{target_name}' is online."),
     );
 }
 
@@ -860,6 +916,84 @@ mod tests {
         assert_eq!(
             decode_system_chat(&reply.body).unwrap(),
             ("Seed: [-424242424242]".to_owned(), false)
+        );
+    }
+
+    #[tokio::test]
+    async fn tp_command_teleports_to_named_player() {
+        use std::sync::{Arc, atomic::AtomicI32};
+        use tokio::sync::watch;
+        use uuid::Uuid;
+
+        use crate::core::Vec3;
+        use crate::protocol::packets::decode_system_chat;
+        use crate::server::{LevelAction, TickMetrics, outbound_channel};
+        use crate::world::{ChunkManager, SuperflatGenerator};
+
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown, _) = watch::channel(false);
+        let (mut level, handle) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(10)),
+            shutdown,
+        );
+        level.enforce_op = true;
+        level.add_op("Alice".to_owned());
+
+        let (alice_tx, mut alice_rx) = outbound_channel();
+        let (bob_tx, mut bob_rx) = outbound_channel();
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::from_u128(1),
+            name: "Alice".to_owned(),
+            properties: Vec::new(),
+            view_distance: 2,
+            tx: alice_tx,
+        });
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 2,
+            uuid: Uuid::from_u128(2),
+            name: "Bob".to_owned(),
+            properties: Vec::new(),
+            view_distance: 2,
+            tx: bob_tx,
+        });
+        level.tick().await;
+        while alice_rx.try_recv().is_ok() {}
+        while bob_rx.try_recv().is_ok() {}
+
+        let destination = Vec3::new(12.0, 70.0, 34.0);
+        level.handle_player_move(2, destination, None, None, true);
+        execute_command(&mut level, 1, "/tp bob").await;
+
+        let reply = loop {
+            let pkt = alice_rx.try_recv().expect("tp reply");
+            if pkt.id == ids::PLAY_CB_SYSTEM_CHAT {
+                break pkt;
+            }
+        };
+        assert_eq!(
+            decode_system_chat(&reply.body).unwrap(),
+            ("Teleported to Bob".to_owned(), false)
+        );
+        let pos = level.entities.position(1).expect("Alice position");
+        assert!((pos.x - destination.x).abs() < 1e-6);
+        assert!((pos.y - destination.y).abs() < 1e-6);
+        assert!((pos.z - destination.z).abs() < 1e-6);
+
+        execute_command(&mut level, 1, "/tp Nobody").await;
+        let reply = loop {
+            let pkt = alice_rx.try_recv().expect("not found reply");
+            if pkt.id == ids::PLAY_CB_SYSTEM_CHAT {
+                break pkt;
+            }
+        };
+        assert_eq!(
+            decode_system_chat(&reply.body).unwrap(),
+            ("No player named 'Nobody' is online.".to_owned(), false)
         );
     }
 }

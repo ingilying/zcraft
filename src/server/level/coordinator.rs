@@ -83,6 +83,11 @@ pub enum CoordinatorEvent {
     },
     /// Global system chat broadcast originating in `from_dim` to be forwarded to all other dimensions.
     GlobalSystemChat { from_dim: String, message: String },
+    /// Teleports a player to another online player possibly owned by a different dimension actor.
+    TeleportToPlayer {
+        requester_id: EntityId,
+        target_name: String,
+    },
     /// Overworld clock tick update propagated to secondary dimensions.
     ClockSync { current_tick: u64, day_time: i64 },
     /// Requests every `DimensionActor` (except `exclude_dim`, already saved locally) to flush dirty chunks.
@@ -1097,6 +1102,16 @@ impl ServerCoordinator {
         self.shutdown().await;
     }
 
+    fn send_system_chat_to(&self, entity_id: EntityId, message: &str) {
+        if let Some(player) = self.global_players.get(&entity_id)
+            && let Ok(body) = encode_system_chat(message, false)
+        {
+            let _ = player
+                .tx
+                .send(OutboundPacket::new(ids::PLAY_CB_SYSTEM_CHAT, body));
+        }
+    }
+
     async fn handle_event(&mut self, ev: CoordinatorEvent) {
         match ev {
             CoordinatorEvent::RequestTransfer {
@@ -1171,6 +1186,70 @@ impl ServerCoordinator {
                             let _ = handle.send(DimensionMessage::BroadcastPacket(pkt.clone()));
                         }
                     }
+                }
+            }
+            CoordinatorEvent::TeleportToPlayer {
+                requester_id,
+                target_name,
+            } => {
+                let target_lower = target_name.to_ascii_lowercase();
+                let target = self
+                    .global_players
+                    .iter()
+                    .find(|(_, p)| p.name.to_ascii_lowercase() == target_lower)
+                    .map(|(&id, p)| (id, p.name.clone(), p.dim_id.clone()));
+                let Some((target_id, resolved_name, target_dim)) = target else {
+                    self.send_system_chat_to(
+                        requester_id,
+                        &format!("No player named '{target_name}' is online."),
+                    );
+                    return;
+                };
+                let Some(from_dim) = self.entity_routes.get(&requester_id).cloned() else {
+                    return;
+                };
+                if from_dim == target_dim {
+                    return;
+                }
+                let Some(handle) = self.dimensions.get(&target_dim).cloned() else {
+                    self.send_system_chat_to(
+                        requester_id,
+                        &format!("Could not teleport to {resolved_name}."),
+                    );
+                    return;
+                };
+                let target_pos = handle.player_positions().await.and_then(|positions| {
+                    positions
+                        .into_iter()
+                        .find(|(id, _)| *id == target_id)
+                        .map(|(_, pos)| pos)
+                });
+                let Some(target_pos) = target_pos else {
+                    self.send_system_chat_to(
+                        requester_id,
+                        &format!("Could not teleport to {resolved_name}."),
+                    );
+                    return;
+                };
+                let ok = self
+                    .transfer_entity_between(
+                        requester_id,
+                        &from_dim,
+                        &target_dim,
+                        PortalArrival::Direct(Some(target_pos)),
+                        true,
+                    )
+                    .await;
+                if ok {
+                    self.send_system_chat_to(
+                        requester_id,
+                        &format!("Teleported to {resolved_name}"),
+                    );
+                } else {
+                    self.send_system_chat_to(
+                        requester_id,
+                        &format!("Could not teleport to {resolved_name}."),
+                    );
                 }
             }
             CoordinatorEvent::ClockSync {
