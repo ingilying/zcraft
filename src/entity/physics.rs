@@ -27,6 +27,8 @@ pub struct CollisionResult {
     pub vertical_collision: bool,
 }
 
+#[cfg(test)]
+mod benchmark;
 mod collision;
 mod environment;
 pub use collision::resolve_aabb_movement;
