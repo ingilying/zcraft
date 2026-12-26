@@ -439,16 +439,9 @@ async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
 }
 
 fn current_rss_mib() -> f64 {
-    let pid = std::process::id().to_string();
-    if let Ok(output) = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        && let Ok(text) = String::from_utf8(output.stdout)
-        && let Ok(kb) = text.trim().parse::<u64>()
-    {
-        return kb as f64 / 1024.0;
-    }
-    0.0
+    memory_stats::memory_stats()
+        .map(|stats| stats.physical_mem as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0)
 }
 
 async fn bench_phase7_500_players_5000_entities(

@@ -436,33 +436,7 @@ impl TickMetrics {
 
 /// Samples current process resident memory (RSS) in MiB without `unsafe` code.
 fn sample_process_rss_mib() -> Option<f64> {
-    // Linux fast path: `/proc/self/statm` field 1 is resident pages (typically 4 KiB).
-    #[cfg(target_os = "linux")]
-    if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
-        && let Some(pages) = statm
-            .split_whitespace()
-            .nth(1)
-            .and_then(|v| v.parse::<u64>().ok())
-    {
-        return Some((pages * 4096) as f64 / (1024.0 * 1024.0));
-    }
-
-    // macOS / BSD / Unix fallback: `ps -o rss= -p <pid>` reports KiB.
-    #[cfg(unix)]
-    {
-        let pid = std::process::id().to_string();
-        if let Ok(output) = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid])
-            .output()
-            && output.status.success()
-            && let Ok(text) = std::str::from_utf8(&output.stdout)
-            && let Ok(kib) = text.trim().parse::<u64>()
-        {
-            return Some(kib as f64 / 1024.0);
-        }
-    }
-
-    None
+    memory_stats::memory_stats().map(|stats| stats.physical_mem as f64 / (1024.0 * 1024.0))
 }
 
 #[cfg(test)]
