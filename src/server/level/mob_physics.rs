@@ -1,5 +1,5 @@
 //! Server-side rigid-body physics for mobs: gravity, velocity integration, drag,
-//! accurate block-shape AABB sweeping (`Y -> X -> Z`), step-up, fall distance and
+//! accurate block-shape AABB sweeping, step-up, fall distance and
 //! water/air/climbing movement modes.
 //!
 //! AI goals only set [`MoveIntent::velocity`] (desired velocity in blocks/tick) and
@@ -10,31 +10,25 @@
 use std::sync::OnceLock;
 
 use crate::core::{Aabb, BlockPos, BlockStateTable, GameRegistries, Vec3};
-use crate::entity::physics::{LIVING_GRAVITY, VERTICAL_DRAG, calculate_fall_damage};
+use crate::entity::physics::{
+    CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, calculate_fall_damage, offset_aabb,
+    resolve_block_movement,
+};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, MobCore,
     MoveIntent, Transform, Velocity,
 };
 use crate::world::path_type::kind as path_type;
-use crate::world::{BlockCollisionTable, BlockLightTable, BlockPathTypeTable};
+use crate::world::{BlockLightTable, BlockPathTypeTable};
 
 use super::ServerLevel;
 use super::mob_ai::{NavigationKind, can_open_wooden_door, navigation_kind};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 
-const EPS: f64 = 1e-7;
 /// Vanilla `LivingEntity#getMaxUpStep` for mobs (blocks).
 const STEP_HEIGHT: f64 = 0.6;
 /// Vanilla jump impulse (`0.42` blocks/tick) that clears a one-block obstacle (`~1.252` peak).
 const JUMP_VELOCITY: f64 = 0.42;
-
-#[derive(Debug, Clone, Copy)]
-struct MoveResult {
-    delta: Vec3,
-    on_ground: bool,
-    horizontal_collision: bool,
-    vertical_collision: bool,
-}
 
 impl ServerLevel {
     /// Advances physical movement for every active mob. Returns landing fall damage events.
@@ -195,32 +189,18 @@ fn step_mob(
     };
 
     let aabb = collider.bounding_box(old_pos);
-    let res = resolve_shape_move(cache, aabb, vel, pass_open_wood_door);
-    let mut new_pos = Vec3::new(
+    let step = if matches!(nav, NavigationKind::Ground | NavigationKind::Amphibious) && !in_water {
+        STEP_HEIGHT
+    } else {
+        0.
+    };
+    let res = resolve_shape_move(cache, aabb, vel, pass_open_wood_door, step, tf.on_ground);
+    let new_pos = Vec3::new(
         old_pos.x + res.delta.x,
         old_pos.y + res.delta.y,
         old_pos.z + res.delta.z,
     );
-    let mut on_ground = res.on_ground;
-
-    // Walk up slabs/stairs without teleporting. Full blocks require the AI jump intent.
-    let can_step = matches!(nav, NavigationKind::Ground | NavigationKind::Amphibious)
-        && !in_water
-        && tf.on_ground
-        && res.horizontal_collision;
-    if can_step
-        && let Some(stepped) = try_step_up(
-            cache,
-            collider,
-            old_pos,
-            Vec3::new(vel.x, 0.0, vel.z),
-            STEP_HEIGHT,
-            pass_open_wood_door,
-        )
-    {
-        new_pos = stepped;
-        on_ground = true;
-    }
+    let on_ground = res.on_ground;
 
     // Refuse to cross into an unloaded chunk so active mobs near view borders cannot drop out.
     if !cache.is_loaded(new_pos.block_pos().chunk_pos()) {
@@ -265,6 +245,8 @@ fn step_mob(
     }
 
     // Post-move velocity decay & gravity (`LivingEntity#travelInAir` / `travelInWater`).
+    let mut remaining = vel;
+    res.stop_blocked_axes(&mut remaining);
     velocity.0 = match post_mode {
         PostMoveMode::Land { friction } => {
             let post_vy = if on_ground || res.vertical_collision {
@@ -273,15 +255,15 @@ fn step_mob(
                 moved.y
             };
             Vec3::new(
-                moved.x * friction,
+                remaining.x * friction,
                 (post_vy - LIVING_GRAVITY) * VERTICAL_DRAG,
-                moved.z * friction,
+                remaining.z * friction,
             )
         }
         PostMoveMode::Climb { friction } => Vec3::new(
-            moved.x * friction,
+            remaining.x * friction,
             if on_ground { 0.0 } else { moved.y },
-            moved.z * friction,
+            remaining.z * friction,
         ),
         PostMoveMode::InWater { drag } => {
             let mut vy = if res.vertical_collision {
@@ -296,21 +278,23 @@ fn step_mob(
                     offset_aabb(collider.bounding_box(new_pos), 0.0, STEP_HEIGHT, 0.0),
                     Vec3::new(vel.x, 0.0, vel.z),
                     pass_open_wood_door,
+                    0.,
+                    false,
                 )
                 .horizontal_collision
             {
                 vy = 0.3;
             }
-            Vec3::new(moved.x * drag, vy, moved.z * drag)
+            Vec3::new(remaining.x * drag, vy, remaining.z * drag)
         }
         PostMoveMode::FluidOrAir { drag } => Vec3::new(
-            moved.x * drag,
+            remaining.x * drag,
             if res.vertical_collision {
                 0.0
             } else {
                 moved.y * drag
             },
-            moved.z * drag,
+            remaining.z * drag,
         ),
     };
 
@@ -360,74 +344,6 @@ pub(super) fn is_water(state: u32) -> bool {
     table.get(state as usize).copied().unwrap_or(false)
 }
 
-fn expand_aabb(a: Aabb, dx: f64, dy: f64, dz: f64) -> Aabb {
-    Aabb {
-        min_x: if dx < 0.0 { a.min_x + dx } else { a.min_x },
-        min_y: if dy < 0.0 { a.min_y + dy } else { a.min_y },
-        min_z: if dz < 0.0 { a.min_z + dz } else { a.min_z },
-        max_x: if dx > 0.0 { a.max_x + dx } else { a.max_x },
-        max_y: if dy > 0.0 { a.max_y + dy } else { a.max_y },
-        max_z: if dz > 0.0 { a.max_z + dz } else { a.max_z },
-    }
-}
-
-fn offset_aabb(a: Aabb, dx: f64, dy: f64, dz: f64) -> Aabb {
-    Aabb {
-        min_x: a.min_x + dx,
-        min_y: a.min_y + dy,
-        min_z: a.min_z + dz,
-        max_x: a.max_x + dx,
-        max_y: a.max_y + dy,
-        max_z: a.max_z + dz,
-    }
-}
-
-fn overlapping_blocks(a: Aabb) -> impl Iterator<Item = BlockPos> {
-    let min_x = (a.min_x - EPS).floor() as i32;
-    let max_x = (a.max_x + EPS).floor() as i32;
-    // Include `min_y - 1` so 1.5-block-tall collision shapes (fences, walls, fence gates)
-    // below the swept AABB are always tested, matching Paper's `BlockCollisions`.
-    let min_y = (a.min_y - EPS).floor() as i32 - 1;
-    let max_y = (a.max_y + EPS).floor() as i32;
-    let min_z = (a.min_z - EPS).floor() as i32;
-    let max_z = (a.max_z + EPS).floor() as i32;
-    (min_y..=max_y).flat_map(move |y| {
-        (min_z..=max_z).flat_map(move |z| (min_x..=max_x).map(move |x| BlockPos::new(x, y, z)))
-    })
-}
-
-fn overlaps_xz(a: Aabb, b: &Aabb) -> bool {
-    a.max_x > b.min_x + EPS
-        && a.min_x < b.max_x - EPS
-        && a.max_z > b.min_z + EPS
-        && a.min_z < b.max_z - EPS
-}
-
-fn overlaps_yz(a: Aabb, b: &Aabb) -> bool {
-    a.max_y > b.min_y + EPS
-        && a.min_y < b.max_y - EPS
-        && a.max_z > b.min_z + EPS
-        && a.min_z < b.max_z - EPS
-}
-
-fn overlaps_xy(a: Aabb, b: &Aabb) -> bool {
-    a.max_x > b.min_x + EPS
-        && a.min_x < b.max_x - EPS
-        && a.max_y > b.min_y + EPS
-        && a.min_y < b.max_y - EPS
-}
-
-fn world_box(shape: [f64; 6], block: BlockPos) -> Aabb {
-    Aabb::new(
-        f64::from(block.x) + shape[0],
-        f64::from(block.y) + shape[1],
-        f64::from(block.z) + shape[2],
-        f64::from(block.x) + shape[3],
-        f64::from(block.y) + shape[4],
-        f64::from(block.z) + shape[5],
-    )
-}
-
 fn is_open_wooden_door(state: u32) -> bool {
     if BlockPathTypeTable::global().type_id(state) != path_type::DOOR_OPEN {
         return false;
@@ -438,135 +354,22 @@ fn is_open_wooden_door(state: u32) -> bool {
     name.ends_with("_door") && !name.starts_with("minecraft:iron_")
 }
 
-/// Sweeps `delta` against every Paper collision box (`Y`, then `X`, then `Z`), matching
-/// vanilla `Entity.collide` ordering while supporting slabs, stairs, fences and other
-/// non-full-cube shapes.
 fn resolve_shape_move(
     cache: &mut OwnedChunkReadCache,
     aabb: Aabb,
     delta: Vec3,
     pass_open_wood_door: bool,
-) -> MoveResult {
-    let table = BlockCollisionTable::global();
-    let mut cur = aabb;
-    let mut dx = delta.x;
-    let mut dy = delta.y;
-    let mut dz = delta.z;
-
-    if dy != 0.0 {
-        let swept = expand_aabb(cur, 0.0, dy, 0.0);
-        for pos in overlapping_blocks(swept) {
-            let state = cache.get_block(pos);
-            if pass_open_wood_door && is_open_wooden_door(state) {
-                continue;
-            }
-            for shape in table.boxes(state) {
-                let bb = world_box(*shape, pos);
-                if overlaps_xz(cur, &bb) {
-                    if dy > 0.0 && cur.max_y <= bb.min_y + EPS {
-                        dy = dy.min(bb.min_y - cur.max_y);
-                    } else if dy < 0.0 && cur.min_y >= bb.max_y - EPS {
-                        dy = dy.max(bb.max_y - cur.min_y);
-                    }
-                }
-            }
-        }
-        cur = offset_aabb(cur, 0.0, dy, 0.0);
-    }
-
-    if dx != 0.0 {
-        let swept = expand_aabb(cur, dx, 0.0, 0.0);
-        for pos in overlapping_blocks(swept) {
-            let state = cache.get_block(pos);
-            if pass_open_wood_door && is_open_wooden_door(state) {
-                continue;
-            }
-            for shape in table.boxes(state) {
-                let bb = world_box(*shape, pos);
-                if overlaps_yz(cur, &bb) {
-                    if dx > 0.0 && cur.max_x <= bb.min_x + EPS {
-                        dx = dx.min(bb.min_x - cur.max_x);
-                    } else if dx < 0.0 && cur.min_x >= bb.max_x - EPS {
-                        dx = dx.max(bb.max_x - cur.min_x);
-                    }
-                }
-            }
-        }
-        cur = offset_aabb(cur, dx, 0.0, 0.0);
-    }
-
-    if dz != 0.0 {
-        let swept = expand_aabb(cur, 0.0, 0.0, dz);
-        for pos in overlapping_blocks(swept) {
-            let state = cache.get_block(pos);
-            if pass_open_wood_door && is_open_wooden_door(state) {
-                continue;
-            }
-            for shape in table.boxes(state) {
-                let bb = world_box(*shape, pos);
-                if overlaps_xy(cur, &bb) {
-                    if dz > 0.0 && cur.max_z <= bb.min_z + EPS {
-                        dz = dz.min(bb.min_z - cur.max_z);
-                    } else if dz < 0.0 && cur.min_z >= bb.max_z - EPS {
-                        dz = dz.max(bb.max_z - cur.min_z);
-                    }
-                }
-            }
-        }
-    }
-
-    let vertical_collision = (dy - delta.y).abs() > 1e-9;
-    let horizontal_collision = (dx - delta.x).abs() > 1e-9 || (dz - delta.z).abs() > 1e-9;
-    MoveResult {
-        delta: Vec3::new(dx, dy, dz),
-        on_ground: vertical_collision && delta.y < 0.0,
-        horizontal_collision,
-        vertical_collision,
-    }
-}
-
-fn try_step_up(
-    cache: &mut OwnedChunkReadCache,
-    collider: Collider,
-    pos: Vec3,
-    horizontal_delta: Vec3,
     step: f64,
-    pass_open_wood_door: bool,
-) -> Option<Vec3> {
-    if horizontal_delta.x == 0.0 && horizontal_delta.z == 0.0 {
-        return None;
-    }
-    let base = collider.bounding_box(pos);
-    let up = resolve_shape_move(cache, base, Vec3::new(0.0, step, 0.0), pass_open_wood_door);
-    if up.delta.y < step - 1e-6 {
-        return None;
-    }
-    let raised_aabb = offset_aabb(base, 0.0, up.delta.y, 0.0);
-    let moved = resolve_shape_move(
-        cache,
-        raised_aabb,
-        Vec3::new(horizontal_delta.x, 0.0, horizontal_delta.z),
-        pass_open_wood_door,
-    );
-    if moved.horizontal_collision {
-        return None;
-    }
-    let horiz_aabb = offset_aabb(raised_aabb, moved.delta.x, 0.0, moved.delta.z);
-    let down = resolve_shape_move(
-        cache,
-        horiz_aabb,
-        Vec3::new(0.0, -up.delta.y, 0.0),
-        pass_open_wood_door,
-    );
-    let new_y = pos.y + up.delta.y + down.delta.y;
-    if new_y <= pos.y + 1e-6 || new_y > pos.y + step + 1e-6 {
-        return None;
-    }
-    Some(Vec3::new(
-        pos.x + moved.delta.x,
-        new_y,
-        pos.z + moved.delta.z,
-    ))
+    grounded: bool,
+) -> CollisionResult {
+    resolve_block_movement(aabb, delta, step, grounded, |pos| {
+        let state = cache.get_block(pos);
+        if pass_open_wood_door && is_open_wooden_door(state) {
+            0
+        } else {
+            state
+        }
+    })
 }
 
 #[cfg(test)]
@@ -694,6 +497,8 @@ mod tests {
             &mut cache,
             Collider::for_mob(MobKind::Zombie, false).bounding_box(start),
             Vec3::new(1., 0., 0.),
+            false,
+            0.,
             false,
         );
         assert!(moved.horizontal_collision);

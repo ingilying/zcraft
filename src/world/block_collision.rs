@@ -41,7 +41,7 @@ impl BlockCollisionTable {
             .any(|b| ray_hits_box(from, to, Self::world_box(*b, block)))
     }
 
-    fn world_box(b: [f64; 6], block: BlockPos) -> Aabb {
+    pub(crate) fn world_box(b: [f64; 6], block: BlockPos) -> Aabb {
         Aabb::new(
             f64::from(block.x) + b[0],
             f64::from(block.y) + b[1],
