@@ -218,6 +218,48 @@ def portal_comparison(jar, fixture, java, classpath, data_dir):
         print(client.stdout, end="")
 
 
+def physics_scene(console, case):
+    console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
+    console.command("tick freeze", "forceload add 0 0", "forceload add 1024 0")
+    for x in (2, 1026):
+        for _ in range(100):
+            if "[Server] READY" in console.command(f"execute if loaded {x} 80 2 run say READY"):
+                break
+        else:
+            raise RuntimeError(f"Missing physics chunk at {x}")
+    commands = []
+    for xyz, block, props in case["blocks"]:
+        state = ",".join(f"{k}={v}" for k, v in props.items())
+        commands.append(f"setblock {pos(xyz)} minecraft:{block}" + (f"[{state}]" if state else ""))
+    for item in case["items"]:
+        tag = item["name"]
+        commands.append(f'summon minecraft:item {pos(item["start"])} '
+                        f'{{Tags:["{tag}"],Item:{{id:"minecraft:stone",count:1}},Motion:[0d,0d,0d],PickupDelay:100s}}')
+        if "tp" in item:
+            commands.append(f'tp @e[tag={tag},limit=1] {pos(item["tp"])}')
+            # A stationary teleported item skips movement based on its runtime ID.
+            motion = ",".join(f"{v}d" for v in item["velocity"])
+            commands.append(f'data merge entity @e[tag={tag},limit=1] {{Motion:[{motion}]}}')
+    console.command(*commands)
+    samples = []
+    for tick in range(1, case["ticks"] + 1):
+        console.step(1)
+        for item in case["items"]:
+            tag = item["name"]
+            raw = console.command(f"data get entity @e[tag={tag},limit=1]")
+            def vector(key):
+                match = re.search(r'\b' + key + r'"?:\s*\[([^\]]+)\]', raw)
+                if not match:
+                    raise RuntimeError(f"Missing {key} at tick {tick}: {raw}")
+                return [float(v.strip().rstrip("dD")) for v in match[1].split(",")]
+            ground = re.search(r'\bOnGround"?:\s*(0b|1b|true|false)', raw)
+            if not ground:
+                raise RuntimeError(f"Missing ground flag: {raw}")
+            samples.append(dict(tick=tick, name=tag, position=vector("Pos"),
+                                velocity=vector("Motion"), grounded=ground[1] in ("1b", "true")))
+    return samples
+
+
 def main():
     if sys.argv[1] == "--end-portal":
         jar, fixture, java, classpath, data_dir = sys.argv[2:]
@@ -226,8 +268,12 @@ def main():
     jar, fixture = map(Path, sys.argv[1:])
     case = json.loads(fixture.read_text(encoding="utf-8"))
     with TemporaryDirectory(prefix="zcraft-paper-server-") as temp:
+        if "items" in case:
+            # Keep items ticking without a connected player.
+            (Path(temp) / "spigot.yml").write_text(
+                "world-settings:\n  default:\n    entity-activation-range:\n      misc: 0\n", encoding="utf-8")
         with paper_server(jar, Path(temp), "server-port=0\n") as console:
-            snapshots = scene(console, case)
+            snapshots = physics_scene(console, case) if "items" in case else scene(console, case)
         print(json.dumps(snapshots))
 
 

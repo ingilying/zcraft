@@ -69,7 +69,19 @@ fn current(
     unit(flow)
 }
 
-fn apply_currents(body: Aabb, vel: &mut Vec3, nether: bool, mut get: impl FnMut(BlockPos) -> u32) {
+fn apply_currents(body: Aabb, vel: &mut Vec3, nether: bool, get: impl FnMut(BlockPos) -> u32) {
+    apply_flow(body, vel, nether, true, get);
+}
+
+// ItemEntity refreshes currents after moving. Bubble columns are contact effects
+// and must not be applied a second time during that refresh.
+pub(in crate::server::level) fn apply_flow(
+    body: Aabb,
+    vel: &mut Vec3,
+    nether: bool,
+    include_columns: bool,
+    mut get: impl FnMut(BlockPos) -> u32,
+) {
     let mut water = Vec3::ZERO;
     let mut lava = Vec3::ZERO;
     let mut bubble = None;
@@ -82,7 +94,7 @@ fn apply_currents(body: Aabb, vel: &mut Vec3, nether: bool, mut get: impl FnMut(
         if depth < 0.001 {
             continue;
         }
-        if let Some(down) = cell.bubble_down {
+        if include_columns && let Some(down) = cell.bubble_down {
             let open = fluid_cell(above).is_none()
                 && BlockCollisionTable::global().boxes(above).is_empty();
             if bubble.is_none() || open {

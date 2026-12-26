@@ -1,0 +1,14 @@
+[
+  {"tick": 1, "name": "floor", "position": [2.5, 81.16, 2.5], "velocity": [0.0, -0.03920000076293945, 0.0], "grounded": false},
+  {"tick": 1, "name": "slab", "position": [6.5, 80.66, 2.5], "velocity": [0.0, -0.03920000076293945, 0.0], "grounded": false},
+  {"tick": 1, "name": "flow", "position": [10.513860000133514, 81.10050000002374, 2.5], "velocity": [0.02758280039520264, 0.0004900000328104948, 0.0], "grounded": false},
+  {"tick": 1, "name": "warp", "position": [1026.55, 81.16, 6.5], "velocity": [0.04900000095367432, -0.03920000076293945, 0.0], "grounded": false},
+  {"tick": 2, "name": "floor", "position": [2.5, 81.08079999923706, 2.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
+  {"tick": 2, "name": "slab", "position": [6.5, 80.58079999923706, 2.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
+  {"tick": 2, "name": "flow", "position": [10.555026972921329, 81.1014900000803, 2.5], "velocity": [0.05434363411725649, 0.0009702000743107886, 0.0], "grounded": false},
+  {"tick": 2, "name": "warp", "position": [1026.5990000009535, 81.08079999923706, 6.5], "velocity": [0.04802000186920168, -0.0776160022583008, 0.0], "grounded": false},
+  {"tick": 3, "name": "floor", "position": [2.5, 81.0, 2.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
+  {"tick": 3, "name": "slab", "position": [6.5, 80.5, 2.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
+  {"tick": 3, "name": "flow", "position": [10.622687171349188, 81.10296020017836, 2.5], "velocity": [0.08030699574981828, 0.0014407961241401654, 0.0], "grounded": false},
+  {"tick": 3, "name": "warp", "position": [1026.6470200028227, 81.0, 6.5], "velocity": [0.028235763938408022, 0.0, 0.0], "grounded": true}
+]

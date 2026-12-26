@@ -488,11 +488,8 @@ impl ServerLevel {
                     old_pos.z + res.delta.z,
                 );
                 if res.vertical_collision {
-                    vel.y = if res.on_ground && vel.y < -ITEM_GRAVITY {
-                        -vel.y * 0.5
-                    } else {
-                        0.0
-                    };
+                    // Ordinary blocks absorb vertical velocity before ItemEntity applies drag.
+                    vel.y = 0.;
                 }
                 res.stop_blocked_axes(&mut vel);
                 let horiz_drag = if res.on_ground {
@@ -526,8 +523,15 @@ impl ServerLevel {
                     tf.on_ground = res.on_ground;
                     tf.dirty = true;
                 }
-                velocity.0 = vel;
                 let item_aabb = col.bounding_box(tf.position);
+                super::systems::movement::apply_flow(
+                    item_aabb,
+                    &mut vel,
+                    dim == crate::world::DIM_THE_NETHER,
+                    false,
+                    |p| cache.get_block(p),
+                );
+                velocity.0 = vel;
 
                 item_data.age_ticks += 1;
                 if item_data.age_ticks >= ITEM_DESPAWN_AGE || new_pos.y < f64::from(min_y - 64) {

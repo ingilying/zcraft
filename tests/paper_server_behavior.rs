@@ -137,12 +137,12 @@ async fn zcraft_snapshots(scenario: &Scenario) -> Vec<Snapshot> {
     snapshots
 }
 
-fn paper_snapshots(jar: &Path) -> Vec<Snapshot> {
+fn paper_snapshots<T: serde::de::DeserializeOwned>(jar: &Path, fixture: &str) -> Vec<T> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("python3")
         .arg(root.join("tools/paper_server_behavior.py"))
         .arg(jar)
-        .arg(root.join(FIXTURE))
+        .arg(root.join(fixture))
         .output()
         .expect("run the Paper server snapshot driver with Python 3");
     assert!(
@@ -177,9 +177,166 @@ async fn hopper_lock_and_water_refill_at_fixed_ticks() {
         eprintln!("Skipping dedicated Paper comparison (ZCRAFT_PAPER_SERVER_JAR is unset)");
         return;
     };
-    let reference = paper_snapshots(Path::new(&jar));
+    let reference = paper_snapshots::<Snapshot>(Path::new(&jar), FIXTURE);
     assert_eq!(actual.len(), reference.len());
     for (actual, reference) in actual.iter().zip(&reference) {
         assert_eq!(actual, reference, "world snapshot at tick {}", actual.tick);
+    }
+}
+
+mod physics {
+    use super::*;
+    use std::collections::BTreeMap;
+    use zcraft::core::Vec3;
+    use zcraft::server::level::{LevelAction, outbound_channel};
+
+    #[derive(Deserialize)]
+    struct Scene {
+        ticks: u64,
+        blocks: Vec<(Position, String, BTreeMap<String, String>)>,
+        items: Vec<Item>,
+    }
+
+    #[derive(Deserialize)]
+    struct Item {
+        name: String,
+        start: [f64; 3],
+        tp: Option<[f64; 3]>,
+        #[serde(default)]
+        velocity: [f64; 3],
+    }
+
+    #[derive(Clone, Debug, Deserialize)]
+    struct Sample {
+        name: String,
+        tick: u64,
+        position: [f64; 3],
+        velocity: [f64; 3],
+        grounded: bool,
+    }
+
+    fn matches(a: &Sample, b: &Sample) -> bool {
+        a.name == b.name
+            && a.tick == b.tick
+            && a.grounded == b.grounded
+            && a.position
+                .iter()
+                .chain(&a.velocity)
+                .zip(b.position.iter().chain(&b.velocity))
+                .all(|(x, y)| (x - y).abs() <= 1e-6)
+    }
+
+    fn compare(actual: &[Sample], paper: &[Sample]) {
+        assert!(!paper.is_empty());
+        assert_eq!(actual.len(), paper.len());
+        for (i, (a, b)) in actual.iter().zip(paper).enumerate() {
+            if !matches(a, b) {
+                let previous = actual[..i].iter().rfind(|s| s.name == a.name);
+                panic!(
+                    "First divergence at tick {} for {}\nprevious={previous:?}\nactual={a:?}\nPaper={b:?}",
+                    b.tick, b.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn detects_velocity_and_ground_changes() {
+        let samples: Vec<Sample> =
+            serde_json::from_str(include_str!("fixtures/physics/paper.json")).unwrap();
+        let original = &samples[0];
+        let mut changed = original.clone();
+        changed.velocity[1] += 0.001;
+        assert!(!matches(original, &changed));
+        changed.velocity = original.velocity;
+        changed.grounded = !changed.grounded;
+        assert!(!matches(original, &changed));
+    }
+
+    #[tokio::test]
+    async fn item_trajectories() {
+        let scene: Scene =
+            serde_json::from_str(include_str!("fixtures/physics/items.json")).unwrap();
+        let reference: Vec<Sample> =
+            serde_json::from_str(include_str!("fixtures/physics/paper.json")).unwrap();
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown, _) = watch::channel(false);
+        let (mut level, h) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100)),
+            shutdown,
+        );
+        // Maintain activation at both ends of the teleport, without affecting pickups.
+        let (tx, _rx) = outbound_channel();
+        h.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: uuid::Uuid::nil(),
+            name: "Observer".into(),
+            properties: Vec::new(),
+            view_distance: 1,
+            tx,
+        });
+        level.tick().await;
+        level
+            .dimensions
+            .get_mut(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .entity_activation
+            .items = 2048;
+        for (pos, name, props) in scene.blocks {
+            let state = BlockStateTable::global()
+                .state_id(
+                    &format!("minecraft:{name}"),
+                    &props.into_iter().collect::<Vec<_>>(),
+                )
+                .unwrap();
+            level.set_world_block(block_pos(pos), state).await;
+        }
+        let vec = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        let mut ids = Vec::new();
+        for item in scene.items {
+            let id = level
+                .spawn_item_entity(
+                    ItemStack::from_name("minecraft:stone", 1).unwrap(),
+                    vec(item.start),
+                    100,
+                )
+                .unwrap();
+            if let Some(dest) = item.tp {
+                assert!(level.set_entity_transform(id, vec(dest), None, None, true));
+            }
+            assert!(level.set_entity_velocity(id, vec(item.velocity)));
+            ids.push((item.name, id));
+        }
+        let mut actual = Vec::new();
+        for tick in 1..=scene.ticks {
+            level.tick().await;
+            for (name, id) in &ids {
+                let tf = level.entity_transform(*id).unwrap();
+                let p = tf.position;
+                let v = level.entity_velocity(*id).unwrap();
+                actual.push(Sample {
+                    name: name.clone(),
+                    tick,
+                    position: [p.x, p.y, p.z],
+                    velocity: [v.x, v.y, v.z],
+                    grounded: tf.on_ground,
+                });
+            }
+        }
+        compare(&actual, &reference);
+        if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
+            let live =
+                paper_snapshots::<Sample>(Path::new(&jar), "tests/fixtures/physics/items.json");
+            compare(&live, &reference);
+        } else {
+            assert!(
+                std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),
+                "Missing ZCRAFT_PAPER_SERVER_JAR"
+            );
+        }
     }
 }
