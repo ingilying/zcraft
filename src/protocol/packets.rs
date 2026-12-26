@@ -1536,6 +1536,26 @@ pub fn decode_attack(body: &[u8]) -> Result<i32> {
     r.read_varint()
 }
 
+/// Protocol 777 includes the client pose. A malformed acknowledgement must
+/// never release the pending server position. Only the ID authorizes release.
+pub fn decode_accept_teleportation(body: &[u8]) -> Result<i32> {
+    let mut reader = PacketReader::new(body);
+    let id = reader.read_varint()?;
+    let pos = reader.read_vec3()?;
+    let yaw = reader.read_f32()?;
+    let pitch = reader.read_f32()?;
+    if reader.remaining() != 0
+        || ![pos.x, pos.y, pos.z].into_iter().all(f64::is_finite)
+        || !yaw.is_finite()
+        || !pitch.is_finite()
+    {
+        return Err(ProtocolError::InvalidData(
+            "invalid teleport acknowledgement".into(),
+        ));
+    }
+    Ok(id)
+}
+
 /// Decodes `ServerboundClientCommandPacket` (`id = 12`): `0 = PERFORM_RESPAWN`, `1 = REQUEST_STATS`.
 pub fn decode_client_command(body: &[u8]) -> Result<i32> {
     let mut r = PacketReader::new(body);
@@ -2513,6 +2533,27 @@ pub fn decode_set_beacon(body: &[u8]) -> Result<(Option<i32>, Option<i32>)> {
 #[cfg(test)]
 mod move_entity_tests {
     use super::*;
+
+    #[test]
+    fn teleport_ack_requires_full_finite_pose() {
+        let mut w = PacketWriter::new();
+        w.write_varint(257);
+        assert!(decode_accept_teleportation(w.as_slice()).is_err());
+        w.write_vec3(Vec3::new(1234.5, 64., -100.));
+        w.write_f32(42.);
+        w.write_f32(13.);
+        assert_eq!(decode_accept_teleportation(w.as_slice()).unwrap(), 257);
+        for (index, bytes) in [
+            (2, f64::NAN.to_be_bytes().to_vec()),
+            (26, f32::INFINITY.to_be_bytes().to_vec()),
+        ] {
+            let mut malformed = w.as_slice().to_vec();
+            malformed[index..index + bytes.len()].copy_from_slice(&bytes);
+            assert!(decode_accept_teleportation(&malformed).is_err());
+        }
+        w.write_u8(0);
+        assert!(decode_accept_teleportation(w.as_slice()).is_err());
+    }
 
     #[test]
     fn vec_delta_codec_handles_8_block_boundary() {

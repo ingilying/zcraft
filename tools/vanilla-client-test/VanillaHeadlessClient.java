@@ -875,13 +875,11 @@ public final class VanillaHeadlessClient {
                         else if (pkt instanceof ClientboundSetDefaultSpawnPositionPacket p) defaultSpawnFut.complete(p);
                         else if (pkt instanceof ClientboundPlayerPositionPacket p) {
                             playerPosFut.complete(p);
-                            if (portalParity) {
-                                var move = p.change();
-                                var pos = move.position();
-                                conn.send(new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
-                                    p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
-                                if (respawnFut.isDone()) portalArrival.complete(p);
-                            }
+                            var move = p.change();
+                            var pos = move.position();
+                            conn.send(new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
+                                p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
+                            if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
                         }
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
@@ -1026,9 +1024,13 @@ public final class VanillaHeadlessClient {
         conn.send(new ServerboundHelloPacket(playerName, UUID.randomUUID()));
 
         loginFinishedFut.get(5, TimeUnit.SECONDS);
-        conn.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, configListener);
-        conn.send(ServerboundLoginAcknowledgedPacket.INSTANCE);
-        conn.setupOutboundProtocol(ConfigurationProtocols.SERVERBOUND);
+        // The first configuration packet can require an immediate KnownPacks reply.
+        // Finish both codec switches before Netty processes that response.
+        connectionEventLoop(conn).submit(() -> {
+            conn.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, configListener);
+            conn.send(ServerboundLoginAcknowledgedPacket.INSTANCE);
+            conn.setupOutboundProtocol(ConfigurationProtocols.SERVERBOUND);
+        }).sync();
         System.out.println("[Login] OK (compression + LoginFinished + LoginAcknowledged decoded by vanilla Netty)");
 
         configFinishedFut.get(10, TimeUnit.SECONDS);
