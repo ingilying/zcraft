@@ -7,9 +7,8 @@ use std::sync::Arc;
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
 use crate::entity::EntityId;
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_game_event,
-    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time, ids,
-    obfuscate_seed,
+    ClientboundRespawnPacket, encode_game_event, encode_set_chunk_cache_center,
+    encode_set_default_spawn_position, encode_set_time, ids, obfuscate_seed,
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, DimensionTypeDef, LevelTicks,
@@ -500,19 +499,7 @@ impl ServerLevel {
             dim.runtime.chunk_loader.tick(&target_chunks, &self.net);
         }
 
-        let tp_id = self.next_teleport_id();
-        let pos_pkt = ClientboundPlayerPositionPacket {
-            teleport_id: tp_id,
-            position: dest_pos,
-            delta_movement: Vec3::ZERO,
-            yaw,
-            pitch,
-            relative_flags: 0,
-        };
-        self.send_to(
-            entity_id,
-            OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pos_pkt.encode()),
-        );
+        self.send_player_position(entity_id, dest_pos, yaw, pitch);
         self.send_to(
             entity_id,
             OutboundPacket::new(

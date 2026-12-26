@@ -191,6 +191,15 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
         clients.push(tokio::spawn(async move {
             while let Some(pkt) = rx.recv().await {
                 match pkt.id {
+                    ids::PLAY_CB_PLAYER_POSITION => {
+                        let teleport_id = zcraft::protocol::PacketReader::new(&pkt.body)
+                            .read_varint()
+                            .unwrap();
+                        route.send(LevelAction::PlayerAcceptTeleport {
+                            entity_id: id,
+                            teleport_id,
+                        });
+                    }
                     ids::PLAY_CB_RESPAWN => replies.send((id, Instant::now())).unwrap(),
                     ids::PLAY_CB_CHUNK_BATCH_FINISHED => {
                         counter.fetch_add(1, Ordering::Relaxed);

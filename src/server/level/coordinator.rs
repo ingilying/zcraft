@@ -22,10 +22,9 @@ use crate::entity::{
     EntityId, EntityIdentity, PlayerState, TransferredEntity, Transform, Velocity,
 };
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, ProfileProperty, encode_game_event,
-    encode_player_info_add, encode_player_info_remove, encode_remove_entities,
-    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_set_time,
-    encode_system_chat, ids, obfuscate_seed,
+    ClientboundRespawnPacket, ProfileProperty, encode_game_event, encode_player_info_add,
+    encode_player_info_remove, encode_remove_entities, encode_set_chunk_cache_center,
+    encode_set_default_spawn_position, encode_set_time, encode_system_chat, ids, obfuscate_seed,
 };
 use crate::world::{
     ChunkManager, DIM_OVERWORLD, DIM_THE_END, DIM_THE_NETHER, TicketKind, normalize_dimension_id,
@@ -724,19 +723,7 @@ impl DimensionActor {
                     .tick(&target_chunks, &self.level.net);
             }
 
-            let tp_id = self.level.next_teleport_id();
-            let pos_pkt = ClientboundPlayerPositionPacket {
-                teleport_id: tp_id,
-                position: dest_pos,
-                delta_movement: Vec3::ZERO,
-                yaw,
-                pitch,
-                relative_flags: 0,
-            };
-            self.level.send_to(
-                id,
-                OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pos_pkt.encode()),
-            );
+            self.level.send_player_position(id, dest_pos, yaw, pitch);
             self.level.send_to(
                 id,
                 OutboundPacket::new(

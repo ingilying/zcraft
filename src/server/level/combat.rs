@@ -11,8 +11,7 @@ use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
 };
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, ClientboundRespawnPacket, encode_set_entity_motion,
-    encode_set_health, ids, obfuscate_seed,
+    ClientboundRespawnPacket, encode_set_entity_motion, encode_set_health, ids, obfuscate_seed,
 };
 use crate::world::noise::coord_hash;
 
@@ -1078,19 +1077,7 @@ impl ServerLevel {
             ),
         );
 
-        let tp_id = self.next_teleport_id();
-        let pos_pkt = ClientboundPlayerPositionPacket {
-            teleport_id: tp_id,
-            position: ev.respawn_pos,
-            delta_movement: Vec3::ZERO,
-            yaw: target_yaw,
-            pitch: 0.0,
-            relative_flags: 0,
-        };
-        self.send_to(
-            entity_id,
-            OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pos_pkt.encode()),
-        );
+        self.send_player_position(entity_id, ev.respawn_pos, target_yaw, 0.0);
         self.handle_player_move(entity_id, ev.respawn_pos, Some(target_yaw), Some(0.0), true);
     }
 }

@@ -9,8 +9,7 @@ use crate::entity::{
 };
 use crate::protocol::PacketWriter;
 use crate::protocol::packets::{
-    ClientboundPlayerPositionPacket, encode_game_event, encode_player_info_gamemode,
-    encode_set_time, encode_system_chat, ids,
+    encode_game_event, encode_player_info_gamemode, encode_set_time, encode_system_chat, ids,
 };
 use crate::world::normalize_dimension_id;
 
@@ -394,6 +393,13 @@ fn handle_op(level: &mut ServerLevel, entity_id: EntityId, args: &[&str], grant:
     send_reply(level, entity_id, &reply);
 }
 
+// Level.isInSpawnableBounds uses the floored block position and exclusive upper bounds.
+fn valid_destination(x: f64, y: f64, z: f64) -> bool {
+    (-30_000_000.0..30_000_000.0).contains(&x)
+        && (-20_000_000.0..20_000_000.0).contains(&y)
+        && (-30_000_000.0..30_000_000.0).contains(&z)
+}
+
 async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     // Support `/tp <dimension>` and `/tp <dimension> <x> <y> <z>`
     if let Some(&first) = args.first()
@@ -414,6 +420,10 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
                 );
                 return;
             };
+            if !valid_destination(x, y, z) {
+                send_reply(level, entity_id, "Invalid teleport destination.");
+                return;
+            }
             Some(Vec3::new(x, y, z))
         } else {
             send_reply(level, entity_id, "Usage: /tp <dimension> [<x> <y> <z>]");
@@ -464,22 +474,24 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         return;
     };
 
-    level.cancel_player_actions(entity_id);
-    let new_pos = Vec3::new(x, y, z);
-    let tp_id = level.next_teleport_id();
-    let pkt = ClientboundPlayerPositionPacket {
-        teleport_id: tp_id,
-        position: new_pos,
-        delta_movement: Vec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.0,
-        relative_flags: 0,
+    if !valid_destination(x, y, z) {
+        send_reply(level, entity_id, "Invalid teleport destination.");
+        return;
+    }
+    let Some(tf) = level.entity_transform(entity_id) else {
+        return;
     };
-    level.send_to(
-        entity_id,
-        OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, pkt.encode()),
-    );
-    level.handle_player_move(entity_id, new_pos, None, None, false);
+    let new_pos = Vec3::new(x, y, z);
+    level.cancel_player_actions(entity_id);
+    level.dismount_vehicle(entity_id);
+    level.set_entity_velocity(entity_id, Vec3::ZERO);
+    level.with_living_mut(entity_id, |living| living.fall_distance = 0.);
+    // TeleportCommand marks non-gliding targets grounded until their next move.
+    let grounded = level
+        .with_player(entity_id, |p| !p.fall_flying)
+        .unwrap_or(false);
+    level.handle_player_move(entity_id, new_pos, None, None, grounded);
+    level.send_player_position(entity_id, new_pos, tf.yaw, tf.pitch);
     send_reply(
         level,
         entity_id,

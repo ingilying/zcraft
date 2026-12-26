@@ -5,6 +5,9 @@
 //! When the local `Paper/` paperweight cache is absent (e.g. in clean CI checkouts), the test
 //! prints a skip notice and exits cleanly.
 
+#[path = "support/teleport.rs"]
+mod teleport;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -582,6 +585,16 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
                 .read_packet(&mut stream)
                 .await
                 .expect("BotMover disconnected before VanillaBot joined");
+            if id == ids::PLAY_CB_PLAYER_POSITION {
+                framer
+                    .write_packet(
+                        &mut stream,
+                        ids::PLAY_SB_ACCEPT_TELEPORTATION,
+                        &teleport::acknowledge(&body),
+                    )
+                    .await
+                    .unwrap();
+            }
             if id != ids::PLAY_CB_PLAYER_INFO_UPDATE {
                 continue;
             }

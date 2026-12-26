@@ -53,6 +53,17 @@ fn join(handle: &LevelHandle, entity_id: i32) -> OutboundReceiver {
     rx
 }
 
+fn confirm_arrival(level: &ServerLevel, handle: &LevelHandle, entity_id: i32) {
+    let teleport_id = level
+        .with_player(entity_id, |p| p.pending_teleport_id)
+        .flatten()
+        .expect("missing arrival teleport");
+    handle.send(LevelAction::PlayerAcceptTeleport {
+        entity_id,
+        teleport_id,
+    });
+}
+
 fn click(handle: &LevelHandle, entity_id: i32, hand: i32, pos: BlockPos, sequence: i32) {
     handle.send(LevelAction::PlayerPlaceBlock {
         entity_id,
@@ -187,6 +198,7 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(1), DIM_THE_END);
+    confirm_arrival(&level, &handle, 1);
     assert_eq!(level.entity_dimension(2), DIM_OVERWORLD);
 
     assert_eq!(
@@ -282,6 +294,7 @@ async fn cross_chunk_portal_activation_consumes_one_eye_and_survives_reload() {
             .transfer_player_dimension(2, DIM_THE_END, Some(exit))
             .await
     );
+    confirm_arrival(&level, &handle, 2);
     level
         .with_player_mut(2, |player| {
             player.respawn_point = Some((DIM_OVERWORLD.to_owned(), bed.offset(1, 0, 0), 0.0));
@@ -489,6 +502,7 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
     });
     level.tick().await;
     assert_eq!(level.entity_dimension(1), DIM_THE_NETHER);
+    confirm_arrival(&level, &handle, 1);
     let landed = level.entity_position(1).unwrap();
     let hub = landed.block_pos();
     assert_eq!(

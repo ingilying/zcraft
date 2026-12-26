@@ -924,3 +924,192 @@ async fn boat_submersion_timer_resets_then_ejects_after_sixty_ticks() {
     level.tick().await;
     assert!(level.mount_vehicle(1, boat));
 }
+
+#[tokio::test]
+async fn command_teleports_cross_walls_and_only_latest_ack_unlocks_motion() {
+    let (mut level, h) = make_level();
+    let (_, mut rx) = join_player(&h, 1, "Traveler");
+    level.tick().await;
+    level.ops.insert("traveler".into());
+    level.set_entity_transform(1, Vec3::new(1.5, -48., 2.5), Some(42.), Some(13.), true);
+    level
+        .set_world_block(
+            BlockPos::new(3, -48, 2),
+            GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap(),
+        )
+        .await;
+    level.with_living_mut(1, |l| l.fall_distance = 9.);
+    let mut ids = Vec::new();
+    for x in [1025.5, 1026.5] {
+        execute_command(&mut level, 1, &format!("tp {x} -48 2.5")).await;
+        assert_eq!(level.entity_position(1).unwrap().x, x);
+        let pending = level
+            .with_player(1, |p| p.pending_teleport_id)
+            .flatten()
+            .expect("command must wait for confirmation");
+        let packet = loop {
+            let pkt = rx.try_recv().expect("missing teleport packet");
+            if pkt.id == zcraft::protocol::packets::ids::PLAY_CB_PLAYER_POSITION {
+                break pkt;
+            }
+        };
+        let mut reader = zcraft::protocol::PacketReader::new(&packet.body);
+        assert_eq!(reader.read_varint().unwrap(), pending);
+        assert_eq!(reader.read_vec3().unwrap(), Vec3::new(x, -48., 2.5));
+        assert_eq!(reader.read_vec3().unwrap(), Vec3::ZERO);
+        assert_eq!(reader.read_f32().unwrap(), 42.);
+        assert_eq!(reader.read_f32().unwrap(), 13.);
+        assert!(level.entity_transform(1).unwrap().on_ground);
+        ids.push(pending);
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(level.entity_living(1).unwrap().fall_distance, 0.);
+    for invalid in ["tp NaN 64 0", "tp 30000000 0 0", "tp overworld 0 inf 0"] {
+        execute_command(&mut level, 1, invalid).await;
+    }
+    let go = |x| {
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(x, -48., 2.5),
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        })
+    };
+    let ack = |teleport_id| {
+        h.send(LevelAction::PlayerAcceptTeleport {
+            entity_id: 1,
+            teleport_id,
+        })
+    };
+    go(1025.5);
+    ack(ids[0]);
+    go(1025.75);
+    h.send(LevelAction::PlayerMoveStatus {
+        entity_id: 1,
+        yaw: Some(0.),
+        pitch: None,
+        on_ground: true,
+    });
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 1026.5);
+    assert_eq!(level.entity_transform(1).unwrap().yaw, 42.);
+    ack(ids[1]);
+    ack(ids[1]);
+    go(1026.75);
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 1026.75);
+    assert_eq!(level.with_player(1, |p| p.pending_teleport_id), Some(None));
+}
+
+#[tokio::test]
+async fn initial_position_and_rollback_gate_moves_in_packet_order() {
+    let (mut level, h) = make_level();
+    let (_, _rx) = join_player(&h, 1, "Walker");
+    h.send(LevelAction::PlayerInitialPositionSent { entity_id: 1 });
+    level.tick().await;
+    let start = level.entity_position(1).unwrap();
+    let send = |dx| {
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(start.x + dx, start.y, start.z),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        })
+    };
+    let confirm = |teleport_id| {
+        h.send(LevelAction::PlayerAcceptTeleport {
+            entity_id: 1,
+            teleport_id,
+        })
+    };
+    send(1.);
+    level.tick().await;
+    assert_eq!(level.entity_position(1), Some(start));
+    confirm(1);
+    send(0.25);
+    send(0.5);
+    level.tick().await;
+    let accepted = level.entity_position(1).unwrap();
+    assert_eq!(accepted.x, start.x + 0.5);
+    send(129.5);
+    send(0.75);
+    level.tick().await;
+    let correction = level
+        .with_player(1, |p| p.pending_teleport_id)
+        .flatten()
+        .unwrap();
+    assert_ne!(correction, 1);
+    assert_eq!(level.entity_position(1), Some(accepted));
+    confirm(1);
+    send(1.);
+    level.tick().await;
+    assert_eq!(level.entity_position(1), Some(accepted));
+    confirm(correction);
+    send(0.75);
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, start.x + 0.75);
+}
+
+// Characterize the current query bound independently of the Paper speed check.
+// These are ordinary player and vehicle packets, never server teleports.
+#[tokio::test]
+async fn movement_query_boundary_and_vehicle_confirmation() {
+    use zcraft::{entity::VehicleKind, world::DIM_OVERWORLD};
+    for vehicle in [false, true] {
+        for dx in [127., 128., 129.] {
+            let (mut level, h) = make_level();
+            let (_, _rx) = join_player(&h, 1, "Probe");
+            level.tick().await;
+            let from = Vec3::new(2.5, 80., 2.5);
+            let to = Vec3::new(from.x + dx, from.y, from.z);
+            level.set_entity_transform(1, from, None, None, false);
+            let id = if vehicle {
+                let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, from);
+                assert!(level.mount_vehicle(1, boat));
+                let movement = || {
+                    h.send(LevelAction::PlayerMoveVehicle {
+                        entity_id: 1,
+                        position: to,
+                        yaw: 0.,
+                        pitch: 0.,
+                        on_ground: false,
+                    })
+                };
+                h.send(LevelAction::PlayerInitialPositionSent { entity_id: 1 });
+                movement();
+                level.tick().await;
+                assert_eq!(level.entity_position(boat).unwrap().x, from.x);
+                h.send(LevelAction::PlayerAcceptTeleport {
+                    entity_id: 1,
+                    teleport_id: 1,
+                });
+                // Undo gravity from the waiting tick so the boundary is exact.
+                level.set_entity_transform(boat, from, None, None, false);
+                level.set_entity_velocity(boat, Vec3::ZERO);
+                movement();
+                boat
+            } else {
+                h.send(LevelAction::PlayerMove {
+                    entity_id: 1,
+                    position: to,
+                    yaw: None,
+                    pitch: None,
+                    on_ground: false,
+                });
+                1
+            };
+            level.tick().await;
+            assert_eq!(
+                level.entity_position(id).unwrap().x,
+                if dx <= 128. { to.x } else { from.x },
+                "vehicle={vehicle} dx={dx}"
+            );
+            let pending = level.with_player(1, |p| p.pending_teleport_id).flatten();
+            assert_eq!(pending.is_some(), !vehicle && dx > 128.);
+        }
+    }
+}

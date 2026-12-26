@@ -183,6 +183,10 @@ pub enum LevelAction {
         pitch: Option<f32>,
         on_ground: bool,
     },
+    /// Sent only after the network connection has written the login position.
+    PlayerInitialPositionSent {
+        entity_id: EntityId,
+    },
     PlayerAcceptTeleport {
         entity_id: EntityId,
         teleport_id: i32,
@@ -340,6 +344,7 @@ impl LevelAction {
             | Self::PlayerLeave { entity_id }
             | Self::PlayerMove { entity_id, .. }
             | Self::PlayerMoveStatus { entity_id, .. }
+            | Self::PlayerInitialPositionSent { entity_id }
             | Self::PlayerAcceptTeleport { entity_id, .. }
             | Self::PlayerSelectSlot { entity_id, .. }
             | Self::PlayerSetCreativeSlot { entity_id, .. }
@@ -445,7 +450,6 @@ pub struct ServerLevel {
     player_data_dir: Option<PathBuf>,
     ops_path: Option<PathBuf>,
     pub(super) next_entity_id: Arc<AtomicI32>,
-    next_teleport_id: i32,
     shutdown_tx: watch::Sender<bool>,
     pub(super) coordinator_tx: Option<mpsc::UnboundedSender<CoordinatorEvent>>,
     action_rx: mpsc::UnboundedReceiver<LevelAction>,
@@ -514,7 +518,6 @@ impl ServerLevel {
             player_data_dir: None,
             ops_path: None,
             next_entity_id,
-            next_teleport_id: 2,
             shutdown_tx,
             coordinator_tx: None,
             action_rx,
@@ -708,10 +711,31 @@ impl ServerLevel {
         }
     }
 
-    pub fn next_teleport_id(&mut self) -> i32 {
-        let id = self.next_teleport_id;
-        self.next_teleport_id += 1;
-        id
+    /// Register before queuing the packet. A newer teleport supersedes any outstanding one.
+    pub(super) fn send_player_position(
+        &mut self,
+        id: EntityId,
+        position: Vec3,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        let Some(player) = self.entities.player_mut(id) else {
+            return;
+        };
+        player.teleport_sequence = player.teleport_sequence.checked_add(1).unwrap_or(2);
+        player.pending_teleport_id = Some(player.teleport_sequence);
+        let packet = ClientboundPlayerPositionPacket {
+            teleport_id: player.teleport_sequence,
+            position,
+            delta_movement: Vec3::ZERO,
+            yaw,
+            pitch,
+            relative_flags: 0,
+        };
+        self.send_to(
+            id,
+            OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, packet.encode()),
+        );
     }
 
     pub fn request_shutdown(&self) {
@@ -1130,6 +1154,13 @@ impl ServerLevel {
             } => {
                 self.handle_player_move_status(entity_id, yaw, pitch, on_ground);
             }
+            LevelAction::PlayerInitialPositionSent { entity_id } => {
+                if let Some(player) = self.entities.player_mut(entity_id)
+                    && player.teleport_sequence == 1
+                {
+                    player.pending_teleport_id = Some(1);
+                }
+            }
             LevelAction::PlayerAcceptTeleport {
                 entity_id,
                 teleport_id,
@@ -1538,27 +1569,9 @@ impl ServerLevel {
             .then(|| self.player_contact(entity_id, from, ev.to, on_ground))
             .flatten();
         let Some(contact) = contact else {
-            let tp_id = self.next_teleport_id();
-            if let Some(player) = self.entities.player_mut(entity_id) {
-                player.pending_teleport_id = Some(tp_id);
+            if let Some(tf) = self.entity_transform(entity_id) {
+                self.send_player_position(entity_id, from, tf.yaw, tf.pitch);
             }
-            let (cur_yaw, cur_pitch) = self
-                .entities
-                .transform(entity_id)
-                .map(|tf| (tf.yaw, tf.pitch))
-                .unwrap_or((0.0, 0.0));
-            let rollback = ClientboundPlayerPositionPacket {
-                teleport_id: tp_id,
-                position: from,
-                delta_movement: Vec3::ZERO,
-                yaw: cur_yaw,
-                pitch: cur_pitch,
-                relative_flags: 0,
-            };
-            self.send_to(
-                entity_id,
-                OutboundPacket::new(ids::PLAY_CB_PLAYER_POSITION, rollback.encode()),
-            );
             return;
         };
         let on_ground = contact.grounded;

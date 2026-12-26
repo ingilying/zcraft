@@ -1,5 +1,8 @@
 //! End-to-end TCP and ServerLevel integration tests.
 
+#[path = "support/teleport.rs"]
+mod teleport;
+
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -168,8 +171,16 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         assert_eq!(id, ids::PLAY_CB_PLAYER_ABILITIES);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION);
-        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_PLAYER_POSITION);
+        framer
+            .write_packet(
+                &mut stream,
+                ids::PLAY_SB_ACCEPT_TELEPORTATION,
+                &teleport::acknowledge(&body),
+            )
+            .await
+            .unwrap();
         let (id, body) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_GAME_EVENT);
         assert_eq!(body[0], 13);
@@ -511,8 +522,18 @@ async fn join_offline_player(
         ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
         ids::PLAY_CB_CHUNK_BATCH_START,
     ] {
-        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, expected_id);
+        if id == ids::PLAY_CB_PLAYER_POSITION {
+            framer
+                .write_packet(
+                    &mut stream,
+                    ids::PLAY_SB_ACCEPT_TELEPORTATION,
+                    &teleport::acknowledge(&body),
+                )
+                .await
+                .unwrap();
+        }
     }
     for _ in 0..expected_chunks {
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
@@ -1763,6 +1784,10 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     assert_eq!(level.entity_position(1), Some(Vec3::new(10.5, 33.0, 10.5)));
     assert!(level.with_player(1, |p| p.portal_cooldown).unwrap() > 0);
 
+    let first = level
+        .with_player(1, |p| p.pending_teleport_id)
+        .flatten()
+        .unwrap();
     // Return to Overworld and step into an end_portal block
     assert!(
         level
@@ -1771,6 +1796,24 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     );
     level.with_player_mut(1, |p| p.portal_cooldown = 0).unwrap();
 
+    let second = level
+        .with_player(1, |p| p.pending_teleport_id)
+        .flatten()
+        .unwrap();
+    assert_ne!(first, second);
+    handle.send(LevelAction::PlayerAcceptTeleport {
+        entity_id: 1,
+        teleport_id: first,
+    });
+    level.tick().await;
+    assert_eq!(
+        level.with_player(1, |p| p.pending_teleport_id),
+        Some(Some(second))
+    );
+    handle.send(LevelAction::PlayerAcceptTeleport {
+        entity_id: 1,
+        teleport_id: second,
+    });
     let end_portal = GameRegistries::global()
         .block_state_id("minecraft:end_portal")
         .unwrap();

@@ -28,15 +28,16 @@ use crate::protocol::packets::{
     ServerboundMovePlayerStatusOnly, ServerboundPlaceRecipe, ServerboundPlayerAction,
     ServerboundPlayerCommand, ServerboundPlayerInput, ServerboundSetCreativeModeSlot,
     ServerboundSignUpdate, ServerboundUseItem, ServerboundUseItemOn, StatusDescription,
-    StatusPlayers, StatusVersion, decode_attack, decode_chat_command, decode_chat_message,
-    decode_client_command, decode_client_information, decode_container_close, decode_keep_alive,
-    decode_move_vehicle, decode_paddle_boat, decode_ping_request, decode_player_abilities,
-    decode_punch, decode_rename_item, decode_select_trade, decode_set_beacon,
-    decode_set_carried_item, encode_brand_payload, encode_chunk_batch_finished, encode_disconnect,
-    encode_game_event, encode_keep_alive, encode_login_compression, encode_login_disconnect,
-    encode_player_abilities, encode_pong_response, encode_registry_data, encode_select_known_packs,
-    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
-    encode_update_enabled_features, encode_update_tags, ids, obfuscate_seed,
+    StatusPlayers, StatusVersion, decode_accept_teleportation, decode_attack, decode_chat_command,
+    decode_chat_message, decode_client_command, decode_client_information, decode_container_close,
+    decode_keep_alive, decode_move_vehicle, decode_paddle_boat, decode_ping_request,
+    decode_player_abilities, decode_punch, decode_rename_item, decode_select_trade,
+    decode_set_beacon, decode_set_carried_item, encode_brand_payload, encode_chunk_batch_finished,
+    encode_disconnect, encode_game_event, encode_keep_alive, encode_login_compression,
+    encode_login_disconnect, encode_player_abilities, encode_pong_response, encode_registry_data,
+    encode_select_known_packs, encode_set_chunk_cache_center, encode_set_default_spawn_position,
+    encode_status_response, encode_update_enabled_features, encode_update_tags, ids,
+    obfuscate_seed,
 };
 use crate::protocol::{
     PacketFramer, PacketReader, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -582,6 +583,9 @@ async fn handle_play(
             view_distance: radius,
             tx: out_tx,
         });
+        shared
+            .level
+            .send(LevelAction::PlayerInitialPositionSent { entity_id });
         shared.level.send(LevelAction::PlayerClientInfo {
             entity_id,
             skin_parts: client_info.skin_parts,
@@ -1156,12 +1160,11 @@ fn dispatch_play_packet(
             });
         }
         ids::PLAY_SB_ACCEPT_TELEPORTATION => {
-            if let Ok(teleport_id) = PacketReader::new(body).read_varint() {
-                level.send(LevelAction::PlayerAcceptTeleport {
-                    entity_id,
-                    teleport_id,
-                });
-            }
+            let teleport_id = decode_accept_teleportation(body)?;
+            level.send(LevelAction::PlayerAcceptTeleport {
+                entity_id,
+                teleport_id,
+            });
         }
         ids::PLAY_SB_CHUNK_BATCH_RECEIVED => {
             if let Ok(desired_chunks_per_tick) = PacketReader::new(body).read_f32() {

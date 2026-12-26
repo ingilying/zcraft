@@ -499,23 +499,8 @@ impl ServerLevel {
                 {
                     self.cancel_player_actions(shooter_id);
                     let teleport_pos = Vec3::new(position.x, position.y, position.z);
-                    let tp_id = self.next_teleport_id();
-                    let pkt = crate::protocol::packets::ClientboundPlayerPositionPacket {
-                        teleport_id: tp_id,
-                        position: teleport_pos,
-                        delta_movement: Vec3::ZERO,
-                        yaw,
-                        pitch,
-                        relative_flags: 0,
-                    };
                     self.handle_player_move(shooter_id, teleport_pos, None, None, true);
-                    self.send_to(
-                        shooter_id,
-                        OutboundPacket::new(
-                            ids::PLAY_CB_PLAYER_POSITION,
-                            crate::protocol::packets::ClientboundPlayerPositionPacket::encode(&pkt),
-                        ),
-                    );
+                    self.send_player_position(shooter_id, teleport_pos, yaw, pitch);
                     self.hurt(shooter_id, None, crate::api::DamageKind::Fall, 5.0);
                 }
             }

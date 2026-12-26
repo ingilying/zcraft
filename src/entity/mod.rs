@@ -238,6 +238,8 @@ pub struct PlayerData {
     pub ender_items: [ItemStack; 27],
     /// Entity ID of the vehicle this player is currently riding (boat, minecart, horse).
     pub riding_vehicle_id: Option<EntityId>,
+    /// Travels with the player across dimension actors. Login uses ID 1.
+    pub(crate) teleport_sequence: i32,
     /// Unconfirmed server-initiated teleport ID; incoming `PlayerMove` packets are ignored until confirmed.
     pub pending_teleport_id: Option<i32>,
 }

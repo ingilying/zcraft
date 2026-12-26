@@ -229,7 +229,10 @@ impl ServerLevel {
         on_ground: bool,
     ) {
         let Some(vehicle_id) = self
-            .with_player(entity_id, |p| p.riding_vehicle_id)
+            .with_player(entity_id, |p| {
+                p.riding_vehicle_id
+                    .filter(|_| p.pending_teleport_id.is_none())
+            })
             .flatten()
         else {
             return;
