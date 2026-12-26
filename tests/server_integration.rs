@@ -204,6 +204,12 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_TIME);
+        let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+        assert_eq!(
+            decode_system_chat(&body).unwrap().0,
+            "Steve joined the game"
+        );
 
         // Move player into chunk (1, 0): expect 3 ForgetLevelChunk (x=-1) BEFORE
         // SetChunkCacheCenter(1, 0) (matching Paper RegionizedPlayerChunkLoader so the client
@@ -643,7 +649,7 @@ fn recv_expected(
     }
 }
 
-async fn drain_join_init_packets(stream: &mut TcpStream, framer: &mut PacketFramer) {
+async fn drain_join_init_packets(stream: &mut TcpStream, framer: &mut PacketFramer) -> String {
     for expected in [
         ids::PLAY_CB_COMMANDS,
         ids::PLAY_CB_CONTAINER_SET_CONTENT,
@@ -651,6 +657,9 @@ async fn drain_join_init_packets(stream: &mut TcpStream, framer: &mut PacketFram
     ] {
         let _ = read_expected(stream, framer, expected).await;
     }
+    let (id, body) = read_expected(stream, framer, ids::PLAY_CB_SYSTEM_CHAT).await;
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    decode_system_chat(&body).unwrap().0
 }
 
 #[tokio::test]
@@ -680,12 +689,16 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Alice info
     let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_ADD_ENTITY).await;
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Alice entity (bundled)
-    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
+    let bob_join = drain_join_init_packets(&mut bob_s, &mut bob_f).await;
+    assert_eq!(bob_join, "Bob joined the game");
 
     let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_PLAYER_INFO_UPDATE).await;
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob info
     let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_ADD_ENTITY).await;
     assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Bob entity
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert_eq!(decode_system_chat(&body).unwrap().0, "Bob joined the game");
 
     // 3. Alice moves within chunk (0, 0) -> Bob receives compact MC 26.3 MoveEntityPos (54)
     let mv = ServerboundMovePlayerPos {
@@ -779,6 +792,9 @@ async fn end_to_end_two_players_sync_and_block_interaction() {
     assert_eq!(id, ids::PLAY_CB_REMOVE_ENTITIES);
     let (id, _) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_PLAYER_INFO_REMOVE).await;
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_REMOVE);
+    let (id, body) = read_expected(&mut bob_s, &mut bob_f, ids::PLAY_CB_SYSTEM_CHAT).await;
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert_eq!(decode_system_chat(&body).unwrap().0, "Alice left the game");
 
     let _ = tx.send(true);
     server_task.await.unwrap();
@@ -805,10 +821,15 @@ async fn end_to_end_chat_and_commands() {
     for _ in 0..3 {
         let _ = bob_f.read_packet(&mut bob_s).await.unwrap(); // self info, Alice info, Alice entity
     }
-    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
-    for _ in 0..2 {
-        let _ = alice_f.read_packet(&mut alice_s).await.unwrap(); // Bob info, Bob entity
-    }
+    let bob_join = drain_join_init_packets(&mut bob_s, &mut bob_f).await;
+    assert_eq!(bob_join, "Bob joined the game");
+    let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_PLAYER_INFO_UPDATE).await;
+    assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE); // Bob info
+    let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_ADD_ENTITY).await;
+    assert_eq!(id, ids::PLAY_CB_ADD_ENTITY); // Bob entity
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert_eq!(decode_system_chat(&body).unwrap().0, "Bob joined the game");
 
     // 1. Alice sends chat message -> both Alice and Bob receive SystemChat("<Alice> hello")
     let mut chat_w = PacketWriter::new();
@@ -941,12 +962,10 @@ async fn end_to_end_event_bus_cancel_and_modify() {
     let (mut alice_s, mut alice_f) = join_offline_player(addr, "Alice", 1).await;
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
-    drain_join_init_packets(&mut alice_s, &mut alice_f).await;
+    let join_msg = drain_join_init_packets(&mut alice_s, &mut alice_f).await;
 
     // 1. Verify custom join_message from PlayerJoinEvent
-    let (id, body) = alice_f.read_packet(&mut alice_s).await.unwrap();
-    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
-    assert_eq!(decode_system_chat(&body).unwrap().0, "Welcome, Alice!");
+    assert_eq!(join_msg, "Welcome, Alice!");
 
     // 2. Try breaking protected block (0, -49, 0) -> rolled back to stone (1) + BlockChangedAck
     let dig = ServerboundPlayerAction {
@@ -1130,6 +1149,12 @@ async fn server_level_item_entity_proximity_pickup() {
         ids::PLAY_CB_CONTAINER_SET_CONTENT
     );
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_TIME);
+    let join_chat = out_rx.try_recv().unwrap();
+    assert_eq!(join_chat.id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert_eq!(
+        decode_system_chat(&join_chat.body).unwrap().0,
+        "Collector joined the game"
+    );
 
     // Spawn a 5x diamond drop right at player's feet with 0 pickup delay
     let diamonds = ItemStack::from_name("minecraft:diamond", 5).unwrap();
@@ -1881,10 +1906,19 @@ async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconne
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
     let (id, _) = bob_f.read_packet(&mut bob_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
-    drain_join_init_packets(&mut bob_s, &mut bob_f).await;
-    // Alice receives Bob's PlayerInfoUpdate + spawn packets
+    let bob_join = drain_join_init_packets(&mut bob_s, &mut bob_f).await;
+    assert_eq!(bob_join, "ParityBob joined the game");
+    // Alice receives Bob's PlayerInfoUpdate + spawn packets + join message
     let (id, _) = alice_f.read_packet(&mut alice_s).await.unwrap();
     assert_eq!(id, ids::PLAY_CB_PLAYER_INFO_UPDATE);
+    let (id, _) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_ADD_ENTITY).await;
+    assert_eq!(id, ids::PLAY_CB_ADD_ENTITY);
+    let (id, body) = read_expected(&mut alice_s, &mut alice_f, ids::PLAY_CB_SYSTEM_CHAT).await;
+    assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
+    assert_eq!(
+        decode_system_chat(&body).unwrap().0,
+        "ParityBob joined the game"
+    );
 
     // 1. MovePlayer.Rot (32) + StatusOnly (33): Alice turns in place -> Bob receives MoveEntityRot (57) + RotateHead (85)
     let rot = ServerboundMovePlayerRot {

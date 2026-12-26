@@ -1454,12 +1454,18 @@ impl ServerLevel {
         let mut ev = PlayerJoinEvent {
             entity_id,
             uuid,
-            name,
-            join_message: None,
+            name: name.clone(),
+            join_message: Some(format!("{name} joined the game")),
         };
         self.events.dispatch(&mut ev);
         if let Some(msg) = ev.join_message {
             self.broadcast_system_chat(&msg);
+            if let Some(coord_tx) = &self.coordinator_tx {
+                let _ = coord_tx.send(CoordinatorEvent::GlobalSystemChat {
+                    from_dim: join_dim,
+                    message: msg,
+                });
+            }
         }
     }
 
@@ -1516,18 +1522,24 @@ impl ServerLevel {
                 let _ = coord_tx.send(CoordinatorEvent::PlayerLeftGlobal {
                     entity_id,
                     uuid: removed_uuid,
-                    from_dim: removed_dim,
+                    from_dim: removed_dim.clone(),
                 });
             }
             let mut ev = PlayerQuitEvent {
                 entity_id,
                 uuid: removed_uuid,
-                name: player_name,
-                quit_message: None,
+                name: player_name.clone(),
+                quit_message: Some(format!("{player_name} left the game")),
             };
             self.events.dispatch(&mut ev);
             if let Some(msg) = ev.quit_message {
                 self.broadcast_system_chat(&msg);
+                if let Some(coord_tx) = &self.coordinator_tx {
+                    let _ = coord_tx.send(CoordinatorEvent::GlobalSystemChat {
+                        from_dim: removed_dim,
+                        message: msg,
+                    });
+                }
             }
         }
     }
