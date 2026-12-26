@@ -813,3 +813,28 @@ async fn lava_reacts_at_the_correct_cell_for_each_contact_direction() {
     assert_eq!(level.get_world_block(below).await, block("minecraft:stone"));
     assert_eq!(level.get_world_block(above).await, lava);
 }
+
+#[tokio::test]
+async fn water_prefers_the_nearest_drop_over_a_flat_floor() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Observer");
+    level.tick().await;
+    let src = BlockPos::new(7, -48, 7);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(src.offset(2, -1, 0), 0).await;
+    level.set_world_block(src, water).await;
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert_ne!(level.get_world_block(src.offset(1, 0, 0)).await, 0);
+    for (x, z) in [(-1, 0), (0, -1), (0, 1)] {
+        assert_eq!(level.get_world_block(src.offset(x, 0, z)).await, 0);
+    }
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let state = level.get_world_block(src.offset(2, -1, 0)).await;
+    assert!(BlockStateTable::global().has_property(state, "level", "8"));
+}

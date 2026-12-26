@@ -14,6 +14,77 @@ use crate::world::{
 
 use super::super::ServerLevel;
 
+const SIDES: [Direction; 4] = [
+    Direction::North,
+    Direction::South,
+    Direction::West,
+    Direction::East,
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum PathCell {
+    Wall,
+    Floor,
+    Drop,
+}
+
+/// FlowingFluid.getSpread compares the shortest path to a drop from each
+/// first step. Keep equal directions, including all open sides on flat ground.
+fn spread_directions(
+    origin: BlockPos,
+    slow_lava: bool,
+    mut classify: impl FnMut(BlockPos) -> PathCell,
+) -> smallvec::SmallVec<[Direction; 4]> {
+    let limit = if slow_lava { 2 } else { 4 };
+    // One initial step plus at most four further steps in each direction.
+    let index = |p: BlockPos| ((p.x - origin.x + 5) * 11 + (p.z - origin.z + 5)) as usize;
+    let mut cells = [None; 121];
+    cells[index(origin)] = Some(PathCell::Wall);
+    let mut best = u8::MAX;
+    let mut winners = smallvec::SmallVec::new();
+    for dir in SIDES {
+        let first = origin.relative(dir);
+        let mut seen = [false; 121];
+        let mut queue = smallvec::SmallVec::<[(BlockPos, u8); 48]>::new();
+        queue.push((first, 0));
+        seen[index(first)] = true;
+        let mut distance = u8::MAX;
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let (pos, cost) = queue[cursor];
+            cursor += 1;
+            match *cells[index(pos)].get_or_insert_with(|| classify(pos)) {
+                PathCell::Drop => {
+                    distance = cost;
+                    break;
+                }
+                PathCell::Wall => continue,
+                PathCell::Floor => {}
+            }
+            if cost >= limit || cost >= best {
+                continue;
+            }
+            for next in SIDES {
+                let p = pos.relative(next);
+                if !std::mem::replace(&mut seen[index(p)], true) {
+                    queue.push((p, cost + 1));
+                }
+            }
+        }
+        if cells[index(first)] == Some(PathCell::Wall) {
+            continue;
+        }
+        if distance < best {
+            winners.clear();
+            best = distance;
+        }
+        if distance == best {
+            winners.push(dir);
+        }
+    }
+    winners
+}
+
 fn column_cell(state: u32) -> bool {
     matches!(
         GameRegistries::global().block_name_static_from_state(state),
@@ -287,12 +358,27 @@ impl ServerLevel {
             return;
         }
         let next_level = eff_level + drop_off;
-        for dir in [
-            Direction::North,
-            Direction::South,
-            Direction::West,
-            Direction::East,
-        ] {
+        let chunks = self.chunks_for_dimension(dim);
+        let mut cache = super::ChunkReadCache::new(&chunks);
+        let directions = spread_directions(pos, drop_off == 2, |p| {
+            if !cache.is_loaded(p.chunk_pos()) {
+                return PathCell::Wall;
+            }
+            let state = cache.get_block(p);
+            let can_enter = is_air_block(state)
+                || is_washable_block(state)
+                || (same_fluid(state) && fluid_level_of(state) > 0);
+            if !can_enter {
+                return PathCell::Wall;
+            }
+            let below = cache.get_block(p.relative(Direction::Down));
+            if is_air_block(below) || is_washable_block(below) || same_fluid(below) {
+                PathCell::Drop
+            } else {
+                PathCell::Floor
+            }
+        });
+        for dir in directions {
             let next_pos = pos.relative(dir);
             let next_state = self.get_world_block_sync(dim, next_pos);
             let next_name = GameRegistries::global().block_name_from_state(next_state);
@@ -307,16 +393,6 @@ impl ServerLevel {
                 };
                 self.set_world_block_in(dim, next_pos, state_with_level(lvl))
                     .await;
-            } else if matches!(next_name.as_deref(), Some("minecraft:lava")) && is_water {
-                let nlevel = fluid_level_of(next_state);
-                let solid = if nlevel == 0 {
-                    "minecraft:obsidian"
-                } else {
-                    "minecraft:cobblestone"
-                };
-                if let Some(new_state) = GameRegistries::global().block_state_id(solid) {
-                    self.set_world_block_in(dim, next_pos, new_state).await;
-                }
             } else if next_name.as_deref() == Some(name.as_str()) {
                 let nlevel = fluid_level_of(next_state);
                 if is_water && nlevel != 0 && self.can_form_water_source(dim, next_pos) {
@@ -998,4 +1074,35 @@ fn is_washable_block(state_id: u32) -> bool {
         || name.ends_with("_sapling")
         || name.ends_with("_carpet")
         || name.contains("flower")
+}
+
+#[cfg(test)]
+mod slope_tests {
+    use super::*;
+
+    #[test]
+    fn spread_prefers_shortest_route_and_preserves_ties() {
+        let center = BlockPos::new(-16, 64, 15);
+        let route = |slow| {
+            spread_directions(center, slow, |p| match (p.x - center.x, p.z - center.z) {
+                (1, 0) => PathCell::Wall,
+                (2, 0) => PathCell::Drop,
+                _ => PathCell::Floor,
+            })
+        };
+        // Both detours around the wall need three steps after the first.
+        assert_eq!(
+            route(false).as_slice(),
+            &[Direction::North, Direction::South]
+        );
+        assert_eq!(
+            route(true).as_slice(),
+            &[Direction::North, Direction::South, Direction::West]
+        );
+        assert_eq!(
+            spread_directions(center, false, |_| PathCell::Floor).as_slice(),
+            &SIDES
+        );
+        assert!(spread_directions(center, false, |_| PathCell::Wall).is_empty());
+    }
 }
