@@ -801,6 +801,8 @@ public final class VanillaHeadlessClient {
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         CompletableFuture<ClientboundPlayerPositionPacket> portalArrival = new CompletableFuture<>();
+        boolean movementParity = scenario.equals("movement_parity");
+        var corrections = new java.util.concurrent.LinkedBlockingQueue<ClientboundPlayerPositionPacket>();
         boolean portalParity = scenario.equals("end_portal_parity");
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
             new AtomicReference<>(chunkBatchFinishedFut);
@@ -879,13 +881,14 @@ public final class VanillaHeadlessClient {
                             var pos = move.position();
                             conn.send(new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
                                 p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
+                            if (movementParity) corrections.add(p);
                             if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
                         }
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
                         else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) receivedChunks.add(p);
                         else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) {
-                            if (portalParity) conn.send(new net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket(10.0F));
+                            if (portalParity || movementParity) conn.send(new net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket(10.0F));
                             activeBatchFinishedRef.get().complete(p);
                         }
                         else if (pkt instanceof ClientboundRespawnPacket p) respawnFut.complete(p);
@@ -1108,7 +1111,7 @@ public final class VanillaHeadlessClient {
                 + " disconnection=" + conn.getDisconnectionDetails()
                 + " totalPlayPackets=" + totalPlayPackets.get(), te);
         }
-        if (portalParity) {
+        if (portalParity || movementParity) {
             // ZCraft uses the vanilla batched chunk sender, while Paper's Moonrise chunk loader sends
             // chunks directly without ChunkBatchStart/Finished; accept either signal that initial chunks arrived.
             long chunkDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
@@ -1119,6 +1122,30 @@ public final class VanillaHeadlessClient {
             if (receivedChunks.isEmpty() && !chunkBatchFinishedFut.isDone()) {
                 throw new AssertionError("Timed out waiting for initial chunks (chunks=" + receivedChunks.size()
                     + ", batchFinished=" + chunkBatchFinishedFut.isDone() + ")");
+            }
+            if (movementParity) {
+                var login = corrections.poll(10, TimeUnit.SECONDS);
+                if (login == null) throw new AssertionError("No initial position");
+                var spawn = login.change().position();
+                conn.send(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
+                // Keep the initial teleport acknowledgement out of the first movement budget.
+                Thread.sleep(250);
+                conn.send(new ServerboundMovePlayerPacket.Pos(spawn.x + 10, spawn.y, spawn.z, true, false));
+                conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                for (int distance : new int[]{11, 127, 128, 129}) {
+                    Thread.sleep(200);
+                    conn.send(new ServerboundMovePlayerPacket.Pos(spawn.x + 10 + distance, spawn.y, spawn.z, true, false));
+                    conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                    var correction = corrections.poll(5, TimeUnit.SECONDS);
+                    if (correction == null) throw new AssertionError("Missing correction for " + distance);
+                    var pos = correction.change().position();
+                    if (pos.distanceToSqr(spawn.add(10, 0, 0)) > 1.e-10) {
+                        throw new AssertionError("Unexpected rollback for " + distance + ": " + spawn + " -> " + pos);
+                    }
+                    System.out.println("MOVEMENT dx=" + distance + " rollback=" + (pos.x - spawn.x));
+                }
+                conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
+                return;
             }
             compareEndPortal(conn, loginPkt, playerPosFut.get(10, TimeUnit.SECONDS),
                 blockUpdates, blockAcks, respawnFut, portalArrival);
@@ -1215,6 +1242,7 @@ public final class VanillaHeadlessClient {
                 throw new AssertionError("Powder and pearls did not craft twelve eyes");
             }
             conn.send(new ServerboundMovePlayerPacket.Pos(3.5, -48.0, 3.5, true, false));
+            conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
             var frames = new java.util.ArrayList<BlockPos>();
             for (int k = 2; k <= 4; k++) {
                 frames.add(new BlockPos(k, -48, 1));

@@ -79,9 +79,9 @@ fn join(router: &LevelRouter, id: i32, dim: usize, tx: OutboundSender) {
 }
 
 fn chunk_probe_position(step: usize) -> Vec3 {
-    // Reverse at the ends of the 32 stops so a new lap never jumps 992 blocks.
+    // Reverse at the ends of the 32 stops to avoid a long jump on a new lap.
     let phase = step % 62;
-    Vec3::new(128.5 + phase.min(62 - phase) as f64 * 32., 80., 8.5)
+    Vec3::new(SPAWN.x + phase.min(62 - phase) as f64 * 8., 80., 8.5)
 }
 
 fn movement(router: &LevelRouter, id: i32, position: Vec3) {
@@ -95,7 +95,7 @@ fn movement(router: &LevelRouter, id: i32, position: Vec3) {
 }
 
 // Check exact identities, not just population totals. Only called between transfer waves.
-async fn verify(worlds: &[World], expected: &[usize], marker: Option<Vec3>) {
+async fn verify(worlds: &[World], expected: &[usize], marker: Option<&[Vec3]>) {
     timeout(DEADLINE, async {
         loop {
             let mut seen = HashSet::new();
@@ -108,7 +108,7 @@ async fn verify(worlds: &[World], expected: &[usize], marker: Option<Vec3>) {
                         Some(&dim),
                         "wrong owner for {id}"
                     );
-                    ready &= marker.is_none_or(|target| target == pos);
+                    ready &= marker.is_none_or(|target| target[id as usize - 1] == pos);
                 }
             }
             if ready && seen.len() == expected.len() {
@@ -313,7 +313,7 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
         }
         for j in 0..24.min(n - 3) {
             let id = 4 + ((frame * 24 + j) % (n - 3)) as i32;
-            movement(&router, id, Vec3::new(1.5 + (frame % 12) as f64, 80., 8.5));
+            movement(&router, id, Vec3::new(3.5 + (frame % 10) as f64, 80., 8.5));
         }
         if frame.is_multiple_of(5) {
             for id in 1..=3 {
@@ -355,10 +355,8 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
         );
     }
     // A fresh routed position proves the post-handoff route reaches the expected owner.
-    // The server rejects single movement packets longer than 128 blocks, so approach the
-    // marker in bounded steps instead of teleporting the synthetic clients straight to it.
-    let marker = Vec3::new(7.25, 81., 7.25);
-    const STEP: f64 = 64.;
+    // Each probe ends in a different chunk. Verify a fresh short move on each route.
+    let mut markers = vec![Vec3::ZERO; n];
     for world in &worlds {
         for (id, from) in world
             .handle
@@ -366,23 +364,12 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
             .await
             .expect("actor stopped")
         {
-            let mut next = from;
-            while next.distance_squared(marker) > STEP * STEP {
-                let delta = Vec3::new(marker.x - next.x, marker.y - next.y, marker.z - next.z);
-                let length = delta.length_squared().sqrt();
-                next = Vec3::new(
-                    next.x + delta.x / length * STEP,
-                    next.y + delta.y / length * STEP,
-                    next.z + delta.z / length * STEP,
-                );
-                movement(&router, id, next);
-            }
+            let marker = Vec3::new(from.x, from.y + 1., from.z);
+            markers[id as usize - 1] = marker;
+            movement(&router, id, marker);
         }
     }
-    for id in 1..=n as i32 {
-        movement(&router, id, marker);
-    }
-    verify(&worlds, &owners, Some(marker)).await;
+    verify(&worlds, &owners, Some(&markers)).await;
     stats.sample(&router, &senders);
     assert!(acks.try_recv().is_err());
     stats.latency.sort_unstable_by(f64::total_cmp);
@@ -444,10 +431,7 @@ mod tests {
         let mut previous = super::SPAWN;
         for step in 0..=124 {
             let next = super::chunk_probe_position(step);
-            assert!(
-                previous.distance_squared(next) <= 128. * 128.,
-                "step {step}"
-            );
+            assert!(previous.distance_squared(next) <= 10. * 10., "step {step}");
             previous = next;
         }
     }

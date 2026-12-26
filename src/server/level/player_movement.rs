@@ -20,7 +20,97 @@ pub(super) fn valid_motion(from: Vec3, to: Vec3, yaw: Option<f32>, pitch: Option
         && pitch.is_none_or(f32::is_finite)
 }
 
+impl crate::entity::MovementWindow {
+    fn account(
+        &mut self,
+        tick: u64,
+        from: Vec3,
+        to: Vec3,
+        rotated: bool,
+        now: std::time::Instant,
+    ) -> (f64, u32) {
+        if self.tick != tick {
+            self.tick = tick;
+            self.origin = from;
+            self.packets = 0;
+        }
+        // Like Paper, allow delayed client ticks to arrive in one server tick.
+        // Preserve the sub-tick remainder across packets.
+        let elapsed = (now.duration_since(self.clock).as_millis() / 50) as u64;
+        self.clock += std::time::Duration::from_millis(elapsed * 50);
+        self.allowance = self
+            .allowance
+            .saturating_add(u32::try_from(elapsed).unwrap_or(u32::MAX))
+            .max(1);
+        self.packets = self.packets.saturating_add(1);
+        let count = if self.packets > self.allowance.max(5) {
+            1
+        } else {
+            self.packets
+        };
+        // The authoritative transform is also the latest accepted position.
+        let distance = self
+            .origin
+            .distance_squared(to)
+            .max(from.distance_squared(to) - 1.);
+        if distance > 0. || rotated {
+            self.allowance -= 1;
+        } else {
+            self.allowance = 20;
+        }
+        (distance, count)
+    }
+}
+
 impl ServerLevel {
+    pub(super) fn within_move_budget(
+        &mut self,
+        id: EntityId,
+        subject: EntityId,
+        from: Vec3,
+        to: Vec3,
+        rotated: bool,
+    ) -> bool {
+        let vehicle = id != subject;
+        if !vehicle && !self.tick_rate.runs_normally() {
+            return true;
+        }
+        let velocity = self.entity_velocity(subject).unwrap_or(Vec3::ZERO);
+        let Some(player) = self.entities.player_mut(id) else {
+            return false;
+        };
+        if player.pending_teleport_id.is_some() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let window = player
+            .movement_window
+            .get_or_insert(crate::entity::MovementWindow {
+                tick: self.current_tick,
+                subject,
+                origin: from,
+                packets: 0,
+                allowance: 1,
+                clock: now,
+            });
+        if window.subject != subject {
+            window.subject = subject;
+            window.origin = from;
+        }
+        let (distance, count) = window.account(self.current_tick, from, to, rotated, now);
+        if !vehicle && player.sleeping_pos.is_some() {
+            return distance <= 1.;
+        }
+        // Default walking (0.1 * 10) and flying (0.05 * 20) both yield 1.
+        let speed = if vehicle { 2. } else { 1. };
+        let base: f64 = if !vehicle && player.fall_flying {
+            300.
+        } else {
+            100.
+        };
+        distance - velocity.length_squared() <= base.max((10.0 * speed * f64::from(count)).powi(2))
+    }
+
     pub(super) fn player_contact(
         &self,
         id: EntityId,
@@ -91,4 +181,40 @@ pub(super) fn clear_path(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::MovementWindow;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn delayed_packets_get_credit_but_each_server_tick_starts_a_new_origin() {
+        let clock = Instant::now();
+        let mut window = MovementWindow {
+            tick: 1,
+            subject: 1,
+            origin: Vec3::ZERO,
+            packets: 0,
+            allowance: 1,
+            clock,
+        };
+        let now = clock + Duration::from_millis(550);
+        for i in 1..=6 {
+            let from = Vec3::new(f64::from(i - 1), 0., 0.);
+            let to = Vec3::new(f64::from(i), 0., 0.);
+            assert_eq!(
+                window.account(1, from, to, false, now),
+                (to.length_squared(), i)
+            );
+        }
+        let from = Vec3::new(6., 0., 0.);
+        assert_eq!(
+            window.account(2, from, Vec3::new(7., 0., 0.), false, now),
+            (1., 1)
+        );
+        assert_eq!(window.account(3, from, from, false, now), (0., 1));
+        assert_eq!(window.allowance, 20);
+    }
 }

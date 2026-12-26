@@ -199,7 +199,7 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     let (tx_a, mut rx_a) = outbound_channel();
     let (tx_b, mut rx_b) = outbound_channel();
 
-    // Join A at spawn (0.5, -48, 0.5) and move A to (100.5, -48, 0.5) before B joins at spawn.
+    // Join A at spawn (0.5, -48, 0.5) and move A to (69.5, -48, 0.5) before B joins at spawn.
     handle.send(LevelAction::PlayerJoin {
         entity_id: 1,
         uuid: Uuid::new_v4(),
@@ -209,17 +209,11 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
         tx: tx_a,
     });
     level.tick().await;
-    handle.send(LevelAction::PlayerMove {
-        entity_id: 1,
-        position: Vec3::new(100.5, -48.0, 0.5),
-        yaw: Some(0.0),
-        pitch: Some(0.0),
-        on_ground: true,
-    });
+    level.handle_player_move(1, Vec3::new(69.5, -48., 0.5), None, None, true);
     level.tick().await;
     drain(&mut rx_a);
 
-    // B joins 100 blocks away -> neither receives AddEntity for the other
+    // B joins 69 blocks away -> neither receives AddEntity for the other
     handle.send(LevelAction::PlayerJoin {
         entity_id: 2,
         uuid: Uuid::new_v4(),
@@ -234,11 +228,11 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     assert!(!pkts_a.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
     assert!(!pkts_b.iter().any(|p| p.id == ids::PLAY_CB_ADD_ENTITY));
 
-    // A walks within 50 blocks of B -> both receive BundleDelimiter-wrapped AddEntity + equipment,
+    // A walks within 60 blocks of B -> both receive BundleDelimiter-wrapped AddEntity + equipment,
     // and MUST NOT receive a duplicate same-tick MoveEntityPos/PosRot delta that would cause client drift.
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
-        position: Vec3::new(40.5, -48.0, 0.5),
+        position: Vec3::new(60.5, -48.0, 0.5),
         yaw: Some(0.0),
         pitch: Some(0.0),
         on_ground: true,
@@ -265,7 +259,7 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     let mut delta_bytes = 0usize;
     let mut legacy_bytes = 0usize;
     for step in 1..=50 {
-        let next_pos = Vec3::new(40.5 - f64::from(step) * 0.2, -48.0, 0.5);
+        let next_pos = Vec3::new(60.5 - f64::from(step) * 0.1, -48.0, 0.5);
         handle.send(LevelAction::PlayerMove {
             entity_id: 1,
             position: next_pos,
@@ -288,7 +282,7 @@ async fn spatial_tracker_visibility_bundles_and_bandwidth_savings() {
     // A walks back out beyond 64 blocks -> both receive RemoveEntities
     handle.send(LevelAction::PlayerMove {
         entity_id: 1,
-        position: Vec3::new(120.5, -48.0, 0.5),
+        position: Vec3::new(65.5, -48.0, 0.5),
         yaw: Some(0.0),
         pitch: Some(0.0),
         on_ground: true,

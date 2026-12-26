@@ -1054,13 +1054,14 @@ async fn initial_position_and_rollback_gate_moves_in_packet_order() {
     assert_eq!(level.entity_position(1).unwrap().x, start.x + 0.75);
 }
 
-// Characterize the current query bound independently of the Paper speed check.
+// Default single-packet speed checks apply before collision queries.
 // These are ordinary player and vehicle packets, never server teleports.
 #[tokio::test]
 async fn movement_query_boundary_and_vehicle_confirmation() {
     use zcraft::{entity::VehicleKind, world::DIM_OVERWORLD};
     for vehicle in [false, true] {
-        for dx in [127., 128., 129.] {
+        let limit = if vehicle { 20. } else { 10. };
+        for dx in [10., 11., 20., 21., 127., 128., 129.] {
             let (mut level, h) = make_level();
             let (_, _rx) = join_player(&h, 1, "Probe");
             level.tick().await;
@@ -1105,11 +1106,48 @@ async fn movement_query_boundary_and_vehicle_confirmation() {
             level.tick().await;
             assert_eq!(
                 level.entity_position(id).unwrap().x,
-                if dx <= 128. { to.x } else { from.x },
+                if dx <= limit { to.x } else { from.x },
                 "vehicle={vehicle} dx={dx}"
             );
             let pending = level.with_player(1, |p| p.pending_teleport_id).flatten();
-            assert_eq!(pending.is_some(), !vehicle && dx > 128.);
+            assert_eq!(pending.is_some(), !vehicle && dx > limit);
         }
+    }
+}
+
+#[tokio::test]
+async fn movement_speed_accounts_for_gliding_velocity_and_tick_origin() {
+    // Several client ticks can arrive during one server tick.
+    for (gliding, velocity, steps, accepted) in [
+        (false, 0., vec![10., 20.], 20.),
+        (false, 0., vec![10., 20.01], 10.),
+        (false, 0., vec![9., 18., 27., 36., 45., 54.], 45.),
+        (false, 0., vec![10., -10.1], 10.),
+        (true, 0., vec![17.], 17.),
+        (true, 0., vec![18.], 0.),
+        (false, 6., vec![11.], 11.),
+        (false, 6., vec![12.], 0.),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Flier");
+        level.tick().await;
+        level.set_entity_transform(1, Vec3::new(0., 80., 0.), None, None, false);
+        level.set_entity_velocity(1, Vec3::new(velocity, 0., 0.));
+        level.with_player_mut(1, |p| p.fall_flying = gliding);
+        for &x in &steps {
+            h.send(LevelAction::PlayerMove {
+                entity_id: 1,
+                position: Vec3::new(x, 80., 0.),
+                yaw: None,
+                pitch: None,
+                on_ground: false,
+            });
+        }
+        level.tick().await;
+        assert_eq!(
+            level.entity_position(1).unwrap().x,
+            accepted,
+            "{steps:?}, gliding={gliding} velocity={velocity}"
+        );
     }
 }

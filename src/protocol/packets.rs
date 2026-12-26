@@ -57,6 +57,7 @@ pub mod ids {
     pub const PLAY_SB_CHAT: i32 = 9;
     pub const PLAY_SB_CHUNK_BATCH_RECEIVED: i32 = 11;
     pub const PLAY_SB_CLIENT_COMMAND: i32 = 12;
+    pub const PLAY_SB_CLIENT_TICK_END: i32 = 13;
     pub const PLAY_SB_CLIENT_INFORMATION: i32 = 14;
     pub const PLAY_SB_CONTAINER_BUTTON_CLICK: i32 = 17;
     pub const PLAY_SB_CONTAINER_CLICK: i32 = 18;
@@ -3008,6 +3009,12 @@ mod move_entity_tests {
                 "serverbound",
                 "minecraft:client_command",
                 ids::PLAY_SB_CLIENT_COMMAND,
+            ),
+            (
+                "play",
+                "serverbound",
+                "minecraft:client_tick_end",
+                ids::PLAY_SB_CLIENT_TICK_END,
             ),
             (
                 "play",

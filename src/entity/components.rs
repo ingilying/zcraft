@@ -213,6 +213,7 @@ impl PlayerBundle {
                 fishing_bobber_id: None,
                 ender_items: std::array::from_fn(|_| ItemStack::empty()),
                 riding_vehicle_id: None,
+                movement_window: None,
                 teleport_sequence: 1,
                 pending_teleport_id: None,
             }),

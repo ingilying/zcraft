@@ -846,6 +846,7 @@ async fn run_play_loop(
         Ok(())
     });
 
+    let mut received_position = false;
     let read_res: Result<()> = loop {
         tokio::select! {
             pkt = pkt_reader.read_packet(&mut read_half) => {
@@ -864,6 +865,7 @@ async fn run_play_loop(
                     }
                 };
                 if let Err(e) = dispatch_play_packet(
+                    &mut received_position,
                     peer,
                     level,
                     entity_id,
@@ -895,7 +897,26 @@ async fn run_play_loop(
     read_res
 }
 
+// Protocol 777 frames client ticks explicitly. TCP batches can contain several
+// complete ticks, so a server tick or a socket read cannot reset this flag.
+fn check_position_order(received: &mut bool, id: i32) -> Result<()> {
+    match id {
+        ids::PLAY_SB_CLIENT_TICK_END => *received = false,
+        ids::PLAY_SB_MOVE_PLAYER_POS | ids::PLAY_SB_MOVE_PLAYER_POS_ROT => {
+            if *received {
+                return Err(ProtocolError::InvalidData(
+                    "multiple positions in a client tick".into(),
+                ));
+            }
+            *received = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn dispatch_play_packet(
+    received_position: &mut bool,
     peer: SocketAddr,
     level: &LevelHandle,
     entity_id: i32,
@@ -903,7 +924,9 @@ fn dispatch_play_packet(
     pkt_id: i32,
     body: &[u8],
 ) -> Result<()> {
+    check_position_order(received_position, pkt_id)?;
     match pkt_id {
+        ids::PLAY_SB_CLIENT_TICK_END => {}
         ids::PLAY_SB_KEEP_ALIVE => {
             let _id = decode_keep_alive(body)?;
         }
@@ -1187,6 +1210,22 @@ mod tests {
     use crate::server::{OutboundPacket, ServerLevel, TickMetrics};
     use crate::world::SuperflatGenerator;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn position_order_resets_only_on_client_tick_end() {
+        let mut received = false;
+        for id in [
+            ids::PLAY_SB_MOVE_PLAYER_POS,
+            ids::PLAY_SB_MOVE_PLAYER_ROT,
+            ids::PLAY_SB_MOVE_PLAYER_STATUS_ONLY,
+            ids::PLAY_SB_ACCEPT_TELEPORTATION,
+        ] {
+            check_position_order(&mut received, id).unwrap();
+        }
+        assert!(check_position_order(&mut received, ids::PLAY_SB_MOVE_PLAYER_POS_ROT).is_err());
+        check_position_order(&mut received, ids::PLAY_SB_CLIENT_TICK_END).unwrap();
+        check_position_order(&mut received, ids::PLAY_SB_MOVE_PLAYER_POS_ROT).unwrap();
+    }
 
     #[tokio::test]
     async fn shutdown_sends_disconnect_when_outbound_channel_closes() {

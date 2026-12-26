@@ -246,11 +246,11 @@ impl ServerLevel {
         else {
             return;
         };
+        let valid = valid_motion(from.position, position, Some(yaw), Some(pitch))
+            && self.within_move_budget(entity_id, vehicle_id, from.position, position, false);
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);
-        if !valid_motion(from.position, position, Some(yaw), Some(pitch))
-            || !clear_path(cache, collider, from.position, position)
-        {
+        if !valid || !clear_path(cache, collider, from.position, position) {
             self.send_to(
                 entity_id,
                 OutboundPacket::new(

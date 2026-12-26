@@ -261,6 +261,19 @@ def physics_scene(console, case):
 
 
 def main():
+    if sys.argv[1] == "--movement":
+        jar, java, classpath, data_dir = sys.argv[2:]
+        with TemporaryDirectory(prefix="zcraft-paper-motion-") as temp:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            work = Path(temp)
+            with paper_server(Path(jar), work, f"server-port={port}\ngamemode=survival\n") as console:
+                console.read_until(lambda line: 'For help, type "help"' in line and "Done (" in line, 180)
+                subprocess.run([java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1",
+                                str(port), "VanillaBot", data_dir, "minecraft:stone", "movement_parity"],
+                               cwd=work, check=True, timeout=90)
+        return
     if sys.argv[1] == "--end-portal":
         jar, fixture, java, classpath, data_dir = sys.argv[2:]
         portal_comparison(Path(jar), Path(fixture), java, classpath, data_dir)

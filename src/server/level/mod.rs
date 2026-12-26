@@ -722,6 +722,7 @@ impl ServerLevel {
         let Some(player) = self.entities.player_mut(id) else {
             return;
         };
+        player.movement_window = None;
         player.teleport_sequence = player.teleport_sequence.checked_add(1).unwrap_or(2);
         player.pending_teleport_id = Some(player.teleport_sequence);
         let packet = ClientboundPlayerPositionPacket {
@@ -1565,9 +1566,14 @@ impl ServerLevel {
         };
         self.events.dispatch(&mut ev);
 
-        let contact = (!ev.cancelled && player_movement::valid_motion(from, ev.to, yaw, pitch))
-            .then(|| self.player_contact(entity_id, from, ev.to, on_ground))
-            .flatten();
+        let rotated = self.entity_transform(entity_id).is_some_and(|tf| {
+            yaw.is_some_and(|y| y != tf.yaw) || pitch.is_some_and(|p| p != tf.pitch)
+        });
+        let contact = (!ev.cancelled
+            && player_movement::valid_motion(from, ev.to, yaw, pitch)
+            && self.within_move_budget(entity_id, entity_id, from, ev.to, rotated))
+        .then(|| self.player_contact(entity_id, from, ev.to, on_ground))
+        .flatten();
         let Some(contact) = contact else {
             if let Some(tf) = self.entity_transform(entity_id) {
                 self.send_player_position(entity_id, from, tf.yaw, tf.pitch);
@@ -1634,6 +1640,16 @@ impl ServerLevel {
             return;
         };
         if !player_movement::valid_motion(pos, pos, yaw, pitch) {
+            return;
+        }
+        let rotated = self.entity_transform(entity_id).is_some_and(|tf| {
+            yaw.is_some_and(|y| y != tf.yaw) || pitch.is_some_and(|p| p != tf.pitch)
+        });
+        if self
+            .with_player(entity_id, |p| p.riding_vehicle_id.is_none())
+            .unwrap_or(false)
+            && !self.within_move_budget(entity_id, entity_id, pos, pos, rotated)
+        {
             return;
         }
         let Some(contact) = self.player_contact(entity_id, pos, pos, on_ground) else {

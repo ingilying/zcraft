@@ -209,6 +209,22 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         // SetChunkCacheCenter(1, 0) (matching Paper RegionizedPlayerChunkLoader so the client
         // does not drop out-of-range unloads), followed by ChunkBatchStart, 3 LevelChunkWithLight
         // (x=2), ChunkBatchFinished.
+        let approach = ServerboundMovePlayerPos {
+            position: Vec3::new(10.5, -48., 0.5),
+            flags: 1,
+        };
+        framer
+            .write_packet(
+                &mut stream,
+                ids::PLAY_SB_MOVE_PLAYER_POS,
+                &approach.encode(),
+            )
+            .await
+            .unwrap();
+        framer
+            .write_packet(&mut stream, ids::PLAY_SB_CLIENT_TICK_END, &[])
+            .await
+            .unwrap();
         let move_pkt = ServerboundMovePlayerPos {
             position: Vec3::new(20.0, -48.0, 0.5),
             flags: 1,
@@ -1761,6 +1777,7 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     level.tick().await;
     while out_rx.try_recv().is_ok() {}
 
+    level.handle_player_move(1, Vec3::new(79.5, -48., 80.5), None, None, true);
     // Place a nether_portal block at (80, -48, 80) in Overworld and walk into it
     let nether_portal = GameRegistries::global()
         .block_state_id("minecraft:nether_portal")

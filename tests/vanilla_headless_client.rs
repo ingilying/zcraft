@@ -446,6 +446,18 @@ async fn vanilla_minecraft_classes_protocol_parity() {
 }
 
 #[tokio::test]
+async fn movement_parity() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        default_game_mode: zcraft::entity::GameMode::Survival,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:stone", "movement_parity").await;
+}
+
+#[tokio::test]
 async fn vanilla_minecraft_classes_phase8_gameplay() {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -619,6 +631,10 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
             let _ = framer
                 .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS, &p1.encode())
                 .await;
+            framer
+                .write_packet(&mut stream, ids::PLAY_SB_CLIENT_TICK_END, &[])
+                .await
+                .unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             // 2. Small PosRot step with changing yaw/pitch -> MoveEntityPosRot (55)
             let p2 = ServerboundMovePlayerPosRot {
@@ -630,6 +646,10 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
             let _ = framer
                 .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS_ROT, &p2.encode())
                 .await;
+            framer
+                .write_packet(&mut stream, ids::PLAY_SB_CLIENT_TICK_END, &[])
+                .await
+                .unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             // 2b. Rotation-only update at same position -> MoveEntityRot (57)
             let p2_rot = ServerboundMovePlayerPosRot {
@@ -645,33 +665,34 @@ async fn vanilla_minecraft_classes_phase7_delta_movement_bundles_and_actors() {
                     &p2_rot.encode(),
                 )
                 .await;
+            framer
+                .write_packet(&mut stream, ids::PLAY_SB_CLIENT_TICK_END, &[])
+                .await
+                .unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            // 3. Large jump (>8 blocks, still inside 64-block view) -> EntityPositionSync (35)
-            let p3 = ServerboundMovePlayerPos {
-                position: Vec3::new(25.5, -48.0, 3.0),
-                flags: 1,
-            };
-            let _ = framer
-                .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS, &p3.encode())
-                .await;
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            // 4. Move beyond 64 blocks -> RemoveEntities (78)
-            let p4 = ServerboundMovePlayerPos {
-                position: Vec3::new(110.5, -48.0, 3.0),
-                flags: 1,
-            };
-            let _ = framer
-                .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS, &p4.encode())
-                .await;
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            // 5. Return inside 64 blocks -> BundleDelimiter + AddEntity
-            let p5 = ServerboundMovePlayerPos {
-                position: Vec3::new(1.5, -48.0, 1.5),
-                flags: 1,
-            };
-            let _ = framer
-                .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS, &p5.encode())
-                .await;
+            // Steps above 8 blocks force EntityPositionSync while respecting
+            // the speed check. Cross the visibility boundary in both directions.
+            for step in (1..=8).chain((0..8).rev()) {
+                let pos = ServerboundMovePlayerPos {
+                    position: Vec3::new(3.5 + f64::from(step) * 9., -48., 3.),
+                    flags: 1,
+                };
+                if framer
+                    .write_packet(&mut stream, ids::PLAY_SB_MOVE_PLAYER_POS, &pos.encode())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if framer
+                    .write_packet(&mut stream, ids::PLAY_SB_CLIENT_TICK_END, &[])
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(65)).await;
+            }
         }
     });
 
@@ -840,6 +861,38 @@ async fn run_vanilla_client_session(
         "VanillaHeadlessClient failed (status={:?}):\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}",
         output.status
     );
+    if scenario == "movement_parity" {
+        if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
+            let reference = Command::new("python3")
+                .arg(manifest_dir.join("tools/paper_server_behavior.py"))
+                .arg("--movement")
+                .arg(jar)
+                .arg(&java_bin)
+                .arg(&run_cp)
+                .arg(&vanilla_data_dir)
+                .output()
+                .unwrap();
+            assert!(
+                reference.status.success(),
+                "Paper movement replay failed: {}\n{}",
+                String::from_utf8_lossy(&reference.stdout),
+                String::from_utf8_lossy(&reference.stderr)
+            );
+            let trace = |log: &str| {
+                log.lines()
+                    .filter_map(|line| line.split_once("MOVEMENT dx=").map(|(_, v)| v.to_owned()))
+                    .collect::<Vec<_>>()
+            };
+            let actual = trace(&stdout);
+            assert_eq!(actual.len(), 4);
+            assert_eq!(actual, trace(&String::from_utf8_lossy(&reference.stdout)));
+        } else {
+            assert!(
+                std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),
+                "missing Paper server jar"
+            );
+        }
+    }
     if let Some((jar, fixture)) = paper {
         let output = Command::new("python3")
             .arg(manifest_dir.join("tools/paper_server_behavior.py"))
