@@ -6,8 +6,10 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
-use crate::core::{Aabb, GameRegistries, Vec3};
-use crate::entity::physics::{ITEM_GRAVITY, VERTICAL_DRAG, resolve_block_movement};
+use crate::core::{Aabb, Vec3};
+use crate::entity::physics::{
+    Fluid, ITEM_GRAVITY, VERTICAL_DRAG, fluid_at, ground_friction, resolve_block_movement,
+};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, ItemBundle, ItemEntityData,
     ItemStack, LivingStats, PlayerState, Transform, Velocity,
@@ -466,11 +468,12 @@ impl ServerLevel {
                 let mut vel = velocity.0;
                 let cache = chunk_cache.for_dim(dim);
                 let state = cache.get_block(old_pos.block_pos());
-                let fluid_drag = match GameRegistries::global().block_name_static_from_state(state)
-                {
-                    Some("minecraft:water") => Some(0.99),
-                    Some("minecraft:lava") => Some(0.95),
-                    _ => None,
+                let fluid_drag = match fluid_at(state, old_pos.y, || {
+                    cache.get_block(old_pos.block_pos().offset(0, 1, 0))
+                }) {
+                    Fluid::Water(_) => Some(0.99),
+                    Fluid::Lava(_) => Some(0.95),
+                    Fluid::Dry => None,
                 };
                 if let Some(drag) = fluid_drag {
                     vel.x *= drag;
@@ -495,7 +498,14 @@ impl ServerLevel {
                     };
                 }
                 res.stop_blocked_axes(&mut vel);
-                let horiz_drag = if res.on_ground { 0.588 } else { 0.98 };
+                let horiz_drag = if res.on_ground {
+                    VERTICAL_DRAG
+                        * ground_friction(cache.get_block(
+                            Vec3::new(new_pos.x, new_pos.y - 0.000001, new_pos.z).block_pos(),
+                        ))
+                } else {
+                    VERTICAL_DRAG
+                };
                 vel.x *= horiz_drag;
                 vel.z *= horiz_drag;
                 vel.y *= VERTICAL_DRAG;

@@ -1912,7 +1912,7 @@ impl ServerLevel {
                 let dz = wp_pos.z - mob_pos.z;
                 let grounded_navigation = nav_kind == NavigationKind::Ground
                     || (nav_kind == NavigationKind::Amphibious
-                        && !super::mob_physics::is_water(
+                        && !crate::entity::physics::is_water(
                             dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos()),
                         ));
                 if let Some(movement) = waypoint_intent(

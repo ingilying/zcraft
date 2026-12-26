@@ -240,7 +240,7 @@ fn spawn_air(state: u32) -> bool {
 }
 
 fn unsafe_spawn_block(state: u32) -> bool {
-    super::mob_physics::is_water(state)
+    crate::entity::physics::is_water(state)
         || matches!(
             GameRegistries::global().block_name_static_from_state(state),
             Some(

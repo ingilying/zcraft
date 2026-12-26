@@ -1,5 +1,6 @@
 use super::super::world_sim::{DimChunkCache, fluid_level_of};
-use crate::core::{Direction, GameRegistries};
+use crate::core::Direction;
+use crate::entity::physics::{fluid_at, is_water};
 use crate::entity::{
     ActivationState, EntityIdentity, EntityKind, EntityStore, Transform, Velocity,
 };
@@ -9,24 +10,11 @@ pub(in crate::server::level) fn push_by_water(
     entities: &mut EntityStore,
     mut chunk_cache: DimChunkCache<'_>,
 ) -> usize {
-    static WATER_RANGE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
-    let water_range = *WATER_RANGE.get_or_init(|| {
-        GameRegistries::global()
-            .block_state_range("minecraft:water")
-            .map(|(start, count, _)| (start, start + count))
-    });
-    let is_water = |state: u32| -> bool {
-        water_range.is_some_and(|(start, end)| state >= start && state < end)
-    };
-
     let mut count = 0usize;
 
-    for (ident, tf, vel, act) in entities.query_mut::<(
-        &EntityIdentity,
-        &mut Transform,
-        &mut Velocity,
-        &ActivationState,
-    )>() {
+    for (ident, tf, vel, act) in
+        entities.query_mut::<(&EntityIdentity, &Transform, &mut Velocity, &ActivationState)>()
+    {
         if !act.active || !matches!(ident.kind, EntityKind::Item | EntityKind::Mob) {
             continue;
         }
@@ -36,7 +24,7 @@ pub(in crate::server::level) fn push_by_water(
         let bp = tf.position.block_pos();
         let cache = chunk_cache.for_dim(dim);
         let st = cache.get_block(bp);
-        if !is_water(st) {
+        if !fluid_at(st, tf.position.y, || cache.get_block(bp.offset(0, 1, 0))).water() {
             continue;
         }
         let cur_lvl = fluid_level_of(st);
@@ -63,9 +51,6 @@ pub(in crate::server::level) fn push_by_water(
             let len = (push_x * push_x + push_z * push_z).sqrt();
             vel.0.x += (push_x / len) * 0.014;
             vel.0.z += (push_z / len) * 0.014;
-            tf.position.x += (push_x / len) * 0.05;
-            tf.position.z += (push_z / len) * 0.05;
-            tf.dirty = true;
         }
     }
     count

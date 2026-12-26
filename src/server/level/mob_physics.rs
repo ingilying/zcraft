@@ -7,12 +7,13 @@
 //! velocity, resolves collisions against Paper block shapes and writes the resulting
 //! transform back so clients never receive teleport-like jumps.
 
-use std::sync::OnceLock;
-
-use crate::core::{Aabb, BlockPos, BlockStateTable, GameRegistries, Vec3};
 use crate::entity::physics::{
-    CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, calculate_fall_damage, offset_aabb,
-    resolve_block_movement,
+    Fluid, HORIZONTAL_DRAG, fluid_at, ground_friction, is_water, track_fall,
+};
+
+use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
+use crate::entity::physics::{
+    CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, offset_aabb, resolve_block_movement,
 };
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, MobCore,
@@ -76,6 +77,7 @@ enum PostMoveMode {
     Land { friction: f64 },
     Climb { friction: f64 },
     InWater { drag: f64 },
+    Lava { shallow: bool },
     FluidOrAir { drag: f64 },
 }
 
@@ -126,15 +128,37 @@ fn step_mob(
     }
 
     let feet_state = cache.get_block(feet_bp);
-    let in_water = is_water(feet_state);
+    let fluid = fluid_at(feet_state, old_pos.y, || {
+        cache.get_block(feet_bp.offset(0, 1, 0))
+    });
     let touching_wall = nav == NavigationKind::Climber && touches_wall(cache, feet_bp);
 
     // Follow Paper's `LivingEntity#aiStep` + `travel`: apply jump impulse and movement
     // acceleration BEFORE `Entity#move`, then apply gravity and friction/drag AFTER `move`
     // so jumps reach vanilla's ~1.252-block height and knockback moves at full initial speed.
+    let land_drag =
+        |cache: &mut OwnedChunkReadCache| {
+            if tf.on_ground {
+                HORIZONTAL_DRAG
+                    * ground_friction(cache.get_block(
+                        Vec3::new(old_pos.x, old_pos.y - 0.500001, old_pos.z).block_pos(),
+                    ))
+            } else {
+                HORIZONTAL_DRAG
+            }
+        };
     let post_mode = match nav {
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
-            if in_water {
+            if let Fluid::Lava(depth) = fluid {
+                vel.x += intent.x * 0.02;
+                vel.z += intent.z * 0.02;
+                if move_intent.jump {
+                    vel.y += 0.04;
+                }
+                PostMoveMode::Lava {
+                    shallow: depth <= 0.4,
+                }
+            } else if fluid.water() {
                 let drag = 0.8;
                 vel.x += intent.x * (1.0 - drag);
                 vel.z += intent.z * (1.0 - drag);
@@ -154,13 +178,13 @@ fn step_mob(
                 }
                 PostMoveMode::InWater { drag }
             } else if nav == NavigationKind::Climber && touching_wall {
-                let friction = if tf.on_ground { 0.546 } else { 0.91 };
+                let friction = land_drag(cache);
                 vel.x += intent.x * (1.0 - friction);
                 vel.z += intent.z * (1.0 - friction);
                 vel.y = vel.y * 0.6 + intent.y * 0.4;
                 PostMoveMode::Climb { friction }
             } else {
-                let friction = if tf.on_ground { 0.546 } else { 0.91 };
+                let friction = land_drag(cache);
                 vel.x += intent.x * (1.0 - friction);
                 vel.z += intent.z * (1.0 - friction);
                 if tf.on_ground && vel.y == 0.0 {
@@ -189,7 +213,9 @@ fn step_mob(
     };
 
     let aabb = collider.bounding_box(old_pos);
-    let step = if matches!(nav, NavigationKind::Ground | NavigationKind::Amphibious) && !in_water {
+    let step = if matches!(nav, NavigationKind::Ground | NavigationKind::Amphibious)
+        && fluid == Fluid::Dry
+    {
         STEP_HEIGHT
     } else {
         0.
@@ -217,30 +243,18 @@ fn step_mob(
     // Landing / fall distance tracking (`LivingEntity#handleOnClimbable` & `#fall_damage_immune`).
     let climbing_now = nav == NavigationKind::Climber
         && (touching_wall || touches_wall(cache, new_pos.block_pos()));
-    let new_in_water = is_water(cache.get_block(new_pos.block_pos()));
+    let new_in_water = fluid_at(cache.get_block(new_pos.block_pos()), new_pos.y, || {
+        cache.get_block(new_pos.block_pos().offset(0, 1, 0))
+    })
+    .water();
     if let Some(living) = living {
-        if kind.is_fall_damage_immune()
+        let reset = kind.is_fall_damage_immune()
             || climbing_now
             || new_in_water
-            || nav == NavigationKind::Air
-            || nav == NavigationKind::Water
-        {
-            living.fall_distance = 0.0;
-        } else if on_ground {
-            if moved.y < 0.0 {
-                living.fall_distance += -moved.y;
-            }
-            if living.fall_distance > 0.0 {
-                let damage = calculate_fall_damage(living.fall_distance);
-                if damage > 0.0 {
-                    fall_damage.push((id, damage));
-                }
-                living.fall_distance = 0.0;
-            }
-        } else if moved.y < 0.0 {
-            living.fall_distance += -moved.y;
-        } else if moved.y > 0.0 {
-            living.fall_distance = 0.0;
+            || matches!(nav, NavigationKind::Air | NavigationKind::Water);
+        let damage = track_fall(&mut living.fall_distance, moved.y, on_ground, reset);
+        if damage > 0. {
+            fall_damage.push((id, damage));
         }
     }
 
@@ -265,6 +279,19 @@ fn step_mob(
             if on_ground { 0.0 } else { moved.y },
             remaining.z * friction,
         ),
+        PostMoveMode::Lava { shallow } => {
+            let vy = if res.vertical_collision { 0. } else { moved.y };
+            let vy = if shallow {
+                vy * 0.8 - LIVING_GRAVITY / 16.
+            } else {
+                vy * 0.5
+            };
+            Vec3::new(
+                remaining.x * 0.5,
+                vy - LIVING_GRAVITY / 4.,
+                remaining.z * 0.5,
+            )
+        }
         PostMoveMode::InWater { drag } => {
             let mut vy = if res.vertical_collision {
                 0.0
@@ -314,34 +341,6 @@ fn touches_wall(cache: &mut OwnedChunkReadCache, feet: BlockPos) -> bool {
             light.has_collision(cache.get_block(side))
                 || light.has_collision(cache.get_block(side.offset(0, 1, 0)))
         })
-}
-
-pub(super) fn is_water(state: u32) -> bool {
-    static WATER_STATES: OnceLock<Vec<bool>> = OnceLock::new();
-    let table = WATER_STATES.get_or_init(|| {
-        let regs = GameRegistries::global();
-        let props = BlockStateTable::global();
-        let mut flags = vec![false; regs.total_block_states() as usize];
-        for name in [
-            "minecraft:water",
-            "minecraft:bubble_column",
-            "minecraft:kelp",
-            "minecraft:kelp_plant",
-            "minecraft:seagrass",
-            "minecraft:tall_seagrass",
-        ] {
-            if let Some((start, count, _)) = regs.block_state_range(name) {
-                flags[start as usize..(start + count) as usize].fill(true);
-            }
-        }
-        for (id, flag) in flags.iter_mut().enumerate() {
-            if !*flag && props.has_property(id as u32, "waterlogged", "true") {
-                *flag = true;
-            }
-        }
-        flags
-    });
-    table.get(state as usize).copied().unwrap_or(false)
 }
 
 fn is_open_wooden_door(state: u32) -> bool {
