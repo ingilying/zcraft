@@ -16,7 +16,7 @@ use super::{
     world_sim::DimChunkCache,
 };
 use crate::entity::physics::{
-    Fluid, HORIZONTAL_DRAG, LIVING_GRAVITY, VERTICAL_DRAG, fluid_at, ground_friction,
+    Fluid, HORIZONTAL_DRAG, LIVING_GRAVITY, VERTICAL_DRAG, body_fluid, ground_friction,
     resolve_block_movement,
 };
 
@@ -290,10 +290,11 @@ impl ServerLevel {
                 let friction = ground_friction(
                     cache.get_block(Vec3::new(pos.x, pos.y - 1e-6, pos.z).block_pos()),
                 );
-                let fluid = fluid_at(st, pos.y, || cache.get_block(bp.offset(0, 1, 0)));
+                let fluid = body_fluid(collider.bounding_box(pos), |p| cache.get_block(p));
                 let drag = match (vehicle.kind, fluid) {
                     (VehicleKind::Boat, Fluid::Water(depth)) => {
-                        let buoyancy = depth / collider.height;
+                        // Once fully submerged, deeper columns must not amplify the impulse.
+                        let buoyancy = (depth / collider.height).min(1.);
                         vel.y = (vel.y - 0.04 + buoyancy * (0.04 / 0.65)) * 0.75;
                         0.9
                     }

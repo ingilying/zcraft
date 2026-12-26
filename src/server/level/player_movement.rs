@@ -1,7 +1,7 @@
 //! Validate client motion while leaving teleports and server-authored moves independent.
 use super::{ServerLevel, world_sim::DimChunkCache};
 use crate::core::Vec3;
-use crate::entity::physics::{fluid_at, resolve_block_movement};
+use crate::entity::physics::{body_fluid, resolve_block_movement};
 use crate::entity::{Collider, EntityId, GameMode};
 
 pub(super) struct Contact {
@@ -46,10 +46,7 @@ impl ServerLevel {
             return None;
         }
         let feet = to.block_pos();
-        let water = fluid_at(cache.get_block(feet), to.y, || {
-            cache.get_block(feet.offset(0, 1, 0))
-        })
-        .water();
+        let water = body_fluid(collider.bounding_box(to), |p| cache.get_block(p)).water();
         let grounded = if bypass || !cache.is_loaded(feet.chunk_pos()) {
             reported_ground
         } else {

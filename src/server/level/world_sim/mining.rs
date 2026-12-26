@@ -70,7 +70,6 @@ impl ServerLevel {
                 Err(_) => return,
             }
         };
-        let _ = sneaking;
 
         match action {
             crate::protocol::packets::ServerboundPlayerAction::START_DESTROY_BLOCK => {
@@ -93,7 +92,7 @@ impl ServerLevel {
                     let block_name = GameRegistries::global()
                         .block_name_from_state(previous_block)
                         .unwrap_or_default();
-                    let underwater = self.is_underwater(&dim, player_pos).await;
+                    let underwater = self.is_underwater(&dim, player_pos, sneaking);
                     let has_aqua =
                         crate::entity::mining::enchantment_level(&tool, "minecraft:aqua_affinity")
                             .is_some_and(|l| l > 0);
@@ -220,28 +219,15 @@ impl ServerLevel {
         );
     }
 
-    async fn is_underwater(&self, dim: &str, pos: Vec3) -> bool {
-        let block_pos = BlockPos::new(
-            pos.x.floor() as i32,
-            (pos.y + 1.62).floor() as i32,
-            pos.z.floor() as i32,
-        );
-        let state = self.get_world_block_in(dim, block_pos).await;
-        GameRegistries::global()
-            .block_name_from_state(state)
-            .is_some_and(|name| name.contains("water"))
-    }
-
-    fn is_underwater_sync(&self, dim: &str, pos: Vec3) -> bool {
-        let block_pos = BlockPos::new(
-            pos.x.floor() as i32,
-            (pos.y + 1.62).floor() as i32,
-            pos.z.floor() as i32,
-        );
-        let state = self.get_world_block_sync(dim, block_pos);
-        GameRegistries::global()
-            .block_name_from_state(state)
-            .is_some_and(|name| name.contains("water"))
+    fn is_underwater(&self, dim: &str, pos: Vec3, sneaking: bool) -> bool {
+        let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+        let eye = Vec3::new(pos.x, eye_y, pos.z).block_pos();
+        crate::entity::physics::eyes_in_water(
+            eye_y,
+            eye,
+            self.get_world_block_sync(dim, eye),
+            || self.get_world_block_sync(dim, eye.offset(0, 1, 0)),
+        )
     }
 
     fn calc_player_block_delta(&self, dim: &str, entity_id: EntityId, block_state: u32) -> f32 {
@@ -256,7 +242,7 @@ impl ServerLevel {
             .block_name_from_state(block_state)
             .unwrap_or_default();
         let tool = player.inventory.held_item();
-        let underwater = self.is_underwater_sync(dim, tf.position);
+        let underwater = self.is_underwater(dim, tf.position, player.sneaking);
         let has_aqua = enchantment_level(tool, "minecraft:aqua_affinity").is_some_and(|l| l > 0);
         let haste =
             (crate::entity::effect_amplifier(&player.effects, "minecraft:haste").unwrap_or(-1) + 1)

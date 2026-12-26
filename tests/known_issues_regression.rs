@@ -660,3 +660,73 @@ async fn boats_float_horses_land_and_carts_stop_at_walls() {
     assert_eq!(level.entity_position(horse).unwrap().y, -48.);
     assert!(level.entity_transform(horse).unwrap().on_ground);
 }
+
+#[tokio::test]
+async fn shallow_fluids_use_actual_eye_and_body_heights() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Swimmer");
+    level.tick().await;
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let state = |name, level| {
+        BlockStateTable::global()
+            .state_id_from_str_pairs(name, &[("level", level)])
+            .unwrap()
+    };
+    let feet = BlockPos::new(5, -48, 5);
+    level
+        .set_world_block(feet, state("minecraft:lava", "7"))
+        .await;
+    level.set_entity_transform(1, Vec3::new(5.5, -47.8, 5.5), None, None, false);
+    level.tick().await;
+    assert_eq!(level.entity_living(1).unwrap().fire_ticks, 0);
+    level.set_world_block(feet, 0).await;
+    level.set_entity_transform(1, Vec3::new(5.5, -48., 5.5), None, None, true);
+    let head = feet.offset(0, 1, 0);
+    level
+        .set_world_block(head, state("minecraft:water", "3"))
+        .await;
+    level.tick().await;
+    assert_eq!(level.entity_living(1).unwrap().air_supply, 300);
+    level.with_player_mut(1, |p| p.sneaking = true);
+    level.tick().await;
+    assert_eq!(level.entity_living(1).unwrap().air_supply, 299);
+    level
+        .set_world_block(
+            head,
+            GameRegistries::global()
+                .block_state_id("minecraft:bubble_column")
+                .unwrap(),
+        )
+        .await;
+    level.tick().await;
+    assert_eq!(level.entity_living(1).unwrap().air_supply, 300);
+}
+
+#[tokio::test]
+async fn item_buoyancy_uses_submerged_depth_and_side_contact() {
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Observer");
+    level.tick().await;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for z in [4, 8] {
+        level.set_world_block(BlockPos::new(5, -48, z), water).await;
+    }
+    let mut drop = |pos| {
+        let id = level
+            .spawn_item_entity(
+                ItemStack::from_name("minecraft:diamond", 1).unwrap(),
+                pos,
+                32767,
+            )
+            .unwrap();
+        level.set_entity_velocity(id, Vec3::ZERO);
+        id
+    };
+    let edge = drop(Vec3::new(4.95, -47.6, 4.5));
+    let shallow = drop(Vec3::new(5.5, -47.18, 8.5));
+    level.tick().await;
+    assert!(level.entity_velocity(edge).unwrap().y > 0.);
+    assert!(level.entity_velocity(shallow).unwrap().y < 0.);
+}

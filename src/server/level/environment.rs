@@ -11,7 +11,10 @@
 use std::sync::OnceLock;
 
 use crate::api::DamageKind;
-use crate::core::{BlockPos, BlockStateTable, GameRegistries};
+#[cfg(test)]
+use crate::core::BlockStateTable;
+use crate::core::{BlockPos, GameRegistries, TagRegistry};
+use crate::entity::physics::{eyes_in_water, fluid_cell, fluid_positions, fluid_surface, is_water};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
     Transform,
@@ -43,7 +46,6 @@ fn env_block_flags(state_id: u32) -> u16 {
     static TABLE: OnceLock<Vec<u16>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let regs = GameRegistries::global();
-        let props = BlockStateTable::global();
         let total = regs.total_block_states() as usize;
         let mut flags = vec![0u16; total];
         for block_id in 0..regs.blocks.len() as u32 {
@@ -55,9 +57,6 @@ fn env_block_flags(state_id: u32) -> u16 {
                 continue;
             };
             let mut base = 0u16;
-            if is_inherent_water_block(&name) {
-                base |= ENV_WATER;
-            }
             match name.as_str() {
                 "minecraft:lava" => base |= ENV_LAVA,
                 "minecraft:fire" | "minecraft:campfire" => base |= ENV_FIRE,
@@ -75,7 +74,7 @@ fn env_block_flags(state_id: u32) -> u16 {
             for (offset, slot) in flags[start as usize..end].iter_mut().enumerate() {
                 let st = start + offset as u32;
                 let mut f = base;
-                if (f & ENV_WATER) == 0 && props.has_property(st, "waterlogged", "true") {
+                if is_water(st) {
                     f |= ENV_WATER;
                 }
                 *slot = f;
@@ -125,7 +124,6 @@ impl ServerLevel {
                     .map(|d| d.dimension_type.min_y)
                     .unwrap_or(-64);
                 let pos = tf.position;
-                let half_w = col.half_width;
                 let height = col.height;
                 let (is_creative, sneaking, sprinting) = player_opt
                     .map_or((false, false, false), |p| {
@@ -148,7 +146,19 @@ impl ServerLevel {
                 }
 
                 // Sample eye block and AABB blocks synchronously via local chunk cache.
-                let eye_y = pos.y + if sneaking { 1.27 } else { height * 0.85 };
+                let mut body = col.bounding_box(pos);
+                let eye_y = pos.y
+                    + if player_opt.is_some_and(|p| p.fall_flying) {
+                        body.max_y = pos.y + 0.6;
+                        0.4
+                    } else if sneaking {
+                        body.max_y = pos.y + 1.5;
+                        1.27
+                    } else if player_opt.is_some() {
+                        1.62
+                    } else {
+                        height * 0.85
+                    };
                 let eye_bp = BlockPos::new(
                     pos.x.floor() as i32,
                     eye_y.floor() as i32,
@@ -158,23 +168,20 @@ impl ServerLevel {
                 let eye_state = cache.get_block(eye_bp);
                 let eye_flags = env_block_flags(eye_state);
 
-                let min_bx = (pos.x - half_w + 0.001).floor() as i32;
-                let max_bx = (pos.x + half_w - 0.001).floor() as i32;
-                let min_by = (pos.y + 0.001).floor() as i32;
-                let max_by = (pos.y + height - 0.001).floor() as i32;
-                let min_bz = (pos.z - half_w + 0.001).floor() as i32;
-                let max_bz = (pos.z + half_w - 0.001).floor() as i32;
-
-                let mut body_flags = eye_flags & ENV_WATER;
-                for bx in min_bx..=max_bx {
-                    for by in min_by..=max_by {
-                        for bz in min_bz..=max_bz {
-                            let st = cache.get_block(BlockPos::new(bx, by, bz));
-                            if st != 0 {
-                                body_flags |= env_block_flags(st);
-                            }
-                        }
+                let mut body_flags = 0;
+                for bp in fluid_positions(body) {
+                    let st = cache.get_block(bp);
+                    if st == 0 {
+                        continue;
                     }
+                    let mut flags = env_block_flags(st);
+                    if let Some(cell) = fluid_cell(st)
+                        && fluid_surface(cell, bp, cache.get_block(bp.offset(0, 1, 0)))
+                            < body.min_y + 0.001
+                    {
+                        flags &= !(ENV_WATER | ENV_LAVA);
+                    }
+                    body_flags |= flags;
                 }
 
                 let below_bp = BlockPos::new(
@@ -185,8 +192,23 @@ impl ServerLevel {
                 let below_state = cache.get_block(below_bp);
                 let on_magma = (env_block_flags(below_state) & ENV_MAGMA) != 0;
 
-                let eye_submerged = (eye_flags & ENV_WATER) != 0;
-                let eye_suffocating = (eye_flags & ENV_SUFFOCATING) != 0;
+                let eye_submerged = eyes_in_water(eye_y, eye_bp, eye_state, || {
+                    cache.get_block(eye_bp.offset(0, 1, 0))
+                }) && !fluid_cell(eye_state)
+                    .is_some_and(|c| c.bubble_down.is_some());
+                let eye_suffocating = (eye_flags & ENV_SUFFOCATING) != 0
+                    && crate::world::BlockCollisionTable::global().intersects(
+                        eye_state,
+                        eye_bp,
+                        &crate::core::Aabb::new(
+                            pos.x - 0.001,
+                            eye_y - 0.001,
+                            pos.z - 0.001,
+                            pos.x + 0.001,
+                            eye_y + 0.001,
+                            pos.z + 0.001,
+                        ),
+                    );
                 let in_water = (body_flags & ENV_WATER) != 0;
                 let in_lava = (body_flags & ENV_LAVA) != 0;
                 let in_fire = (body_flags & ENV_FIRE) != 0;
@@ -204,7 +226,7 @@ impl ServerLevel {
                         crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
                             || crate::entity::has_effect(&p.effects, "minecraft:conduit_power")
                     });
-                    if !has_water_breathing {
+                    if !has_water_breathing && !breathes_underwater(ident.entity_type_id) {
                         let respiration_lvl = player_opt
                             .and_then(|p| {
                                 crate::entity::mining::enchantment_level(
@@ -367,6 +389,23 @@ impl ServerLevel {
     }
 }
 
+fn breathes_underwater(id: u32) -> bool {
+    static TABLE: OnceLock<Vec<bool>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let types = &GameRegistries::global().entity_types;
+        (0..types.len() as u32)
+            .map(|i| {
+                types.get_key_by_id(i).is_some_and(|name| {
+                    TagRegistry::global()
+                        .has_entity_tag("minecraft:can_breathe_under_water", &name.to_string())
+                })
+            })
+            .collect()
+    });
+    table.get(id as usize).copied().unwrap_or(false)
+}
+
+#[cfg(test)]
 fn is_inherent_water_block(name: &str) -> bool {
     matches!(
         name,

@@ -8,7 +8,7 @@
 //! transform back so clients never receive teleport-like jumps.
 
 use crate::entity::physics::{
-    Fluid, HORIZONTAL_DRAG, fluid_at, ground_friction, is_water, track_fall,
+    Fluid, HORIZONTAL_DRAG, body_fluid, ground_friction, is_water, track_fall,
 };
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
@@ -127,10 +127,7 @@ fn step_mob(
         vel.z = 0.0;
     }
 
-    let feet_state = cache.get_block(feet_bp);
-    let fluid = fluid_at(feet_state, old_pos.y, || {
-        cache.get_block(feet_bp.offset(0, 1, 0))
-    });
+    let fluid = body_fluid(collider.bounding_box(old_pos), |p| cache.get_block(p));
     let touching_wall = nav == NavigationKind::Climber && touches_wall(cache, feet_bp);
 
     // Follow Paper's `LivingEntity#aiStep` + `travel`: apply jump impulse and movement
@@ -243,10 +240,11 @@ fn step_mob(
     // Landing / fall distance tracking (`LivingEntity#handleOnClimbable` & `#fall_damage_immune`).
     let climbing_now = nav == NavigationKind::Climber
         && (touching_wall || touches_wall(cache, new_pos.block_pos()));
-    let new_in_water = fluid_at(cache.get_block(new_pos.block_pos()), new_pos.y, || {
-        cache.get_block(new_pos.block_pos().offset(0, 1, 0))
-    })
-    .water();
+    let new_in_water = if old_pos == new_pos {
+        fluid.water()
+    } else {
+        body_fluid(collider.bounding_box(new_pos), |p| cache.get_block(p)).water()
+    };
     if let Some(living) = living {
         let reset = kind.is_fall_damage_immune()
             || climbing_now

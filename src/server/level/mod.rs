@@ -1037,7 +1037,7 @@ impl ServerLevel {
             self.profile.mark(TickPhase::Survival);
             self.tick_environment();
             self.profile.mark(TickPhase::Environment);
-            let pushed = systems::movement::push_by_water(
+            let pushed = systems::movement::push_by_fluids(
                 &mut self.entities,
                 world_sim::DimChunkCache::new(&self.dimensions, &self.chunks),
             );

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
 use crate::core::{Aabb, Vec3};
 use crate::entity::physics::{
-    Fluid, ITEM_GRAVITY, VERTICAL_DRAG, fluid_at, ground_friction, resolve_block_movement,
+    Fluid, ITEM_GRAVITY, VERTICAL_DRAG, body_fluid, ground_friction, resolve_block_movement,
 };
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, ItemBundle, ItemEntityData,
@@ -467,13 +467,10 @@ impl ServerLevel {
                 // Step vanilla ItemEntity physics: gravity -> AABB collision -> air/ground drag.
                 let mut vel = velocity.0;
                 let cache = chunk_cache.for_dim(dim);
-                let state = cache.get_block(old_pos.block_pos());
-                let fluid_drag = match fluid_at(state, old_pos.y, || {
-                    cache.get_block(old_pos.block_pos().offset(0, 1, 0))
-                }) {
-                    Fluid::Water(_) => Some(0.99),
-                    Fluid::Lava(_) => Some(0.95),
-                    Fluid::Dry => None,
+                let fluid_drag = match body_fluid(aabb, |p| cache.get_block(p)) {
+                    Fluid::Water(d) if d > 0.1 => Some(0.99),
+                    Fluid::Lava(d) if d > 0.1 => Some(0.95),
+                    _ => None,
                 };
                 if let Some(drag) = fluid_drag {
                     vel.x *= drag;

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, GameplayTables, Identifier, Vec3};
-use crate::entity::physics::{first_block_hit, fluid_at};
+use crate::entity::physics::{body_fluid, first_block_hit};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, ProjectileBundle,
     ProjectileData, ProjectileKind, Transform, Velocity, launch_velocity, segment_aabb_intersect,
@@ -267,13 +267,25 @@ impl ServerLevel {
         // hundreds of arrows are airborne while keeping exact `hecs` iteration tie-breaking.
         let mut living_grid = None;
         for id in ids {
-            let Some((data, dim, old_pos, old_vel)) = self
+            let Some((data, dim, old_pos, old_vel, body)) = self
                 .entities
-                .query_one::<(&EntityIdentity, &Transform, &Velocity, &ProjectileData)>(id)
+                .query_one::<(
+                    &EntityIdentity,
+                    &Transform,
+                    &Velocity,
+                    &ProjectileData,
+                    &Collider,
+                )>(id)
                 .get()
                 .ok()
-                .map(|(ident, tf, vel, data)| {
-                    (data.clone(), ident.dimension.clone(), tf.position, vel.0)
+                .map(|(ident, tf, vel, data, col)| {
+                    (
+                        data.clone(),
+                        ident.dimension.clone(),
+                        tf.position,
+                        vel.0,
+                        col.bounding_box(tf.position),
+                    )
                 })
             else {
                 continue;
@@ -283,11 +295,7 @@ impl ServerLevel {
                 continue;
             }
             let cache = chunk_cache.for_dim(&dim);
-            let bp = old_pos.block_pos();
-            let water = fluid_at(cache.get_block(bp), old_pos.y, || {
-                cache.get_block(bp.offset(0, 1, 0))
-            })
-            .water();
+            let water = body_fluid(body, |p| cache.get_block(p)).water();
             let (motion, new_vel) = data.kind.flight(old_vel, water);
             let point = |t: f64| {
                 Vec3::new(

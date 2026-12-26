@@ -33,7 +33,10 @@ mod collision;
 mod environment;
 pub use collision::resolve_aabb_movement;
 pub(crate) use collision::{first_block_hit, offset_aabb, resolve_block_movement};
-pub(crate) use environment::{Fluid, fluid_at, ground_friction, is_water, track_fall};
+pub(crate) use environment::{
+    Fluid, FluidCell, Liquid, body_fluid, eyes_in_water, fluid_cell, fluid_positions,
+    fluid_surface, ground_friction, is_water, track_fall,
+};
 
 /// Paper 26.3 LivingEntity.calculateFallDamage with default attributes.
 pub fn calculate_fall_damage(fall_distance: f64) -> f32 {
