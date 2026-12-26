@@ -78,6 +78,12 @@ fn join(router: &LevelRouter, id: i32, dim: usize, tx: OutboundSender) {
     });
 }
 
+fn chunk_probe_position(step: usize) -> Vec3 {
+    // Reverse at the ends of the 32 stops so a new lap never jumps 992 blocks.
+    let phase = step % 62;
+    Vec3::new(128.5 + phase.min(62 - phase) as f64 * 32., 80., 8.5)
+}
+
 fn movement(router: &LevelRouter, id: i32, position: Vec3) {
     router.send(LevelAction::PlayerMove {
         entity_id: id,
@@ -302,11 +308,7 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
         }
         if frame.is_multiple_of(5) {
             for id in 1..=3 {
-                movement(
-                    &router,
-                    id,
-                    Vec3::new(128.5 + ((frame / 5) % 32) as f64 * 32., 80., 8.5),
-                );
+                movement(&router, id, chunk_probe_position(frame / 5));
             }
         }
         if elapsed.as_secs() >= next_report {
@@ -344,7 +346,30 @@ async fn run(n: usize, seconds: u64, batch: usize, cluster: bool) {
         );
     }
     // A fresh routed position proves the post-handoff route reaches the expected owner.
+    // The server rejects single movement packets longer than 128 blocks, so approach the
+    // marker in bounded steps instead of teleporting the synthetic clients straight to it.
     let marker = Vec3::new(7.25, 81., 7.25);
+    const STEP: f64 = 64.;
+    for world in &worlds {
+        for (id, from) in world
+            .handle
+            .player_positions()
+            .await
+            .expect("actor stopped")
+        {
+            let mut next = from;
+            while next.distance_squared(marker) > STEP * STEP {
+                let delta = Vec3::new(marker.x - next.x, marker.y - next.y, marker.z - next.z);
+                let length = delta.length_squared().sqrt();
+                next = Vec3::new(
+                    next.x + delta.x / length * STEP,
+                    next.y + delta.y / length * STEP,
+                    next.z + delta.z / length * STEP,
+                );
+                movement(&router, id, next);
+            }
+        }
+    }
     for id in 1..=n as i32 {
         movement(&router, id, marker);
     }
@@ -405,6 +430,19 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chunk_probes_stay_within_movement_limit_across_laps() {
+        let mut previous = super::SPAWN;
+        for step in 0..=124 {
+            let next = super::chunk_probe_position(step);
+            assert!(
+                previous.distance_squared(next) <= 128. * 128.,
+                "step {step}"
+            );
+            previous = next;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn real_actors_transfer_players_and_evict_stalled_connection() {
         super::run(12, 1, 3, false).await;
