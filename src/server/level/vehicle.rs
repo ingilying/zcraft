@@ -10,7 +10,15 @@ use crate::entity::{
 };
 use crate::protocol::packets::{encode_move_vehicle, encode_set_passengers, ids};
 
-use super::{OutboundPacket, ServerLevel};
+use super::{
+    OutboundPacket, ServerLevel,
+    player_movement::{clear_path, valid_motion},
+    world_sim::DimChunkCache,
+};
+use crate::entity::physics::{
+    Fluid, HORIZONTAL_DRAG, LIVING_GRAVITY, VERTICAL_DRAG, fluid_at, ground_friction,
+    resolve_block_movement,
+};
 
 impl ServerLevel {
     /// Spawns a rideable vehicle (`Boat`, `Minecart`, or `Horse`) in `dim` at `pos`.
@@ -41,7 +49,11 @@ impl ServerLevel {
                 },
                 transform: Transform::new(pos, 0.0, 0.0, true),
                 velocity: Velocity::ZERO,
-                collider: Collider::new(0.7, 0.6),
+                collider: match kind {
+                    VehicleKind::Boat => Collider::new(1.375 / 2., 0.5625),
+                    VehicleKind::Horse => Collider::new(1.3964844 / 2., 1.6),
+                    VehicleKind::Minecart => Collider::new(0.49, 0.7),
+                },
                 activation: ActivationState::default(),
                 vehicle: VehicleData {
                     kind,
@@ -139,6 +151,41 @@ impl ServerLevel {
         else {
             return;
         };
+        let Some((from, collider, dim)) = self
+            .entities
+            .query_one::<(&Transform, &Collider, &EntityIdentity)>(vehicle_id)
+            .get()
+            .ok()
+            .map(|(tf, col, id)| (*tf, *col, id.dimension.clone()))
+        else {
+            return;
+        };
+        let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
+        let cache = chunks.for_dim(&dim);
+        if !valid_motion(from.position, position, Some(yaw), Some(pitch))
+            || !clear_path(cache, collider, from.position, position)
+        {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_MOVE_VEHICLE,
+                    encode_move_vehicle(from.position, from.yaw, from.pitch),
+                ),
+            );
+            return;
+        }
+        let on_ground = if cache.is_loaded(position.block_pos().chunk_pos()) {
+            resolve_block_movement(
+                collider.bounding_box(position),
+                Vec3::new(0., -1e-5, 0.),
+                0.,
+                false,
+                |p| cache.get_block(p),
+            )
+            .on_ground
+        } else {
+            on_ground
+        };
         if let (Some(vh), Some(ph)) = (
             self.entities.handle(vehicle_id),
             self.entities.handle(entity_id),
@@ -154,6 +201,7 @@ impl ServerLevel {
                 ptf.position = position;
                 ptf.yaw = yaw;
                 ptf.pitch = pitch;
+                ptf.on_ground = on_ground;
                 ptf.dirty = true;
             }
         }
@@ -180,77 +228,127 @@ impl ServerLevel {
         }
     }
 
-    /// Ticks minecarts on rails (guided along rail shape and accelerated by powered rails).
+    /// Integrate unoccupied vehicles and server-driven carts through the block solver.
     pub(super) fn tick_vehicles(&mut self) {
         let regs = GameRegistries::global();
         let table = crate::core::BlockStateTable::global();
-        let dimensions = &self.dimensions;
-        let fallback_chunks = &self.chunks;
-        let mut passenger_moves: Vec<(EntityId, Vec3)> = Vec::new();
+        let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
+        let mut passenger_moves: Vec<(EntityId, Vec3, bool)> = Vec::new();
 
-        for (ident, tf, velocity, vehicle) in
-            self.entities
-                .query_mut::<(&EntityIdentity, &mut Transform, &mut Velocity, &VehicleData)>()
-        {
+        for (ident, tf, velocity, vehicle, collider) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &mut Transform,
+            &mut Velocity,
+            &VehicleData,
+            &Collider,
+        )>() {
             self.profile
                 .count(crate::server::level::TickPhase::Vehicles, 1);
-            if vehicle.kind != VehicleKind::Minecart {
+            // Mounted boats and horses use the rider's validated movement packets.
+            if vehicle.kind != VehicleKind::Minecart && vehicle.passenger_id.is_some() {
                 continue;
             }
+            let cache = chunks.for_dim(&ident.dimension);
             let pos = tf.position;
-            let mut vel = velocity.0;
             let bp = pos.block_pos();
-            let st =
-                super::world_sim::block_sync_in(dimensions, fallback_chunks, &ident.dimension, bp);
-            let Some(name) = regs.block_name_from_state(st) else {
-                continue;
-            };
-            if !name.ends_with("rail") {
+            if !cache.is_loaded(bp.chunk_pos()) {
                 continue;
             }
-            let props = table.properties(st);
-            let shape = props
-                .iter()
-                .find(|(k, _)| k == "shape")
-                .map(|(_, v)| v.as_str())
-                .unwrap_or("north_south");
-            let powered = name == "minecraft:powered_rail"
-                && props.iter().any(|(k, v)| k == "powered" && v == "true");
+            let st = cache.get_block(bp);
+            let name = regs.block_name_static_from_state(st).unwrap_or("");
+            let rail = vehicle.kind == VehicleKind::Minecart && name.ends_with("rail");
+            let mut vel = velocity.0;
+            if rail {
+                vel.y = 0.;
+                let props = table.properties(st);
+                let shape = props
+                    .iter()
+                    .find(|(k, _)| k == "shape")
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("north_south");
+                let powered = name == "minecraft:powered_rail"
+                    && props.iter().any(|(k, v)| k == "powered" && v == "true");
 
-            if powered {
-                match shape {
-                    "east_west" | "ascending_east" | "ascending_west" => {
-                        let sign = if vel.x < 0.0 { -1.0 } else { 1.0 };
-                        vel.x = (vel.x + sign * 0.06).clamp(-0.4, 0.4);
-                        vel.z = 0.0;
+                if powered {
+                    match shape {
+                        "east_west" | "ascending_east" | "ascending_west" => {
+                            let sign = if vel.x < 0.0 { -1.0 } else { 1.0 };
+                            vel.x = (vel.x + sign * 0.06).clamp(-0.4, 0.4);
+                            vel.z = 0.0;
+                        }
+                        _ => {
+                            let sign = if vel.z < 0.0 { -1.0 } else { 1.0 };
+                            vel.z = (vel.z + sign * 0.06).clamp(-0.4, 0.4);
+                            vel.x = 0.0;
+                        }
                     }
-                    _ => {
-                        let sign = if vel.z < 0.0 { -1.0 } else { 1.0 };
-                        vel.z = (vel.z + sign * 0.06).clamp(-0.4, 0.4);
-                        vel.x = 0.0;
-                    }
+                } else {
+                    vel.x *= 0.96;
+                    vel.z *= 0.96;
                 }
             } else {
-                vel.x *= 0.96;
-                vel.z *= 0.96;
+                let friction = ground_friction(
+                    cache.get_block(Vec3::new(pos.x, pos.y - 1e-6, pos.z).block_pos()),
+                );
+                let fluid = fluid_at(st, pos.y, || cache.get_block(bp.offset(0, 1, 0)));
+                let drag = match (vehicle.kind, fluid) {
+                    (VehicleKind::Boat, Fluid::Water(depth)) => {
+                        let buoyancy = depth / collider.height;
+                        vel.y = (vel.y - 0.04 + buoyancy * (0.04 / 0.65)) * 0.75;
+                        0.9
+                    }
+                    (VehicleKind::Boat, _) => {
+                        vel.y -= 0.04;
+                        if tf.on_ground { friction } else { 0.9 }
+                    }
+                    (VehicleKind::Minecart, _) => {
+                        vel.y -= 0.04;
+                        if tf.on_ground { 0.5 } else { 0.95 }
+                    }
+                    (VehicleKind::Horse, _) => {
+                        vel.y = (vel.y - LIVING_GRAVITY) * VERTICAL_DRAG;
+                        HORIZONTAL_DRAG * if tf.on_ground { friction } else { 1. }
+                    }
+                };
+                vel.x *= drag;
+                vel.z *= drag;
             }
-
-            if vel.x.abs() < 1e-4 && vel.z.abs() < 1e-4 {
+            let step = if vehicle.kind == VehicleKind::Horse {
+                1.
+            } else {
+                0.
+            };
+            let hit =
+                resolve_block_movement(collider.bounding_box(pos), vel, step, tf.on_ground, |p| {
+                    cache.get_block(p)
+                });
+            let next_pos = Vec3::new(
+                pos.x + hit.delta.x,
+                pos.y + hit.delta.y,
+                pos.z + hit.delta.z,
+            );
+            if !cache.is_loaded(next_pos.block_pos().chunk_pos()) {
+                velocity.0 = Vec3::ZERO;
                 continue;
             }
-            let next_pos = Vec3::new(pos.x + vel.x, pos.y, pos.z + vel.z);
-            tf.position = next_pos;
+            hit.stop_blocked_axes(&mut vel);
+            if hit.vertical_collision {
+                vel.y = 0.;
+            }
             velocity.0 = vel;
-            tf.dirty = true;
+            let grounded = rail || hit.on_ground;
+            if next_pos == pos && grounded == tf.on_ground {
+                continue;
+            }
+            tf.set_transform(next_pos, None, None, grounded);
             if let Some(pid) = vehicle.passenger_id {
-                passenger_moves.push((pid, next_pos));
+                passenger_moves.push((pid, next_pos, grounded));
             }
         }
 
-        for (pid, next_pos) in passenger_moves {
+        for (pid, next_pos, grounded) in passenger_moves {
             if let Some(tf) = self.entities.query_one_mut::<&mut Transform>(pid) {
-                tf.position = next_pos;
-                tf.dirty = true;
+                tf.set_transform(next_pos, None, None, grounded);
             }
         }
     }

@@ -1518,6 +1518,14 @@ impl ServerLevel {
             return;
         }
 
+        // Passenger positions follow the vehicle, including when a separate rotation packet arrives.
+        if self
+            .with_player(entity_id, |p| p.riding_vehicle_id.is_some())
+            .unwrap_or(false)
+        {
+            self.handle_player_move_status(entity_id, yaw, pitch, on_ground);
+            return;
+        }
         let mut ev = PlayerMoveEvent {
             entity_id,
             from,

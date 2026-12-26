@@ -581,3 +581,82 @@ async fn arrow_applies_air_drag_after_flight_and_water_drag_before() {
         );
     }
 }
+
+#[tokio::test]
+async fn boat_rider_cannot_cross_glass_or_move_independently() {
+    use zcraft::{entity::VehicleKind, world::DIM_OVERWORLD};
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Rider");
+    level.tick().await;
+    level
+        .set_world_block(
+            BlockPos::new(5, -48, 4),
+            GameRegistries::global()
+                .block_state_id("minecraft:glass")
+                .unwrap(),
+        )
+        .await;
+    let start = Vec3::new(3.5, -48., 4.5);
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, start);
+    assert!(level.mount_vehicle(1, boat));
+    for (x, expected) in [(7., start), (4., Vec3::new(4., -48., 4.5))] {
+        handle.send(LevelAction::PlayerMoveVehicle {
+            entity_id: 1,
+            position: Vec3::new(x, -48., 4.5),
+            yaw: 0.,
+            pitch: 0.,
+            on_ground: true,
+        });
+        handle.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(8., -48., 4.5),
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        });
+        level.tick().await;
+        assert_eq!(level.entity_position(boat), Some(expected));
+        assert_eq!(level.entity_position(1), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn boats_float_horses_land_and_carts_stop_at_walls() {
+    use zcraft::{entity::VehicleKind, world::DIM_OVERWORLD};
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Observer");
+    level.tick().await;
+    let block = |name| GameRegistries::global().block_state_id(name).unwrap();
+    level
+        .set_world_block(BlockPos::new(4, -48, 4), block("minecraft:water"))
+        .await;
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, Vec3::new(4.5, -48., 4.5));
+    let horse = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Horse, Vec3::new(9.5, -45., 9.5));
+    let rail = BlockStateTable::global()
+        .state_id(
+            "minecraft:powered_rail",
+            &[
+                ("shape".into(), "east_west".into()),
+                ("powered".into(), "true".into()),
+            ],
+        )
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, -48, 4), rail).await;
+    level
+        .set_world_block(BlockPos::new(9, -48, 4), block("minecraft:stone"))
+        .await;
+    let cart = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Minecart,
+        Vec3::new(8.5, -48., 4.5),
+    );
+    level.tick().await;
+    assert!(level.entity_position(boat).unwrap().y > -48.);
+    assert!((level.entity_position(cart).unwrap().x - 8.51).abs() < 1e-6);
+    assert_eq!(level.entity_velocity(cart).unwrap().x, 0.);
+    for _ in 0..16 {
+        level.tick().await;
+    }
+    assert_eq!(level.entity_position(horse).unwrap().y, -48.);
+    assert!(level.entity_transform(horse).unwrap().on_ground);
+}
