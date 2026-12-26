@@ -226,8 +226,8 @@ async fn cancelled_delayed_break_has_no_drops_or_tool_damage() {
 
 #[tokio::test]
 async fn simultaneous_delayed_breaks_settle_once() {
-    let (mut level, h, _rx) = miner().await;
-    let (tx, _second) = outbound_channel();
+    let (mut level, h, mut miner_rx) = miner().await;
+    let (tx, mut second_rx) = outbound_channel();
     h.send(LevelAction::PlayerJoin {
         entity_id: 2,
         uuid: Uuid::from_u128(2),
@@ -269,6 +269,19 @@ async fn simultaneous_delayed_breaks_settle_once() {
         level.tick().await;
     }
     assert_eq!(level.get_world_block(TARGET).await, 0);
+    let break_events = |rx: &mut OutboundReceiver| {
+        let mut events = 0;
+        while let Ok(packet) = rx.try_recv() {
+            if packet.id == ids::PLAY_CB_LEVEL_EVENT
+                && packet.body.starts_with(&2001i32.to_be_bytes())
+            {
+                events += 1;
+            }
+        }
+        events
+    };
+    assert_eq!(break_events(&mut miner_rx), 0);
+    assert_eq!(break_events(&mut second_rx), 1);
     assert_eq!(tool_damage(&level, 1), 1);
     assert_eq!(tool_damage(&level, 2), 0);
     assert_eq!(level.count_item_entities(|_| true), 1);
@@ -691,5 +704,178 @@ async fn trident_release_requires_ten_ticks_and_consumes_once() {
                 .len(),
             usize::from(thrown)
         );
+    }
+}
+
+#[tokio::test]
+async fn full_hunger_blocks_normal_food_but_allows_golden_apples() {
+    let (mut level, h, _rx) = miner().await;
+    level.with_living_mut(1, |l| l.food = 20).unwrap();
+    for (name, allowed) in [("minecraft:apple", false), ("minecraft:golden_apple", true)] {
+        level
+            .with_player_mut(1, |p| {
+                p.inventory.set(36, ItemStack::from_name(name, 2).unwrap())
+            })
+            .unwrap();
+        use_item(&h, 0);
+        level.tick().await;
+        assert_eq!(level.item_use(1).is_some(), allowed);
+        for _ in 0..32 {
+            level.tick().await;
+        }
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.held_item().count),
+            Some(if allowed { 1 } else { 2 })
+        );
+    }
+}
+
+#[tokio::test]
+async fn spawn_eggs_use_clicked_face_hand_and_game_mode() {
+    use zcraft::entity::{MobKind, OFFHAND_SLOT};
+    let (mut level, h, _rx) = miner().await;
+    for (name, slot, mode, pos, expected) in [
+        ("minecraft:pig_spawn_egg", 36, GameMode::Survival, TARGET, 1),
+        (
+            "minecraft:fox_spawn_egg",
+            OFFHAND_SLOT,
+            GameMode::Creative,
+            TARGET,
+            1,
+        ),
+        (
+            "minecraft:bee_spawn_egg",
+            36,
+            GameMode::Survival,
+            BlockPos::new(40, -48, 0),
+            0,
+        ),
+    ] {
+        let kind = MobKind::from_spawn_egg(name).unwrap();
+        level
+            .with_player_mut(1, |p| {
+                p.game_mode = mode;
+                p.inventory
+                    .set(slot, ItemStack::from_name(name, 2).unwrap())
+            })
+            .unwrap();
+        h.send(LevelAction::PlayerPlaceBlock {
+            entity_id: 1,
+            hand: i32::from(slot == OFFHAND_SLOT),
+            pos,
+            direction: zcraft::core::Direction::Up,
+            click_x: 0.5,
+            click_y: 1.,
+            click_z: 0.5,
+            inside: false,
+            sequence: 1,
+        });
+        level.tick().await;
+        let mobs = level.find_mobs_by_kind(kind);
+        assert_eq!(mobs.len(), expected, "{name}");
+        if expected > 0 {
+            let p = level.entity_position(mobs[0]).unwrap();
+            assert!((p.y + 47.).abs() < 0.01 && (p.x - 1.5).abs() < 0.2);
+        }
+        let consumed = mode == GameMode::Survival && expected == 1;
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.get(slot).count),
+            Some(if consumed { 1 } else { 2 })
+        );
+    }
+}
+
+#[tokio::test]
+async fn dropped_items_launch_and_merge_only_when_the_stack_fits() {
+    use zcraft::core::Vec3;
+    let (mut level, h, mut rx) = miner().await;
+    h.send(LevelAction::PlayerDropItem {
+        entity_id: 1,
+        all: false,
+    });
+    level.tick().await;
+    let packet = std::iter::from_fn(|| rx.try_recv().ok())
+        .find(|packet| packet.id == ids::PLAY_CB_ADD_ENTITY)
+        .expect("player receives thrown item");
+    let mut reader = zcraft::protocol::PacketReader::new(&packet.body);
+    let thrown = reader.read_varint().unwrap();
+    reader.read_uuid().unwrap();
+    reader.read_varint().unwrap();
+    let origin = reader.read_vec3().unwrap();
+    let launch = reader.read_lp_vec3().unwrap();
+    assert!((origin.y + 46.68).abs() < 0.01);
+    assert!((0.27..0.33).contains(&launch.x.hypot(launch.z)));
+    let v = level.entity_velocity(thrown).unwrap();
+    assert!((0.26..0.33).contains(&v.x.hypot(v.z)));
+    assert!(level.entity_position(thrown).unwrap().y > -47.);
+    assert_eq!(
+        level.with_item_entity(thrown, |d| d.pickup_delay_ticks),
+        Some(39)
+    );
+    let mut items = vec![];
+    for (count, delay, x) in [(40, 100, 2.9), (20, 150, 3.1), (50, 200, 3.2)] {
+        let id = level
+            .spawn_item_entity(
+                ItemStack::from_name("minecraft:stone", count).unwrap(),
+                Vec3::new(x, -48., 0.5),
+                delay,
+            )
+            .unwrap();
+        let v = level.entity_velocity(id).unwrap();
+        assert_eq!(v.y, 0.2);
+        assert!(v.x.abs() <= 0.1 && v.z.abs() <= 0.1);
+        level.set_entity_velocity(id, Vec3::ZERO);
+        items.push(id);
+    }
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    let mut stacks: Vec<_> = items
+        .iter()
+        .filter_map(|&id| level.with_item_entity(id, |d| (d.stack.count, d.pickup_delay_ticks)))
+        .collect();
+    stacks.sort();
+    assert_eq!(stacks, [(50, 160), (60, 110)]);
+}
+
+#[tokio::test]
+async fn mined_ore_drops_launch_and_only_eligible_ores_give_xp() {
+    use zcraft::entity::{ExperienceOrbData, ItemEntityData, Velocity};
+    for (ore, range) in [
+        ("minecraft:iron_ore", 0..=0),
+        ("minecraft:deepslate_diamond_ore", 3..=7),
+    ] {
+        let (mut level, h, _rx) = miner().await;
+        level
+            .set_world_block(
+                TARGET,
+                GameRegistries::global().block_state_id(ore).unwrap(),
+            )
+            .await;
+        mine(&h, Action::START_DESTROY_BLOCK, TARGET, 1);
+        for _ in 0..40 {
+            level.tick().await;
+            if level.mining_session(1).unwrap().accumulated >= 1.0 {
+                break;
+            }
+        }
+        mine(&h, Action::STOP_DESTROY_BLOCK, TARGET, 2);
+        level.tick().await;
+        assert_eq!(level.get_world_block(TARGET).await, 0);
+        assert!(
+            level
+                .entities
+                .query::<(&ItemEntityData, &Velocity)>()
+                .iter()
+                .any(|(_, v)| v.0.y > 0.0),
+            "{ore}"
+        );
+        let xp: i32 = level
+            .entities
+            .query::<&ExperienceOrbData>()
+            .iter()
+            .map(|orb| orb.value)
+            .sum();
+        assert!(range.contains(&xp), "{ore} gave {xp}");
     }
 }

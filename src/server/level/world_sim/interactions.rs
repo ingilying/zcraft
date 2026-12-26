@@ -681,7 +681,12 @@ impl ServerLevel {
         self.broadcast_player_equipment(entity_id);
     }
 
-    fn consume_one_in_slot(&mut self, entity_id: EntityId, slot_idx: usize, is_survival: bool) {
+    pub(super) fn consume_one_in_slot(
+        &mut self,
+        entity_id: EntityId,
+        slot_idx: usize,
+        is_survival: bool,
+    ) {
         if !is_survival {
             return;
         }

@@ -29,7 +29,11 @@ impl ServerLevel {
         sequence: i32,
     ) {
         let _ = inside;
-        if !click_x.is_finite() || !click_y.is_finite() || !click_z.is_finite() {
+        if !matches!(hand, 0 | 1)
+            || !click_x.is_finite()
+            || !click_y.is_finite()
+            || !click_z.is_finite()
+        {
             self.send_to(
                 entity_id,
                 OutboundPacket::new(
@@ -414,6 +418,66 @@ impl ServerLevel {
         let clicked_for_tool_name = GameRegistries::global()
             .block_name_from_state(clicked_for_tool)
             .unwrap_or_else(|| "minecraft:air".to_owned());
+        if let Some(kind) = crate::entity::MobKind::from_spawn_egg(&held_name) {
+            let collision = crate::world::placement::block_collision_aabb(
+                &clicked_for_tool_name,
+                clicked_for_tool,
+                pos,
+            );
+            let target = if collision.is_some() {
+                pos.relative(direction)
+            } else {
+                pos
+            };
+            let mut spawn = crate::core::Vec3::new(
+                target.x as f64 + 0.5,
+                target.y as f64,
+                target.z as f64 + 0.5,
+            );
+            if direction == Direction::Up
+                && let Some(shape) = collision
+            {
+                spawn.y = shape.max_y;
+            }
+            let in_reach = self.entity_position(entity_id).is_some_and(|mut eye| {
+                eye.y += if sneaking { 1.27 } else { 1.62 };
+                let closest = crate::core::Vec3::new(
+                    eye.x.clamp(pos.x as f64, pos.x as f64 + 1.),
+                    eye.y.clamp(pos.y as f64, pos.y as f64 + 1.),
+                    eye.z.clamp(pos.z as f64, pos.z as f64 + 1.),
+                );
+                let reach = if game_mode == GameMode::Creative {
+                    6.0
+                } else {
+                    5.5
+                };
+                eye.distance_squared(closest) < reach * reach
+            });
+            if in_reach
+                && is_in_world_bounds(target, min_y, max_y)
+                && self.spawn_mob_in(&dim, kind, spawn).is_some()
+            {
+                if let Some(slot) = self.with_player(entity_id, |p| {
+                    if hand == 1 {
+                        crate::entity::OFFHAND_SLOT
+                    } else {
+                        p.inventory.selected_slot_index()
+                    }
+                }) {
+                    self.consume_one_in_slot(entity_id, slot, game_mode == GameMode::Survival);
+                }
+            } else {
+                self.sync_inventory(entity_id);
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         if held_name == "minecraft:ender_eye"
             && clicked_for_tool_name == crate::world::end_portal::FRAME
             && self

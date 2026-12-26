@@ -191,7 +191,7 @@ pub fn entity_from_nbt(
         return Some(uuid);
     }
 
-    let mob_kind = MobKind::from_name(type_name)?;
+    let mob_kind = MobKind::from_saved_name(type_name)?;
     build_mob_entity(out, id, uuid, dimension.to_owned(), mob_kind, pos);
 
     if let Some(tf) = out.get_mut::<&mut Transform>() {

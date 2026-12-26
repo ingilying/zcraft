@@ -8,6 +8,42 @@ use tinyvec::ArrayVec;
 
 use crate::core::{BlockPos, Direction, MobCategory, Vec3};
 
+struct EggSpec {
+    item: &'static str,
+    entity: &'static str,
+    category: MobCategory,
+    width: f64,
+    height: f64,
+    health: f32,
+    damage: f32,
+}
+
+macro_rules! egg {
+    ($item:literal, $entity:literal, $category:ident, $width:literal, $height:literal, $health:literal, $damage:literal) => {
+        EggSpec {
+            item: $item,
+            entity: $entity,
+            category: MobCategory::$category,
+            width: $width,
+            height: $height,
+            health: $health,
+            damage: $damage,
+        }
+    };
+}
+static SPAWN_EGGS: &[EggSpec] = include!("spawn_eggs.in");
+
+/// Index into the generated table for species without specialized AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EggSpecies(u8);
+const _: () = assert!(SPAWN_EGGS.len() <= 256);
+
+impl EggSpecies {
+    fn spec(self) -> &'static EggSpec {
+        &SPAWN_EGGS[usize::from(self.0)]
+    }
+}
+
 /// Supported multi-dimension passive, neutral, tameable, and hostile mob species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MobKind {
@@ -38,9 +74,30 @@ pub enum MobKind {
     Guardian,
     Phantom,
     Witch,
+    Generic(EggSpecies),
 }
 
 impl MobKind {
+    pub fn from_spawn_egg(item: &str) -> Option<Self> {
+        if !item.ends_with("_spawn_egg") {
+            return None;
+        }
+        let index = SPAWN_EGGS.iter().position(|spec| spec.item == item)?;
+        Some(
+            Self::from_name(SPAWN_EGGS[index].entity)
+                .unwrap_or(Self::Generic(EggSpecies(index as u8))),
+        )
+    }
+
+    pub(super) fn from_saved_name(name: &str) -> Option<Self> {
+        Self::from_name(name).or_else(|| {
+            SPAWN_EGGS
+                .iter()
+                .position(|spec| spec.entity == name)
+                .map(|i| Self::Generic(EggSpecies(i as u8)))
+        })
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().trim_start_matches("minecraft:") {
             "pig" => Some(Self::Pig),
@@ -76,6 +133,7 @@ impl MobKind {
 
     pub fn entity_type_name(self) -> &'static str {
         match self {
+            Self::Generic(species) => species.spec().entity,
             Self::Pig => "minecraft:pig",
             Self::Cow => "minecraft:cow",
             Self::Sheep => "minecraft:sheep",
@@ -108,6 +166,7 @@ impl MobKind {
 
     pub fn category(self) -> MobCategory {
         match self {
+            Self::Generic(species) => species.spec().category,
             Self::Pig
             | Self::Cow
             | Self::Sheep
@@ -140,6 +199,7 @@ impl MobKind {
 
     pub fn max_health(self) -> f32 {
         match self {
+            Self::Generic(species) => species.spec().health,
             Self::Pig | Self::Cow | Self::GlowSquid | Self::Cat | Self::Ghast => 10.0,
             Self::Sheep | Self::Endermite | Self::Wolf => 8.0,
             Self::Chicken => 4.0,
@@ -163,26 +223,7 @@ impl MobKind {
     }
 
     pub fn is_hostile(self) -> bool {
-        matches!(
-            self,
-            Self::Zombie
-                | Self::ZombieVillager
-                | Self::Skeleton
-                | Self::Creeper
-                | Self::Spider
-                | Self::Enderman
-                | Self::ZombifiedPiglin
-                | Self::Piglin
-                | Self::Blaze
-                | Self::Endermite
-                | Self::Ghast
-                | Self::WitherSkeleton
-                | Self::MagmaCube
-                | Self::Drowned
-                | Self::Guardian
-                | Self::Phantom
-                | Self::Witch
-        )
+        self.category() == MobCategory::Monster
     }
 
     pub fn burns_in_daylight(self) -> bool {
@@ -194,6 +235,7 @@ impl MobKind {
 
     pub fn move_speed(self) -> f64 {
         match self {
+            Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
             Self::Zombie
             | Self::ZombieVillager
@@ -220,6 +262,7 @@ impl MobKind {
 
     pub fn attack_damage(self) -> f32 {
         match self {
+            Self::Generic(species) => species.spec().damage,
             Self::IronGolem => 15.0,
             Self::WitherSkeleton => 4.0,
             Self::Skeleton => 2.0,
@@ -235,6 +278,7 @@ impl MobKind {
 
     pub fn dimensions(self) -> (f64, f64) {
         match self {
+            Self::Generic(species) => (species.spec().width * 0.5, species.spec().height),
             Self::Pig => (0.45, 0.9),
             Self::Cow => (0.45, 1.4),
             Self::Sheep => (0.45, 1.3),
@@ -405,6 +449,10 @@ impl GoalSelector {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
+        MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
+            &[MobGoal::MeleeChase, MobGoal::RandomStroll]
+        }
+        MobKind::Generic(_) => &[MobGoal::RandomStroll],
         MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
             MobGoal::Panic,
             MobGoal::TemptAndBreed,
@@ -668,6 +716,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_spawn_eggs_resolve_registered_and_persistable_species() {
+        use crate::core::{GameRegistries, Identifier};
+        let regs = GameRegistries::global();
+        let mut count = 0;
+        for (_, item, _) in regs.items.iter() {
+            let name = item.to_string();
+            if !name.ends_with("_spawn_egg") {
+                continue;
+            }
+            let kind = MobKind::from_spawn_egg(&name).unwrap_or_else(|| panic!("{name}"));
+            let entity = kind.entity_type_name();
+            assert!(
+                regs.entity_types
+                    .id_of(&Identifier::parse(entity).unwrap())
+                    .is_some(),
+                "{entity}"
+            );
+            assert_eq!(MobKind::from_saved_name(entity), Some(kind));
+            assert_eq!(entity, name.strip_suffix("_spawn_egg").unwrap());
+            count += 1;
+        }
+        assert_eq!(count, SPAWN_EGGS.len());
+    }
 
     #[test]
     fn navigation_stuck_clears_a_stalled_path() {

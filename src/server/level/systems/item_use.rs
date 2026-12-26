@@ -6,6 +6,27 @@ pub(in crate::server::level) fn eligible(living: &LivingStats, player: &PlayerDa
     !living.dead && living.health > 0.0 && player.game_mode != GameMode::Spectator
 }
 
+/// Vanilla Player.canEat and Foods.alwaysEdible. Drinking and weapons
+/// have no food component and are independent of the hunger bar.
+pub(in crate::server::level) fn can_consume(
+    living: &LivingStats,
+    mode: GameMode,
+    props: &ItemProps,
+    name: &str,
+) -> bool {
+    props.nutrition == 0
+        || mode == GameMode::Creative
+        || living.food < crate::entity::hunger::MAX_FOOD
+        || matches!(
+            name,
+            "minecraft:chorus_fruit"
+                | "minecraft:golden_apple"
+                | "minecraft:enchanted_golden_apple"
+                | "minecraft:honey_bottle"
+                | "minecraft:suspicious_stew"
+        )
+}
+
 pub(in crate::server::level) enum UseStep {
     Continue,
     Interrupt,
@@ -27,6 +48,9 @@ pub(in crate::server::level) fn advance(
         .get_key_by_id(using.item_id)
         .map(ToString::to_string)
         .unwrap_or_default();
+    if !can_consume(living, player.game_mode, &props, &name) {
+        return UseStep::Interrupt;
+    }
     if ((props.nutrition > 0 || name.contains("potion"))
         && props.eat_ticks > 0
         && using.ticks >= u32::from(props.eat_ticks))

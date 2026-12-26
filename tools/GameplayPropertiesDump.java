@@ -36,7 +36,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.loot.providers.number.ints.ResolvableInt;
 
 public class GameplayPropertiesDump {
-    public static void main(String[] args) throws IOException {
+    static void bootstrap() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         net.minecraft.core.HolderLookup.Provider registryAccess =
@@ -81,7 +81,10 @@ public class GameplayPropertiesDump {
         for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup)) {
             pending.apply();
         }
+    }
 
+    public static void main(String[] args) throws IOException {
+        bootstrap();
         StringBuilder sb = new StringBuilder();
         sb.append("{\n");
 

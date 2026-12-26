@@ -588,10 +588,12 @@ impl ServerLevel {
             self.handle_fishing_rod_use(entity_id, slot);
             return;
         }
-        let Some((tf, velocity, player)) =
-            self.entities
-                .query_one_mut::<(&Transform, &mut Velocity, &mut PlayerState)>(entity_id)
-        else {
+        let Some((tf, velocity, player, living)) = self.entities.query_one_mut::<(
+            &Transform,
+            &mut Velocity,
+            &mut PlayerState,
+            &crate::entity::LivingStats,
+        )>(entity_id) else {
             return;
         };
         let cur_yaw = tf.yaw;
@@ -688,7 +690,9 @@ impl ServerLevel {
                     | "minecraft:potion"
                     | "minecraft:milk_bucket"
             );
-        if !usable {
+        if !usable
+            || !super::systems::item_use::can_consume(living, player.game_mode, &props, &name)
+        {
             return;
         }
         self.begin_item_use(

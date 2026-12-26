@@ -586,13 +586,7 @@ impl ServerLevel {
                     )
                     .await;
                     if !dropped.is_empty() {
-                        let pos = self.player_pos(entity_id);
-                        self.spawn_item_entity_in(
-                            &dim,
-                            dropped,
-                            pos,
-                            super::super::PLAYER_DROP_PICKUP_DELAY,
-                        );
+                        self.throw_player_item(entity_id, dropped);
                     }
                     self.sync_menu_content(entity_id).await;
                     if offhand_changed {
@@ -630,13 +624,7 @@ impl ServerLevel {
                 )
                 .await;
                 if !outcome.dropped.is_empty() {
-                    let pos = self.player_pos(entity_id);
-                    self.spawn_item_entity_in(
-                        &dim,
-                        outcome.dropped,
-                        pos,
-                        super::super::PLAYER_DROP_PICKUP_DELAY,
-                    );
+                    self.throw_player_item(entity_id, outcome.dropped);
                 }
                 self.sync_menu_content(entity_id).await;
                 if outcome.offhand_changed {
@@ -681,13 +669,7 @@ impl ServerLevel {
                 )
                 .await;
                 if !outcome.dropped.is_empty() {
-                    let pos = self.player_pos(entity_id);
-                    self.spawn_item_entity_in(
-                        &dim,
-                        outcome.dropped,
-                        pos,
-                        super::super::PLAYER_DROP_PICKUP_DELAY,
-                    );
+                    self.throw_player_item(entity_id, outcome.dropped);
                 }
                 return true;
             }
@@ -736,13 +718,7 @@ impl ServerLevel {
                 )
                 .await;
                 if !outcome.dropped.is_empty() {
-                    let pos = self.player_pos(entity_id);
-                    self.spawn_item_entity_in(
-                        &dim,
-                        outcome.dropped,
-                        pos,
-                        super::super::PLAYER_DROP_PICKUP_DELAY,
-                    );
+                    self.throw_player_item(entity_id, outcome.dropped);
                 }
                 return true;
             }
@@ -794,13 +770,7 @@ impl ServerLevel {
                     self.send_offhand_slot(entity_id);
                 }
                 if !outcome.dropped.is_empty() {
-                    let pos = self.player_pos(entity_id);
-                    self.spawn_item_entity_in(
-                        &dim,
-                        outcome.dropped,
-                        pos,
-                        super::super::PLAYER_DROP_PICKUP_DELAY,
-                    );
+                    self.throw_player_item(entity_id, outcome.dropped);
                 }
                 return true;
             }
@@ -825,13 +795,7 @@ impl ServerLevel {
                     self.send_offhand_slot(entity_id);
                 }
                 if !dropped.is_empty() {
-                    let pos = self.player_pos(entity_id);
-                    self.spawn_item_entity_in(
-                        &dim,
-                        dropped,
-                        pos,
-                        super::super::PLAYER_DROP_PICKUP_DELAY,
-                    );
+                    self.throw_player_item(entity_id, dropped);
                 }
                 return true;
             }
@@ -1099,15 +1063,8 @@ impl ServerLevel {
                 }
             }
         }
-        let drop_pos = self.player_pos(entity_id);
-        let dim = self.player_dimension(entity_id);
         for stack in leftovers {
-            self.spawn_item_entity_in(
-                &dim,
-                stack,
-                drop_pos,
-                super::super::PLAYER_DROP_PICKUP_DELAY,
-            );
+            self.throw_player_item(entity_id, stack);
         }
         self.sync_inventory(entity_id);
     }
@@ -1229,15 +1186,8 @@ impl ServerLevel {
             }
         }
 
-        let drop_pos = self.player_pos(entity_id);
-        let dim = self.player_dimension(entity_id);
         for stack in leftovers {
-            self.spawn_item_entity_in(
-                &dim,
-                stack,
-                drop_pos,
-                super::super::PLAYER_DROP_PICKUP_DELAY,
-            );
+            self.throw_player_item(entity_id, stack);
         }
     }
 

@@ -56,8 +56,8 @@ async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
     let (_uuid, _rx) = join_player(&handle, 1, "Alice");
     level.tick().await;
 
-    // Move player away and switch to Spectator first.
-    level.handle_player_move(1, Vec3::new(0.5, -48.0, 0.5), None, None, true);
+    // Keep the randomized launch within the single loaded chunk.
+    level.handle_player_move(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Spectator)
         .unwrap();
@@ -65,10 +65,10 @@ async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
     // Spawn diamond 2 blocks above the ground right over the spectator.
     let diamonds = ItemStack::from_name("minecraft:diamond", 3).unwrap();
     let item_id = level
-        .spawn_item_entity(diamonds.clone(), Vec3::new(0.5, -46.0, 0.5), 0)
+        .spawn_item_entity(diamonds.clone(), Vec3::new(8.5, -46.0, 8.5), 0)
         .unwrap();
 
-    for _ in 0..25 {
+    for _ in 0..60 {
         level.tick().await;
     }
 
@@ -82,12 +82,19 @@ async fn bug02_item_falls_with_gravity_and_aabb_pickup_filters_spectator() {
         item_tf.position.y
     );
     assert!(item_tf.on_ground);
+    let landed = item_tf.position;
 
     // Switch to Survival and stand 1.2 blocks away horizontally (within inflated AABB 0.3 + 1.0 + 0.125 = 1.425).
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
         .unwrap();
-    level.handle_player_move(1, Vec3::new(1.7, -48.0, 0.5), None, None, true);
+    level.handle_player_move(
+        1,
+        Vec3::new(landed.x + 1.2, landed.y, landed.z),
+        None,
+        None,
+        true,
+    );
     level.tick().await;
 
     assert!(

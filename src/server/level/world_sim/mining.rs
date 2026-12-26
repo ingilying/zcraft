@@ -11,8 +11,21 @@ use crate::entity::{EntityId, EntityIdentity, GameMode, MiningSession, PlayerSta
 use crate::protocol::packets::{encode_block_changed_ack, encode_block_update, ids};
 use crate::world::BlockEntity;
 use crate::world::noise::coord_hash;
+use rand::Rng;
 
 use super::super::{OutboundPacket, ServerLevel};
+
+fn ore_experience(name: &str) -> i32 {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    match name.strip_prefix("deepslate_").unwrap_or(name) {
+        "coal_ore" => rand::thread_rng().gen_range(0..=2),
+        "nether_gold_ore" => rand::thread_rng().gen_range(0..=1),
+        "lapis_ore" | "nether_quartz_ore" => rand::thread_rng().gen_range(2..=5),
+        "redstone_ore" => rand::thread_rng().gen_range(1..=5),
+        "diamond_ore" | "emerald_ore" => rand::thread_rng().gen_range(3..=7),
+        _ => 0,
+    }
+}
 
 impl ServerLevel {
     pub(in crate::server::level) async fn handle_break_block(
@@ -527,7 +540,7 @@ impl ServerLevel {
             } else {
                 for stack in be.into_item_contents() {
                     if !stack.is_empty() {
-                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                        self.spawn_block_drop(dim, stack, drop_pos);
                     }
                 }
             }
@@ -545,9 +558,12 @@ impl ServerLevel {
         {
             self.unmark_furnace_active(dim, pos);
         }
-        self.broadcast_chunk_in_dimension(
+        // The mining client has already played the break event locally.
+        self.broadcast_within_range_in_dimension(
             dim,
-            pos.chunk_pos(),
+            drop_pos,
+            entity_id,
+            64.0 * 64.0,
             OutboundPacket::new(
                 ids::PLAY_CB_LEVEL_EVENT,
                 crate::protocol::packets::encode_level_event(
@@ -571,7 +587,7 @@ impl ServerLevel {
                         if let Some(nbt) = shulker_items_nbt {
                             stack.components_mut().custom_data = Some(nbt);
                         }
-                        self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                        self.spawn_block_drop(dim, stack, drop_pos);
                     }
                 } else {
                     let can_harvest = crate::entity::mining::can_harvest_block(
@@ -586,16 +602,16 @@ impl ServerLevel {
                             seed,
                         );
                         for stack in drops {
-                            self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                            self.spawn_block_drop(dim, stack, drop_pos);
                         }
                         let has_silk =
                             crate::entity::mining::enchantment_level(&tool, "minecraft:silk_touch")
                                 .is_some_and(|l| l > 0);
-                        if !has_silk
-                            && (block_name.contains("_ore")
-                                || block_name.contains("ancient_debris"))
-                        {
-                            self.spawn_experience_orbs(dim, drop_pos, 3);
+                        if !has_silk {
+                            let xp = ore_experience(&block_name);
+                            if xp > 0 {
+                                self.spawn_experience_orbs(dim, drop_pos, xp);
+                            }
                         }
                     }
                 }
