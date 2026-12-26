@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::core::{BlockPos, ChunkPos};
@@ -371,59 +372,70 @@ pub struct JigsawPack {
 impl JigsawPack {
     pub fn load_from_datapack(data_dir: impl AsRef<Path>) -> Self {
         let data_dir = data_dir.as_ref().to_path_buf();
-        let mut pools = HashMap::new();
         let pool_dir = data_dir.join("minecraft/worldgen/template_pool");
-        if pool_dir.is_dir() {
-            collect_json(&pool_dir, &pool_dir, &mut |id, val| {
-                if let Some(pool) = parse_template_pool(&format!("minecraft:{id}"), &val) {
-                    pools.insert(pool.id.clone(), pool);
-                }
-            });
-        }
-
-        let mut structures = HashMap::new();
         let struct_dir = data_dir.join("minecraft/worldgen/structure");
-        if struct_dir.is_dir() {
-            collect_json(&struct_dir, &struct_dir, &mut |id, val| {
-                if val.get("type").and_then(Value::as_str) == Some("minecraft:jigsaw") {
-                    let full_id = format!("minecraft:{id}");
-                    let start_pool = val
-                        .get("start_pool")
-                        .and_then(Value::as_str)
-                        .unwrap_or("minecraft:empty")
-                        .to_owned();
-                    let size = val.get("size").and_then(Value::as_u64).unwrap_or(1) as usize;
-                    let max_distance_from_center = val
-                        .get("max_distance_from_center")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(80) as i32;
-                    let project_start_to_heightmap =
-                        val.get("project_start_to_heightmap").is_some();
-                    let terrain_adaptation = match val
-                        .get("terrain_adaptation")
-                        .and_then(Value::as_str)
-                        .unwrap_or("none")
-                    {
-                        "beard_thin" => TerrainAdaptation::BeardThin,
-                        "beard_box" => TerrainAdaptation::BeardBox,
-                        "bury" => TerrainAdaptation::Bury,
-                        _ => TerrainAdaptation::None,
-                    };
-                    structures.insert(
-                        full_id.clone(),
-                        JigsawStructureDef {
-                            id: full_id,
-                            start_pool,
-                            size,
-                            max_distance_from_center,
-                            project_start_to_heightmap,
-                            use_expansion_hack: val["use_expansion_hack"] == true,
-                            terrain_adaptation,
-                        },
-                    );
+        let (pools, structures) = rayon::join(
+            || {
+                if !pool_dir.is_dir() {
+                    return HashMap::new();
                 }
-            });
-        }
+                load_json_tree_parallel(&pool_dir)
+                    .into_iter()
+                    .filter_map(|(id, val)| {
+                        let pool = parse_template_pool(&format!("minecraft:{id}"), &val)?;
+                        Some((pool.id.clone(), pool))
+                    })
+                    .collect()
+            },
+            || {
+                if !struct_dir.is_dir() {
+                    return HashMap::new();
+                }
+                load_json_tree_parallel(&struct_dir)
+                    .into_iter()
+                    .filter_map(|(id, val)| {
+                        if val.get("type").and_then(Value::as_str) != Some("minecraft:jigsaw") {
+                            return None;
+                        }
+                        let full_id = format!("minecraft:{id}");
+                        let start_pool = val
+                            .get("start_pool")
+                            .and_then(Value::as_str)
+                            .unwrap_or("minecraft:empty")
+                            .to_owned();
+                        let size = val.get("size").and_then(Value::as_u64).unwrap_or(1) as usize;
+                        let max_distance_from_center =
+                            val.get("max_distance_from_center")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(80) as i32;
+                        let project_start_to_heightmap =
+                            val.get("project_start_to_heightmap").is_some();
+                        let terrain_adaptation = match val
+                            .get("terrain_adaptation")
+                            .and_then(Value::as_str)
+                            .unwrap_or("none")
+                        {
+                            "beard_thin" => TerrainAdaptation::BeardThin,
+                            "beard_box" => TerrainAdaptation::BeardBox,
+                            "bury" => TerrainAdaptation::Bury,
+                            _ => TerrainAdaptation::None,
+                        };
+                        Some((
+                            full_id.clone(),
+                            JigsawStructureDef {
+                                id: full_id,
+                                start_pool,
+                                size,
+                                max_distance_from_center,
+                                project_start_to_heightmap,
+                                use_expansion_hack: val["use_expansion_hack"] == true,
+                                terrain_adaptation,
+                            },
+                        ))
+                    })
+                    .collect()
+            },
+        );
 
         Self {
             data_dir,
@@ -490,7 +502,7 @@ impl JigsawPack {
         cell_x: i32,
         cell_z: i32,
         start_pos: BlockPos,
-        height_fn: impl Fn(i32, i32) -> i32,
+        height_fn: impl FnMut(i32, i32) -> i32,
     ) -> Option<Arc<StructureStart>> {
         let key = (seed, normalize_id(structure_id), cell_x, cell_z);
         if let Ok(guard) = self.start_cache.read()
@@ -518,7 +530,7 @@ pub fn assemble_jigsaw_structure(
     structure_id: &str,
     seed: i64,
     start_pos: BlockPos,
-    height_fn: impl Fn(i32, i32) -> i32,
+    mut height_fn: impl FnMut(i32, i32) -> i32,
 ) -> Option<StructureStart> {
     let def = pack.structures.get(&normalize_id(structure_id))?;
     let start_pool = pack.pools.get(&normalize_id(&def.start_pool))?;
@@ -853,24 +865,34 @@ fn parse_template_pool(id: &str, val: &Value) -> Option<TemplatePool> {
     })
 }
 
-fn collect_json(root: &Path, dir: &Path, on_file: &mut impl FnMut(String, Value)) {
+fn collect_json_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
+    for entry in entries.flatten() {
+        let path = entry.path();
         if path.is_dir() {
-            collect_json(root, &path, on_file);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("json")
-            && let Ok(rel) = path.strip_prefix(root)
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(val) = serde_json::from_str::<Value>(&text)
-        {
-            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
-            on_file(id, val);
+            collect_json_paths(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            out.push(path);
         }
     }
+}
+
+fn load_json_tree_parallel(root: &Path) -> Vec<(String, Value)> {
+    let mut paths = Vec::new();
+    collect_json_paths(root, &mut paths);
+    paths.sort();
+    paths
+        .into_par_iter()
+        .filter_map(|path| {
+            let rel = path.strip_prefix(root).ok()?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            let val = serde_json::from_str::<Value>(&text).ok()?;
+            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            Some((id, val))
+        })
+        .collect()
 }
 
 fn normalize_id(s: &str) -> String {

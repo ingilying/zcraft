@@ -71,7 +71,12 @@ pub struct NoiseBasedAquifer<'a> {
     positional_random: XoroshiroPositionalRandomFactory,
     aquifer_cache: Vec<Option<FluidStatus>>,
     aquifer_location_cache: Vec<Option<(i32, i32, i32)>>,
-    surface_level_cache: HashMap<(i32, i32), i32>,
+    surf_min_qx: i32,
+    surf_min_qz: i32,
+    surf_size_x: usize,
+    surf_size_z: usize,
+    surface_level_grid: Vec<i32>,
+    surface_level_overflow: HashMap<(i32, i32), i32>,
     skip_sampling_above_y: i32,
     min_grid_x: i32,
     min_grid_y: i32,
@@ -167,12 +172,25 @@ impl AquiferConfig {
         let grid_size_z = (max_grid_z - min_grid_z + 1) as usize;
 
         let total_grid_size = grid_size_x * grid_size_y * grid_size_z;
+        // Surface level queries cover `[min_grid_x - 3 ..= max_grid_x + 1]` chunks in X
+        // and `[min_grid_z - 1 ..= max_grid_z + 1]` chunks in Z, sampled on the 4-block quart grid.
+        let surf_min_qx = from_grid_x(min_grid_x - 3, 0) >> 2;
+        let surf_max_qx = from_grid_x(max_grid_x + 1, 9) >> 2;
+        let surf_min_qz = from_grid_z(min_grid_z - 1, 0) >> 2;
+        let surf_max_qz = from_grid_z(max_grid_z + 1, 9) >> 2;
+        let surf_size_x = (surf_max_qx - surf_min_qx + 1).max(1) as usize;
+        let surf_size_z = (surf_max_qz - surf_min_qz + 1).max(1) as usize;
         let mut aquifer = NoiseBasedAquifer {
             config: self,
             positional_random,
             aquifer_cache: vec![None; total_grid_size],
             aquifer_location_cache: vec![None; total_grid_size],
-            surface_level_cache: HashMap::new(),
+            surf_min_qx,
+            surf_min_qz,
+            surf_size_x,
+            surf_size_z,
+            surface_level_grid: vec![i32::MIN; surf_size_x * surf_size_z],
+            surface_level_overflow: HashMap::new(),
             skip_sampling_above_y: i32::MAX,
             min_grid_x,
             min_grid_y,
@@ -248,6 +266,13 @@ fn map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 
 }
 
 impl<'a> NoiseBasedAquifer<'a> {
+    /// Returns the Y coordinate above which `compute_substance` unconditionally returns
+    /// global fluid (air above sea level) without local Voronoi aquifer sampling.
+    #[inline]
+    pub fn skip_sampling_above_y(&self) -> i32 {
+        self.skip_sampling_above_y
+    }
+
     #[inline]
     fn global_fluid(&self, block_y: i32) -> FluidStatus {
         if block_y < self.config.sea_level.min(-54) {
@@ -271,19 +296,47 @@ impl<'a> NoiseBasedAquifer<'a> {
         (y * self.grid_size_z + z) * self.grid_size_x + x
     }
 
+    #[inline]
+    fn surf_index(&self, qx: i32, qz: i32) -> Option<usize> {
+        let ix = qx - self.surf_min_qx;
+        let iz = qz - self.surf_min_qz;
+        if ix >= 0
+            && iz >= 0
+            && (ix as usize) < self.surf_size_x
+            && (iz as usize) < self.surf_size_z
+        {
+            Some((iz as usize) * self.surf_size_x + (ix as usize))
+        } else {
+            None
+        }
+    }
+
     fn surface_level(
         &mut self,
         ctx: &mut ChunkDensityContext<'_>,
         block_x: i32,
         block_z: i32,
     ) -> i32 {
-        let qx = block_x & !3;
-        let qz = block_z & !3;
-        if let Some(&v) = self.surface_level_cache.get(&(qx, qz)) {
+        let qx = block_x >> 2;
+        let qz = block_z >> 2;
+        if let Some(idx) = self.surf_index(qx, qz) {
+            let cached = self.surface_level_grid[idx];
+            if cached != i32::MIN {
+                return cached;
+            }
+            let v = ctx
+                .eval(self.config.surface_level, qx << 2, 0, qz << 2)
+                .floor() as i32;
+            self.surface_level_grid[idx] = v;
             return v;
         }
-        let v = ctx.eval(self.config.surface_level, qx, 0, qz).floor() as i32;
-        self.surface_level_cache.insert((qx, qz), v);
+        let bx = qx << 2;
+        let bz = qz << 2;
+        if let Some(&v) = self.surface_level_overflow.get(&(bx, bz)) {
+            return v;
+        }
+        let v = ctx.eval(self.config.surface_level, bx, 0, bz).floor() as i32;
+        self.surface_level_overflow.insert((bx, bz), v);
         v
     }
 
@@ -305,7 +358,11 @@ impl<'a> NoiseBasedAquifer<'a> {
             for qx in min_qx..=max_qx {
                 let bx = qx << 2;
                 let s = ctx.eval(self.config.surface_level, bx, 0, bz).floor() as i32;
-                self.surface_level_cache.insert((bx, bz), s);
+                if let Some(idx) = self.surf_index(qx, qz) {
+                    self.surface_level_grid[idx] = s;
+                } else {
+                    self.surface_level_overflow.insert((bx, bz), s);
+                }
                 if s > max_y {
                     max_y = s;
                 }

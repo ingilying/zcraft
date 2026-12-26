@@ -6,14 +6,16 @@
 //! deepslate transition at `Y = 0..8`, and giant copper/iron ore veins.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::core::GameRegistries;
 
 use super::density::{ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
 use super::noise::{NormalNoise, VanillaPositionalRandom, coord_hash};
+use super::overworld_decor::BiomeMask;
 
 /// Raw JSON definitions of `worldgen/material_rule/` and `worldgen/material_condition/`.
 #[derive(Debug, Clone, Default)]
@@ -24,41 +26,47 @@ pub struct MaterialRuleDataPack {
 
 impl MaterialRuleDataPack {
     pub fn load_from_datapack(data_dir: &Path) -> Self {
-        let mut pack = Self::default();
         let rule_dir = data_dir.join("minecraft/worldgen/material_rule");
-        if rule_dir.is_dir() {
-            collect_json(&rule_dir, &rule_dir, &mut |id, val| {
-                pack.rules.insert(format!("minecraft:{id}"), val);
-            });
-        }
         let cond_dir = data_dir.join("minecraft/worldgen/material_condition");
-        if cond_dir.is_dir() {
-            collect_json(&cond_dir, &cond_dir, &mut |id, val| {
-                pack.conditions.insert(format!("minecraft:{id}"), val);
-            });
-        }
-        pack
+        let (rules, conditions) = rayon::join(
+            || load_prefixed_json_map(&rule_dir),
+            || load_prefixed_json_map(&cond_dir),
+        );
+        Self { rules, conditions }
     }
 }
 
-fn collect_json(root: &Path, dir: &Path, on_file: &mut impl FnMut(String, Value)) {
+fn collect_json_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
+    for entry in entries.flatten() {
+        let path = entry.path();
         if path.is_dir() {
-            collect_json(root, &path, on_file);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("json")
-            && let Ok(rel) = path.strip_prefix(root)
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(val) = serde_json::from_str::<Value>(&text)
-        {
-            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
-            on_file(id, val);
+            collect_json_paths(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            out.push(path);
         }
     }
+}
+
+fn load_prefixed_json_map(root: &Path) -> HashMap<String, Value> {
+    if !root.is_dir() {
+        return HashMap::new();
+    }
+    let mut paths = Vec::new();
+    collect_json_paths(root, &mut paths);
+    paths.sort();
+    paths
+        .into_par_iter()
+        .filter_map(|path| {
+            let rel = path.strip_prefix(root).ok()?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            let val = serde_json::from_str::<Value>(&text).ok()?;
+            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            Some((format!("minecraft:{id}"), val))
+        })
+        .collect()
 }
 
 /// Compiled surface material rule.
@@ -73,6 +81,8 @@ pub enum MaterialRule {
     Bandlands,
     OreVein {
         density: NodeId,
+        y_range: Option<(i32, i32)>,
+        toggle_bounds_skip: Option<(usize, NodeId, f32, f32)>,
         richness: NodeId,
         filler_gap: NodeId,
         ore_block: u32,
@@ -108,7 +118,7 @@ pub enum MaterialCondition {
         false_at_and_above: i32,
         random_factory: VanillaPositionalRandom,
     },
-    Biome(Vec<u32>),
+    Biome(BiomeMask),
     NoiseThreshold {
         noise_idx: u16,
         min_threshold: f64,
@@ -241,6 +251,8 @@ impl CompiledMaterialRules {
             }
             MaterialRule::OreVein {
                 density,
+                y_range,
+                toggle_bounds_skip,
                 richness,
                 filler_gap,
                 ore_block,
@@ -249,6 +261,19 @@ impl CompiledMaterialRules {
                 raw_ore_chance,
                 random_factory,
             } => {
+                if let Some((min_y, max_y)) = *y_range
+                    && (ctx.y < min_y || ctx.y >= max_y)
+                {
+                    return None;
+                }
+                if let Some((slot, input, min_inc, max_exc)) = *toggle_bounds_skip
+                    && let Some((lo, hi)) =
+                        df_ctx.interp_y_band_bounds_4x8x4(slot, input, ctx.x, ctx.y, ctx.z)
+                    && lo > min_inc + 1e-4
+                    && hi < max_exc - 1e-4
+                {
+                    return None;
+                }
                 let d = df_ctx.eval(*density, ctx.x, ctx.y, ctx.z) as f32;
                 if d <= 0.0 {
                     return None;
@@ -345,7 +370,7 @@ impl CompiledMaterialRules {
                 let roll = f64::from(random_factory.at(ctx.x, ctx.y, ctx.z).next_f32());
                 roll < prob
             }
-            MaterialCondition::Biome(ids) => ids.contains(&ctx.biome_id),
+            MaterialCondition::Biome(mask) => mask.contains(ctx.biome_id),
             MaterialCondition::NoiseThreshold {
                 noise_idx,
                 min_threshold,
@@ -479,8 +504,12 @@ fn compile_rule(
                 VanillaPositionalRandom::from_world_seed(seed, arena.use_legacy_random)
                     .from_hash_of("minecraft:ore")
                     .fork_positional();
+            let y_range = arena.extract_y_positive_range(density);
+            let toggle_bounds_skip = arena.extract_ore_vein_toggle_interp(density);
             Ok(MaterialRule::OreVein {
                 density,
+                y_range,
+                toggle_bounds_skip,
                 richness,
                 filler_gap,
                 ore_block,
@@ -598,16 +627,25 @@ fn compile_cond(
         }
         "minecraft:biome" => {
             let regs = GameRegistries::global();
-            let ids = match obj.get("biome_is") {
-                Some(Value::Array(arr)) => arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(|s| regs.biome_id(&normalize_id(s)))
-                    .collect(),
-                Some(Value::String(s)) => regs.biome_id(&normalize_id(s)).into_iter().collect(),
-                _ => Vec::new(),
-            };
-            Ok(MaterialCondition::Biome(ids))
+            let mut mask = BiomeMask::default();
+            match obj.get("biome_is") {
+                Some(Value::Array(arr)) => {
+                    for id in arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|s| regs.biome_id(&normalize_id(s)))
+                    {
+                        mask.insert(id);
+                    }
+                }
+                Some(Value::String(s)) => {
+                    if let Some(id) = regs.biome_id(&normalize_id(s)) {
+                        mask.insert(id);
+                    }
+                }
+                _ => {}
+            }
+            Ok(MaterialCondition::Biome(mask))
         }
         "minecraft:noise_threshold" => {
             let noise_name = normalize_id(

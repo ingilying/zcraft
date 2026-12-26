@@ -12,8 +12,8 @@
 //!   batch windows (`PlayerChunkSender`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use crate::core::ChunkPos;
 use crate::entity::EntityId;
@@ -42,6 +42,10 @@ const MAX_CHUNK_LOADS_PER_PLAYER_PER_TICK: usize = 32;
 
 /// Maximum total newly-scheduled chunk loads/generations per dimension per tick.
 const MAX_CHUNK_LOADS_PER_DIM_PER_TICK: usize = 64;
+
+/// Distance-ordered micro-batch size for progressive background generation delivery so nearest
+/// chunks enter `ChunkManager` and reach clients without waiting for outer rings.
+const CHUNK_LOAD_MICRO_BATCH_SIZE: usize = 16;
 
 /// Fallback tick timeout before relaxing the unacknowledged batch gate for minimal headless
 /// test clients that never emit `PLAY_SB_CHUNK_BATCH_RECEIVED`.
@@ -118,11 +122,27 @@ impl PlayerChunkLoaderState {
 #[derive(Debug, Default)]
 pub struct PlayerChunkLoaderManager {
     players: HashMap<EntityId, PlayerChunkLoaderState>,
+    /// Shared snapshot of `(center, load_radius)` windows for all online players so background
+    /// micro-batch streams can skip chunks that became stale (e.g. during fast Elytra flight).
+    active_windows: Arc<StdRwLock<Vec<(ChunkPos, i32)>>>,
 }
 
 impl PlayerChunkLoaderManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn refresh_active_windows(&self) {
+        let mut windows = self
+            .active_windows
+            .write()
+            .expect("active_windows lock poisoned");
+        windows.clear();
+        for state in self.players.values() {
+            if let Some(center) = state.last_center {
+                windows.push((center, state.last_view_distance.max(0) + 1));
+            }
+        }
     }
 
     /// Registers a player entering this dimension, recording any chunks already sent during
@@ -138,11 +158,13 @@ impl PlayerChunkLoaderManager {
             entity_id,
             PlayerChunkLoaderState::new(center, view_distance.clamp(0, 32), already_sent),
         );
+        self.refresh_active_windows();
     }
 
     /// Removes a player leaving this dimension or disconnecting.
     pub fn remove_player(&mut self, entity_id: EntityId) {
         self.players.remove(&entity_id);
+        self.refresh_active_windows();
     }
 
     /// Updates a player's chunk center and/or view distance.
@@ -208,6 +230,7 @@ impl PlayerChunkLoaderManager {
         state.last_center = Some(new_center);
         state.last_view_distance = new_vd;
         state.rebuild_queues(new_center, new_vd);
+        self.refresh_active_windows();
     }
 
     /// Handles `PLAY_SB_CHUNK_BATCH_RECEIVED` (`desiredChunksPerTick`) from a client,
@@ -339,7 +362,17 @@ impl PlayerChunkLoaderManager {
         }
 
         if !to_schedule.is_empty() {
-            chunks.schedule_chunks_background(to_schedule);
+            let windows = Arc::clone(&self.active_windows);
+            chunks.schedule_chunks_streaming(
+                to_schedule,
+                CHUNK_LOAD_MICRO_BATCH_SIZE,
+                move |pos| {
+                    let guard = windows.read().expect("active_windows lock poisoned");
+                    guard.iter().any(|&(center, radius)| {
+                        (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius
+                    })
+                },
+            );
         }
     }
 }

@@ -62,11 +62,7 @@ impl StrongholdPlacement {
         })
     }
 
-    pub fn positions(
-        &self,
-        seed: i64,
-        snap: impl Fn(ChunkPos, &mut LegacyRandomSource) -> ChunkPos,
-    ) -> Vec<ChunkPos> {
+    pub fn candidates(&self, seed: i64) -> Vec<(ChunkPos, LegacyRandomSource)> {
         let Rings {
             count,
             distance,
@@ -85,7 +81,7 @@ impl StrongholdPlacement {
                     (angle.cos() * radius + 0.5).floor() as i32,
                     (angle.sin() * radius + 0.5).floor() as i32,
                 );
-                let mut biome_random = LegacyRandomSource::new(random.next_i64());
+                let biome_random = LegacyRandomSource::new(random.next_i64());
                 angle += std::f64::consts::TAU / f64::from(spread);
                 index_in_ring += 1;
                 if index_in_ring == spread {
@@ -94,8 +90,19 @@ impl StrongholdPlacement {
                     spread = (spread + 2 * spread / (ring + 1)).min(count - index);
                     angle += random.next_f64() * std::f64::consts::TAU;
                 }
-                snap(chunk, &mut biome_random)
+                (chunk, biome_random)
             })
+            .collect()
+    }
+
+    pub fn positions(
+        &self,
+        seed: i64,
+        snap: impl Fn(ChunkPos, &mut LegacyRandomSource) -> ChunkPos,
+    ) -> Vec<ChunkPos> {
+        self.candidates(seed)
+            .into_iter()
+            .map(|(chunk, mut biome_random)| snap(chunk, &mut biome_random))
             .collect()
     }
 }

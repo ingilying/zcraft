@@ -1,6 +1,8 @@
 #![allow(clippy::too_many_arguments)]
 //! Exact Paper 26.3 `MineshaftStructure` & `MineshaftPieces` (`step 3: UNDERGROUND_STRUCTURES`).
 
+use std::sync::OnceLock;
+
 use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
 
 use super::chunk::Chunk;
@@ -863,6 +865,11 @@ struct MineshaftBlocks {
 }
 
 impl MineshaftBlocks {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<MineshaftBlocks> = OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let dirs = ["north", "east", "south", "west"];
         let mut wall_torch = [0u32; 4];
@@ -1642,7 +1649,7 @@ fn post_process_piece(
 /// Pre-collected overlapping Mineshafts for a 3x3 decorated neighborhood.
 pub struct PreparedMineshafts {
     shafts: Vec<(BBox, Vec<Piece>)>,
-    blocks: MineshaftBlocks,
+    blocks: &'static MineshaftBlocks,
 }
 
 impl PreparedMineshafts {
@@ -1653,17 +1660,40 @@ impl PreparedMineshafts {
         height: i32,
         sea_level: i32,
     ) -> Self {
+        Self::collect_with_radius(seed, center_pos, min_y, height, sea_level, 1)
+    }
+
+    /// Collects all overlapping Mineshafts for a single chunk `pos` (no 3×3 expansion).
+    pub fn collect_for_chunk(
+        seed: i64,
+        pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+    ) -> Self {
+        Self::collect_with_radius(seed, pos, min_y, height, sea_level, 0)
+    }
+
+    fn collect_with_radius(
+        seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        decor_radius: i32,
+    ) -> Self {
         let grid_bb = BBox::new(
-            (center_pos.x - 1) * 16,
+            (center_pos.x - decor_radius) * 16,
             min_y,
-            (center_pos.z - 1) * 16,
-            (center_pos.x + 1) * 16 + 15,
+            (center_pos.z - decor_radius) * 16,
+            (center_pos.x + decor_radius) * 16 + 15,
             min_y + height - 1,
-            (center_pos.z + 1) * 16 + 15,
+            (center_pos.z + decor_radius) * 16 + 15,
         );
+        let search_r = 8 + decor_radius;
         let mut shafts: Vec<(BBox, Vec<Piece>)> = Vec::new();
-        for scz in (center_pos.z - 9)..=(center_pos.z + 9) {
-            for scx in (center_pos.x - 9)..=(center_pos.x + 9) {
+        for scz in (center_pos.z - search_r)..=(center_pos.z + search_r) {
+            for scx in (center_pos.x - search_r)..=(center_pos.x + search_r) {
                 let mut rng = WorldgenRandom::new_legacy(0);
                 rng.set_large_feature_seed(seed, scx, scz);
                 if rng.next_f64() >= 0.004 {
@@ -1678,7 +1708,7 @@ impl PreparedMineshafts {
         }
         Self {
             shafts,
-            blocks: MineshaftBlocks::load(),
+            blocks: MineshaftBlocks::get(),
         }
     }
 
@@ -1713,7 +1743,7 @@ impl PreparedMineshafts {
             }
             for p in pieces.iter_mut() {
                 if p.bb.intersects(&chunk_bb) {
-                    post_process_piece(&mut w, p, &chunk_bb, &mut rng, &self.blocks);
+                    post_process_piece(&mut w, p, &chunk_bb, &mut rng, self.blocks);
                 }
             }
         }

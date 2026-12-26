@@ -122,7 +122,26 @@ impl RTreeNode {
                 for child in children {
                     let child_dist = child.distance_sq(target);
                     if child_dist < best.0 {
-                        child.search(target, best);
+                        match child {
+                            Self::Leaf { bounds, biome_id } => {
+                                *best = (
+                                    child_dist,
+                                    Some(ClimateLeaf {
+                                        bounds: *bounds,
+                                        biome_id: *biome_id,
+                                    }),
+                                );
+                                if child_dist == 0 {
+                                    return;
+                                }
+                            }
+                            Self::SubTree { .. } => {
+                                child.search(target, best);
+                                if best.0 == 0 {
+                                    return;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -145,7 +164,7 @@ fn bounds_distance_sq(bounds: &Bounds7, target: &[i64; 7]) -> i64 {
     let mut sum = 0i64;
     for i in 0..7 {
         let d = param_distance(bounds[i].0, bounds[i].1, target[i]);
-        sum = sum.saturating_add(d.saturating_mul(d));
+        sum = sum.wrapping_add(d.wrapping_mul(d));
     }
     sum
 }
@@ -317,7 +336,9 @@ impl ClimateRTree {
             previous.map_or(i64::MAX, |leaf| bounds_distance_sq(&leaf.bounds, &coords)),
             *previous,
         );
-        self.root.search(&coords, &mut best);
+        if best.0 > 0 {
+            self.root.search(&coords, &mut best);
+        }
         *previous = best.1;
         best.1.map_or(0, |leaf| leaf.biome_id)
     }

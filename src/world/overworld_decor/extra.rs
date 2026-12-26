@@ -461,7 +461,7 @@ impl OverworldDecorPack {
                     (p.x, p.y, p.z),
                     world.min_y,
                     world.max_y - world.min_y + 1,
-                    &HashSet::new(),
+                    BiomeMask::empty_ref(),
                     false,
                 );
             }
@@ -546,7 +546,7 @@ impl VegetationPatch {
                     (px, py - self.direction, pz),
                     w.min_y,
                     w.max_y - w.min_y + 1,
-                    &HashSet::new(),
+                    BiomeMask::empty_ref(),
                     false,
                 );
             }

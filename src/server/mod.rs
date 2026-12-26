@@ -145,34 +145,101 @@ impl ZCraftServer {
         };
 
         let overworld_dim_type = dim_types.overworld();
-        let generator: Arc<dyn ChunkGenerator> = match config.generator {
-            GeneratorKind::Void => Arc::new(VoidGenerator),
-            GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
-            GeneratorKind::Noise => {
-                let structures = match &local_datapack_dir {
-                    Some(dir) if !embedded_worldgen_fallback => {
-                        let reg = StructureRegistry::load_from_vanilla_datapack(dir);
-                        info!(
-                            datapack = %dir.display(),
-                            structure_rules = reg.rules().len(),
-                            templates = reg.template_count(),
-                            loot_tables = reg.loot_tables().len(),
-                            ores = overworld_pack.ores.len(),
-                            trees = overworld_pack.trees.len(),
-                            "loaded data-driven vanilla worldgen, structures, and loot tables"
-                        );
-                        Arc::new(reg)
+        let nether_dim_type = dim_types.nether();
+        let end_dim_type = dim_types.the_end();
+
+        let (generator, ((nether_gen, nether_settings), ((end_gen, end_settings), gameplay))) =
+            rayon::join(
+                || -> Arc<dyn ChunkGenerator> {
+                    match config.generator {
+                        GeneratorKind::Void => Arc::new(VoidGenerator),
+                        GeneratorKind::Superflat => Arc::new(SuperflatGenerator::default()),
+                        GeneratorKind::Noise => {
+                            let structures = match &local_datapack_dir {
+                                Some(dir) if !embedded_worldgen_fallback => {
+                                    let reg = StructureRegistry::load_from_vanilla_datapack(dir);
+                                    info!(
+                                        datapack = %dir.display(),
+                                        structure_rules = reg.rules().len(),
+                                        templates = reg.template_count(),
+                                        loot_tables = reg.loot_tables().len(),
+                                        ores = overworld_pack.ores.len(),
+                                        trees = overworld_pack.trees.len(),
+                                        "loaded data-driven vanilla worldgen, structures, and loot tables"
+                                    );
+                                    Arc::new(reg)
+                                }
+                                _ => Arc::new(StructureRegistry::embedded()),
+                            };
+                            let mut noise_gen = NoiseChunkGenerator::from_datapack(
+                                effective_seed,
+                                overworld_pack,
+                                structures,
+                            );
+                            if let Some(dir) = &local_datapack_dir {
+                                noise_gen = noise_gen.with_vanilla_density_pipeline(dir);
+                            }
+                            Arc::new(noise_gen)
+                        }
                     }
-                    _ => Arc::new(StructureRegistry::embedded()),
-                };
-                let mut noise_gen =
-                    NoiseChunkGenerator::from_datapack(effective_seed, overworld_pack, structures);
-                if let Some(dir) = &local_datapack_dir {
-                    noise_gen = noise_gen.with_vanilla_density_pipeline(dir);
-                }
-                Arc::new(noise_gen)
-            }
-        };
+                },
+                || {
+                    rayon::join(
+                        || -> (Arc<dyn ChunkGenerator>, DimensionNoiseSettings) {
+                            let nether_settings = match &vanilla_data_dir {
+                                Some(d) => DimensionNoiseSettings::load_from_datapack(d, "nether")
+                                    .unwrap_or_else(DimensionNoiseSettings::nether_default),
+                                None => DimensionNoiseSettings::embedded("nether")
+                                    .unwrap_or_else(DimensionNoiseSettings::nether_default),
+                            };
+                            let mut nether_noise = NetherChunkGenerator::new(
+                                effective_seed,
+                                &nether_dim_type,
+                                &nether_settings,
+                            );
+                            if let Some(dir) = &local_datapack_dir {
+                                nether_noise = nether_noise.with_vanilla_density_pipeline(dir);
+                            }
+                            (Arc::new(nether_noise), nether_settings)
+                        },
+                        || {
+                            rayon::join(
+                                || -> (Arc<dyn ChunkGenerator>, DimensionNoiseSettings) {
+                                    let end_settings = match &vanilla_data_dir {
+                                        Some(d) => {
+                                            DimensionNoiseSettings::load_from_datapack(d, "end")
+                                                .unwrap_or_else(DimensionNoiseSettings::end_default)
+                                        }
+                                        None => DimensionNoiseSettings::embedded("end")
+                                            .unwrap_or_else(DimensionNoiseSettings::end_default),
+                                    };
+                                    let mut end_noise = EndChunkGenerator::new(
+                                        effective_seed,
+                                        &end_dim_type,
+                                        &end_settings,
+                                    );
+                                    if let Some(dir) = &local_datapack_dir {
+                                        end_noise = end_noise.with_vanilla_density_pipeline(dir);
+                                    }
+                                    (Arc::new(end_noise), end_settings)
+                                },
+                                || {
+                                    Arc::new(match &vanilla_data_dir {
+                                        Some(dir) => GameplayDataPack::load_from_datapack(dir),
+                                        None => GameplayDataPack::embedded(),
+                                    })
+                                },
+                            )
+                        },
+                    )
+                },
+            );
+        if matches!(config.generator, GeneratorKind::Noise) {
+            let warm_gen = Arc::clone(&generator);
+            tokio::task::spawn_blocking(move || {
+                let _ = warm_gen.nearest_stronghold(BlockPos::ZERO);
+            });
+        }
         let chunks = match config.effective_region_dir() {
             Some(dir) => ChunkManager::with_region_dir_layout(
                 dir,
@@ -185,20 +252,7 @@ impl ZCraftServer {
         };
         let chunks = Arc::new(apply_anti_xray(chunks, &config, DIM_OVERWORLD));
 
-        // Initialize Nether (`DIM-1/region`) and The End (`DIM1/region`) dimensions
-        let nether_dim_type = dim_types.nether();
-        let nether_settings = match &vanilla_data_dir {
-            Some(d) => DimensionNoiseSettings::load_from_datapack(d, "nether")
-                .unwrap_or_else(DimensionNoiseSettings::nether_default),
-            None => DimensionNoiseSettings::embedded("nether")
-                .unwrap_or_else(DimensionNoiseSettings::nether_default),
-        };
-        let mut nether_noise =
-            NetherChunkGenerator::new(effective_seed, &nether_dim_type, &nether_settings);
-        if let Some(dir) = &local_datapack_dir {
-            nether_noise = nether_noise.with_vanilla_density_pipeline(dir);
-        }
-        let nether_gen: Arc<dyn ChunkGenerator> = Arc::new(nether_noise);
+        // Initialize Nether (`DIM-1/region`) and The End (`DIM1/region`) chunk managers
         let nether_chunks = match &config.world_dir {
             Some(world_dir) => ChunkManager::with_region_dir_layout(
                 dimension_region_dir(world_dir, DIM_THE_NETHER),
@@ -211,18 +265,6 @@ impl ZCraftServer {
         };
         let nether_chunks = Arc::new(apply_anti_xray(nether_chunks, &config, DIM_THE_NETHER));
 
-        let end_dim_type = dim_types.the_end();
-        let end_settings = match &vanilla_data_dir {
-            Some(d) => DimensionNoiseSettings::load_from_datapack(d, "end")
-                .unwrap_or_else(DimensionNoiseSettings::end_default),
-            None => DimensionNoiseSettings::embedded("end")
-                .unwrap_or_else(DimensionNoiseSettings::end_default),
-        };
-        let mut end_noise = EndChunkGenerator::new(effective_seed, &end_dim_type, &end_settings);
-        if let Some(dir) = &local_datapack_dir {
-            end_noise = end_noise.with_vanilla_density_pipeline(dir);
-        }
-        let end_gen: Arc<dyn ChunkGenerator> = Arc::new(end_noise);
         let end_chunks = match &config.world_dir {
             Some(world_dir) => ChunkManager::with_region_dir_layout(
                 dimension_region_dir(world_dir, DIM_THE_END),
@@ -236,10 +278,6 @@ impl ZCraftServer {
         let end_chunks = Arc::new(apply_anti_xray(end_chunks, &config, DIM_THE_END));
 
         let next_entity_id = Arc::new(AtomicI32::new(1));
-        let gameplay = Arc::new(match &vanilla_data_dir {
-            Some(dir) => GameplayDataPack::load_from_datapack(dir),
-            None => GameplayDataPack::embedded(),
-        });
         info!(
             recipes = gameplay.recipes.total_count(),
             loot_tables = gameplay.loot_tables.len(),

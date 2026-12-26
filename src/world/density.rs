@@ -7,8 +7,9 @@
 //! trilinear cell interpolation.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde_json::Value;
 
 use super::noise::{
@@ -227,56 +228,79 @@ impl DensityDataPack {
     /// Loads all `worldgen/noise/*.json` and `worldgen/density_function/**/*.json` from a
     /// vanilla datapack directory (e.g. `assets/vanilla/26.3/data`).
     pub fn load_from_datapack(data_dir: &Path) -> Self {
-        let mut pack = Self::default();
         let noise_dir = data_dir.join("minecraft/worldgen/noise");
-        if noise_dir.is_dir() {
-            collect_json_files(&noise_dir, &noise_dir, &mut |id, val| {
-                let def = NoiseDef {
-                    base_octave: val.get("base_octave").and_then(Value::as_i64).unwrap_or(-6)
-                        as i32,
-                    base_amplitude: val
-                        .get("base_amplitude")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1.0),
-                    octave_count: val.get("octave_count").and_then(Value::as_u64).unwrap_or(1)
-                        as usize,
-                    amplitude_modifiers: val
-                        .get("amplitude_modifiers")
-                        .and_then(Value::as_array)
-                        .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
-                        .unwrap_or_default(),
-                };
-                pack.noises.insert(format!("minecraft:{id}"), def);
-            });
-        }
         let df_dir = data_dir.join("minecraft/worldgen/density_function");
-        if df_dir.is_dir() {
-            collect_json_files(&df_dir, &df_dir, &mut |id, val| {
-                pack.functions.insert(format!("minecraft:{id}"), val);
-            });
-        }
-        pack
+        let (noises, functions) = rayon::join(
+            || {
+                let mut map = HashMap::new();
+                if noise_dir.is_dir() {
+                    for (id, val) in load_json_tree_parallel(&noise_dir) {
+                        let def = NoiseDef {
+                            base_octave: val
+                                .get("base_octave")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(-6) as i32,
+                            base_amplitude: val
+                                .get("base_amplitude")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(1.0),
+                            octave_count: val
+                                .get("octave_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(1) as usize,
+                            amplitude_modifiers: val
+                                .get("amplitude_modifiers")
+                                .and_then(Value::as_array)
+                                .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
+                                .unwrap_or_default(),
+                        };
+                        map.insert(format!("minecraft:{id}"), def);
+                    }
+                }
+                map
+            },
+            || {
+                let mut map = HashMap::new();
+                if df_dir.is_dir() {
+                    for (id, val) in load_json_tree_parallel(&df_dir) {
+                        map.insert(format!("minecraft:{id}"), val);
+                    }
+                }
+                map
+            },
+        );
+        Self { noises, functions }
     }
 }
 
-fn collect_json_files(root: &Path, dir: &Path, on_file: &mut impl FnMut(String, Value)) {
+fn collect_json_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
+    for entry in entries.flatten() {
+        let path = entry.path();
         if path.is_dir() {
-            collect_json_files(root, &path, on_file);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("json")
-            && let Ok(rel) = path.strip_prefix(root)
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(val) = serde_json::from_str::<Value>(&text)
-        {
-            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
-            on_file(id, val);
+            collect_json_paths(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            out.push(path);
         }
     }
+}
+
+fn load_json_tree_parallel(root: &Path) -> Vec<(String, Value)> {
+    let mut paths = Vec::new();
+    collect_json_paths(root, &mut paths);
+    paths.sort();
+    paths
+        .into_par_iter()
+        .filter_map(|path| {
+            let rel = path.strip_prefix(root).ok()?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            let val = serde_json::from_str::<Value>(&text).ok()?;
+            let id = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            Some((id, val))
+        })
+        .collect()
 }
 
 /// Compiled flat arena of density functions for a given world seed.
@@ -900,6 +924,220 @@ impl DensityArena {
         let mut ctx = ChunkDensityContext::empty(self, x & !15, y, 16, z & !15);
         ctx.eval(node, x, y, z)
     }
+
+    /// Returns whether `node` depends on the Y coordinate.
+    #[inline]
+    pub fn depends_on_y(&self, node: NodeId) -> bool {
+        self.depends_on_y[node.0 as usize]
+    }
+
+    /// If `node` is a top-level `RangeChoice(Y, [min_inc, max_exc), _, Constant(<= 0))`,
+    /// returns `Some((min_inc_i32, max_exc_i32))` so callers can fast-reject out-of-range Y.
+    pub fn extract_y_positive_range(&self, node: NodeId) -> Option<(i32, i32)> {
+        let DensityOp::RangeChoice {
+            input,
+            min_inc,
+            max_exc,
+            out_range,
+            ..
+        } = self.ops.get(node.0 as usize)?
+        else {
+            return None;
+        };
+        let DensityOp::Constant(out_v) = self.ops.get(out_range.0 as usize)? else {
+            return None;
+        };
+        if *out_v > 0.0 {
+            return None;
+        }
+        let DensityOp::Gradient {
+            axis: Axis::Y,
+            from_coord,
+            to_coord,
+            from_val,
+            to_val,
+        } = self.ops.get(input.0 as usize)?
+        else {
+            return None;
+        };
+        if (*from_coord - *from_val).abs() < 1e-9
+            && (*to_coord - *to_val).abs() < 1e-9
+            && *from_coord <= -128.0
+            && *to_coord >= 512.0
+        {
+            Some((min_inc.ceil() as i32, max_exc.ceil() as i32))
+        } else {
+            None
+        }
+    }
+
+    /// If `node` is a vanilla ore-vein density (`RangeChoice(Y, RangeChoice(mask, ..))` where
+    /// `mask` short-circuits to `<= 0` whenever a 4×8×4 `Interpolated` toggle is in
+    /// `[min_inc, max_exc)`), returns `(toggle_slot, toggle_input, min_inc, max_exc)`.
+    pub fn extract_ore_vein_toggle_interp(
+        &self,
+        node: NodeId,
+    ) -> Option<(usize, NodeId, f32, f32)> {
+        let unwrap_cache = |mut id: NodeId| -> NodeId {
+            while let Some(DensityOp::Cache3d { input, .. } | DensityOp::Cache2d { input, .. }) =
+                self.ops.get(id.0 as usize)
+            {
+                id = *input;
+            }
+            id
+        };
+        let DensityOp::RangeChoice {
+            in_range: y_in,
+            out_range: y_out,
+            ..
+        } = self.ops.get(node.0 as usize)?
+        else {
+            return None;
+        };
+        if !matches!(self.ops.get(y_out.0 as usize), Some(DensityOp::Constant(v)) if *v <= 0.0) {
+            return None;
+        }
+        let DensityOp::RangeChoice {
+            input: mask_node,
+            min_inc: mask_min,
+            out_range: mask_out,
+            ..
+        } = self.ops.get(unwrap_cache(*y_in).0 as usize)?
+        else {
+            return None;
+        };
+        if *mask_min < 0.0
+            || !matches!(self.ops.get(mask_out.0 as usize), Some(DensityOp::Constant(v)) if *v <= 0.0)
+        {
+            return None;
+        }
+        let DensityOp::RangeChoice {
+            input: toggle_node,
+            min_inc,
+            max_exc,
+            in_range: toggle_in,
+            ..
+        } = self.ops.get(unwrap_cache(*mask_node).0 as usize)?
+        else {
+            return None;
+        };
+        if !matches!(self.ops.get(toggle_in.0 as usize), Some(DensityOp::Constant(v)) if *v < *mask_min)
+        {
+            return None;
+        }
+        match self.ops.get(unwrap_cache(*toggle_node).0 as usize)? {
+            DensityOp::Interpolated {
+                slot,
+                input,
+                cell_xz: 4,
+                cell_y: 8,
+            } => Some((*slot as usize, *input, *min_inc as f32, *max_exc as f32)),
+            _ => None,
+        }
+    }
+
+    /// Recognizes vanilla 26.3 Overworld's `final_density` AST shape:
+    /// `Add(Min(Squeeze(Interp4x8x4), RangeChoice(Interp4x8x4, Const, Add(Interp4x8x4, Mul(Max(Abs(Interp4x8x4), Abs(Interp4x8x4)), Const)))), Beardifier)`
+    /// so `fill_vanilla_terrain` can evaluate 4×8×4 cells without per-voxel AST dispatch.
+    pub fn match_fast_overworld_final_density(
+        &self,
+        node: NodeId,
+    ) -> Option<FastOverworldFinalDensity> {
+        let interp4x8 = |id: NodeId| -> Option<(usize, NodeId)> {
+            match self.ops.get(id.0 as usize)? {
+                DensityOp::Interpolated {
+                    slot,
+                    input,
+                    cell_xz: 4,
+                    cell_y: 8,
+                } => Some((*slot as usize, *input)),
+                _ => None,
+            }
+        };
+        let DensityOp::Add(min_node, beard_node) = self.ops.get(node.0 as usize)? else {
+            return None;
+        };
+        if !matches!(self.ops.get(beard_node.0 as usize)?, DensityOp::Beardifier) {
+            return None;
+        }
+        let DensityOp::Min(sq_node, noodle_node) = self.ops.get(min_node.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Squeeze(main_interp) = self.ops.get(sq_node.0 as usize)? else {
+            return None;
+        };
+        let (main_slot, main_input) = interp4x8(*main_interp)?;
+        let DensityOp::RangeChoice {
+            input: toggle_interp,
+            min_inc,
+            max_exc,
+            in_range,
+            out_range,
+        } = self.ops.get(noodle_node.0 as usize)?
+        else {
+            return None;
+        };
+        let (noodle_toggle_slot, noodle_toggle_input) = interp4x8(*toggle_interp)?;
+        let DensityOp::Constant(in_range_val) = self.ops.get(in_range.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Add(thick_interp, mul_node) = self.ops.get(out_range.0 as usize)? else {
+            return None;
+        };
+        let (noodle_thick_slot, noodle_thick_input) = interp4x8(*thick_interp)?;
+        let DensityOp::Mul(max_node, mul_const_node) = self.ops.get(mul_node.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Constant(noodle_mul) = self.ops.get(mul_const_node.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Max(abs_a, abs_b) = self.ops.get(max_node.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Abs(a_interp) = self.ops.get(abs_a.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Abs(b_interp) = self.ops.get(abs_b.0 as usize)? else {
+            return None;
+        };
+        let (noodle_a_slot, noodle_a_input) = interp4x8(*a_interp)?;
+        let (noodle_b_slot, noodle_b_input) = interp4x8(*b_interp)?;
+        Some(FastOverworldFinalDensity {
+            main_slot,
+            main_input,
+            noodle_toggle_slot,
+            noodle_toggle_input,
+            noodle_min_inc: *min_inc,
+            noodle_max_exc: *max_exc,
+            noodle_in_range: *in_range_val as f32,
+            noodle_thick_slot,
+            noodle_thick_input,
+            noodle_a_slot,
+            noodle_a_input,
+            noodle_b_slot,
+            noodle_b_input,
+            noodle_mul: *noodle_mul,
+        })
+    }
+}
+
+/// Compiled handle for vanilla Overworld's 4×8×4 cell-stepped `final_density` fast path.
+#[derive(Debug, Clone, Copy)]
+pub struct FastOverworldFinalDensity {
+    pub main_slot: usize,
+    pub main_input: NodeId,
+    pub noodle_toggle_slot: usize,
+    pub noodle_toggle_input: NodeId,
+    pub noodle_min_inc: f64,
+    pub noodle_max_exc: f64,
+    pub noodle_in_range: f32,
+    pub noodle_thick_slot: usize,
+    pub noodle_thick_input: NodeId,
+    pub noodle_a_slot: usize,
+    pub noodle_a_input: NodeId,
+    pub noodle_b_slot: usize,
+    pub noodle_b_input: NodeId,
+    pub noodle_mul: f64,
 }
 
 fn parse_axis(s: &str) -> Axis {
@@ -927,7 +1165,10 @@ pub struct ChunkDensityContext<'a> {
     height: i32,
     base_z: i32,
     /// `cache2d[slot * 256 + lz * 16 + lx]`, `f64::NAN` means not yet computed.
+    /// Empty in point-query mode (`new_point`).
     cache2d: Vec<f64>,
+    /// Single-column fallback/point-mode 2D cache: `point_cache2d[slot] = (x, z, value)`.
+    point_cache2d: Vec<(i32, i32, f64)>,
     /// `cache3d[slot] = (x, y, z, value)`.
     cache3d: Vec<(i32, i32, i32, f64)>,
     /// Lazily populated 3D corner grids for each `Interpolated` slot.
@@ -941,7 +1182,21 @@ struct InterpGrid {
     nx: usize,
     ny: usize,
     nz: usize,
-    values: Vec<f64>,
+    values: Vec<f32>,
+    slice_ready: Vec<bool>,
+    slice_min: Vec<f32>,
+    slice_max: Vec<f32>,
+}
+
+/// Reusable owned scratch buffers for `ChunkDensityContext` so Rayon worker threads avoid
+/// per-chunk heap allocations (`cache2d`, `point_cache2d`, `cache3d`, `interp_grids`).
+#[derive(Default)]
+pub struct DensityScratch {
+    cache2d: Vec<f64>,
+    point_cache2d: Vec<(i32, i32, f64)>,
+    cache3d: Vec<(i32, i32, i32, f64)>,
+    interp_grids: Vec<Option<InterpGrid>>,
+    beardifiers: Vec<BeardifierBox>,
 }
 
 impl<'a> ChunkDensityContext<'a> {
@@ -954,6 +1209,84 @@ impl<'a> ChunkDensityContext<'a> {
             height,
             base_z,
             cache2d: vec![f64::NAN; arena.cache2d_count * 256],
+            point_cache2d: vec![(i32::MIN, i32::MIN, 0.0); arena.cache2d_count],
+            cache3d: vec![(i32::MIN, i32::MIN, i32::MIN, 0.0); arena.cache3d_count],
+            interp_grids: (0..arena.interpolated_specs.len()).map(|_| None).collect(),
+            beardifiers: Vec::new(),
+        }
+    }
+
+    /// Creates a chunk-scoped context reusing heap buffers from `scratch` (zero per-chunk allocs).
+    pub fn from_scratch(
+        arena: &'a DensityArena,
+        scratch: &mut DensityScratch,
+        base_x: i32,
+        min_y: i32,
+        height: i32,
+        base_z: i32,
+    ) -> Self {
+        let mut cache2d = std::mem::take(&mut scratch.cache2d);
+        let need_c2 = arena.cache2d_count * 256;
+        cache2d.resize(need_c2, f64::NAN);
+        cache2d.fill(f64::NAN);
+
+        let mut point_cache2d = std::mem::take(&mut scratch.point_cache2d);
+        point_cache2d.resize(arena.cache2d_count, (i32::MIN, i32::MIN, 0.0));
+        point_cache2d.fill((i32::MIN, i32::MIN, 0.0));
+
+        let mut cache3d = std::mem::take(&mut scratch.cache3d);
+        cache3d.resize(arena.cache3d_count, (i32::MIN, i32::MIN, i32::MIN, 0.0));
+        cache3d.fill((i32::MIN, i32::MIN, i32::MIN, 0.0));
+
+        let mut interp_grids = std::mem::take(&mut scratch.interp_grids);
+        let need_ig = arena.interpolated_specs.len();
+        if interp_grids.len() != need_ig {
+            interp_grids.clear();
+            interp_grids.resize_with(need_ig, || None);
+        } else {
+            for grid in interp_grids.iter_mut().flatten() {
+                grid.slice_ready.fill(false);
+            }
+        }
+
+        let mut beardifiers = std::mem::take(&mut scratch.beardifiers);
+        beardifiers.clear();
+
+        Self {
+            arena,
+            base_x,
+            min_y,
+            height,
+            base_z,
+            cache2d,
+            point_cache2d,
+            cache3d,
+            interp_grids,
+            beardifiers,
+        }
+    }
+
+    /// Returns heap buffers to `scratch` for subsequent chunk reuse on the same thread.
+    pub fn into_scratch(self, scratch: &mut DensityScratch) {
+        scratch.cache2d = self.cache2d;
+        scratch.point_cache2d = self.point_cache2d;
+        scratch.cache3d = self.cache3d;
+        scratch.interp_grids = self.interp_grids;
+        scratch.beardifiers = self.beardifiers;
+    }
+
+    /// Creates a lightweight point-query context without the 16×16 `cache2d` grid.
+    /// Ideal for scattered column queries (`stronghold_positions`, spawn search) where
+    /// each `(x, z)` is sampled once across multiple climate/density nodes without rebasing.
+    pub fn new_point(arena: &'a DensityArena, min_y: i32, height: i32) -> Self {
+        Self {
+            arena,
+            base_x: 0,
+            min_y,
+            height,
+            base_z: 0,
+            cache2d: Vec::new(),
+            point_cache2d: vec![(i32::MIN, i32::MIN, 0.0); arena.cache2d_count],
             cache3d: vec![(i32::MIN, i32::MIN, i32::MIN, 0.0); arena.cache3d_count],
             interp_grids: (0..arena.interpolated_specs.len()).map(|_| None).collect(),
             beardifiers: Vec::new(),
@@ -969,8 +1302,21 @@ impl<'a> ChunkDensityContext<'a> {
         self.beardifiers = boxes;
     }
 
+    #[inline]
+    pub fn has_beardifiers(&self) -> bool {
+        !self.beardifiers.is_empty()
+    }
+
+    #[inline]
+    pub fn beardifier_at(&self, x: i32, y: i32, z: i32) -> f32 {
+        self.beardifiers
+            .iter()
+            .map(|b| b.contribution(x, y, z) as f32)
+            .sum::<f32>()
+    }
+
     /// Rebases this context to another chunk origin so a single context can be reused across
-    /// unrelated point samples (invalidates chunk-origin-scoped caches).
+    /// unrelated point samples (invalidates chunk-origin-scoped caches without reallocating).
     pub fn rebase(&mut self, base_x: i32, base_z: i32) {
         if self.base_x == base_x && self.base_z == base_z {
             return;
@@ -978,8 +1324,8 @@ impl<'a> ChunkDensityContext<'a> {
         self.base_x = base_x;
         self.base_z = base_z;
         self.cache2d.fill(f64::NAN);
-        for grid in &mut self.interp_grids {
-            *grid = None;
+        for grid in self.interp_grids.iter_mut().flatten() {
+            grid.slice_ready.fill(false);
         }
     }
 
@@ -1152,20 +1498,27 @@ impl<'a> ChunkDensityContext<'a> {
                 cell_y,
             } => self.eval_interpolated(*slot as usize, *input, *cell_xz, *cell_y, x, y, z),
             DensityOp::Cache2d { slot, input } => {
-                let lx = x - self.base_x;
-                let lz = z - self.base_z;
-                if (0..16).contains(&lx) && (0..16).contains(&lz) {
-                    let idx = (*slot as usize) * 256 + (lz as usize) * 16 + (lx as usize);
-                    let cached = self.cache2d[idx];
-                    if !cached.is_nan() {
-                        return cached;
+                if !self.cache2d.is_empty() {
+                    let lx = x - self.base_x;
+                    let lz = z - self.base_z;
+                    if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                        let idx = (*slot as usize) * 256 + (lz as usize) * 16 + (lx as usize);
+                        let cached = self.cache2d[idx];
+                        if !cached.is_nan() {
+                            return cached;
+                        }
+                        let val = self.eval(*input, x, y, z);
+                        self.cache2d[idx] = val;
+                        return val;
                     }
-                    let val = self.eval(*input, x, y, z);
-                    self.cache2d[idx] = val;
-                    val
-                } else {
-                    self.eval(*input, x, y, z)
                 }
+                let (cx, cz, cv) = self.point_cache2d[*slot as usize];
+                if cx == x && cz == z {
+                    return cv;
+                }
+                let val = self.eval(*input, x, y, z);
+                self.point_cache2d[*slot as usize] = (x, z, val);
+                val
             }
             DensityOp::Cache3d { slot, input } => {
                 let (cx, cy, cz, cv) = self.cache3d[*slot as usize];
@@ -1260,6 +1613,177 @@ impl<'a> ChunkDensityContext<'a> {
         }
     }
 
+    fn ensure_interp_slice(
+        &mut self,
+        slot: usize,
+        input: NodeId,
+        cell_xz: u8,
+        cell_y: u8,
+        iy: usize,
+    ) {
+        let cxz = usize::from(cell_xz).max(1);
+        let cy = usize::from(cell_y).max(1);
+        let nx = 16 / cxz + 1;
+        let nz = 16 / cxz + 1;
+        let ny = (self.height as usize).div_ceil(cy) + 1;
+
+        let needs_init = match &self.interp_grids[slot] {
+            Some(g) => g.cell_xz != cxz || g.cell_y != cy || g.ny != ny,
+            None => true,
+        };
+        if needs_init {
+            self.interp_grids[slot] = Some(InterpGrid {
+                cell_xz: cxz,
+                cell_y: cy,
+                nx,
+                ny,
+                nz,
+                values: vec![0.0f32; nx * ny * nz],
+                slice_ready: vec![false; ny],
+                slice_min: vec![f32::INFINITY; ny],
+                slice_max: vec![f32::NEG_INFINITY; ny],
+            });
+        }
+        if self.interp_grids[slot].as_ref().unwrap().slice_ready[iy] {
+            return;
+        }
+
+        let wy = self.min_y + (iy * cy) as i32;
+        let mut slice_vals = [0.0f32; 25];
+        let mut smin = f32::INFINITY;
+        let mut smax = f32::NEG_INFINITY;
+        let use_stack = nx * nz <= slice_vals.len();
+        if use_stack {
+            for gz in 0..nz {
+                let wz = self.base_z + (gz * cxz) as i32;
+                for gx in 0..nx {
+                    let wx = self.base_x + (gx * cxz) as i32;
+                    let v = self.eval(input, wx, wy, wz) as f32;
+                    slice_vals[gz * nx + gx] = v;
+                    if v < smin {
+                        smin = v;
+                    }
+                    if v > smax {
+                        smax = v;
+                    }
+                }
+            }
+            let grid = self.interp_grids[slot].as_mut().unwrap();
+            let base = iy * nz * nx;
+            grid.values[base..base + nz * nx].copy_from_slice(&slice_vals[..nz * nx]);
+            grid.slice_min[iy] = smin;
+            grid.slice_max[iy] = smax;
+            grid.slice_ready[iy] = true;
+        } else {
+            let mut tmp = vec![0.0f32; nz * nx];
+            for gz in 0..nz {
+                let wz = self.base_z + (gz * cxz) as i32;
+                for gx in 0..nx {
+                    let wx = self.base_x + (gx * cxz) as i32;
+                    let v = self.eval(input, wx, wy, wz) as f32;
+                    tmp[gz * nx + gx] = v;
+                    if v < smin {
+                        smin = v;
+                    }
+                    if v > smax {
+                        smax = v;
+                    }
+                }
+            }
+            let grid = self.interp_grids[slot].as_mut().unwrap();
+            let base = iy * nz * nx;
+            grid.values[base..base + nz * nx].copy_from_slice(&tmp);
+            grid.slice_min[iy] = smin;
+            grid.slice_max[iy] = smax;
+            grid.slice_ready[iy] = true;
+        }
+    }
+
+    /// Returns `(min, max)` corner bounds across both Y-slices (`gy`, `gy + 1`) containing `y`
+    /// for a 4×8×4 `Interpolated` slot (or `None` if `(x, y, z)` is outside the chunk).
+    #[inline]
+    pub fn interp_y_band_bounds_4x8x4(
+        &mut self,
+        slot: usize,
+        input: NodeId,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<(f32, f32)> {
+        let lx = x - self.base_x;
+        let ly = y - self.min_y;
+        let lz = z - self.base_z;
+        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || !(0..self.height).contains(&ly) {
+            return None;
+        }
+        let ny = (self.height as usize).div_ceil(8) + 1;
+        let gy = ((ly as usize) / 8).min(ny - 2);
+        self.ensure_interp_slice(slot, input, 4, 8, gy);
+        self.ensure_interp_slice(slot, input, 4, 8, gy + 1);
+        let grid = self.interp_grids[slot].as_ref().unwrap();
+        Some((
+            grid.slice_min[gy].min(grid.slice_min[gy + 1]),
+            grid.slice_max[gy].max(grid.slice_max[gy + 1]),
+        ))
+    }
+
+    /// Ensures the two Y-slices (`gy`, `gy + 1`) for a 4×8×4 `Interpolated` slot are populated
+    /// and returns the 8 corner values `[c000, c001, c100, c101, c010, c011, c110, c111]`.
+    #[inline]
+    pub fn ensure_cell_corners_4x8x4(
+        &mut self,
+        slot: usize,
+        input: NodeId,
+        gx: usize,
+        gy: usize,
+        gz: usize,
+    ) -> [f32; 8] {
+        self.ensure_interp_slice(slot, input, 4, 8, gy);
+        self.ensure_interp_slice(slot, input, 4, 8, gy + 1);
+        let grid = self.interp_grids[slot].as_ref().unwrap();
+        let stride_y = grid.nz * grid.nx;
+        let b0 = gy * stride_y + gz * grid.nx + gx;
+        let b1 = b0 + stride_y;
+        let v = &grid.values;
+        [
+            v[b0],
+            v[b0 + grid.nx],
+            v[b0 + 1],
+            v[b0 + grid.nx + 1],
+            v[b1],
+            v[b1 + grid.nx],
+            v[b1 + 1],
+            v[b1 + grid.nx + 1],
+        ]
+    }
+
+    /// Trilinearly interpolates a 4×8×4 cell from its 8 corners (`[dz][dx][dy]`), matching
+    /// Paper 26.3 `InterpolatedFunction` float rounding bit-for-bit.
+    #[inline]
+    pub fn interp_cell_4x8x4(c: [f32; 8]) -> [[[f32; 8]; 4]; 4] {
+        let [c000, c001, c100, c101, c010, c011, c110, c111] = c;
+        let mut out = [[[0.0f32; 8]; 4]; 4];
+        for (dz, z_slice) in out.iter_mut().enumerate() {
+            let fz = dz as f32 * 0.25;
+            let l0 = c000 + fz * (c001 - c000);
+            let r0 = c100 + fz * (c101 - c100);
+            let l1 = c010 + fz * (c011 - c010);
+            let r1 = c110 + fz * (c111 - c110);
+            for (dx, col) in z_slice.iter_mut().enumerate() {
+                let fx = dx as f32 * 0.25;
+                let v0 = l0 + fx * (r0 - l0);
+                let v1 = l1 + fx * (r1 - l1);
+                let step = (v1 - v0) * 0.125;
+                let mut val = v0;
+                for slot in col.iter_mut() {
+                    *slot = val;
+                    val += step;
+                }
+            }
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval_interpolated(
         &mut self,
@@ -1278,48 +1802,26 @@ impl<'a> ChunkDensityContext<'a> {
             return self.eval(input, x, y, z);
         }
 
-        if self.interp_grids[slot].is_none() {
-            let cxz = usize::from(cell_xz).max(1);
-            let cy = usize::from(cell_y).max(1);
-            let nx = 16 / cxz + 1;
-            let nz = 16 / cxz + 1;
-            let ny = (self.height as usize).div_ceil(cy) + 1;
-            let mut values = vec![0.0; nx * ny * nz];
-            for gz in 0..nz {
-                let wz = self.base_z + (gz * cxz) as i32;
-                for gx in 0..nx {
-                    let wx = self.base_x + (gx * cxz) as i32;
-                    for gy in 0..ny {
-                        let wy = self.min_y + (gy * cy) as i32;
-                        let idx = (gy * nz + gz) * nx + gx;
-                        values[idx] = self.eval(input, wx, wy, wz);
-                    }
-                }
-            }
-            self.interp_grids[slot] = Some(InterpGrid {
-                cell_xz: cxz,
-                cell_y: cy,
-                nx,
-                ny,
-                nz,
-                values,
-            });
-        }
-
-        let grid = self.interp_grids[slot].as_ref().unwrap();
+        let cxz = usize::from(cell_xz).max(1);
+        let cy = usize::from(cell_y).max(1);
+        let nx = 16 / cxz + 1;
+        let ny = (self.height as usize).div_ceil(cy) + 1;
         let ux = lx as usize;
         let uy = ly as usize;
         let uz = lz as usize;
-        let gx = (ux / grid.cell_xz).min(grid.nx - 2);
-        let gy = (uy / grid.cell_y).min(grid.ny - 2);
-        let gz = (uz / grid.cell_xz).min(grid.nz - 2);
+        let gx = (ux / cxz).min(nx - 2);
+        let gy = (uy / cy).min(ny - 2);
+        let gz = (uz / cxz).min(nx - 2);
+
+        self.ensure_interp_slice(slot, input, cell_xz, cell_y, gy);
+        self.ensure_interp_slice(slot, input, cell_xz, cell_y, gy + 1);
+
+        let grid = self.interp_grids[slot].as_ref().unwrap();
         // InterpolatedFunction fills each column by interpolating Z then X,
         // followed by repeated float additions along Y.
         let fx = (ux - gx * grid.cell_xz) as f32 / grid.cell_xz as f32;
         let fz = (uz - gz * grid.cell_xz) as f32 / grid.cell_xz as f32;
-        let at = |ix: usize, iy: usize, iz: usize| {
-            grid.values[(iy * grid.nz + iz) * grid.nx + ix] as f32
-        };
+        let at = |ix: usize, iy: usize, iz: usize| grid.values[(iy * grid.nz + iz) * grid.nx + ix];
         let plane = |iy| {
             let line = |ix| {
                 let a = at(ix, iy, gz);

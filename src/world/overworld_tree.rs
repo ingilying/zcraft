@@ -9,16 +9,16 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use super::light::BlockLightTable;
 use super::noise::WorldgenRandom;
 use super::overworld_decor::{
-    BPred, DecoGrid, HmKind, IntProv, StateProvider, block_name, is_air, is_water, mth_cos,
-    mth_sin, normalize_id, parse_bpred, parse_state_provider, parse_tag_or_blocks,
-    random_between_inclusive, st,
+    BPred, DecoGrid, HmKind, IntProv, StateProvider, is_air, is_water, mth_cos, mth_sin,
+    normalize_id, parse_bpred, parse_state_provider, parse_tag_or_blocks, random_between_inclusive,
+    st,
 };
 use super::overworld_features::JavaBlockPosSet;
 use crate::core::{BlockStateTable, GameRegistries};
@@ -87,15 +87,7 @@ fn next_int(rng: &mut WorldgenRandom, bound: i32) -> i32 {
     rng.next_u32_bounded(bound.max(1) as u32) as i32
 }
 
-/// Cached per-state membership table for a block tag.
-fn tag_flags(tag: &'static str) -> Arc<Vec<bool>> {
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<&'static str, Arc<Vec<bool>>>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(v) = guard.get(tag) {
-        return Arc::clone(v);
-    }
+fn build_tag_flags(tag: &str) -> Vec<bool> {
     let total = GameRegistries::global().total_block_states() as usize;
     let mut v = vec![false; total];
     for id in super::overworld_decor::tag_states(tag) {
@@ -103,14 +95,53 @@ fn tag_flags(tag: &'static str) -> Arc<Vec<bool>> {
             *slot = true;
         }
     }
-    let arc = Arc::new(v);
-    guard.insert(tag, Arc::clone(&arc));
-    arc
+    v
 }
 
 #[inline]
 fn is_tag(state: u32, tag: &'static str) -> bool {
-    tag_flags(tag).get(state as usize).copied().unwrap_or(false)
+    let table: &'static [bool] = match tag {
+        "minecraft:replaceable_by_trees" => {
+            static T: OnceLock<Vec<bool>> = OnceLock::new();
+            T.get_or_init(|| build_tag_flags("minecraft:replaceable_by_trees"))
+        }
+        "minecraft:logs" => {
+            static T: OnceLock<Vec<bool>> = OnceLock::new();
+            T.get_or_init(|| build_tag_flags("minecraft:logs"))
+        }
+        "minecraft:cannot_replace_below_tree_trunk" => {
+            static T: OnceLock<Vec<bool>> = OnceLock::new();
+            T.get_or_init(|| build_tag_flags("minecraft:cannot_replace_below_tree_trunk"))
+        }
+        "minecraft:leaves" => {
+            static T: OnceLock<Vec<bool>> = OnceLock::new();
+            T.get_or_init(|| build_tag_flags("minecraft:leaves"))
+        }
+        "minecraft:replaceable_by_mushrooms" => {
+            static T: OnceLock<Vec<bool>> = OnceLock::new();
+            T.get_or_init(|| build_tag_flags("minecraft:replaceable_by_mushrooms"))
+        }
+        _ => return super::overworld_decor::state_tag_contains(tag, state),
+    };
+    table.get(state as usize).copied().unwrap_or(false)
+}
+
+#[inline]
+fn tree_trace_enabled() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("ZCRAFT_TREE_TRACE").is_some())
+}
+
+#[inline]
+fn state_in_range(s: u32, range: (u32, u32)) -> bool {
+    s >= range.0 && s < range.1
+}
+
+fn block_range(name: &str) -> (u32, u32) {
+    GameRegistries::global()
+        .block_state_range(name)
+        .map(|(first, count, _)| (first, first + count))
+        .unwrap_or((u32::MAX, u32::MAX))
 }
 
 fn get_prop(state: u32, key: &str) -> Option<String> {
@@ -155,7 +186,8 @@ fn is_air_state(s: u32) -> bool {
 
 #[inline]
 fn is_vine_block(s: u32) -> bool {
-    block_name(s) == "minecraft:vine"
+    static RANGE: OnceLock<(u32, u32)> = OnceLock::new();
+    state_in_range(s, *RANGE.get_or_init(|| block_range("minecraft:vine")))
 }
 
 fn parse_dir(s: &str) -> Pos {
@@ -2053,9 +2085,13 @@ fn max_free_tree_height(ctx: &mut TreeCtx<'_, '_>, max_tree_height: i32, tree_po
 }
 
 fn is_water_fluid(world: &DecoGrid<'_>, p: Pos) -> bool {
+    static BUBBLE: OnceLock<(u32, u32)> = OnceLock::new();
     let s = world.get(p.0, p.1, p.2);
     is_water(s)
-        || block_name(s) == "minecraft:bubble_column"
+        || state_in_range(
+            s,
+            *BUBBLE.get_or_init(|| block_range("minecraft:bubble_column")),
+        )
         || get_prop(s, "waterlogged").as_deref() == Some("true")
 }
 
@@ -2250,7 +2286,7 @@ fn add_hanging_vine(ctx: &mut DecoCtx<'_, '_>, pos: Pos, dir: &'static str) {
 
 fn shelf_mushroom_replaceable(ctx: &DecoCtx<'_, '_>, p: Pos) -> bool {
     let tl = BlockLightTable::global();
-    let wat = |q: Pos| block_name(ctx.world.get(q.0, q.1, q.2)) == "minecraft:water";
+    let wat = |q: Pos| is_water(ctx.world.get(q.0, q.1, q.2));
     tl.is_replaceable(ctx.world.get(p.0, p.1, p.2))
         && !(wat(p)
             || wat(add(p, EAST))
@@ -2260,7 +2296,11 @@ fn shelf_mushroom_replaceable(ctx: &DecoCtx<'_, '_>, p: Pos) -> bool {
 }
 
 fn has_shelf_mushroom(ctx: &DecoCtx<'_, '_>, p: Pos) -> bool {
-    block_name(ctx.world.get(p.0, p.1, p.2)) == "minecraft:shelf_mushroom"
+    static RANGE: OnceLock<(u32, u32)> = OnceLock::new();
+    state_in_range(
+        ctx.world.get(p.0, p.1, p.2),
+        *RANGE.get_or_init(|| block_range("minecraft:shelf_mushroom")),
+    )
 }
 
 #[allow(clippy::only_used_in_recursion)]
@@ -2851,13 +2891,13 @@ pub(super) fn place_tree(
     max_y: i32,
 ) -> bool {
     let mut sets = TreeSets::default();
-    let trace = std::env::var_os("ZCRAFT_TREE_TRACE").is_some();
+    let trace = tree_trace_enabled();
     let calls0 = super::noise::WorldgenRandom::RNG_TRACE_CALLS.with(|c| c.get());
     let tree_height = cfg.trunk_placer.height(rng);
     let foliage_height = cfg.foliage.foliage_height(rng, tree_height);
     let trunk_height = tree_height - foliage_height;
     let leaf_radius = cfg.foliage.foliage_radius(rng, trunk_height);
-    if std::env::var_os("ZCRAFT_TREE_TRACE").is_some() {
+    if trace {
         let trunk = match &cfg.trunk_placer.kind {
             TrunkKind::Straight => "Straight",
             TrunkKind::DarkOak => "DarkOak",
@@ -2910,7 +2950,7 @@ pub(super) fn place_tree(
             max_free_tree_height(&mut ctx, tree_height, trunk_origin)
         };
         let min_clipped_ok = cfg.min_clipped_height.is_some_and(|m| clipped >= m);
-        if std::env::var_os("ZCRAFT_TREE_TRACE").is_some() {
+        if trace {
             eprintln!("J   clipped={clipped} trunk_origin={trunk_origin:?}");
         }
         if clipped >= tree_height || min_clipped_ok {

@@ -710,6 +710,25 @@ const GRADIENTS: [[f64; 3]; 16] = [
     [0.0, -1.0, -1.0],
 ];
 
+const GRADIENTS_F32: [[f32; 3]; 16] = [
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [1.0, -1.0, 0.0],
+    [-1.0, -1.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [-1.0, 0.0, 1.0],
+    [1.0, 0.0, -1.0],
+    [-1.0, 0.0, -1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0],
+    [1.0, 1.0, 0.0],
+    [0.0, -1.0, 1.0],
+    [-1.0, 1.0, 0.0],
+    [0.0, -1.0, -1.0],
+];
+
 /// Single-octave 3D/2D Improved Perlin noise (`net.minecraft.world.level.levelgen.synth.ImprovedNoise`).
 #[derive(Debug, Clone)]
 pub struct ImprovedNoise {
@@ -717,9 +736,32 @@ pub struct ImprovedNoise {
     xo: f64,
     yo: f64,
     zo: f64,
+    y0_yi: i32,
+    y0_yf: f32,
+    y0_v: f32,
+}
+
+#[inline]
+fn fade_f32(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 impl ImprovedNoise {
+    fn from_parts(perm: [u8; 256], xo: f64, yo: f64, zo: f64) -> Self {
+        let y0_yi = yo.floor() as i32;
+        let y0_yf = (yo - f64::from(y0_yi)) as f32;
+        let y0_v = fade_f32(y0_yf);
+        Self {
+            perm,
+            xo,
+            yo,
+            zo,
+            y0_yi,
+            y0_yf,
+            y0_v,
+        }
+    }
+
     pub fn new(rng: &mut Xoroshiro128PlusPlus) -> Self {
         let xo = rng.next_f64() * 256.0;
         let yo = rng.next_f64() * 256.0;
@@ -732,7 +774,7 @@ impl ImprovedNoise {
             let j = i + rng.next_u32_bounded((256 - i) as u32) as usize;
             perm.swap(i, j);
         }
-        Self { perm, xo, yo, zo }
+        Self::from_parts(perm, xo, yo, zo)
     }
 
     pub fn from_vanilla_random(rng: &mut VanillaRandom) -> Self {
@@ -747,7 +789,7 @@ impl ImprovedNoise {
             let j = i + rng.next_u32_bounded((256 - i) as u32) as usize;
             perm.swap(i, j);
         }
-        Self { perm, xo, yo, zo }
+        Self::from_parts(perm, xo, yo, zo)
     }
 
     #[inline]
@@ -766,7 +808,7 @@ impl ImprovedNoise {
     }
 
     #[inline]
-    fn sample_and_lerp_f32(
+    fn sample_and_lerp_f32_with_v(
         &self,
         xi: i32,
         yi: i32,
@@ -774,24 +816,19 @@ impl ImprovedNoise {
         xf: f32,
         yf: f32,
         zf: f32,
-        orig_yf: f32,
+        v: f32,
     ) -> f32 {
-        #[inline]
-        fn fade_f32(t: f32) -> f32 {
-            t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-        }
         #[inline]
         fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
             a + t * (b - a)
         }
         #[inline]
         fn gdot_f32(hash: u8, x: f32, y: f32, z: f32) -> f32 {
-            let g = GRADIENTS[(hash & 15) as usize];
-            (g[0] as f32) * x + (g[1] as f32) * y + (g[2] as f32) * z
+            let g = GRADIENTS_F32[(hash & 15) as usize];
+            g[0] * x + g[1] * y + g[2] * z
         }
 
         let u = fade_f32(xf);
-        let v = fade_f32(orig_yf);
         let w = fade_f32(zf);
 
         let a = i32::from(self.p(xi)) + yi;
@@ -825,7 +862,37 @@ impl ImprovedNoise {
         lerp_f32(w, lerp_f32(v, x00, x10), lerp_f32(v, x01, x11))
     }
 
+    #[inline]
+    fn sample_and_lerp_f32(
+        &self,
+        xi: i32,
+        yi: i32,
+        zi: i32,
+        xf: f32,
+        yf: f32,
+        zf: f32,
+        orig_yf: f32,
+    ) -> f32 {
+        self.sample_and_lerp_f32_with_v(xi, yi, zi, xf, yf, zf, fade_f32(orig_yf))
+    }
+
+    /// Samples 3D Perlin noise at `y = 0.0` reusing precomputed `yo` lattice coordinates.
+    #[inline]
+    pub fn noise_y0_f32(&self, x: f64, z: f64) -> f32 {
+        let px = Self::wrap_coord(x) + self.xo;
+        let pz = Self::wrap_coord(z) + self.zo;
+
+        let xi = px.floor() as i32;
+        let zi = pz.floor() as i32;
+
+        let xf = (px - f64::from(xi)) as f32;
+        let zf = (pz - f64::from(zi)) as f32;
+
+        self.sample_and_lerp_f32_with_v(xi, self.y0_yi, zi, xf, self.y0_yf, zf, self.y0_v)
+    }
+
     /// Samples 3D Perlin noise matching Paper 26.3 `PerlinNoise.get(double, double, double)`.
+    #[inline]
     pub fn noise3d_f32(&self, x: f64, y: f64, z: f64) -> f32 {
         let px = Self::wrap_coord(x) + self.xo;
         let py = Self::wrap_coord(y) + self.yo;
@@ -839,7 +906,7 @@ impl ImprovedNoise {
         let yf = (py - f64::from(yi)) as f32;
         let zf = (pz - f64::from(zi)) as f32;
 
-        self.sample_and_lerp_f32(xi, yi, zi, xf, yf, zf, yf)
+        self.sample_and_lerp_f32_with_v(xi, yi, zi, xf, yf, zf, fade_f32(yf))
     }
 
     /// Samples 3D Perlin noise roughly in `[-1.0, 1.0]`.
@@ -1102,7 +1169,19 @@ impl NormalNoise {
     }
 
     #[inline]
+    pub fn sample_y0_f32(&self, x: f64, z: f64) -> f32 {
+        let mut value = 0.0f32;
+        for &(ref noise, freq, amp) in &self.layers {
+            value += amp * noise.noise_y0_f32(x * freq, z * freq);
+        }
+        value
+    }
+
+    #[inline]
     pub fn sample_f32(&self, x: f64, y: f64, z: f64) -> f32 {
+        if y == 0.0 {
+            return self.sample_y0_f32(x, z);
+        }
         let mut value = 0.0f32;
         for &(ref noise, freq, amp) in &self.layers {
             value += amp * noise.noise3d_f32(x * freq, y * freq, z * freq);
@@ -1222,10 +1301,16 @@ impl BlendedNoise {
             d1 / self.y_factor,
             d2 / self.xz_factor,
         );
-        let choice = (main_val + 0.5_f32).clamp(0.0_f32, 1.0_f32);
+        let raw_choice = main_val + 0.5_f32;
+        if raw_choice <= 0.0_f32 {
+            return f64::from(Self::sample_fbm(&self.min_limit, d0, d1, d2));
+        }
+        if raw_choice >= 1.0_f32 {
+            return f64::from(Self::sample_fbm(&self.max_limit, d0, d1, d2));
+        }
         let min_val = Self::sample_fbm(&self.min_limit, d0, d1, d2);
         let max_val = Self::sample_fbm(&self.max_limit, d0, d1, d2);
-        f64::from(min_val + choice * (max_val - min_val))
+        f64::from(min_val + raw_choice * (max_val - min_val))
     }
 }
 

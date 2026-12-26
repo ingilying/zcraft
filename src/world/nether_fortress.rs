@@ -608,6 +608,11 @@ struct FortressBlocks {
 }
 
 impl FortressBlocks {
+    fn get() -> &'static Self {
+        static CACHE: std::sync::OnceLock<FortressBlocks> = std::sync::OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let tf = |b: bool| if b { "true" } else { "false" };
         let mut fence = [0u32; 16];
@@ -1306,6 +1311,29 @@ pub fn apply_nether_fortresses(
     height: i32,
     grid: &mut [Chunk],
 ) {
+    apply_nether_fortresses_with_radius(seed, center_pos, min_y, height, grid, 1);
+}
+
+/// Applies all overlapping Paper 26.3 Nether Fortresses for ONLY the center chunk `pos`
+/// inside a 3×3 prototype chunk grid (`grid.len() == 9`).
+pub fn apply_nether_fortresses_single_chunk(
+    seed: i64,
+    pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid_3x3: &mut [Chunk],
+) {
+    apply_nether_fortresses_with_radius(seed, pos, min_y, height, grid_3x3, 0);
+}
+
+fn apply_nether_fortresses_with_radius(
+    seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    decor_radius: i32,
+) {
     // nether_complexes structure_set: spacing=27, separation=4, salt=30084232,
     // fortress weight=2, bastion_remnant weight=3 (total=5).
     const SPACING: i32 = 27;
@@ -1316,12 +1344,12 @@ pub fn apply_nether_fortresses(
     let reg_z = center_pos.z.div_euclid(SPACING);
     let mut fortresses: Vec<(ChunkPos, BBox, Vec<Piece>)> = Vec::new();
     let grid_bb = BBox {
-        min_x: (center_pos.x - 1) * 16,
+        min_x: (center_pos.x - decor_radius) * 16,
         min_y,
-        min_z: (center_pos.z - 1) * 16,
-        max_x: (center_pos.x + 1) * 16 + 15,
+        min_z: (center_pos.z - decor_radius) * 16,
+        max_x: (center_pos.x + decor_radius) * 16 + 15,
         max_y: min_y + height - 1,
-        max_z: (center_pos.z + 1) * 16 + 15,
+        max_z: (center_pos.z + decor_radius) * 16 + 15,
     };
 
     for drz in -1..=1 {
@@ -1353,10 +1381,10 @@ pub fn apply_nether_fortresses(
         return;
     }
 
-    let b = FortressBlocks::load();
+    let b = FortressBlocks::get();
     let mut w = GridWriter::new(center_pos, min_y, height, grid);
-    for dz in -1..=1 {
-        for dx in -1..=1 {
+    for dz in -decor_radius..=decor_radius {
+        for dx in -decor_radius..=decor_radius {
             let cx = center_pos.x + dx;
             let cz = center_pos.z + dz;
             let chunk_bb = BBox {
@@ -1373,14 +1401,15 @@ pub fn apply_nether_fortresses(
                 }
                 for p in pieces.iter_mut() {
                     if p.bb.intersects(&chunk_bb) {
-                        post_process_piece(&mut w, p, &chunk_bb, &b);
+                        post_process_piece(&mut w, p, &chunk_bb, b);
                     }
                 }
             }
         }
     }
     // The natural spawn pass uses structure starts and references to select fortress mobs.
-    let center = &mut grid[12];
+    let center_idx = grid.len() / 2;
+    let center = &mut grid[center_idx];
     let bounds = BBox {
         min_x: center_pos.x * 16,
         min_y,

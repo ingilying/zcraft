@@ -5,13 +5,14 @@
 //! - Lush Caves: `lush_caves_ceiling_vegetation` (idx 30), `cave_vines` (idx 31),
 //!   `lush_caves_clay` (idx 32), `lush_caves_vegetation` (idx 33), `spore_blossom` (idx 35).
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier, TagRegistry};
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
-use super::overworld_decor::{DecoGrid, OverworldDecorPack};
+use super::overworld_decor::{BiomeMask, DecoGrid, OverworldDecorPack};
 
 fn st(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
@@ -660,31 +661,42 @@ struct OwGrid<'a> {
     zoom_seed: i64,
     grid: &'a mut [Chunk],
     /// Snapshot of `WORLD_SURFACE_WG` (`y + 1` of highest non-air block) taken before decoration.
-    world_surface_wg: Vec<i32>,
+    world_surface_wg: Cow<'a, [i32]>,
     /// Snapshot of `OCEAN_FLOOR_WG` (`y + 1` of highest non-air non-fluid block) taken before decoration.
-    ocean_floor_wg: Vec<i32>,
+    ocean_floor_wg: Cow<'a, [i32]>,
+    present_biomes: Option<&'a BiomeMask>,
 }
 
 /// Snapshots `WORLD_SURFACE_WG` (`y + 1` of highest non-air block) across a square terrain grid.
 pub fn snapshot_world_surface_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec<i32> {
     let dim = (grid.len() as f64).sqrt().round() as usize;
     let max_y = min_y + height - 1;
-    let air = st("minecraft:air");
-    let cave_air = st("minecraft:cave_air");
-    let void_air = st("minecraft:void_air");
+    let b = LushBlocks::get();
+    let (air, cave_air, void_air) = (b.air, b.cave_air, b.void_air);
     let side = dim * 16;
     let mut world_surface_wg = vec![min_y; side * side];
     for cz in 0..dim {
         for cx in 0..dim {
             let c = &grid[cz * dim + cx];
+            let sections = c.sections();
             for lz in 0..16usize {
                 for lx in 0..16usize {
                     let mut top = min_y;
-                    for y in (min_y..=max_y).rev() {
-                        let s = c.get_block(lx, y, lz);
-                        if s != air && s != cave_air && s != void_air {
-                            top = y + 1;
-                            break;
+                    'col: for (sec_idx, sec) in sections.iter().enumerate().rev() {
+                        if sec.is_empty() {
+                            continue;
+                        }
+                        let sec_base_y = min_y + (sec_idx as i32) * 16;
+                        let top_ly = (max_y - sec_base_y).min(15);
+                        if top_ly < 0 {
+                            continue;
+                        }
+                        for ly in (0..=(top_ly as usize)).rev() {
+                            let s = sec.get_block(lx, ly, lz);
+                            if s != air && s != cave_air && s != void_air {
+                                top = sec_base_y + ly as i32 + 1;
+                                break 'col;
+                            }
                         }
                     }
                     world_surface_wg[(cz * 16 + lz) * side + (cx * 16 + lx)] = top;
@@ -721,17 +733,24 @@ impl<'a> OwGrid<'a> {
             grid: self.grid,
             wg_heights: Some((&self.world_surface_wg, &self.ocean_floor_wg)),
         };
-        pack.apply_step9_range(&mut dg, seed, min_y, height, cx, cz, lo, hi);
+        if let Some(present) = self.present_biomes {
+            pack.apply_step9_range_with_biomes(
+                &mut dg, seed, min_y, height, cx, cz, lo, hi, present,
+            );
+        } else {
+            pack.apply_step9_range(&mut dg, seed, min_y, height, cx, cz, lo, hi);
+        }
     }
 
     fn from_snapshots(
-        seed: i64,
+        zoom_seed: i64,
         center: ChunkPos,
         min_y: i32,
         height: i32,
         grid: &'a mut [Chunk],
-        world_surface_wg: Vec<i32>,
-        ocean_floor_wg: Vec<i32>,
+        world_surface_wg: Cow<'a, [i32]>,
+        ocean_floor_wg: Cow<'a, [i32]>,
+        present_biomes: Option<&'a BiomeMask>,
     ) -> Self {
         let dim = (grid.len() as f64).sqrt().round() as i32;
         let half = dim / 2;
@@ -742,17 +761,34 @@ impl<'a> OwGrid<'a> {
             min_cz: center.z - half,
             min_y,
             max_y,
-            zoom_seed: obfuscate_seed_sha256(seed),
+            zoom_seed,
             grid,
             world_surface_wg,
             ocean_floor_wg,
+            present_biomes,
         }
     }
 
-    fn new(seed: i64, center: ChunkPos, min_y: i32, height: i32, grid: &'a mut [Chunk]) -> Self {
+    fn new(
+        seed: i64,
+        center: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &'a mut [Chunk],
+        present_biomes: Option<&'a BiomeMask>,
+    ) -> Self {
         let ws = snapshot_world_surface_wg(min_y, height, grid);
         let of = super::ore_feature::snapshot_ocean_floor_wg(min_y, height, grid);
-        Self::from_snapshots(seed, center, min_y, height, grid, ws, of)
+        Self::from_snapshots(
+            obfuscate_seed_sha256(seed),
+            center,
+            min_y,
+            height,
+            grid,
+            Cow::Owned(ws),
+            Cow::Owned(of),
+            present_biomes,
+        )
     }
 
     #[inline]
@@ -858,6 +894,11 @@ struct LushBlocks {
 }
 
 impl LushBlocks {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<LushBlocks> = OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let air = st("minecraft:air");
         let cave_air = st("minecraft:cave_air");
@@ -1417,45 +1458,56 @@ pub fn apply_overworld_step9_chunk(
     cx: i32,
     cz: i32,
 ) {
-    let b = LushBlocks::load();
-    let tb = TreeBlocks::load();
-    let gl = GlowLichenBlocks::load();
-    let mut has_lush = false;
-    let mut has_dark_forest = false;
-    let mut has_forest = false;
-    let mut has_birch_forest = false;
-    let mut has_bush_biome = false;
-    for c in grid.iter() {
-        for sec in c.sections() {
-            for by in 0..4 {
-                for bz in 0..4 {
-                    for bx in 0..4 {
-                        let bid = sec.get_biome(bx, by, bz);
-                        if bid == b.lush_caves_biome {
-                            has_lush = true;
-                        } else if bid == tb.dark_forest_biome {
-                            has_dark_forest = true;
-                        } else if bid == tb.forest_biome {
-                            has_forest = true;
-                        } else if bid == tb.birch_forest_biome {
-                            has_birch_forest = true;
-                        }
-                        if is_patch_bush_biome(bid, &tb) {
-                            has_bush_biome = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut world = OwGrid::from_snapshots(
+    let present = BiomeMask::from_grid(grid);
+    let zoom_seed = obfuscate_seed_sha256(seed);
+    apply_overworld_step9_chunk_with_biomes(
+        pack,
         seed,
+        zoom_seed,
         center_pos,
         min_y,
         height,
         grid,
-        world_surface_wg.to_vec(),
-        ocean_floor_wg.to_vec(),
+        world_surface_wg,
+        ocean_floor_wg,
+        cx,
+        cz,
+        &present,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_overworld_step9_chunk_with_biomes(
+    pack: &OverworldDecorPack,
+    seed: i64,
+    zoom_seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    world_surface_wg: &[i32],
+    ocean_floor_wg: &[i32],
+    cx: i32,
+    cz: i32,
+    present: &BiomeMask,
+) {
+    let b = LushBlocks::get();
+    let tb = TreeBlocks::get();
+    let gl = GlowLichenBlocks::get();
+    let has_lush = present.contains(b.lush_caves_biome);
+    let has_dark_forest = present.contains(tb.dark_forest_biome);
+    let has_forest = present.contains(tb.forest_biome);
+    let has_birch_forest = present.contains(tb.birch_forest_biome);
+    let has_bush_biome = has_patch_bush_biome(present, tb);
+    let mut world = OwGrid::from_snapshots(
+        zoom_seed,
+        center_pos,
+        min_y,
+        height,
+        grid,
+        Cow::Borrowed(world_surface_wg),
+        Cow::Borrowed(ocean_floor_wg),
+        Some(present),
     );
     apply_step9_for_chunk(
         &mut world,
@@ -1465,9 +1517,9 @@ pub fn apply_overworld_step9_chunk(
         height,
         cx,
         cz,
-        &b,
-        &tb,
-        &gl,
+        b,
+        tb,
+        gl,
         has_lush,
         has_dark_forest,
         has_forest,
@@ -1486,38 +1538,16 @@ pub fn apply_overworld_step9_features(
     height: i32,
     grid: &mut [Chunk],
 ) {
-    let b = LushBlocks::load();
-    let tb = TreeBlocks::load();
-    let gl = GlowLichenBlocks::load();
-    let mut has_lush = false;
-    let mut has_dark_forest = false;
-    let mut has_forest = false;
-    let mut has_birch_forest = false;
-    let mut has_bush_biome = false;
-    for c in grid.iter() {
-        for sec in c.sections() {
-            for by in 0..4 {
-                for bz in 0..4 {
-                    for bx in 0..4 {
-                        let bid = sec.get_biome(bx, by, bz);
-                        if bid == b.lush_caves_biome {
-                            has_lush = true;
-                        } else if bid == tb.dark_forest_biome {
-                            has_dark_forest = true;
-                        } else if bid == tb.forest_biome {
-                            has_forest = true;
-                        } else if bid == tb.birch_forest_biome {
-                            has_birch_forest = true;
-                        }
-                        if is_patch_bush_biome(bid, &tb) {
-                            has_bush_biome = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut world = OwGrid::new(seed, center_pos, min_y, height, grid);
+    let b = LushBlocks::get();
+    let tb = TreeBlocks::get();
+    let gl = GlowLichenBlocks::get();
+    let present = BiomeMask::from_grid(grid);
+    let has_lush = present.contains(b.lush_caves_biome);
+    let has_dark_forest = present.contains(tb.dark_forest_biome);
+    let has_forest = present.contains(tb.forest_biome);
+    let has_birch_forest = present.contains(tb.birch_forest_biome);
+    let has_bush_biome = has_patch_bush_biome(&present, tb);
+    let mut world = OwGrid::new(seed, center_pos, min_y, height, grid, Some(&present));
     let min_cx = center_pos.x - 1;
     let min_cz = center_pos.z - 1;
     for dz in 0..3 {
@@ -1530,9 +1560,9 @@ pub fn apply_overworld_step9_features(
                 height,
                 min_cx + dx,
                 min_cz + dz,
-                &b,
-                &tb,
-                &gl,
+                b,
+                tb,
+                gl,
                 has_lush,
                 has_dark_forest,
                 has_forest,
@@ -2005,6 +2035,11 @@ fn replaceable_by_trees_state(state: u32) -> bool {
 }
 
 impl TreeBlocks {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<TreeBlocks> = OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let load_leaves = |name: &str| -> [u32; 7] {
             let mut arr = [0u32; 7];
@@ -2339,6 +2374,18 @@ impl<'a> OwGrid<'a> {
 }
 
 #[inline]
+fn has_patch_bush_biome(present: &BiomeMask, tb: &TreeBlocks) -> bool {
+    present.contains(tb.forest_biome)
+        || present.contains(tb.birch_forest_biome)
+        || present.contains(tb.plains_biome)
+        || present.contains(tb.river_biome)
+        || present.contains(tb.frozen_river_biome)
+        || present.contains(tb.old_growth_birch_forest_biome)
+        || present.contains(tb.windswept_forest_biome)
+        || present.contains(tb.windswept_hills_biome)
+        || present.contains(tb.windswept_gravelly_hills_biome)
+}
+
 fn is_patch_bush_biome(bid: u32, tb: &TreeBlocks) -> bool {
     bid == tb.forest_biome
         || bid == tb.birch_forest_biome
@@ -3360,6 +3407,11 @@ struct GlowLichenBlocks {
 }
 
 impl GlowLichenBlocks {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<GlowLichenBlocks> = OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let bools = ["false", "true"];
         let mut states = [0u32; 128];
@@ -3579,11 +3631,95 @@ fn gl_place_if_possible(
     false
 }
 
+struct MonsterRoomBlocks {
+    air: u32,
+    cave_air: u32,
+    void_air: u32,
+    cobble: u32,
+    mossy: u32,
+    spawner: u32,
+    bedrock: u32,
+    chest_n: u32,
+    chest_s: u32,
+    chest_w: u32,
+    chest_e: u32,
+}
+
+impl MonsterRoomBlocks {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<MonsterRoomBlocks> = OnceLock::new();
+        CACHE.get_or_init(|| Self {
+            air: 0,
+            cave_air: st("minecraft:cave_air"),
+            void_air: st("minecraft:void_air"),
+            cobble: st("minecraft:cobblestone"),
+            mossy: st("minecraft:mossy_cobblestone"),
+            spawner: st("minecraft:spawner"),
+            bedrock: st("minecraft:bedrock"),
+            chest_n: st_props(
+                "minecraft:chest",
+                &[
+                    ("facing", "north"),
+                    ("type", "single"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+            chest_s: st_props(
+                "minecraft:chest",
+                &[
+                    ("facing", "south"),
+                    ("type", "single"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+            chest_w: st_props(
+                "minecraft:chest",
+                &[
+                    ("facing", "west"),
+                    ("type", "single"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+            chest_e: st_props(
+                "minecraft:chest",
+                &[
+                    ("facing", "east"),
+                    ("type", "single"),
+                    ("waterlogged", "false"),
+                ],
+            ),
+        })
+    }
+}
+
 /// Applies Overworld step 3 `monster_room` (idx 0) and `monster_room_deep` (idx 1)
 /// for a single chunk `(cx, cz)` inside the 5x5 terrain grid.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_overworld_step3_monster_rooms_chunk(
     seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    cx: i32,
+    cz: i32,
+) {
+    apply_overworld_step3_monster_rooms_chunk_with_zoom(
+        seed,
+        obfuscate_seed_sha256(seed),
+        center_pos,
+        min_y,
+        height,
+        grid,
+        cx,
+        cz,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_overworld_step3_monster_rooms_chunk_with_zoom(
+    seed: i64,
+    zoom_seed: i64,
     center_pos: ChunkPos,
     min_y: i32,
     height: i32,
@@ -3600,49 +3736,37 @@ pub fn apply_overworld_step3_monster_rooms_chunk(
         min_cz: center_pos.z - half,
         min_y,
         max_y,
-        zoom_seed: obfuscate_seed_sha256(seed),
+        zoom_seed,
         grid,
-        world_surface_wg: Vec::new(),
-        ocean_floor_wg: Vec::new(),
+        world_surface_wg: Cow::Borrowed(&[]),
+        ocean_floor_wg: Cow::Borrowed(&[]),
+        present_biomes: None,
     };
-    let air = 0u32;
-    let cave_air = st("minecraft:cave_air");
-    let void_air = st("minecraft:void_air");
-    let cobble = st("minecraft:cobblestone");
-    let mossy = st("minecraft:mossy_cobblestone");
-    let spawner = st("minecraft:spawner");
-    let bedrock = st("minecraft:bedrock");
-    let chest_n = st_props(
-        "minecraft:chest",
-        &[
-            ("facing", "north"),
-            ("type", "single"),
-            ("waterlogged", "false"),
-        ],
-    );
-    let chest_s = st_props(
-        "minecraft:chest",
-        &[
-            ("facing", "south"),
-            ("type", "single"),
-            ("waterlogged", "false"),
-        ],
-    );
-    let chest_w = st_props(
-        "minecraft:chest",
-        &[
-            ("facing", "west"),
-            ("type", "single"),
-            ("waterlogged", "false"),
-        ],
-    );
-    let chest_e = st_props(
-        "minecraft:chest",
-        &[
-            ("facing", "east"),
-            ("type", "single"),
-            ("waterlogged", "false"),
-        ],
+    let mr = MonsterRoomBlocks::get();
+    let (
+        air,
+        cave_air,
+        void_air,
+        cobble,
+        mossy,
+        spawner,
+        bedrock,
+        chest_n,
+        chest_s,
+        chest_w,
+        chest_e,
+    ) = (
+        mr.air,
+        mr.cave_air,
+        mr.void_air,
+        mr.cobble,
+        mr.mossy,
+        mr.spawner,
+        mr.bedrock,
+        mr.chest_n,
+        mr.chest_s,
+        mr.chest_w,
+        mr.chest_e,
     );
     let is_chest = |s: u32| s == chest_n || s == chest_s || s == chest_w || s == chest_e;
     let is_air = |s: u32| s == air || s == cave_air || s == void_air;

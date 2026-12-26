@@ -3,6 +3,7 @@
 //! (`net.minecraft.world.level.levelgen.feature.{OreFeature, ScatteredOreFeature}`)
 //! for Overworld (`step 6: UNDERGROUND_ORES`) and Nether (`step 7: UNDERGROUND_DECORATION`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -13,6 +14,7 @@ use crate::core::{ChunkPos, GameRegistries};
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
+use super::overworld_decor::BiomeMask;
 
 /// Exact Paper 26.3 `FeatureSorter.buildFeaturesPerStep` global indices for Overworld step 6 ores.
 const OVERWORLD_STEP6_ORES: &[(i32, &str)] = &[
@@ -340,13 +342,14 @@ struct CompiledOreFeature {
     step: i32,
     kind: FeatureKind,
     placements: Vec<PlacementMod>,
-    biomes: HashSet<u32>,
+    biomes: BiomeMask,
 }
 
 /// Compiled data-driven ore, rock-blob, and spring features for Overworld and Nether.
 #[derive(Debug, Clone, Default)]
 pub struct OreFeaturePack {
     overworld: Vec<CompiledOreFeature>,
+    overworld_by_step: [Vec<usize>; 11],
     nether: Vec<CompiledOreFeature>,
 }
 
@@ -371,6 +374,14 @@ impl OreFeaturePack {
             &tags,
             &biome_features,
         ));
+        let mut overworld_by_step: [Vec<usize>; 11] = std::array::from_fn(|_| Vec::new());
+        for (idx, feat) in overworld.iter().enumerate() {
+            if let Ok(s) = usize::try_from(feat.step)
+                && s < overworld_by_step.len()
+            {
+                overworld_by_step[s].push(idx);
+            }
+        }
         let mut nether = compile_list(&mc, 7, NETHER_STEP7_ORES, &tags, &biome_features);
         nether.extend(compile_list(
             &mc,
@@ -379,7 +390,11 @@ impl OreFeaturePack {
             &tags,
             &biome_features,
         ));
-        Self { overworld, nether }
+        Self {
+            overworld,
+            overworld_by_step,
+            nether,
+        }
     }
 
     /// Runs Overworld step 6 `OreFeature` rock blobs & ores over a 3x3 chunk grid centered on `center_pos`.
@@ -408,15 +423,12 @@ impl OreFeaturePack {
         cx: i32,
         cz: i32,
     ) {
-        let list: Vec<CompiledOreFeature> = self
-            .overworld
-            .iter()
-            .filter(|f| f.step == step)
-            .cloned()
-            .collect();
-        apply_ore_list_single_chunk(
-            &list,
+        let present = BiomeMask::from_grid(grid);
+        let zoom_seed = obfuscate_seed_sha256(seed);
+        self.apply_overworld_step_chunk_with_biomes(
+            step,
             seed,
+            zoom_seed,
             center_pos,
             min_y,
             height,
@@ -424,6 +436,44 @@ impl OreFeaturePack {
             ocean_floor_wg,
             cx,
             cz,
+            &present,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_overworld_step_chunk_with_biomes(
+        &self,
+        step: i32,
+        seed: i64,
+        zoom_seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &mut [Chunk],
+        ocean_floor_wg: &[i32],
+        cx: i32,
+        cz: i32,
+        present_biomes: &BiomeMask,
+    ) {
+        let Ok(step_idx) = usize::try_from(step) else {
+            return;
+        };
+        let Some(indices) = self.overworld_by_step.get(step_idx) else {
+            return;
+        };
+        apply_ore_indices_single_chunk(
+            &self.overworld,
+            indices,
+            seed,
+            zoom_seed,
+            center_pos,
+            min_y,
+            height,
+            grid,
+            ocean_floor_wg,
+            cx,
+            cz,
+            present_biomes,
         );
     }
 
@@ -437,6 +487,56 @@ impl OreFeaturePack {
         grid: &mut [Chunk],
     ) {
         apply_ore_list(&self.nether, seed, center_pos, min_y, height, grid);
+    }
+
+    /// Runs Nether step 7/9 ores & springs for ONLY the center chunk `pos` inside a 3×3 grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_nether_ores_single_chunk(
+        &self,
+        seed: i64,
+        pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid_3x3: &mut [Chunk],
+        ocean_floor_wg: &[i32],
+    ) {
+        if self.nether.is_empty() {
+            return;
+        }
+        let present = BiomeMask::from_grid(grid_3x3);
+        let zoom_seed = obfuscate_seed_sha256(seed);
+        let (cave_air, void_air) = cave_and_void_air();
+        let mut world = ChunkGrid3x3 {
+            dim: 3,
+            min_cx: pos.x - 1,
+            min_cz: pos.z - 1,
+            min_y,
+            max_y: min_y + height - 1,
+            zoom_seed,
+            grid: grid_3x3,
+            ocean_floor: Cow::Borrowed(ocean_floor_wg),
+            cave_air,
+            void_air,
+        };
+        let origin_x = pos.x * 16;
+        let origin_z = pos.z * 16;
+        let mut rng = WorldgenRandom::new_xoroshiro(0);
+        let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
+        for feat in &self.nether {
+            if !feat.biomes.intersects(&present) {
+                continue;
+            }
+            rng.set_feature_seed(dec_seed, feat.global_index, feat.step);
+            eval_placements_dfs(
+                &mut world,
+                &mut rng,
+                feat,
+                0,
+                (origin_x, min_y, origin_z),
+                min_y,
+                height,
+            );
+        }
     }
 }
 
@@ -949,10 +1049,22 @@ fn compile_list(
             step,
             kind,
             placements,
-            biomes,
+            biomes: BiomeMask::from_set(&biomes),
         });
     }
     out
+}
+
+#[inline]
+fn cave_and_void_air() -> (u32, u32) {
+    static IDS: OnceLock<(u32, u32)> = OnceLock::new();
+    *IDS.get_or_init(|| {
+        let regs = GameRegistries::global();
+        (
+            regs.block_state_id("minecraft:cave_air").unwrap_or(0),
+            regs.block_state_id("minecraft:void_air").unwrap_or(0),
+        )
+    })
 }
 
 struct ChunkGrid3x3<'a> {
@@ -964,7 +1076,7 @@ struct ChunkGrid3x3<'a> {
     zoom_seed: i64,
     grid: &'a mut [Chunk],
     /// Cached `OCEAN_FLOOR_WG` heightmap (`y + 1` of highest non-air, non-fluid block) for `(dim*16)x(dim*16)`.
-    ocean_floor: Vec<i32>,
+    ocean_floor: Cow<'a, [i32]>,
     cave_air: u32,
     void_air: u32,
 }
@@ -983,29 +1095,8 @@ impl<'a> ChunkGrid3x3<'a> {
         let min_cz = center_pos.z - half;
         let max_y = min_y + height - 1;
         let zoom_seed = obfuscate_seed_sha256(seed);
-        let regs = GameRegistries::global();
-        let side = (dim as usize) * 16;
-        let mut ocean_floor = vec![min_y; side * side];
-        for cz in 0..(dim as usize) {
-            for cx in 0..(dim as usize) {
-                let c = &grid[cz * (dim as usize) + cx];
-                for lz in 0..16usize {
-                    for lx in 0..16usize {
-                        let mut top = min_y;
-                        for y in (min_y..=max_y).rev() {
-                            let st = c.get_block(lx, y, lz);
-                            if st != 0 && !regs.is_fluid_state(st) {
-                                top = y + 1;
-                                break;
-                            }
-                        }
-                        ocean_floor[(cz * 16 + lz) * side + (cx * 16 + lx)] = top;
-                    }
-                }
-            }
-        }
-        let cave_air = regs.block_state_id("minecraft:cave_air").unwrap_or(0);
-        let void_air = regs.block_state_id("minecraft:void_air").unwrap_or(0);
+        let ocean_floor = snapshot_ocean_floor_wg(min_y, height, grid);
+        let (cave_air, void_air) = cave_and_void_air();
         Self {
             dim,
             min_cx,
@@ -1014,7 +1105,7 @@ impl<'a> ChunkGrid3x3<'a> {
             max_y,
             zoom_seed,
             grid,
-            ocean_floor,
+            ocean_floor: Cow::Owned(ocean_floor),
             cave_air,
             void_air,
         }
@@ -1510,7 +1601,7 @@ fn eval_placements_dfs(
         }
         PlacementMod::Biome => {
             let b = world.get_biome(pos.0, pos.1, pos.2);
-            if feat.biomes.contains(&b) {
+            if feat.biomes.contains(b) {
                 eval_placements_dfs(world, rng, feat, pm_idx + 1, pos, min_y, height);
             }
         }
@@ -1527,14 +1618,25 @@ pub fn snapshot_ocean_floor_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec<i
     for cz in 0..dim {
         for cx in 0..dim {
             let c = &grid[cz * dim + cx];
+            let sections = c.sections();
             for lz in 0..16usize {
                 for lx in 0..16usize {
                     let mut top = min_y;
-                    for y in (min_y..=max_y).rev() {
-                        let st = c.get_block(lx, y, lz);
-                        if st != 0 && !regs.is_fluid_state(st) {
-                            top = y + 1;
-                            break;
+                    'col: for (sec_idx, sec) in sections.iter().enumerate().rev() {
+                        if sec.is_empty() {
+                            continue;
+                        }
+                        let sec_base_y = min_y + (sec_idx as i32) * 16;
+                        let top_ly = (max_y - sec_base_y).min(15);
+                        if top_ly < 0 {
+                            continue;
+                        }
+                        for ly in (0..=(top_ly as usize)).rev() {
+                            let st = sec.get_block(lx, ly, lz);
+                            if st != 0 && !regs.is_fluid_state(st) {
+                                top = sec_base_y + ly as i32 + 1;
+                                break 'col;
+                            }
                         }
                     }
                     ocean_floor[(cz * 16 + lz) * side + (cx * 16 + lx)] = top;
@@ -1546,9 +1648,11 @@ pub fn snapshot_ocean_floor_wg(min_y: i32, height: i32, grid: &[Chunk]) -> Vec<i
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_ore_list_single_chunk(
-    features: &[CompiledOreFeature],
+fn apply_ore_indices_single_chunk(
+    all_features: &[CompiledOreFeature],
+    indices: &[usize],
     seed: i64,
+    zoom_seed: i64,
     center_pos: ChunkPos,
     min_y: i32,
     height: i32,
@@ -1556,43 +1660,33 @@ fn apply_ore_list_single_chunk(
     ocean_floor_wg: &[i32],
     cx: i32,
     cz: i32,
+    present_biomes: &BiomeMask,
 ) {
-    if features.is_empty() {
+    if indices.is_empty() {
         return;
     }
     let dim = (grid.len() as f64).sqrt().round() as i32;
     let half = dim / 2;
-    let regs = GameRegistries::global();
+    let (cave_air, void_air) = cave_and_void_air();
     let mut world = ChunkGrid3x3 {
         dim,
         min_cx: center_pos.x - half,
         min_cz: center_pos.z - half,
         min_y,
         max_y: min_y + height - 1,
-        zoom_seed: obfuscate_seed_sha256(seed),
+        zoom_seed,
         grid,
-        ocean_floor: ocean_floor_wg.to_vec(),
-        cave_air: regs.block_state_id("minecraft:cave_air").unwrap_or(0),
-        void_air: regs.block_state_id("minecraft:void_air").unwrap_or(0),
+        ocean_floor: Cow::Borrowed(ocean_floor_wg),
+        cave_air,
+        void_air,
     };
-    let mut present_biomes = HashSet::new();
-    for c in world.grid.iter() {
-        for sec in c.sections() {
-            for by in 0..4 {
-                for bz in 0..4 {
-                    for bx in 0..4 {
-                        present_biomes.insert(sec.get_biome(bx, by, bz));
-                    }
-                }
-            }
-        }
-    }
     let origin_x = cx * 16;
     let origin_z = cz * 16;
     let mut rng = WorldgenRandom::new_xoroshiro(0);
     let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
-    for feat in features {
-        if !feat.biomes.iter().any(|b| present_biomes.contains(b)) {
+    for &fi in indices {
+        let feat = &all_features[fi];
+        if !feat.biomes.intersects(present_biomes) {
             continue;
         }
         rng.set_feature_seed(dec_seed, feat.global_index, feat.step);
@@ -1619,23 +1713,10 @@ fn apply_ore_list(
     if features.is_empty() {
         return;
     }
+    let present_biomes = BiomeMask::from_grid(grid);
     let mut world = ChunkGrid3x3::new(seed, center_pos, min_y, height, grid);
     let min_cx = center_pos.x - 1;
     let min_cz = center_pos.z - 1;
-
-    // Collect distinct biomes present in the 3x3 chunk grid for fast skipping
-    let mut present_biomes = HashSet::new();
-    for c in world.grid.iter() {
-        for sec in c.sections() {
-            for by in 0..4 {
-                for bz in 0..4 {
-                    for bx in 0..4 {
-                        present_biomes.insert(sec.get_biome(bx, by, bz));
-                    }
-                }
-            }
-        }
-    }
 
     for dz in 0..3 {
         for dx in 0..3 {
@@ -1647,7 +1728,7 @@ fn apply_ore_list(
             let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
 
             for feat in features {
-                if !feat.biomes.iter().any(|b| present_biomes.contains(b)) {
+                if !feat.biomes.intersects(&present_biomes) {
                     continue;
                 }
                 rng.set_feature_seed(dec_seed, feat.global_index, feat.step);

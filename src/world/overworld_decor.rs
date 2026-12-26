@@ -28,6 +28,138 @@ pub(super) fn st(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
 }
 
+/// Compact biome membership set covering vanilla biome IDs (`0..128`) inline with zero heap
+/// allocation, falling back to a small overflow list for custom IDs `>= 128`.
+#[derive(Clone, Debug, Default)]
+pub struct BiomeMask {
+    bits: [u64; 2],
+    overflow: Vec<u32>,
+}
+
+impl BiomeMask {
+    pub fn empty_ref() -> &'static Self {
+        static EMPTY: OnceLock<BiomeMask> = OnceLock::new();
+        EMPTY.get_or_init(BiomeMask::default)
+    }
+
+    #[inline]
+    pub fn insert(&mut self, biome_id: u32) {
+        if biome_id < 64 {
+            self.bits[0] |= 1u64 << biome_id;
+        } else if biome_id < 128 {
+            self.bits[1] |= 1u64 << (biome_id - 64);
+        } else if !self.overflow.contains(&biome_id) {
+            self.overflow.push(biome_id);
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, biome_id: u32) -> bool {
+        if biome_id < 64 {
+            (self.bits[0] & (1u64 << biome_id)) != 0
+        } else if biome_id < 128 {
+            (self.bits[1] & (1u64 << (biome_id - 64))) != 0
+        } else {
+            self.overflow.contains(&biome_id)
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.bits[0] == 0 && self.bits[1] == 0 && self.overflow.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.bits[0].count_ones() as usize
+            + self.bits[1].count_ones() as usize
+            + self.overflow.len()
+    }
+
+    #[inline]
+    pub fn intersects(&self, other: &Self) -> bool {
+        ((self.bits[0] & other.bits[0]) | (self.bits[1] & other.bits[1])) != 0
+            || (!self.overflow.is_empty()
+                && !other.overflow.is_empty()
+                && self.overflow.iter().any(|b| other.overflow.contains(b)))
+    }
+
+    pub fn from_set(set: &HashSet<u32>) -> Self {
+        let mut mask = Self::default();
+        for &b in set {
+            mask.insert(b);
+        }
+        mask
+    }
+
+    pub fn from_grid(grid: &[Chunk]) -> Self {
+        let mut mask = Self::default();
+        for c in grid {
+            for sec in c.sections() {
+                let biomes = sec.biomes();
+                if let Some(single) = biomes.single_value() {
+                    mask.insert(single);
+                } else {
+                    for i in 0..64 {
+                        mask.insert(biomes.get(i));
+                    }
+                }
+            }
+        }
+        mask
+    }
+}
+
+#[inline]
+fn tree_trace_state() -> (bool, i32) {
+    static TRACE: OnceLock<(bool, i32)> = OnceLock::new();
+    *TRACE.get_or_init(|| match std::env::var("ZCRAFT_TREE_TRACE") {
+        Ok(v) => (true, v.parse::<i32>().unwrap_or(-1)),
+        Err(_) => (false, -1),
+    })
+}
+
+#[inline]
+fn drip_trace_enabled() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("ZCRAFT_DRIP_TRACE").is_some())
+}
+
+#[inline]
+fn air_state_ids() -> [u32; 3] {
+    static IDS: OnceLock<[u32; 3]> = OnceLock::new();
+    *IDS.get_or_init(|| {
+        let regs = GameRegistries::global();
+        [
+            regs.block_state_id("minecraft:air").unwrap_or(0),
+            regs.block_state_id("minecraft:cave_air").unwrap_or(0),
+            regs.block_state_id("minecraft:void_air").unwrap_or(0),
+        ]
+    })
+}
+
+#[inline]
+fn water_state_range() -> (u32, u32) {
+    static RANGE: OnceLock<(u32, u32)> = OnceLock::new();
+    *RANGE.get_or_init(|| {
+        GameRegistries::global()
+            .block_state_range("minecraft:water")
+            .map(|(first, count, _)| (first, first + count))
+            .unwrap_or((u32::MAX, u32::MAX))
+    })
+}
+
+#[inline]
+fn lava_state_range() -> (u32, u32) {
+    static RANGE: OnceLock<(u32, u32)> = OnceLock::new();
+    *RANGE.get_or_init(|| {
+        GameRegistries::global()
+            .block_state_range("minecraft:lava")
+            .map(|(first, count, _)| (first, first + count))
+            .unwrap_or((u32::MAX, u32::MAX))
+    })
+}
+
 fn st_props(name: &str, props: &[(&str, &str)]) -> u32 {
     let owned: Vec<(String, String)> = props
         .iter()
@@ -958,9 +1090,11 @@ impl<'a> DecoGrid<'a> {
     }
 
     pub fn heightmap(&self, kind: HmKind, wx: i32, wz: i32) -> i32 {
+        if !self.in_bounds(wx, self.min_y, wz) {
+            return self.min_y;
+        }
         if let Some((surface, floor)) = self.wg_heights
             && matches!(kind, HmKind::WorldSurfaceWg | HmKind::OceanFloorWg)
-            && self.in_bounds(wx, self.min_y, wz)
         {
             let map = if kind == HmKind::WorldSurfaceWg {
                 surface
@@ -972,37 +1106,51 @@ impl<'a> DecoGrid<'a> {
                 return y;
             }
         }
-        let motion_in = heightmap_tag("minecraft:blocks_motion_in_heightmap");
-        let motion_no_leaves = heightmap_tag("minecraft:blocks_motion_in_heightmap_no_leaves");
-        let mut top = self.min_y;
-        for y in (self.min_y..=self.max_y).rev() {
-            let s = self.get(wx, y, wz);
-            if s == 0 {
+        let cx = wx.div_euclid(16) - self.min_cx;
+        let cz = wz.div_euclid(16) - self.min_cz;
+        let lx = wx.rem_euclid(16) as usize;
+        let lz = wz.rem_euclid(16) as usize;
+        let sections = self.grid[(cz * self.dim + cx) as usize].sections();
+        let motion_in = match kind {
+            HmKind::OceanFloor | HmKind::OceanFloorWg | HmKind::MotionBlocking => {
+                Some(heightmap_motion_in())
+            }
+            HmKind::MotionBlockingNoLeaves => Some(heightmap_motion_no_leaves()),
+            HmKind::WorldSurface | HmKind::WorldSurfaceWg => None,
+        };
+        let include_fluid = matches!(
+            kind,
+            HmKind::MotionBlocking | HmKind::MotionBlockingNoLeaves
+        );
+        let [air, cave_air, void_air] = air_state_ids();
+        let regs = GameRegistries::global();
+        for (sec_idx, sec) in sections.iter().enumerate().rev() {
+            if sec.is_empty() {
                 continue;
             }
-            let name = block_name(s);
-            let air = matches!(
-                name.as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            );
-            let counts = match kind {
-                HmKind::WorldSurface | HmKind::WorldSurfaceWg => !air,
-                HmKind::OceanFloor | HmKind::OceanFloorWg => {
-                    motion_in.get(s as usize).copied().unwrap_or(false)
+            let sec_base_y = self.min_y + (sec_idx as i32) * 16;
+            let top_ly = (self.max_y - sec_base_y).min(15);
+            if top_ly < 0 {
+                continue;
+            }
+            for ly in (0..=(top_ly as usize)).rev() {
+                let s = sec.get_block(lx, ly, lz);
+                if s == 0 {
+                    continue;
                 }
-                HmKind::MotionBlocking => {
-                    motion_in.get(s as usize).copied().unwrap_or(false) || is_fluid(s)
+                let counts = match motion_in {
+                    None => s != air && s != cave_air && s != void_air,
+                    Some(table) => {
+                        table.get(s as usize).copied().unwrap_or(false)
+                            || (include_fluid && regs.is_fluid_state(s))
+                    }
+                };
+                if counts {
+                    return sec_base_y + ly as i32 + 1;
                 }
-                HmKind::MotionBlockingNoLeaves => {
-                    motion_no_leaves.get(s as usize).copied().unwrap_or(false) || is_fluid(s)
-                }
-            };
-            if counts {
-                top = y + 1;
-                break;
             }
         }
-        if top <= self.min_y { self.min_y } else { top }
+        self.min_y
     }
 
     #[inline]
@@ -1013,11 +1161,8 @@ impl<'a> DecoGrid<'a> {
 
     #[inline]
     pub fn is_air_state(s: u32) -> bool {
-        let name = GameRegistries::global().block_name_from_state(s);
-        matches!(
-            name.as_deref(),
-            Some("minecraft:air") | Some("minecraft:cave_air") | Some("minecraft:void_air")
-        )
+        let [air, cave_air, void_air] = air_state_ids();
+        s == air || s == cave_air || s == void_air
     }
 
     pub(super) fn test_bpred(&self, pred: &BPred, x: i32, y: i32, z: i32) -> bool {
@@ -1728,7 +1873,7 @@ struct CompiledPlaced {
     step: i32,
     index: i32,
     cfg: PlacedCfg,
-    biomes: HashSet<u32>,
+    biomes: BiomeMask,
 }
 
 /// Datapack loader with caching, resolving inline/`"minecraft:id"` feature and
@@ -1817,6 +1962,8 @@ pub struct OverworldDecorPack {
     village_features: HashMap<String, PlacedCfg>,
     portals: Option<portal::Portals>,
     features: Vec<CompiledPlaced>,
+    by_step: [Vec<usize>; 11],
+    step9_indices: Vec<usize>,
 }
 
 /// Exact Paper 26.3 Overworld step 9 FeatureSorter indices.
@@ -1989,42 +2136,45 @@ const STEP_LISTS: &[(i32, &[(i32, &str)])] = &[
 type BiomeFeatureMap = HashMap<(i32, String), HashSet<u32>>;
 
 fn load_biome_feature_info(biome_dir: &Path) -> (BiomeFeatureMap, Vec<u32>) {
+    use rayon::prelude::*;
     let regs = GameRegistries::global();
-    let mut map: BiomeFeatureMap = HashMap::new();
-    let mut all_biomes = Vec::new();
     let Ok(entries) = std::fs::read_dir(biome_dir) else {
-        return (map, all_biomes);
+        return (HashMap::new(), Vec::new());
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(bid) = regs.biome_id(&format!("minecraft:{stem}")) else {
-            continue;
-        };
-        all_biomes.push(bid);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if let Some(steps) = val.get("features").and_then(Value::as_array) {
-            for (step_idx, step_val) in steps.iter().enumerate() {
-                if let Some(arr) = step_val.as_array() {
-                    for feat in arr {
-                        if let Some(fid) = feat.as_str() {
-                            map.entry((step_idx as i32, normalize_id(fid)))
-                                .or_default()
-                                .insert(bid);
+    let paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    let parsed: Vec<(u32, Vec<(i32, String)>)> = paths
+        .into_par_iter()
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            let bid = regs.biome_id(&format!("minecraft:{stem}"))?;
+            let mut feats = Vec::new();
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(val) = serde_json::from_str::<Value>(&text)
+                && let Some(steps) = val.get("features").and_then(Value::as_array)
+            {
+                for (step_idx, step_val) in steps.iter().enumerate() {
+                    if let Some(arr) = step_val.as_array() {
+                        for feat in arr {
+                            if let Some(fid) = feat.as_str() {
+                                feats.push((step_idx as i32, normalize_id(fid)));
+                            }
                         }
                     }
                 }
             }
+            Some((bid, feats))
+        })
+        .collect();
+    let mut map: BiomeFeatureMap = HashMap::new();
+    let mut all_biomes = Vec::with_capacity(parsed.len());
+    for (bid, feats) in parsed {
+        all_biomes.push(bid);
+        for key in feats {
+            map.entry(key).or_default().insert(bid);
         }
     }
     (map, all_biomes)
@@ -2045,7 +2195,15 @@ impl OverworldDecorPack {
 
     pub fn load_from_datapack(data_dir: &Path) -> Self {
         let mc = data_dir.join("minecraft");
-        let (biome_map, _) = load_biome_feature_info(&mc.join("worldgen/biome"));
+        let biome_dir = mc.join("worldgen/biome");
+        let mc_portals = mc.clone();
+        let ((biome_map, _), portals) = rayon::join(
+            || load_biome_feature_info(&biome_dir),
+            || {
+                let pldr = Loader::new(mc_portals);
+                portal::Portals::load(&pldr)
+            },
+        );
         let mut features = Vec::new();
         let mut ldr = Loader::new(mc.clone());
         for &(step, list) in STEP_LISTS {
@@ -2067,7 +2225,7 @@ impl OverworldDecorPack {
                     step,
                     index,
                     cfg,
-                    biomes,
+                    biomes: BiomeMask::from_set(&biomes),
                 });
             }
         }
@@ -2089,8 +2247,20 @@ impl OverworldDecorPack {
                 step: 9,
                 index,
                 cfg,
-                biomes,
+                biomes: BiomeMask::from_set(&biomes),
             });
+        }
+        let mut by_step: [Vec<usize>; 11] = std::array::from_fn(|_| Vec::new());
+        let mut step9_indices = Vec::new();
+        for (i, feat) in features.iter().enumerate() {
+            if let Ok(s) = usize::try_from(feat.step)
+                && s < by_step.len()
+            {
+                by_step[s].push(i);
+            }
+            if feat.step == 9 && !step9_handled_existing(feat.index) {
+                step9_indices.push(i);
+            }
         }
         let village_features = [
             "acacia",
@@ -2116,8 +2286,10 @@ impl OverworldDecorPack {
         .collect();
         Self {
             features,
+            by_step,
+            step9_indices,
             village_features,
-            portals: portal::Portals::load(&ldr),
+            portals,
         }
     }
 
@@ -2133,57 +2305,65 @@ impl OverworldDecorPack {
         lo: i32,
         hi: i32,
     ) {
-        let list: Vec<&CompiledPlaced> = self
-            .features
-            .iter()
-            .filter(|f| {
-                f.step == 9 && f.index >= lo && f.index < hi && !step9_handled_existing(f.index)
-            })
-            .collect();
-        if std::env::var("ZCRAFT_TREE_TRACE").is_ok() {
+        let present = BiomeMask::from_grid(world.grid);
+        self.apply_step9_range_with_biomes(world, seed, min_y, height, cx, cz, lo, hi, &present);
+    }
+
+    pub(super) fn apply_step9_range_with_biomes(
+        &self,
+        world: &mut DecoGrid<'_>,
+        seed: i64,
+        min_y: i32,
+        height: i32,
+        cx: i32,
+        cz: i32,
+        lo: i32,
+        hi: i32,
+        present: &BiomeMask,
+    ) {
+        let (trace_on, trace_idx) = tree_trace_state();
+        let mut any = false;
+        for &fi in &self.step9_indices {
+            let idx = self.features[fi].index;
+            if idx >= lo && idx < hi {
+                any = true;
+                break;
+            }
+        }
+        if trace_on {
+            let count = self
+                .step9_indices
+                .iter()
+                .filter(|&&fi| {
+                    let idx = self.features[fi].index;
+                    idx >= lo && idx < hi
+                })
+                .count();
             eprintln!(
                 "s9 range {lo}..{hi}: {} of {} feats",
-                list.len(),
-                self.features.iter().filter(|f| f.step == 9).count()
+                count,
+                self.by_step[9].len()
             );
         }
-        if list.is_empty() {
+        if !any {
             return;
-        }
-        let mut present = HashSet::new();
-        for c in world.grid.iter() {
-            for sec in c.sections() {
-                for by in 0..4 {
-                    for bz in 0..4 {
-                        for bx in 0..4 {
-                            present.insert(sec.get_biome(bx, by, bz));
-                        }
-                    }
-                }
-            }
         }
         let origin_x = cx * 16;
         let origin_z = cz * 16;
         let mut rng = WorldgenRandom::new_xoroshiro(0);
         let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
-        for feat in list {
-            if std::env::var("ZCRAFT_TREE_TRACE").is_ok() {
-                eprintln!(
-                    "s9 idx {} biomes={} present={}",
-                    feat.index,
-                    feat.biomes.len(),
-                    feat.biomes.iter().filter(|b| present.contains(b)).count()
-                );
+        for &fi in &self.step9_indices {
+            let feat = &self.features[fi];
+            if feat.index < lo || feat.index >= hi {
+                continue;
             }
-            if feat.biomes.is_empty() || !feat.biomes.iter().any(|b| present.contains(b)) {
+            if feat.biomes.is_empty() || !feat.biomes.intersects(present) {
                 continue;
             }
             rng.set_feature_seed(dec_seed, feat.index, 9);
-            let trace = std::env::var("ZCRAFT_TREE_TRACE")
-                .ok()
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(-1);
-            TRACE_IDX.with(|t| t.set(i32::from(trace == feat.index)));
+            if trace_on {
+                TRACE_IDX.with(|t| t.set(i32::from(trace_idx == feat.index)));
+            }
             eval_placed(
                 world,
                 &mut rng,
@@ -2209,30 +2389,74 @@ impl OverworldDecorPack {
         cx: i32,
         cz: i32,
     ) {
-        let list: Vec<&CompiledPlaced> = self.features.iter().filter(|f| f.step == step).collect();
-        if list.is_empty() {
+        let present = BiomeMask::from_grid(grid);
+        let zoom_seed = obfuscate_seed_sha256(seed);
+        self.apply_step_chunk_with_biomes(
+            step, seed, zoom_seed, center_pos, min_y, height, grid, cx, cz, &present,
+        );
+    }
+
+    pub(super) fn apply_step_chunk_with_biomes(
+        &self,
+        step: i32,
+        seed: i64,
+        zoom_seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &mut [Chunk],
+        cx: i32,
+        cz: i32,
+        present: &BiomeMask,
+    ) {
+        self.apply_step_chunk_with_biomes_and_heights(
+            step, seed, zoom_seed, center_pos, min_y, height, grid, cx, cz, present, None,
+        );
+    }
+
+    pub(super) fn apply_step_chunk_with_biomes_and_heights(
+        &self,
+        step: i32,
+        seed: i64,
+        zoom_seed: i64,
+        center_pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        grid: &mut [Chunk],
+        cx: i32,
+        cz: i32,
+        present: &BiomeMask,
+        wg_heights: Option<(&[i32], &[i32])>,
+    ) {
+        let Ok(step_idx) = usize::try_from(step) else {
+            return;
+        };
+        let Some(indices) = self.by_step.get(step_idx) else {
+            return;
+        };
+        if indices.is_empty() {
             return;
         }
         CURRENT_SEED.with(|s| s.set(seed));
-        let mut world = DecoGrid::new(seed, center_pos, min_y, height, grid);
-        let mut present = HashSet::new();
-        for c in world.grid.iter() {
-            for sec in c.sections() {
-                for by in 0..4 {
-                    for bz in 0..4 {
-                        for bx in 0..4 {
-                            present.insert(sec.get_biome(bx, by, bz));
-                        }
-                    }
-                }
-            }
-        }
+        let dim = (grid.len() as f64).sqrt().round() as i32;
+        let half = dim / 2;
+        let mut world = DecoGrid {
+            dim,
+            min_cx: center_pos.x - half,
+            min_cz: center_pos.z - half,
+            min_y,
+            max_y: min_y + height - 1,
+            zoom_seed,
+            wg_heights,
+            grid,
+        };
         let origin_x = cx * 16;
         let origin_z = cz * 16;
         let mut rng = WorldgenRandom::new_xoroshiro(0);
         let dec_seed = rng.set_decoration_seed(seed, origin_x, origin_z);
-        for feat in list {
-            if !feat.biomes.iter().any(|b| present.contains(b)) {
+        for &fi in indices {
+            let feat = &self.features[fi];
+            if !feat.biomes.intersects(present) {
                 continue;
             }
             rng.set_feature_seed(dec_seed, feat.index, step);
@@ -2284,7 +2508,7 @@ pub(super) fn eval_placed(
     pos: (i32, i32, i32),
     min_y: i32,
     height: i32,
-    biomes: &HashSet<u32>,
+    biomes: &BiomeMask,
     top_level: bool,
 ) -> bool {
     if pm_idx >= cfg.placements.len() {
@@ -2362,7 +2586,7 @@ pub(super) fn eval_placed(
                 eprintln!(
                     "  hm {pos:?} -> y={h} below={} biome_ok={}",
                     block_name(b),
-                    biomes.contains(&world.get_biome(pos.0, h, pos.2))
+                    biomes.contains(world.get_biome(pos.0, h, pos.2))
                 );
             }
             if h > min_y {
@@ -2382,7 +2606,7 @@ pub(super) fn eval_placed(
             }
         }
         Pm::Biome => {
-            if !top_level || biomes.contains(&world.get_biome(pos.0, pos.1, pos.2)) {
+            if !top_level || biomes.contains(world.get_biome(pos.0, pos.1, pos.2)) {
                 eval_placed(
                     world,
                     rng,
@@ -2445,7 +2669,7 @@ pub(super) fn eval_placed(
                     found = Some(p);
                 }
             }
-            if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+            if drip_trace_enabled()
                 && p.0 >= -97
                 && p.0 <= -92
                 && p.2 >= 93
@@ -2680,7 +2904,7 @@ pub(super) fn place_kind(
                     pos,
                     min_y,
                     height,
-                    &HashSet::new(),
+                    BiomeMask::empty_ref(),
                     false,
                 ) {
                     return false;
@@ -2701,7 +2925,7 @@ pub(super) fn place_kind(
                 pos,
                 min_y,
                 height,
-                &HashSet::new(),
+                BiomeMask::empty_ref(),
                 false,
             )
         }
@@ -2715,7 +2939,7 @@ pub(super) fn place_kind(
                 pos,
                 min_y,
                 height,
-                &HashSet::new(),
+                BiomeMask::empty_ref(),
                 false,
             )
         }
@@ -2736,7 +2960,7 @@ pub(super) fn place_kind(
                         pos,
                         min_y,
                         height,
-                        &HashSet::new(),
+                        BiomeMask::empty_ref(),
                         false,
                     );
                 }
@@ -2754,7 +2978,7 @@ pub(super) fn place_kind(
                         pos,
                         min_y,
                         height,
-                        &HashSet::new(),
+                        BiomeMask::empty_ref(),
                         false,
                     );
                 }
@@ -2767,7 +2991,7 @@ pub(super) fn place_kind(
                 pos,
                 min_y,
                 height,
-                &HashSet::new(),
+                BiomeMask::empty_ref(),
                 false,
             )
         }
@@ -2783,7 +3007,7 @@ pub(super) fn place_kind(
                     pos,
                     min_y,
                     height,
-                    &HashSet::new(),
+                    BiomeMask::empty_ref(),
                     false,
                 );
             }
@@ -2796,22 +3020,21 @@ pub(super) fn place_kind(
 // Individual feature implementations
 // ---------------------------------------------------------------------------
 
+#[inline]
 pub(super) fn is_air(id: u32) -> bool {
     DecoGrid::is_air_state(id)
 }
 
+#[inline]
 pub(super) fn is_water(id: u32) -> bool {
-    GameRegistries::global()
-        .block_name_from_state(id)
-        .as_deref()
-        == Some("minecraft:water")
+    let (start, end) = water_state_range();
+    id >= start && id < end
 }
 
+#[inline]
 fn is_lava(id: u32) -> bool {
-    GameRegistries::global()
-        .block_name_from_state(id)
-        .as_deref()
-        == Some("minecraft:lava")
+    let (start, end) = lava_state_range();
+    id >= start && id < end
 }
 
 fn is_fluid(id: u32) -> bool {
@@ -3152,7 +3375,7 @@ fn place_speleothem(
         cfg.base_block,
         &cfg.replaceable,
     );
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -100
         && origin.0 <= -64
         && origin.2 >= 76
@@ -3341,7 +3564,7 @@ fn place_speleothem_cluster(
     cfg: &SpeleothemClusterCfg,
     origin: (i32, i32, i32),
 ) -> bool {
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -100
         && origin.0 <= -64
         && origin.2 >= 76
@@ -3722,7 +3945,7 @@ fn place_large_dripstone(
     cfg: &LargeDripstoneCfg,
     origin: (i32, i32, i32),
 ) -> bool {
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -125
         && origin.0 <= -64
         && origin.2 >= 76
@@ -3750,7 +3973,7 @@ fn place_large_dripstone(
     ) else {
         return false;
     };
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -125
         && origin.0 <= -64
         && origin.2 >= 76
@@ -3765,7 +3988,7 @@ fn place_large_dripstone(
         return false;
     };
     let col_height = ceiling - floor - 1;
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -125
         && origin.0 <= -64
         && origin.2 >= 76
@@ -3807,7 +4030,7 @@ fn place_large_dripstone(
     };
     let st_base = stalactite.move_back_until_base_inside(world, &wind);
     let sg_base = stalagmite.move_back_until_base_inside(world, &wind);
-    if std::env::var("ZCRAFT_DRIP_TRACE").is_ok()
+    if drip_trace_enabled()
         && origin.0 >= -125
         && origin.0 <= -64
         && origin.2 >= 76
@@ -4711,7 +4934,7 @@ fn root_place_dirt_and_tree(
                 *working,
                 min_y,
                 height,
-                &HashSet::new(),
+                BiomeMask::empty_ref(),
                 false,
             ) {
                 // placeDirt
@@ -5973,14 +6196,7 @@ impl BiomeInfoNoise {
     }
 }
 
-fn heightmap_tag(tag: &'static str) -> &'static [bool] {
-    static CACHE: OnceLock<std::sync::Mutex<HashMap<&'static str, &'static [bool]>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().unwrap();
-    if let Some(v) = guard.get(tag) {
-        return v;
-    }
+fn build_tag_bitmap(tag: &str) -> Vec<bool> {
     let total = GameRegistries::global().total_block_states() as usize;
     let mut v = vec![false; total];
     for st_id in tag_states(tag) {
@@ -5988,9 +6204,19 @@ fn heightmap_tag(tag: &'static str) -> &'static [bool] {
             *slot = true;
         }
     }
-    let leaked: &'static [bool] = Box::leak(v.into_boxed_slice());
-    guard.insert(tag, leaked);
-    leaked
+    v
+}
+
+#[inline]
+fn heightmap_motion_in() -> &'static [bool] {
+    static TABLE: OnceLock<Vec<bool>> = OnceLock::new();
+    TABLE.get_or_init(|| build_tag_bitmap("minecraft:blocks_motion_in_heightmap"))
+}
+
+#[inline]
+fn heightmap_motion_no_leaves() -> &'static [bool] {
+    static TABLE: OnceLock<Vec<bool>> = OnceLock::new();
+    TABLE.get_or_init(|| build_tag_bitmap("minecraft:blocks_motion_in_heightmap_no_leaves"))
 }
 
 fn biome_info_noise() -> &'static BiomeInfoNoise {
@@ -6158,7 +6384,41 @@ pub(super) fn block_name(state: u32) -> String {
         .unwrap_or_default()
 }
 
+#[inline]
 pub(super) fn state_tag_contains(tag: &str, state: u32) -> bool {
+    let cached: Option<&'static [bool]> =
+        match tag {
+            "minecraft:supports_vegetation" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| build_tag_bitmap("minecraft:supports_vegetation")))
+            }
+            "minecraft:supports_dry_vegetation" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| build_tag_bitmap("minecraft:supports_dry_vegetation")))
+            }
+            "minecraft:supports_sugar_cane" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| build_tag_bitmap("minecraft:supports_sugar_cane")))
+            }
+            "minecraft:supports_cactus" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| build_tag_bitmap("minecraft:supports_cactus")))
+            }
+            "minecraft:overrides_mushroom_light_requirement" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| {
+                    build_tag_bitmap("minecraft:overrides_mushroom_light_requirement")
+                }))
+            }
+            "minecraft:replaceable_by_trees" => {
+                static T: OnceLock<Vec<bool>> = OnceLock::new();
+                Some(T.get_or_init(|| build_tag_bitmap("minecraft:replaceable_by_trees")))
+            }
+            _ => None,
+        };
+    if let Some(table) = cached {
+        return table.get(state as usize).copied().unwrap_or(false);
+    }
     let name = block_name(state);
     TagRegistry::global().has_block_tag(tag, &name)
 }

@@ -73,7 +73,15 @@ impl VanillaDimensionPipeline {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("minecraft:air");
 
-        let df_pack = DensityDataPack::load_from_datapack(data_dir);
+        let ((df_pack, mat_pack), ore_features) = rayon::join(
+            || {
+                rayon::join(
+                    || DensityDataPack::load_from_datapack(data_dir),
+                    || MaterialRuleDataPack::load_from_datapack(data_dir),
+                )
+            },
+            || Arc::new(OreFeaturePack::load_from_datapack(data_dir)),
+        );
         let mut arena = DensityArena::compile_with_random_mode(seed, &df_pack, use_legacy_random)?;
         let router = settings_json
             .get("noise_router")
@@ -93,7 +101,6 @@ impl VanillaDimensionPipeline {
         let surface_secondary_noise =
             arena.get_or_build_noise(seed, &df_pack, "minecraft:surface_secondary");
 
-        let mat_pack = MaterialRuleDataPack::load_from_datapack(data_dir);
         let rule_id = settings_json
             .get("material_rule")
             .and_then(serde_json::Value::as_str)
@@ -107,8 +114,6 @@ impl VanillaDimensionPipeline {
             &df_pack,
             &mut arena,
         )?;
-
-        let ore_features = Arc::new(OreFeaturePack::load_from_datapack(data_dir));
 
         Ok(Self {
             arena: Arc::new(arena),
@@ -140,40 +145,44 @@ impl VanillaDimensionPipeline {
         // 1. Sample 3D biomes
         let regs = GameRegistries::global();
         let nether_climate = ClimateRTree::nether();
-        let end_the_end = biome_id_or_zero("minecraft:the_end");
-        let end_highlands = biome_id_or_zero("minecraft:end_highlands");
-        let end_midlands = biome_id_or_zero("minecraft:end_midlands");
-        let end_small = biome_id_or_zero("minecraft:small_end_islands");
-        let end_barrens = biome_id_or_zero("minecraft:end_barrens");
-
-        for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
-            let sec_base_y = min_y + (sec_idx as i32) * 16;
-            for by in 0..4 {
-                let wy = sec_base_y + (by as i32) * 4;
-                for bz in 0..4 {
-                    let wz = base_wz + (bz as i32) * 4;
-                    for bx in 0..4 {
-                        let wx = base_wx + (bx as i32) * 4;
-                        let biome_id = if is_end {
-                            let sx = i64::from(wx >> 4);
-                            let sz = i64::from(wz >> 4);
-                            if sx * sx + sz * sz <= 4096 {
-                                end_the_end
-                            } else {
-                                let weird_x = ((wx >> 4) * 2 + 1) * 8;
-                                let weird_z = ((wz >> 4) * 2 + 1) * 8;
-                                let e = ctx.eval(self.erosion, weird_x, 0, weird_z);
-                                if e > 0.25 {
-                                    end_highlands
-                                } else if e >= -0.0625 {
-                                    end_midlands
-                                } else if e < -0.21875 {
-                                    end_small
-                                } else {
-                                    end_barrens
-                                }
-                            }
-                        } else {
+        if is_end {
+            // End biomes depend only on chunk coordinates `(wx >> 4, wz >> 4)`, constant across the chunk.
+            let sx = i64::from(pos.x);
+            let sz = i64::from(pos.z);
+            let biome_id = if sx * sx + sz * sz <= 4096 {
+                biome_id_or_zero("minecraft:the_end")
+            } else {
+                let weird_x = (pos.x * 2 + 1) * 8;
+                let weird_z = (pos.z * 2 + 1) * 8;
+                let e = ctx.eval(self.erosion, weird_x, 0, weird_z);
+                if e > 0.25 {
+                    biome_id_or_zero("minecraft:end_highlands")
+                } else if e >= -0.0625 {
+                    biome_id_or_zero("minecraft:end_midlands")
+                } else if e < -0.21875 {
+                    biome_id_or_zero("minecraft:small_end_islands")
+                } else {
+                    biome_id_or_zero("minecraft:end_barrens")
+                }
+            };
+            for section in chunk.sections_mut() {
+                for by in 0..4 {
+                    for bz in 0..4 {
+                        for bx in 0..4 {
+                            section.set_biome(bx, by, bz, biome_id);
+                        }
+                    }
+                }
+            }
+        } else {
+            for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
+                let sec_base_y = min_y + (sec_idx as i32) * 16;
+                for by in 0..4 {
+                    let wy = sec_base_y + (by as i32) * 4;
+                    for bz in 0..4 {
+                        let wz = base_wz + (bz as i32) * 4;
+                        for bx in 0..4 {
+                            let wx = base_wx + (bx as i32) * 4;
                             let pt = ClimatePoint::from_floats(
                                 ctx.eval(self.temperature, wx, wy, wz) as f32,
                                 ctx.eval(self.vegetation, wx, wy, wz) as f32,
@@ -182,9 +191,8 @@ impl VanillaDimensionPipeline {
                                 0.0,
                                 0.0,
                             );
-                            nether_climate.sample(pt)
-                        };
-                        section.set_biome(bx, by, bz, biome_id);
+                            section.set_biome(bx, by, bz, nether_climate.sample(pt));
+                        }
                     }
                 }
             }
@@ -240,8 +248,12 @@ impl VanillaDimensionPipeline {
                 let surface_secondary = self.arena.noises[self.surface_secondary_noise as usize]
                     .sample(f64::from(wx), 0.0, f64::from(wz));
 
+                let top_dy = ((world_surface[lz][lx] - min_y) as usize).min(height_usize - 1);
+                if top_dy == 0 && chunk.get_block(lx, min_y, lz) == 0 {
+                    continue;
+                }
                 let mut below_run = 0i32;
-                for dy in 0..height_usize {
+                for dy in 0..=top_dy {
                     let y = min_y + dy as i32;
                     let st = chunk.get_block(lx, y, lz);
                     let is_solid = st != 0 && !regs.is_fluid_state(st);
@@ -256,7 +268,7 @@ impl VanillaDimensionPipeline {
 
                 let mut stone_depth_above = 0i32;
                 let mut water_height = i32::MIN;
-                for dy in (0..height_usize).rev() {
+                for dy in (0..=top_dy).rev() {
                     let y = min_y + dy as i32;
                     let old = chunk.get_block(lx, y, lz);
                     if old == 0 {
@@ -433,6 +445,43 @@ impl ChunkGenerator for NetherChunkGenerator {
             return grid.swap_remove(12);
         }
         self.generate_chunk(pos)
+    }
+
+    fn supports_staged_decoration(&self) -> bool {
+        self.vanilla_pipeline.is_some()
+    }
+
+    fn decorate_single_chunk(
+        &self,
+        pos: ChunkPos,
+        grid_3x3: &mut [Chunk],
+        _world_surface_wg: &[i32],
+        ocean_floor_wg: &[i32],
+    ) {
+        if let Some(pipe) = &self.vanilla_pipeline {
+            super::nether_fortress::apply_nether_fortresses_single_chunk(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                grid_3x3,
+            );
+            pipe.ore_features.apply_nether_ores_single_chunk(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                grid_3x3,
+                ocean_floor_wg,
+            );
+            super::nether_vegetation::apply_nether_vegetation_single_chunk(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                grid_3x3,
+            );
+        }
     }
 
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {

@@ -192,6 +192,11 @@ struct NetherBlocks {
 }
 
 impl NetherBlocks {
+    fn get() -> &'static Self {
+        static CACHE: std::sync::OnceLock<NetherBlocks> = std::sync::OnceLock::new();
+        CACHE.get_or_init(Self::load)
+    }
+
     fn load() -> Self {
         let table = BlockStateTable::global();
         let default_wv = st("minecraft:weeping_vines");
@@ -263,35 +268,39 @@ pub fn apply_nether_vegetation(
     height: i32,
     grid: &mut [Chunk],
 ) {
-    let b = NetherBlocks::load();
+    apply_nether_vegetation_with_radius(seed, center_pos, min_y, height, grid, 1);
+}
+
+/// Applies Nether step 7/9 vegetation for ONLY the center chunk `pos` inside a 3×3 grid.
+pub fn apply_nether_vegetation_single_chunk(
+    seed: i64,
+    pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid_3x3: &mut [Chunk],
+) {
+    apply_nether_vegetation_with_radius(seed, pos, min_y, height, grid_3x3, 0);
+}
+
+fn apply_nether_vegetation_with_radius(
+    seed: i64,
+    center_pos: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+    decor_radius: i32,
+) {
+    let b = NetherBlocks::get();
+    let present = super::overworld_decor::BiomeMask::from_grid(grid);
     let mut world = NetherGrid::new(seed, center_pos, min_y, height, grid);
 
-    let mut has_crimson = false;
-    let mut has_fire_biome = false;
-    for c in world.grid.iter() {
-        for sec in c.sections() {
-            for by in 0..4 {
-                for bz in 0..4 {
-                    for bx in 0..4 {
-                        let bid = sec.get_biome(bx, by, bz);
-                        if bid == b.crimson_forest_biome {
-                            has_crimson = true;
-                            has_fire_biome = true;
-                        } else if bid == b.nether_wastes_biome {
-                            has_fire_biome = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let has_crimson = present.contains(b.crimson_forest_biome);
+    let has_fire_biome = has_crimson || present.contains(b.nether_wastes_biome);
 
-    let min_cx = center_pos.x - 1;
-    let min_cz = center_pos.z - 1;
-    for dz in 0..3 {
-        for dx in 0..3 {
-            let cx = min_cx + dx;
-            let cz = min_cz + dz;
+    for dz in -decor_radius..=decor_radius {
+        for dx in -decor_radius..=decor_radius {
+            let cx = center_pos.x + dx;
+            let cz = center_pos.z + dz;
             let origin_x = cx * 16;
             let origin_z = cz * 16;
             let mut rng = WorldgenRandom::new_xoroshiro(0);
@@ -336,7 +345,7 @@ pub fn apply_nether_vegetation(
                 if world.get(ox, oy, oz) == 0
                     && (above == b.netherrack || above == b.basalt || above == b.blackstone)
                 {
-                    place_glowstone_cluster(&mut world, &mut rng, &b, ox, oy, oz);
+                    place_glowstone_cluster(&mut world, &mut rng, b, ox, oy, oz);
                 }
             }
 
@@ -350,7 +359,7 @@ pub fn apply_nether_vegetation(
                 if world.get(ox, oy, oz) == 0
                     && (above == b.netherrack || above == b.basalt || above == b.blackstone)
                 {
-                    place_glowstone_cluster(&mut world, &mut rng, &b, ox, oy, oz);
+                    place_glowstone_cluster(&mut world, &mut rng, b, ox, oy, oz);
                 }
             }
 
@@ -371,7 +380,7 @@ pub fn apply_nether_vegetation(
                 if world.get(ox, oy, oz) == 0
                     && (above == b.netherrack || above == b.nether_wart_block)
                 {
-                    place_weeping_vines_overlay(&mut world, &mut rng, &b, ox, oy, oz);
+                    place_weeping_vines_overlay(&mut world, &mut rng, b, ox, oy, oz);
                 }
             }
 
@@ -401,7 +410,7 @@ pub fn apply_nether_vegetation(
             }
             for (x, y, z) in fungi_positions {
                 if world.get_biome(x, y, z) == b.crimson_forest_biome {
-                    place_huge_crimson_fungus(&mut world, &mut rng, &b, x, y, z, height);
+                    place_huge_crimson_fungus(&mut world, &mut rng, b, x, y, z, height);
                 }
             }
 

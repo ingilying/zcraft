@@ -762,9 +762,18 @@ impl StructureRegistry {
             return Self::empty();
         };
 
+        struct RawRule {
+            id: String,
+            valid_ids: Vec<String>,
+            biomes: Vec<String>,
+            spacing: i32,
+            separation: i32,
+            salt: i64,
+        }
+
         let mut biome_tag_cache: HashMap<String, Vec<String>> = HashMap::new();
-        let mut templates: HashMap<String, StructureTemplate> = HashMap::new();
-        let mut rules: Vec<StructureRule> = Vec::new();
+        let mut pending_templates: HashMap<String, PathBuf> = HashMap::new();
+        let mut raw_rules: Vec<RawRule> = Vec::new();
 
         let mut set_paths: Vec<PathBuf> = entries
             .flatten()
@@ -830,39 +839,71 @@ impl StructureRegistry {
                 }
 
                 let candidate_templates = resolve_structure_templates(data_dir, &struct_json);
-                let mut loaded_ids = Vec::new();
+                let mut valid_ids = Vec::new();
                 for tpl_id in candidate_templates {
-                    if !templates.contains_key(&tpl_id) {
-                        let Some(nbt_path) = Self::resolve_template_path(data_dir, &tpl_id) else {
-                            continue;
-                        };
-                        if !nbt_path.is_file() {
-                            continue;
-                        }
-                        if let Ok(tpl) = StructureTemplate::from_file(&tpl_id, &nbt_path) {
-                            templates.insert(tpl_id.clone(), tpl);
-                        } else {
-                            continue;
-                        }
+                    if pending_templates.contains_key(&tpl_id) {
+                        valid_ids.push(tpl_id);
+                        continue;
                     }
-                    loaded_ids.push(tpl_id);
+                    let Some(nbt_path) = Self::resolve_template_path(data_dir, &tpl_id) else {
+                        continue;
+                    };
+                    if !nbt_path.is_file() {
+                        continue;
+                    }
+                    pending_templates.insert(tpl_id.clone(), nbt_path);
+                    valid_ids.push(tpl_id);
                 }
 
-                if !loaded_ids.is_empty() {
-                    rules.push(StructureRule {
+                if !valid_ids.is_empty() {
+                    raw_rules.push(RawRule {
                         id: struct_id.to_owned(),
-                        templates: loaded_ids,
+                        valid_ids,
                         biomes,
                         spacing,
                         separation,
                         salt,
-                        y_offset: 0,
                     });
                 }
             }
         }
 
-        let loot_tables = LootTableRegistry::load_chests_from_datapack(data_dir);
+        let pending_vec: Vec<(String, PathBuf)> = pending_templates.into_iter().collect();
+        let (templates, loot_tables) = rayon::join(
+            || {
+                use rayon::prelude::*;
+                pending_vec
+                    .into_par_iter()
+                    .filter_map(|(tpl_id, nbt_path)| {
+                        StructureTemplate::from_file(&tpl_id, &nbt_path)
+                            .ok()
+                            .map(|tpl| (tpl_id, tpl))
+                    })
+                    .collect::<HashMap<_, _>>()
+            },
+            || LootTableRegistry::load_chests_from_datapack(data_dir),
+        );
+
+        let rules = raw_rules
+            .into_iter()
+            .filter_map(|raw| {
+                let loaded_ids: Vec<String> = raw
+                    .valid_ids
+                    .into_iter()
+                    .filter(|tid| templates.contains_key(tid))
+                    .collect();
+                (!loaded_ids.is_empty()).then_some(StructureRule {
+                    id: raw.id,
+                    templates: loaded_ids,
+                    biomes: raw.biomes,
+                    spacing: raw.spacing,
+                    separation: raw.separation,
+                    salt: raw.salt,
+                    y_offset: 0,
+                })
+            })
+            .collect();
+
         Self {
             templates,
             rules,

@@ -17,7 +17,7 @@ use super::anti_xray::AntiXrayEngine;
 use super::anvil::RegionStorage;
 use super::chunk::{Chunk, OVERWORLD_SECTIONS};
 use super::error::{Result, WorldError};
-use super::generator::ChunkGenerator;
+use super::generator::{ChunkGenerator, ChunkWgHeights};
 use super::light::{ChunkBlockView, ChunkLightData, LightWorld};
 
 type TerrainNotify = (Arc<Chunk>, Vec<oneshot::Sender<Arc<Chunk>>>);
@@ -32,6 +32,57 @@ pub type ChunkHandle = Arc<RwLock<Chunk>>;
 
 /// Maximum number of `TERRAIN`-stage prototype chunks retained in memory for neighbor reuse.
 const MAX_TERRAIN_CACHE_CHUNKS: usize = 2048;
+
+/// Maximum number of border `ProtoChunk`s retained in the staged `Terrain -> Features -> Full` cache.
+const MAX_PROTO_CACHE_CHUNKS: usize = 2048;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProtoStatus {
+    Terrain,
+    Features,
+}
+
+#[derive(Clone)]
+struct ProtoChunk {
+    chunk: Chunk,
+    status: ProtoStatus,
+    heights: ChunkWgHeights,
+    seq: u64,
+}
+
+/// Bounded LRU cache of border prototype chunks (`Terrain` and `Features`) waiting for all
+/// 3×3 neighbors to finish `Features` before promotion to `Full`.
+#[derive(Default)]
+struct ProtoCache {
+    map: HashMap<ChunkPos, ProtoChunk>,
+    order: VecDeque<(ChunkPos, u64)>,
+    next_seq: u64,
+}
+
+impl ProtoCache {
+    fn insert(&mut self, pos: ChunkPos, mut pc: ProtoChunk) {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        pc.seq = self.next_seq;
+        self.map.insert(pos, pc);
+        self.order.push_back((pos, self.next_seq));
+    }
+
+    fn evict_excess(&mut self, max_chunks: usize) {
+        while self.map.len() > max_chunks {
+            let Some((pos, seq)) = self.order.pop_front() else {
+                break;
+            };
+            if self.map.get(&pos).is_some_and(|p| p.seq == seq) {
+                self.map.remove(&pos);
+            }
+        }
+        // Compact stale queue entries if the queue grows well past live map size.
+        if self.order.len() > max_chunks * 4 + 256 {
+            self.order
+                .retain(|(pos, seq)| self.map.get(pos).is_some_and(|p| p.seq == *seq));
+        }
+    }
+}
 
 /// Bounded FIFO cache of immutable `TERRAIN`-stage chunks shared across neighboring chunks'
 /// feature decoration passes (eliminates 5×5 / 3×3 redundant 3D noise evaluation).
@@ -192,6 +243,8 @@ pub struct ChunkManager {
     in_flight: StdMutex<HashMap<ChunkPos, Vec<oneshot::Sender<Result<ChunkHandle>>>>>,
     terrain_cache: RwLock<TerrainCache>,
     terrain_in_flight: StdMutex<HashMap<ChunkPos, Vec<oneshot::Sender<Arc<Chunk>>>>>,
+    proto_cache: StdMutex<ProtoCache>,
+    proto_stage_lock: tokio::sync::Mutex<()>,
     generator: Arc<dyn ChunkGenerator>,
     io: Option<IoWorker>,
     anti_xray: Option<Arc<AntiXrayEngine>>,
@@ -205,6 +258,8 @@ impl ChunkManager {
             in_flight: StdMutex::new(HashMap::new()),
             terrain_cache: RwLock::new(TerrainCache::default()),
             terrain_in_flight: StdMutex::new(HashMap::new()),
+            proto_cache: StdMutex::new(ProtoCache::default()),
+            proto_stage_lock: tokio::sync::Mutex::new(()),
             generator,
             io: None,
             anti_xray: None,
@@ -233,6 +288,8 @@ impl ChunkManager {
             in_flight: StdMutex::new(HashMap::new()),
             terrain_cache: RwLock::new(TerrainCache::default()),
             terrain_in_flight: StdMutex::new(HashMap::new()),
+            proto_cache: StdMutex::new(ProtoCache::default()),
+            proto_stage_lock: tokio::sync::Mutex::new(()),
             generator,
             io: Some(io),
             anti_xray: None,
@@ -454,6 +511,235 @@ impl ChunkManager {
         result
     }
 
+    /// Generates all `targets` via the staged `Terrain -> Features -> Full` prototype pipeline
+    /// using 3×3 checkerboard coloring (`(cx.rem_euclid(3), cz.rem_euclid(3))`) so each chunk
+    /// runs `decorate_single_chunk` at most once across its entire lifetime (eliminating 9×
+    /// redundant decoration) while preserving full 3×3 cross-chunk feature spillovers.
+    async fn generate_staged_batch(&self, targets: &[ChunkPos]) -> Vec<(ChunkPos, Chunk)> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let _stage_guard = self.proto_stage_lock.lock().await;
+
+        let mut features_needed: Vec<ChunkPos> = Vec::new();
+        let mut features_seen: HashSet<ChunkPos> = HashSet::new();
+        let mut terrain_needed: Vec<ChunkPos> = Vec::new();
+        let mut terrain_seen: HashSet<ChunkPos> = HashSet::new();
+        let mut full_context_chunks: HashMap<ChunkPos, ProtoChunk> = HashMap::new();
+        let mut checked_out: HashMap<ChunkPos, ProtoChunk> = HashMap::new();
+
+        {
+            let full_chunks = self.chunks.read().expect("chunks lock poisoned");
+            let mut proto = self.proto_cache.lock().expect("proto_cache lock poisoned");
+
+            // 1. Every chunk in `targets ± 1` must complete `Features` so all spillovers
+            //    into every target chunk are applied before promotion to `Full`.
+            for &target in targets {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let nb = ChunkPos::new(target.x + dx, target.z + dz);
+                        if !features_seen.insert(nb) || full_chunks.contains_key(&nb) {
+                            continue;
+                        }
+                        let already_featured = proto
+                            .map
+                            .get(&nb)
+                            .is_some_and(|p| p.status == ProtoStatus::Features);
+                        if !already_featured {
+                            features_needed.push(nb);
+                        }
+                    }
+                }
+            }
+
+            // 2. Gather every chunk touched by `features_needed ± 1` (plus `targets`).
+            let mut needed_positions: HashSet<ChunkPos> =
+                HashSet::with_capacity(features_needed.len() * 2 + targets.len());
+            for &t in targets {
+                needed_positions.insert(t);
+            }
+            for &fc in &features_needed {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        needed_positions.insert(ChunkPos::new(fc.x + dx, fc.z + dz));
+                    }
+                }
+            }
+
+            for pos in needed_positions {
+                if let Some(pc) = proto.map.remove(&pos) {
+                    checked_out.insert(pos, pc);
+                } else if let Some(handle) = full_chunks.get(&pos) {
+                    // Read-only context copy for an already-`Full` chunk (e.g. loaded from disk
+                    // or previously promoted before proto eviction); writes to it are discarded.
+                    let cloned = handle.read().expect("chunk lock poisoned").clone();
+                    let heights = ChunkWgHeights::from_chunk(&cloned);
+                    full_context_chunks.insert(
+                        pos,
+                        ProtoChunk {
+                            chunk: cloned,
+                            status: ProtoStatus::Features,
+                            heights,
+                            seq: 0,
+                        },
+                    );
+                } else if terrain_seen.insert(pos) {
+                    terrain_needed.push(pos);
+                }
+            }
+        }
+
+        let generator = Arc::clone(&self.generator);
+        let targets_owned = targets.to_vec();
+        let (finalized, remaining_proto) = tokio::task::spawn_blocking(move || {
+            use rayon::prelude::*;
+
+            // 3. Generate missing `Terrain` prototype chunks + `TERRAIN`-stage heightmaps in parallel.
+            if !terrain_needed.is_empty() {
+                let generated_terrain: Vec<(ChunkPos, ProtoChunk)> = terrain_needed
+                    .into_par_iter()
+                    .map(|pos| {
+                        let chunk = generator.generate_terrain(pos);
+                        let heights = ChunkWgHeights::from_chunk(&chunk);
+                        (
+                            pos,
+                            ProtoChunk {
+                                chunk,
+                                status: ProtoStatus::Terrain,
+                                heights,
+                                seq: 0,
+                            },
+                        )
+                    })
+                    .collect();
+                for (pos, pc) in generated_terrain {
+                    checked_out.insert(pos, pc);
+                }
+            }
+
+            // 4. Partition `features_needed` into 9 disjoint 3×3 checkerboard phases.
+            let mut phases: [Vec<ChunkPos>; 9] = std::array::from_fn(|_| Vec::new());
+            for pos in features_needed {
+                let phase = (pos.z.rem_euclid(3) * 3 + pos.x.rem_euclid(3)) as usize;
+                phases[phase].push(pos);
+            }
+            for phase in &mut phases {
+                phase.sort_unstable_by_key(|p| (p.z, p.x));
+            }
+
+            // 5. Run all 9 checkerboard phases; within each phase every center's 3×3 grid is
+            //    disjoint and runs lock-free in parallel on Rayon.
+            for phase in phases {
+                if phase.is_empty() {
+                    continue;
+                }
+                let mut bundles = Vec::with_capacity(phase.len());
+                for center in phase {
+                    let mut grid = Vec::with_capacity(9);
+                    let mut meta = Vec::with_capacity(9);
+                    let mut ws_48 = vec![0i32; 48 * 48];
+                    let mut of_48 = vec![0i32; 48 * 48];
+                    for dz in -1..=1 {
+                        let gz = (dz + 1) as usize;
+                        for dx in -1..=1 {
+                            let gx = (dx + 1) as usize;
+                            let nb = ChunkPos::new(center.x + dx, center.z + dz);
+                            let (pc, owned) = if let Some(pc) = checked_out.remove(&nb) {
+                                (pc, true)
+                            } else if let Some(ctx_pc) = full_context_chunks.get(&nb) {
+                                (ctx_pc.clone(), false)
+                            } else {
+                                let chunk = generator.generate_terrain(nb);
+                                let heights = ChunkWgHeights::from_chunk(&chunk);
+                                (
+                                    ProtoChunk {
+                                        chunk,
+                                        status: ProtoStatus::Terrain,
+                                        heights,
+                                        seq: 0,
+                                    },
+                                    true,
+                                )
+                            };
+                            for lz in 0..16usize {
+                                let dst_row = (gz * 16 + lz) * 48 + gx * 16;
+                                let src_row = lz * 16;
+                                ws_48[dst_row..dst_row + 16].copy_from_slice(
+                                    &pc.heights.world_surface_wg[src_row..src_row + 16],
+                                );
+                                of_48[dst_row..dst_row + 16].copy_from_slice(
+                                    &pc.heights.ocean_floor_wg[src_row..src_row + 16],
+                                );
+                            }
+                            grid.push(pc.chunk);
+                            meta.push((nb, pc.status, pc.heights, owned));
+                        }
+                    }
+                    bundles.push((center, grid, meta, ws_48, of_48));
+                }
+
+                let decorated: Vec<_> = bundles
+                    .into_par_iter()
+                    .map(|(center, mut grid, meta, ws_48, of_48)| {
+                        generator.decorate_single_chunk(center, &mut grid, &ws_48, &of_48);
+                        (center, grid, meta)
+                    })
+                    .collect();
+
+                for (center, grid, meta) in decorated {
+                    for (chunk, (nb, status, heights, owned)) in grid.into_iter().zip(meta) {
+                        if owned {
+                            let new_status = if nb == center {
+                                ProtoStatus::Features
+                            } else {
+                                status
+                            };
+                            checked_out.insert(
+                                nb,
+                                ProtoChunk {
+                                    chunk,
+                                    status: new_status,
+                                    heights,
+                                    seq: 0,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+
+            // 6. Remove completed targets for promotion to `Full` and finalize in parallel.
+            let mut to_finalize = Vec::with_capacity(targets_owned.len());
+            for pos in targets_owned {
+                if let Some(pc) = checked_out.remove(&pos) {
+                    to_finalize.push((pos, pc.chunk));
+                }
+            }
+            let finalized: Vec<(ChunkPos, Chunk)> = to_finalize
+                .into_par_iter()
+                .map(|(pos, mut chunk)| {
+                    generator.finalize_full_chunk(&mut chunk);
+                    (pos, chunk)
+                })
+                .collect();
+
+            (finalized, checked_out)
+        })
+        .await
+        .unwrap_or_default();
+
+        // 7. Return remaining border prototypes (`Terrain` / `Features`) with bounded LRU eviction.
+        {
+            let mut proto = self.proto_cache.lock().expect("proto_cache lock poisoned");
+            for (pos, pc) in remaining_proto {
+                proto.insert(pos, pc);
+            }
+            proto.evict_excess(MAX_PROTO_CACHE_CHUNKS);
+        }
+
+        finalized
+    }
+
     /// Generates all uncached chunks in `positions` in parallel across Rayon worker threads
     /// using the staged `TERRAIN` cache and `in_flight` deduplication.
     pub async fn preload_chunks_parallel(&self, positions: &[ChunkPos]) -> usize {
@@ -470,6 +756,109 @@ impl ChunkManager {
         tokio::spawn(async move {
             let _ = mgr.ensure_tickets_loaded(&positions).await;
         });
+    }
+
+    /// Streams distance-ordered `positions` in small micro-batches of `micro_batch_size` chunks,
+    /// committing each micro-batch into `self.chunks` immediately so nearby chunks begin lighting
+    /// and packet delivery without waiting for outer rings. Before each micro-batch, positions
+    /// where `keep(pos)` returns `false` (e.g. player flew away) are skipped.
+    pub fn schedule_chunks_streaming<F>(
+        self: &Arc<Self>,
+        positions: Vec<ChunkPos>,
+        micro_batch_size: usize,
+        keep: F,
+    ) where
+        F: Fn(ChunkPos) -> bool + Send + Sync + 'static,
+    {
+        if positions.is_empty() {
+            return;
+        }
+        let batch_size = micro_batch_size.max(1);
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            for chunk_slice in positions.chunks(batch_size) {
+                let batch: Vec<ChunkPos> = chunk_slice
+                    .iter()
+                    .copied()
+                    .filter(|&pos| keep(pos) && !mgr.is_loaded_sync(pos))
+                    .collect();
+                if !batch.is_empty() {
+                    let _ = mgr.ensure_tickets_loaded(&batch).await;
+                }
+            }
+        });
+    }
+
+    /// Inserts a completed batch of chunks into `self.chunks`, releases their `in_flight`
+    /// waiters immediately, and invalidates cached packets of already-loaded 3×3 neighbors.
+    fn commit_loaded_chunks(&self, batch: Vec<(ChunkPos, Chunk)>) -> usize {
+        if batch.is_empty() {
+            return 0;
+        }
+        let total = batch.len();
+        let mut inserted: Vec<(ChunkPos, ChunkHandle)> = Vec::with_capacity(total);
+        let mut inserted_positions: HashSet<ChunkPos> = HashSet::with_capacity(total);
+        let mut stale_neighbours: Vec<(ChunkPos, ChunkHandle)> = Vec::new();
+        {
+            let mut guard = self.chunks.write().expect("chunks lock poisoned");
+            for (pos, chunk) in batch {
+                let handle = match guard.entry(pos) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let h = Arc::new(RwLock::new(chunk));
+                        e.insert(Arc::clone(&h));
+                        inserted_positions.insert(pos);
+                        h
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => Arc::clone(e.get()),
+                };
+                inserted.push((pos, handle));
+            }
+            let mut seen = HashSet::new();
+            for &pos in &inserted_positions {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dz == 0 {
+                            continue;
+                        }
+                        let nb = ChunkPos::new(pos.x + dx, pos.z + dz);
+                        if !inserted_positions.contains(&nb)
+                            && seen.insert(nb)
+                            && let Some(handle) = guard.get(&nb)
+                        {
+                            stale_neighbours.push((nb, Arc::clone(handle)));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Release `in_flight` entries and notify any concurrent `get_or_load_chunk` waiters.
+        let mut notifications: Vec<(ChunkHandle, Vec<oneshot::Sender<Result<ChunkHandle>>>)> =
+            Vec::new();
+        {
+            let mut inflight = self.in_flight.lock().expect("in_flight lock poisoned");
+            for (pos, handle) in inserted {
+                if let Some(waiters) = inflight.remove(&pos)
+                    && !waiters.is_empty()
+                {
+                    notifications.push((handle, waiters));
+                }
+            }
+        }
+        for (handle, waiters) in notifications {
+            for tx in waiters {
+                let _ = tx.send(Ok(Arc::clone(&handle)));
+            }
+        }
+
+        stale_neighbours.sort_by_key(|(p, _)| (p.x, p.z));
+        for (_, handle) in stale_neighbours {
+            handle
+                .write()
+                .expect("chunk lock poisoned")
+                .invalidate_cached_packet();
+        }
+        inserted_positions.len()
     }
 
     /// Ensures all `positions` are loaded in memory using a deduplicated two-stage pipeline:
@@ -530,8 +919,14 @@ impl ChunkManager {
             }
         }
 
+        // Commit disk-hit chunks into `self.chunks` immediately so players receive saved chunks
+        // without waiting behind newly generated siblings in the same batch.
+        let mut newly_inserted = self.commit_loaded_chunks(loaded_from_disk);
+
         let generated: Vec<(ChunkPos, Chunk)> = if to_generate.is_empty() {
             Vec::new()
+        } else if self.generator.supports_staged_decoration() {
+            self.generate_staged_batch(&to_generate).await
         } else {
             let radius = self.generator.terrain_radius();
             if radius > 0 {
@@ -577,61 +972,7 @@ impl ChunkManager {
             }
         };
 
-        let total = loaded_from_disk.len() + generated.len();
-        let mut inserted: Vec<(ChunkPos, ChunkHandle)> = Vec::with_capacity(total);
-        let mut inserted_positions: HashSet<ChunkPos> = HashSet::with_capacity(total);
-        let mut stale_neighbours: Vec<(ChunkPos, ChunkHandle)> = Vec::new();
-        {
-            let mut guard = self.chunks.write().expect("chunks lock poisoned");
-            for (pos, chunk) in loaded_from_disk.into_iter().chain(generated) {
-                let handle = match guard.entry(pos) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let h = Arc::new(RwLock::new(chunk));
-                        e.insert(Arc::clone(&h));
-                        inserted_positions.insert(pos);
-                        h
-                    }
-                    std::collections::hash_map::Entry::Occupied(e) => Arc::clone(e.get()),
-                };
-                inserted.push((pos, handle));
-            }
-            let mut seen = HashSet::new();
-            for &pos in &inserted_positions {
-                for dz in -1..=1 {
-                    for dx in -1..=1 {
-                        if dx == 0 && dz == 0 {
-                            continue;
-                        }
-                        let nb = ChunkPos::new(pos.x + dx, pos.z + dz);
-                        if !inserted_positions.contains(&nb)
-                            && seen.insert(nb)
-                            && let Some(handle) = guard.get(&nb)
-                        {
-                            stale_neighbours.push((nb, Arc::clone(handle)));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Release `in_flight` entries and notify any concurrent `get_or_load_chunk` waiters.
-        let mut notifications: Vec<(ChunkHandle, Vec<oneshot::Sender<Result<ChunkHandle>>>)> =
-            Vec::new();
-        {
-            let mut inflight = self.in_flight.lock().expect("in_flight lock poisoned");
-            for (pos, handle) in inserted {
-                if let Some(waiters) = inflight.remove(&pos)
-                    && !waiters.is_empty()
-                {
-                    notifications.push((handle, waiters));
-                }
-            }
-        }
-        for (handle, waiters) in notifications {
-            for tx in waiters {
-                let _ = tx.send(Ok(Arc::clone(&handle)));
-            }
-        }
+        newly_inserted += self.commit_loaded_chunks(generated);
 
         // Await chunks another caller was already loading/generating (after notifying our own
         // waiters, so concurrent callers can never deadlock on each other's claims).
@@ -645,14 +986,7 @@ impl ChunkManager {
             }
         }
 
-        stale_neighbours.sort_by_key(|(p, _)| (p.x, p.z));
-        for (_, handle) in stale_neighbours {
-            handle
-                .write()
-                .expect("chunk lock poisoned")
-                .invalidate_cached_packet();
-        }
-        inserted_positions.len()
+        newly_inserted
     }
 
     /// Returns a loaded chunk immediately if cached, or loads it from disk / generates it
@@ -758,6 +1092,13 @@ impl ChunkManager {
             && let Some(disk_chunk) = io.load(pos).await?
         {
             return Ok(disk_chunk);
+        }
+
+        if self.generator.supports_staged_decoration() {
+            let mut batch = self.generate_staged_batch(&[pos]).await;
+            if let Some((_, chunk)) = batch.pop() {
+                return Ok(chunk);
+            }
         }
 
         let radius = self.generator.terrain_radius();
@@ -1500,6 +1841,213 @@ mod tests {
 
         assert_eq!(build(false).await, ore);
         assert_eq!(build(true).await, state("minecraft:deepslate"));
+    }
+
+    #[tokio::test]
+    async fn staged_prototype_pipeline_is_deterministic_and_preserves_cross_chunk_boundaries() {
+        let data_dir = std::path::Path::new("assets/vanilla/26.3/data");
+        if !data_dir.is_dir() {
+            return;
+        }
+        let overworld_pack = super::super::OverworldDataPack::load_from_datapack(data_dir);
+        let structures = Arc::new(super::super::StructureRegistry::load_from_vanilla_datapack(
+            data_dir,
+        ));
+        let worldgen = Arc::new(
+            super::super::NoiseChunkGenerator::from_datapack(42, overworld_pack, structures)
+                .with_vanilla_density_pipeline(data_dir),
+        );
+        assert!(worldgen.supports_staged_decoration());
+
+        let origin = worldgen.spawn_origin_chunk();
+        let mut grid_3x3 = Vec::with_capacity(9);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                grid_3x3.push(ChunkPos::new(origin.x + dx, origin.z + dz));
+            }
+        }
+
+        // Batch load entire 3x3 region at once
+        let mgr_batch = ChunkManager::in_memory(Arc::clone(&worldgen) as Arc<dyn ChunkGenerator>);
+        assert_eq!(mgr_batch.ensure_tickets_loaded(&grid_3x3).await, 9);
+
+        // Incremental load: load left 2 columns first, then right column (crosses active seam!)
+        let mgr_inc = ChunkManager::in_memory(Arc::clone(&worldgen) as Arc<dyn ChunkGenerator>);
+        let left: Vec<ChunkPos> = grid_3x3
+            .iter()
+            .copied()
+            .filter(|p| p.x <= origin.x)
+            .collect();
+        let right: Vec<ChunkPos> = grid_3x3
+            .iter()
+            .copied()
+            .filter(|p| p.x > origin.x)
+            .collect();
+        assert_eq!(mgr_inc.ensure_tickets_loaded(&left).await, 6);
+        assert_eq!(mgr_inc.ensure_tickets_loaded(&right).await, 3);
+
+        // Second fresh batch run must be 100% bit-for-bit identical (deterministic checkerboard)
+        let mgr_batch2 = ChunkManager::in_memory(Arc::clone(&worldgen) as Arc<dyn ChunkGenerator>);
+        assert_eq!(mgr_batch2.ensure_tickets_loaded(&grid_3x3).await, 9);
+
+        let mut total_blocks = 0usize;
+        let mut seam_inc_diffs = 0usize;
+        let mut standalone_diffs = 0usize;
+        for &pos in &grid_3x3 {
+            let h1 = mgr_batch.get_loaded_sync(pos).unwrap();
+            let h2 = mgr_batch2.get_loaded_sync(pos).unwrap();
+            let hi = mgr_inc.get_loaded_sync(pos).unwrap();
+            let c1 = h1.read().unwrap();
+            let c2 = h2.read().unwrap();
+            let ci = hi.read().unwrap();
+            for y in -64..320 {
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        total_blocks += 1;
+                        let b1 = c1.get_block(lx, y, lz);
+                        let b2 = c2.get_block(lx, y, lz);
+                        let bi = ci.get_block(lx, y, lz);
+                        assert_eq!(
+                            b1,
+                            b2,
+                            "staged pipeline must be deterministic at ({}, {}, {})",
+                            pos.x * 16 + lx as i32,
+                            y,
+                            pos.z * 16 + lz as i32
+                        );
+                        if b1 != bi {
+                            seam_inc_diffs += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Also compare center chunk against standalone 5x5 `generate_chunk`.
+        // Different neighbor decoration order (checkerboard vs (-1,-1)..(+1,+1)) can only affect
+        // overlapping cross-chunk features (e.g. adjacent dark oaks or lush cave clay/moss), < 1%.
+        let standalone_center = worldgen.generate_chunk(origin);
+        let h_center = mgr_batch.get_loaded_sync(origin).unwrap();
+        let c_center = h_center.read().unwrap();
+        for y in -64..320 {
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    if c_center.get_block(lx, y, lz) != standalone_center.get_block(lx, y, lz) {
+                        standalone_diffs += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            seam_inc_diffs * 100 < total_blocks,
+            "excessive incremental seam diff: {seam_inc_diffs}/{total_blocks}"
+        );
+        assert!(
+            standalone_diffs * 100 < 98_304,
+            "excessive standalone diff at origin: {standalone_diffs}/98304"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_loaded_chunks_commit_before_newly_generated_siblings() {
+        use std::sync::Barrier;
+
+        let dir =
+            std::env::temp_dir().join(format!("zcraft_w5_disk_fast_commit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let saved_pos = ChunkPos::new(0, 0);
+        let gen_pos = ChunkPos::new(1, 0);
+
+        // 1. Persist `saved_pos` to disk using a clean manager.
+        {
+            let prep =
+                ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
+                    .unwrap();
+            let h = prep.get_or_load_chunk(saved_pos).await.unwrap();
+            h.write()
+                .unwrap()
+                .set_block(0, -48, 0, state("minecraft:stone"));
+            assert_eq!(prep.save_dirty_chunks().await.unwrap(), 1);
+        }
+
+        // 2. Reopen with a blocking generator that stalls `gen_pos` on a barrier.
+        struct BlockingGen {
+            entered: Arc<Barrier>,
+            release: Arc<Barrier>,
+        }
+        impl ChunkGenerator for BlockingGen {
+            fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
+                self.entered.wait();
+                self.release.wait();
+                SuperflatGenerator::default().generate_chunk(pos)
+            }
+        }
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let mgr = Arc::new(
+            ChunkManager::with_region_dir(
+                dir.clone(),
+                Arc::new(BlockingGen {
+                    entered: Arc::clone(&entered),
+                    release: Arc::clone(&release),
+                }),
+            )
+            .unwrap(),
+        );
+
+        let mgr_task = Arc::clone(&mgr);
+        let task =
+            tokio::spawn(
+                async move { mgr_task.ensure_tickets_loaded(&[saved_pos, gen_pos]).await },
+            );
+
+        // Wait until `gen_pos` has entered generation; `saved_pos` MUST already be committed.
+        tokio::task::spawn_blocking(move || entered.wait())
+            .await
+            .unwrap();
+        assert!(
+            mgr.is_loaded_sync(saved_pos),
+            "disk-loaded chunk must commit before sibling generation completes"
+        );
+        assert!(
+            !mgr.is_loaded_sync(gen_pos),
+            "blocking sibling should not be loaded yet"
+        );
+
+        tokio::task::spawn_blocking(move || release.wait())
+            .await
+            .unwrap();
+        assert_eq!(task.await.unwrap(), 2);
+        assert!(mgr.is_loaded_sync(gen_pos));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn streaming_microbatches_cancel_stale_positions() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mgr = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let keep_outer = Arc::new(AtomicBool::new(false));
+        let keep_flag = Arc::clone(&keep_outer);
+        let near = ChunkPos::new(0, 0);
+        let far = ChunkPos::new(10, 0);
+        mgr.schedule_chunks_streaming(vec![near, far], 1, move |pos| {
+            pos == near || keep_flag.load(Ordering::Acquire)
+        });
+
+        for _ in 0..50 {
+            if mgr.is_loaded_sync(near) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(mgr.is_loaded_sync(near));
+        assert!(
+            !mgr.is_loaded_sync(far),
+            "stale out-of-range chunk must be skipped before generation"
+        );
     }
 
     #[tokio::test]
