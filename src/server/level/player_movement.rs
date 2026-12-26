@@ -33,11 +33,7 @@ impl ServerLevel {
             return None;
         }
         let mut collider = self.entities.collider(id)?;
-        if player.fall_flying {
-            collider.height = 0.6;
-        } else if player.sneaking {
-            collider.height = 1.5;
-        }
+        collider.height = player.body_height();
         let dim = self.entities.dimension(id)?;
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);

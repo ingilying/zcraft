@@ -1838,18 +1838,16 @@ impl ServerLevel {
                     (
                         crate::protocol::entity_data::DATA_SHARED_FLAGS,
                         crate::protocol::entity_data::EntityDataValue::Byte(
-                            crate::protocol::entity_data::shared_flags(
-                                false,
-                                p.sneaking,
-                                p.sprinting,
+                            p.shared_flags(
+                                self.entities
+                                    .living(target_id)
+                                    .is_some_and(|l| l.fire_ticks > 0),
                             ),
                         ),
                     ),
                     (
                         crate::protocol::entity_data::DATA_POSE,
-                        crate::protocol::entity_data::EntityDataValue::Pose(
-                            crate::protocol::entity_data::player_pose(p.sneaking),
-                        ),
+                        crate::protocol::entity_data::EntityDataValue::Pose(p.pose()),
                     ),
                     (
                         crate::protocol::entity_data::DATA_LIVING_FLAGS,

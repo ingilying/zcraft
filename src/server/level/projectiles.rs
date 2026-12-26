@@ -29,13 +29,21 @@ impl ServerLevel {
         let (dim, pos, yaw, pitch) = if let Some((dim, pos, yaw, pitch)) =
             shooter_id.and_then(|id| {
                 self.entities
-                    .query_one::<(&EntityIdentity, &Transform)>(id)
+                    .query_one::<(
+                        &EntityIdentity,
+                        &Transform,
+                        Option<&crate::entity::PlayerState>,
+                    )>(id)
                     .get()
                     .ok()
-                    .map(|(ident, tf)| {
+                    .map(|(ident, tf, player)| {
                         (
                             ident.dimension.clone(),
-                            Vec3::new(tf.position.x, tf.position.y + 1.5, tf.position.z),
+                            Vec3::new(
+                                tf.position.x,
+                                tf.position.y + player.map_or(1.5, |p| p.eye_height() - 0.1),
+                                tf.position.z,
+                            ),
                             tf.yaw,
                             tf.pitch,
                         )

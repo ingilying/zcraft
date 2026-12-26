@@ -189,6 +189,8 @@ impl PlayerBundle {
                 portal_cooldown: 0,
                 sneaking: false,
                 sprinting: false,
+                swimming: false,
+                restricted_pose: None,
                 flying: false,
                 skin_parts: 0,
                 main_hand: 1,

@@ -59,7 +59,7 @@ impl ServerLevel {
             4.5
         };
         let mut eye = tf.position;
-        eye.y += if player.sneaking { 1.27 } else { 1.62 };
+        eye.y += player.eye_height();
         let distance = |point: f64, block: i32| {
             let start = f64::from(block);
             point - point.clamp(start, start + 1.0)

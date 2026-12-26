@@ -205,6 +205,9 @@ pub struct PlayerData {
     pub portal_cooldown: u32,
     pub sneaking: bool,
     pub sprinting: bool,
+    pub swimming: bool,
+    /// Forced crouch or crawl when there is no clearance to stand.
+    pub(crate) restricted_pose: Option<u8>,
     pub flying: bool,
     pub skin_parts: u8,
     pub main_hand: u8,
@@ -237,6 +240,52 @@ pub struct PlayerData {
     pub riding_vehicle_id: Option<EntityId>,
     /// Unconfirmed server-initiated teleport ID; incoming `PlayerMove` packets are ignored until confirmed.
     pub pending_teleport_id: Option<i32>,
+}
+
+impl PlayerData {
+    pub fn pose(&self) -> u8 {
+        use crate::protocol::entity_data::*;
+        if self.sleeping_pos.is_some() {
+            POSE_SLEEPING
+        } else if self.swimming {
+            POSE_SWIMMING
+        } else if self.fall_flying {
+            POSE_FALL_FLYING
+        } else {
+            self.restricted_pose
+                .unwrap_or_else(|| player_pose(self.sneaking && !self.flying))
+        }
+    }
+
+    pub fn eye_height(&self) -> f64 {
+        use crate::protocol::entity_data::*;
+        match self.pose() {
+            POSE_FALL_FLYING | POSE_SWIMMING => 0.4,
+            POSE_CROUCHING => 1.27,
+            POSE_SLEEPING => 0.2,
+            _ => 1.62,
+        }
+    }
+
+    pub fn body_height(&self) -> f64 {
+        use crate::protocol::entity_data::*;
+        match self.pose() {
+            POSE_FALL_FLYING | POSE_SWIMMING => 0.6,
+            POSE_CROUCHING => 1.5,
+            POSE_SLEEPING => 0.2,
+            _ => 1.8,
+        }
+    }
+
+    pub(crate) fn shared_flags(&self, fire: bool) -> u8 {
+        crate::protocol::entity_data::shared_flags_full(
+            fire,
+            self.sneaking,
+            self.sprinting,
+            self.swimming,
+            self.fall_flying,
+        )
+    }
 }
 
 /// Dropped-item state attached to `ItemEntity` instances.

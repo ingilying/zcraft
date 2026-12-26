@@ -838,3 +838,53 @@ async fn water_prefers_the_nearest_drop_over_a_flat_floor() {
     let state = level.get_world_block(src.offset(2, -1, 0)).await;
     assert!(BlockStateTable::global().has_property(state, "level", "8"));
 }
+
+#[tokio::test]
+async fn submerged_sprinting_surface_swimming_and_low_clearance_crawl() {
+    use zcraft::protocol::entity_data::{POSE_STANDING, POSE_SWIMMING};
+    let (mut level, handle) = make_level();
+    let (_uuid, _rx) = join_player(&handle, 1, "Diver");
+    level.tick().await;
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let pos = Vec3::new(7.5, -48., 7.5);
+    level.set_entity_transform(1, pos, None, None, true);
+    let feet = pos.block_pos();
+    let head = feet.offset(0, 1, 0);
+    let id = |name| GameRegistries::global().block_state_id(name).unwrap();
+    let water = id("minecraft:water");
+    level.set_world_block(feet, water).await;
+    handle.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 0x40,
+    });
+    level.tick().await;
+    let pose = |level: &ServerLevel| {
+        level
+            .with_player(1, |p| (p.swimming, p.pose(), p.eye_height()))
+            .unwrap()
+    };
+    assert_eq!(pose(&level), (false, POSE_STANDING, 1.62));
+    level.set_world_block(head, water).await;
+    level.tick().await;
+    assert_eq!(pose(&level), (true, POSE_SWIMMING, 0.4));
+    level.set_world_block(head, 0).await;
+    level.tick().await;
+    assert_eq!(pose(&level), (true, POSE_SWIMMING, 0.4));
+    level.set_world_block(head, id("minecraft:stone")).await;
+    handle.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 0,
+    });
+    level.tick().await;
+    assert_eq!(pose(&level), (false, POSE_SWIMMING, 0.4));
+    handle.send(LevelAction::PlayerMove {
+        entity_id: 1,
+        position: Vec3::new(8.5, -48., 7.5),
+        yaw: None,
+        pitch: None,
+        on_ground: true,
+    });
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 8.5);
+    assert_eq!(pose(&level), (false, POSE_STANDING, 1.62));
+}

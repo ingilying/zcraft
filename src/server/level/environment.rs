@@ -146,19 +146,8 @@ impl ServerLevel {
                 }
 
                 // Sample eye block and AABB blocks synchronously via local chunk cache.
-                let mut body = col.bounding_box(pos);
-                let eye_y = pos.y
-                    + if player_opt.is_some_and(|p| p.fall_flying) {
-                        body.max_y = pos.y + 0.6;
-                        0.4
-                    } else if sneaking {
-                        body.max_y = pos.y + 1.5;
-                        1.27
-                    } else if player_opt.is_some() {
-                        1.62
-                    } else {
-                        height * 0.85
-                    };
+                let body = col.bounding_box(pos);
+                let eye_y = pos.y + player_opt.map_or(height * 0.85, |p| p.eye_height());
                 let eye_bp = BlockPos::new(
                     pos.x.floor() as i32,
                     eye_y.floor() as i32,
@@ -291,7 +280,10 @@ impl ServerLevel {
                 if was_on_fire != now_on_fire {
                     entries.push((
                         DATA_SHARED_FLAGS,
-                        EntityDataValue::Byte(shared_flags(now_on_fire, sneaking, sprinting)),
+                        EntityDataValue::Byte(player_opt.map_or_else(
+                            || shared_flags(now_on_fire, sneaking, sprinting),
+                            |p| p.shared_flags(now_on_fire),
+                        )),
                     ));
                 }
 

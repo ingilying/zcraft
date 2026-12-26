@@ -318,11 +318,11 @@ impl ServerLevel {
         let Some(tf) = self.entities.transform(id) else {
             return;
         };
-        let Some(sneaking) = self.with_player(id, |p| p.sneaking) else {
+        let Some(eye_height) = self.with_player(id, |p| p.eye_height()) else {
             return;
         };
         let mut pos = tf.position;
-        pos.y += if sneaking { 1.27 } else { 1.62 } - 0.3;
+        pos.y += eye_height - 0.3;
         let mut velocity = crate::entity::launch_velocity(tf.yaw, tf.pitch, 0.3);
         let angle = rand::random::<f64>() * std::f64::consts::TAU;
         let spread = rand::random::<f64>() * 0.02;

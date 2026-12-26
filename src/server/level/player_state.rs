@@ -6,7 +6,7 @@ use crate::entity::{
 };
 use crate::protocol::entity_data::{
     DATA_MAIN_HAND, DATA_POSE, DATA_SHARED_FLAGS, DATA_SKIN_PARTS, EntityDataValue,
-    encode_set_entity_data, encode_set_equipment, player_pose,
+    encode_set_entity_data, encode_set_equipment,
 };
 use crate::protocol::packets::{encode_swing_animation, ids};
 
@@ -150,25 +150,12 @@ impl ServerLevel {
             .query_one::<(Option<&LivingStats>, &PlayerState)>(entity_id);
         let (living, player) = q.get().ok()?;
         let on_fire = living.is_some_and(|l| l.fire_ticks > 0);
-        let pose = if player.sleeping_pos.is_some() {
-            crate::protocol::entity_data::POSE_SLEEPING
-        } else if player.fall_flying {
-            crate::protocol::entity_data::POSE_FALL_FLYING
-        } else {
-            player_pose(player.sneaking)
-        };
         Some(vec![
             (
                 DATA_SHARED_FLAGS,
-                EntityDataValue::Byte(crate::protocol::entity_data::shared_flags_full(
-                    on_fire,
-                    player.sneaking,
-                    player.sprinting,
-                    false,
-                    player.fall_flying,
-                )),
+                EntityDataValue::Byte(player.shared_flags(on_fire)),
             ),
-            (DATA_POSE, EntityDataValue::Pose(pose)),
+            (DATA_POSE, EntityDataValue::Pose(player.pose())),
         ])
     }
 
@@ -373,7 +360,7 @@ impl ServerLevel {
             );
             return;
         }
-        let Some((slot, stack, dim, pos, sneaking, is_survival, yaw, pitch)) = self
+        let Some((slot, stack, dim, pos, eye_height, is_survival, yaw, pitch)) = self
             .entities
             .query_one::<(&EntityIdentity, &Transform, &PlayerState)>(entity_id)
             .get()
@@ -390,7 +377,7 @@ impl ServerLevel {
                     stack,
                     ident.dimension.clone(),
                     tf.position,
-                    player.sneaking,
+                    player.eye_height(),
                     player.game_mode == GameMode::Survival,
                     if y_rot.is_finite() { y_rot } else { tf.yaw },
                     if x_rot.is_finite() { x_rot } else { tf.pitch },
@@ -412,7 +399,7 @@ impl ServerLevel {
             if dim == crate::world::DIM_OVERWORLD {
                 let reach = if is_survival { 4.5 } else { 5.0 };
                 let direction = crate::entity::launch_velocity(yaw, pitch, 1.0);
-                let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+                let eye_y = pos.y + eye_height;
                 let eye = crate::core::Vec3::new(pos.x, eye_y, pos.z);
                 let end = crate::core::Vec3::new(
                     eye.x + direction.x * reach,
@@ -485,7 +472,7 @@ impl ServerLevel {
             name.as_str(),
             "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
         ) {
-            let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+            let eye_y = pos.y + eye_height;
             let yaw_rad = f64::from(yaw).to_radians();
             let pitch_rad = f64::from(pitch).to_radians();
             let dir_x = -yaw_rad.sin() * pitch_rad.cos();
@@ -765,12 +752,68 @@ impl ServerLevel {
         );
     }
 
+    /// A submerged sprint starts swimming. Continued surface contact keeps it
+    /// active. Under a low ceiling the short pose can outlast the swim flag.
+    fn update_swimming(&mut self, updates: &mut Vec<EntityId>) {
+        use crate::entity::physics::{body_fluid, eyes_in_water, is_water, resolve_block_movement};
+        use crate::protocol::entity_data::{POSE_CROUCHING, POSE_SWIMMING};
+        let mut caches = super::world_sim::DimChunkCache::new(&self.dimensions, &self.chunks);
+        for (ident, tf, col, p, living) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &mut crate::entity::Collider,
+            &mut PlayerState,
+            &LivingStats,
+        )>() {
+            let pos = tf.position;
+            let before = (p.swimming, p.pose());
+            let cache = caches.for_dim(&ident.dimension);
+            let independent = p.game_mode != GameMode::Spectator
+                && p.riding_vehicle_id.is_none()
+                && p.sleeping_pos.is_none()
+                && !living.dead;
+            p.swimming = independent
+                && p.sprinting
+                && !p.flying
+                && !p.fall_flying
+                && if p.swimming {
+                    body_fluid(col.bounding_box(pos), |bp| cache.get_block(bp)).water()
+                } else {
+                    let eye_y = pos.y + p.eye_height();
+                    let eye = crate::core::Vec3::new(pos.x, eye_y, pos.z).block_pos();
+                    is_water(cache.get_block(pos.block_pos()))
+                        && eyes_in_water(eye_y, eye, cache.get_block(eye), || {
+                            cache.get_block(eye.offset(0, 1, 0))
+                        })
+                };
+            p.restricted_pose = None;
+            let desired = p.body_height();
+            if independent && desired > col.height {
+                let rise = crate::core::Vec3::new(0., desired - col.height, 0.);
+                let hit = resolve_block_movement(col.bounding_box(pos), rise, 0., false, |bp| {
+                    cache.get_block(bp)
+                });
+                if hit.vertical_collision {
+                    p.restricted_pose = Some(if col.height + hit.delta.y >= 1.5 - 1e-7 {
+                        POSE_CROUCHING
+                    } else {
+                        POSE_SWIMMING
+                    });
+                }
+            }
+            col.height = p.body_height();
+            if before != (p.swimming, p.pose()) && !updates.contains(&ident.id) {
+                updates.push(ident.id);
+            }
+        }
+    }
+
     pub(super) fn tick_player_survival(&mut self) {
         use super::systems::survival::{SurvivalEffects, advance};
         let SurvivalEffects {
             health_packets,
             expired_effects,
-            pose_updates,
+            mut pose_updates,
             starve_ids,
             ended_use,
             completed_use,
@@ -782,6 +825,7 @@ impl ServerLevel {
             overworld_sleeping_ready,
             players,
         } = advance(&mut self.entities);
+        self.update_swimming(&mut pose_updates);
         self.profile.count(super::TickPhase::Survival, players);
 
         // Structural changes are safe once the survival query has ended.

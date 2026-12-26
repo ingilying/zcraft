@@ -440,7 +440,9 @@ impl ServerLevel {
                 spawn.y = shape.max_y;
             }
             let in_reach = self.entity_position(entity_id).is_some_and(|mut eye| {
-                eye.y += if sneaking { 1.27 } else { 1.62 };
+                eye.y += self
+                    .with_player(entity_id, |p| p.eye_height())
+                    .unwrap_or(1.62);
                 let closest = crate::core::Vec3::new(
                     eye.x.clamp(pos.x as f64, pos.x as f64 + 1.),
                     eye.y.clamp(pos.y as f64, pos.y as f64 + 1.),

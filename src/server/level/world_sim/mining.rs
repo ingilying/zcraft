@@ -49,7 +49,7 @@ impl ServerLevel {
             return;
         }
         let previous_block = self.get_world_block_in(&dim, pos).await;
-        let (game_mode, on_ground, player_pos, tool, sneaking, haste, fatigue) = {
+        let (game_mode, on_ground, player_pos, tool, eye_height, haste, fatigue) = {
             let mut q = self
                 .entities
                 .query_one::<(&Transform, &PlayerState)>(entity_id);
@@ -59,7 +59,7 @@ impl ServerLevel {
                     tf.on_ground,
                     tf.position,
                     player.inventory.held_item().clone(),
-                    player.sneaking,
+                    player.eye_height(),
                     crate::entity::effect_amplifier(&player.effects, "minecraft:haste")
                         .unwrap_or(-1)
                         + 1,
@@ -92,7 +92,7 @@ impl ServerLevel {
                     let block_name = GameRegistries::global()
                         .block_name_from_state(previous_block)
                         .unwrap_or_default();
-                    let underwater = self.is_underwater(&dim, player_pos, sneaking);
+                    let underwater = self.is_underwater(&dim, player_pos, eye_height);
                     let has_aqua =
                         crate::entity::mining::enchantment_level(&tool, "minecraft:aqua_affinity")
                             .is_some_and(|l| l > 0);
@@ -219,8 +219,8 @@ impl ServerLevel {
         );
     }
 
-    fn is_underwater(&self, dim: &str, pos: Vec3, sneaking: bool) -> bool {
-        let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+    fn is_underwater(&self, dim: &str, pos: Vec3, eye_height: f64) -> bool {
+        let eye_y = pos.y + eye_height;
         let eye = Vec3::new(pos.x, eye_y, pos.z).block_pos();
         crate::entity::physics::eyes_in_water(
             eye_y,
@@ -242,7 +242,7 @@ impl ServerLevel {
             .block_name_from_state(block_state)
             .unwrap_or_default();
         let tool = player.inventory.held_item();
-        let underwater = self.is_underwater(dim, tf.position, player.sneaking);
+        let underwater = self.is_underwater(dim, tf.position, player.eye_height());
         let has_aqua = enchantment_level(tool, "minecraft:aqua_affinity").is_some_and(|l| l > 0);
         let haste =
             (crate::entity::effect_amplifier(&player.effects, "minecraft:haste").unwrap_or(-1) + 1)
