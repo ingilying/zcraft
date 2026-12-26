@@ -144,39 +144,114 @@ fn block_range(name: &str) -> (u32, u32) {
         .unwrap_or((u32::MAX, u32::MAX))
 }
 
-fn get_prop(state: u32, key: &str) -> Option<String> {
-    BlockStateTable::global()
-        .properties(state)
-        .into_iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
+const TP_PERSISTENT_TRUE: u8 = 1;
+const TP_HAS_WATERLOGGED: u8 = 2;
+const TP_WATERLOGGED_TRUE: u8 = 4;
+
+struct TreePropTables {
+    opt_distance: Vec<i8>,
+    flags: Vec<u8>,
+    distance_slot: Vec<u16>,
+    distance_states: Vec<[u32; 7]>,
 }
 
+impl TreePropTables {
+    #[inline]
+    fn global() -> &'static Self {
+        static INSTANCE: OnceLock<TreePropTables> = OnceLock::new();
+        INSTANCE.get_or_init(Self::build)
+    }
+
+    fn build() -> Self {
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let total = regs.total_block_states() as usize;
+        let mut opt_distance = vec![-1i8; total];
+        let mut flags = vec![0u8; total];
+        let mut distance_slot = vec![u16::MAX; total];
+        let mut distance_states: Vec<[u32; 7]> = Vec::new();
+
+        for id in 0..total as u32 {
+            let idx = id as usize;
+            if is_tag(id, "minecraft:logs") {
+                opt_distance[idx] = 0;
+            } else if let Some(d_str) = table.get_property(id, "distance")
+                && let Ok(d) = d_str.parse::<i8>()
+            {
+                opt_distance[idx] = d;
+                let row = [
+                    table.with_property(id, "distance", "1"),
+                    table.with_property(id, "distance", "2"),
+                    table.with_property(id, "distance", "3"),
+                    table.with_property(id, "distance", "4"),
+                    table.with_property(id, "distance", "5"),
+                    table.with_property(id, "distance", "6"),
+                    table.with_property(id, "distance", "7"),
+                ];
+                let slot = distance_states
+                    .iter()
+                    .position(|r| *r == row)
+                    .unwrap_or_else(|| {
+                        let s = distance_states.len();
+                        distance_states.push(row);
+                        s
+                    });
+                distance_slot[idx] = slot as u16;
+            }
+
+            let mut f = 0u8;
+            if table.has_property(id, "persistent", "true") {
+                f |= TP_PERSISTENT_TRUE;
+            }
+            if let Some(wl) = table.get_property(id, "waterlogged") {
+                f |= TP_HAS_WATERLOGGED;
+                if wl == "true" {
+                    f |= TP_WATERLOGGED_TRUE;
+                }
+            }
+            flags[idx] = f;
+        }
+
+        Self {
+            opt_distance,
+            flags,
+            distance_slot,
+            distance_states,
+        }
+    }
+
+    #[inline]
+    fn optional_distance(&self, state: u32) -> Option<i32> {
+        let v = *self.opt_distance.get(state as usize)?;
+        (v >= 0).then_some(i32::from(v))
+    }
+
+    #[inline]
+    fn set_distance(&self, state: u32, dist: usize) -> u32 {
+        if (1..=7).contains(&dist)
+            && let Some(&slot) = self.distance_slot.get(state as usize)
+            && slot != u16::MAX
+        {
+            return self.distance_states[slot as usize][dist - 1];
+        }
+        state
+    }
+
+    #[inline]
+    fn flags_of(&self, state: u32) -> u8 {
+        self.flags.get(state as usize).copied().unwrap_or(0)
+    }
+}
+
+#[inline]
 fn has_prop(state: u32, key: &str) -> bool {
-    BlockStateTable::global()
-        .properties(state)
-        .iter()
-        .any(|(k, _)| k == key)
+    BlockStateTable::global().has_property_key(state, key)
 }
 
 /// `state.setValue(property, value)`; returns the input unchanged when the property is absent.
+#[inline]
 fn set_prop(state: u32, key: &str, value: &str) -> u32 {
-    let table = BlockStateTable::global();
-    let mut props: Vec<(String, String)> = table.properties(state);
-    let mut found = false;
-    for (k, v) in props.iter_mut() {
-        if k == key {
-            *v = value.to_owned();
-            found = true;
-        }
-    }
-    if !found {
-        return state;
-    }
-    let name = GameRegistries::global()
-        .block_name_from_state(state)
-        .unwrap_or_default();
-    table.state_id(&name, &props).unwrap_or(state)
+    BlockStateTable::global().with_property(state, key, value)
 }
 
 #[inline]
@@ -1067,13 +1142,14 @@ fn place_below_trunk(ctx: &mut TreeCtx<'_, '_>, p: Pos) {
 
 /// `FoliagePlacer.tryPlaceLeaf`.
 fn try_place_leaf(ctx: &mut TreeCtx<'_, '_>, p: Pos) -> bool {
+    let tables = TreePropTables::global();
     let cur = ctx.world.get(p.0, p.1, p.2);
-    if get_prop(cur, "persistent").as_deref() == Some("true") || !valid_tree_pos(ctx.world, p) {
+    if (tables.flags_of(cur) & TP_PERSISTENT_TRUE) != 0 || !valid_tree_pos(ctx.world, p) {
         return false;
     }
     let mut state = ctx.cfg.foliage_provider.sample(ctx.rng);
-    if has_prop(state, "waterlogged") {
-        let wl = is_water(ctx.world.get(p.0, p.1, p.2));
+    if (tables.flags_of(state) & TP_HAS_WATERLOGGED) != 0 {
+        let wl = is_water(cur);
         state = set_prop(state, "waterlogged", if wl { "true" } else { "false" });
     }
     ctx.sets.foliage.insert(p);
@@ -2092,11 +2168,11 @@ fn is_water_fluid(world: &DecoGrid<'_>, p: Pos) -> bool {
             s,
             *BUBBLE.get_or_init(|| block_range("minecraft:bubble_column")),
         )
-        || get_prop(s, "waterlogged").as_deref() == Some("true")
+        || (TreePropTables::global().flags_of(s) & TP_WATERLOGGED_TRUE) != 0
 }
 
 fn potentially_waterlogged(world: &DecoGrid<'_>, p: Pos, state: u32) -> u32 {
-    if has_prop(state, "waterlogged") {
+    if (TreePropTables::global().flags_of(state) & TP_HAS_WATERLOGGED) != 0 {
         set_prop(
             state,
             "waterlogged",
@@ -2797,13 +2873,6 @@ impl Shape {
 }
 
 /// `LeavesBlock.getOptionalDistanceAt`.
-fn optional_distance(state: u32) -> Option<i32> {
-    if is_tag(state, "minecraft:logs") {
-        return Some(0);
-    }
-    get_prop(state, "distance").and_then(|d| d.parse().ok())
-}
-
 /// `TreeFeature.updateLeaves`: bucket BFS from the logs, assigning `distance`.
 fn update_leaves(
     world: &mut DecoGrid<'_>,
@@ -2812,6 +2881,7 @@ fn update_leaves(
     decorations: &[Pos],
     roots: &JavaBlockPosSet,
 ) {
+    let tables = TreePropTables::global();
     let mut all: Vec<Pos> = logs.iter().collect();
     all.extend(foliage.iter());
     all.extend(decorations.iter().copied());
@@ -2850,19 +2920,14 @@ fn update_leaves(
             if shape.idx(pos).is_some() {
                 if sd != 0 {
                     let cur = world.get(pos.0, pos.1, pos.2);
-                    world.set(
-                        pos.0,
-                        pos.1,
-                        pos.2,
-                        set_prop(cur, "distance", &sd.to_string()),
-                    );
+                    world.set(pos.0, pos.1, pos.2, tables.set_distance(cur, sd));
                 }
                 shape.fill(pos);
                 for d in DIRECTIONS {
                     let n = add(pos, d);
                     if shape.idx(n).is_some()
                         && !shape.is_full(n)
-                        && let Some(dist) = optional_distance(world.get(n.0, n.1, n.2))
+                        && let Some(dist) = tables.optional_distance(world.get(n.0, n.1, n.2))
                     {
                         let nd = dist.min(sd as i32 + 1);
                         if nd < 7 {
@@ -2892,7 +2957,11 @@ pub(super) fn place_tree(
 ) -> bool {
     let mut sets = TreeSets::default();
     let trace = tree_trace_enabled();
-    let calls0 = super::noise::WorldgenRandom::RNG_TRACE_CALLS.with(|c| c.get());
+    let calls0 = if trace {
+        super::noise::WorldgenRandom::RNG_TRACE_CALLS.with(|c| c.get())
+    } else {
+        0
+    };
     let tree_height = cfg.trunk_placer.height(rng);
     let foliage_height = cfg.foliage.foliage_height(rng, tree_height);
     let trunk_height = tree_height - foliage_height;

@@ -213,13 +213,42 @@ impl CompiledMaterialRules {
         })
     }
 
+    /// Returns `true` when the root rule unconditionally returns `default_block`
+    /// (e.g. `minecraft:end` -> `MaterialRule::Block(end_stone)`), making `buildSurface` a no-op.
+    #[inline]
+    pub fn is_noop_for_default_block(&self, default_block: u32) -> bool {
+        matches!(self.root, MaterialRule::Block(st) if st == default_block)
+    }
+
     /// Evaluates the root rule for a solid voxel; returns `Some(block_state_id)` or `None`.
     pub fn evaluate(
         &self,
         ctx: &SurfaceContext,
         df_ctx: &mut ChunkDensityContext<'_>,
     ) -> Option<u32> {
-        self.eval_rule(&self.root, ctx, df_ctx)
+        let mut biome = Some(ctx.biome_id);
+        let mut get_biome = |_: &mut ChunkDensityContext<'_>| ctx.biome_id;
+        self.eval_rule(&self.root, ctx, df_ctx, None, &mut biome, &mut get_biome)
+    }
+
+    /// Evaluates the root rule while computing `biome_id` lazily via `get_biome` only when a
+    /// `MaterialCondition::Biome` is reached AND intersects `possible_biomes` (if provided).
+    pub fn evaluate_lazy_biome(
+        &self,
+        ctx: &SurfaceContext,
+        df_ctx: &mut ChunkDensityContext<'_>,
+        possible_biomes: Option<&BiomeMask>,
+        get_biome: &mut impl FnMut(&mut ChunkDensityContext<'_>) -> u32,
+    ) -> Option<u32> {
+        let mut cached_biome: Option<u32> = None;
+        self.eval_rule(
+            &self.root,
+            ctx,
+            df_ctx,
+            possible_biomes,
+            &mut cached_biome,
+            get_biome,
+        )
     }
 
     fn eval_rule(
@@ -227,19 +256,31 @@ impl CompiledMaterialRules {
         rule: &MaterialRule,
         ctx: &SurfaceContext,
         df_ctx: &mut ChunkDensityContext<'_>,
+        possible_biomes: Option<&BiomeMask>,
+        cached_biome: &mut Option<u32>,
+        get_biome: &mut impl FnMut(&mut ChunkDensityContext<'_>) -> u32,
     ) -> Option<u32> {
         match rule {
             MaterialRule::Sequence(rules) => {
                 for r in rules {
-                    if let Some(state) = self.eval_rule(r, ctx, df_ctx) {
+                    if let Some(state) =
+                        self.eval_rule(r, ctx, df_ctx, possible_biomes, cached_biome, get_biome)
+                    {
                         return Some(state);
                     }
                 }
                 None
             }
             MaterialRule::Condition { cond, then_run } => {
-                if self.eval_cond(cond, ctx) {
-                    self.eval_rule(then_run, ctx, df_ctx)
+                if self.eval_cond(cond, ctx, df_ctx, possible_biomes, cached_biome, get_biome) {
+                    self.eval_rule(
+                        then_run,
+                        ctx,
+                        df_ctx,
+                        possible_biomes,
+                        cached_biome,
+                        get_biome,
+                    )
                 } else {
                     None
                 }
@@ -298,7 +339,15 @@ impl CompiledMaterialRules {
         }
     }
 
-    fn eval_cond(&self, cond: &MaterialCondition, ctx: &SurfaceContext) -> bool {
+    fn eval_cond(
+        &self,
+        cond: &MaterialCondition,
+        ctx: &SurfaceContext,
+        df_ctx: &mut ChunkDensityContext<'_>,
+        possible_biomes: Option<&BiomeMask>,
+        cached_biome: &mut Option<u32>,
+        get_biome: &mut impl FnMut(&mut ChunkDensityContext<'_>) -> u32,
+    ) -> bool {
         match cond {
             MaterialCondition::AbovePreliminarySurface => {
                 ctx.y >= ctx.preliminary_surface + ctx.surface_depth - 8
@@ -370,7 +419,15 @@ impl CompiledMaterialRules {
                 let roll = f64::from(random_factory.at(ctx.x, ctx.y, ctx.z).next_f32());
                 roll < prob
             }
-            MaterialCondition::Biome(mask) => mask.contains(ctx.biome_id),
+            MaterialCondition::Biome(mask) => {
+                if let Some(possible) = possible_biomes
+                    && !mask.intersects(possible)
+                {
+                    return false;
+                }
+                let b = *cached_biome.get_or_insert_with(|| get_biome(df_ctx));
+                mask.contains(b)
+            }
             MaterialCondition::NoiseThreshold {
                 noise_idx,
                 min_threshold,
@@ -384,7 +441,9 @@ impl CompiledMaterialRules {
             }
             MaterialCondition::Steep => ctx.steep,
             MaterialCondition::Hole => ctx.surface_depth <= 0,
-            MaterialCondition::Not(inner) => !self.eval_cond(inner, ctx),
+            MaterialCondition::Not(inner) => {
+                !self.eval_cond(inner, ctx, df_ctx, possible_biomes, cached_biome, get_biome)
+            }
         }
     }
 }

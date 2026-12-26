@@ -35,22 +35,35 @@ fn mth_cos(v: f32) -> f32 {
     sin_table()[((v * 10430.378_f32 + 16384.0_f32) as i32 as usize) & 65535]
 }
 
-/// Exact `CarvingMask` bitset for `(x: 0..16, z: 0..16, y: min_y..=max_y)`.
+/// Exact `CarvingMask` bitset for `(x: 0..16, z: 0..16, y: min_y..=max_y)`, stored in
+/// column-major `u64` words (`col = lz * 16 + lx`) so vertical application scans skip empty
+/// 64-block vertical bands and uncarved columns without per-voxel polling.
 pub struct CarvingMask {
     min_y: i32,
     max_y: i32,
-    bits: Vec<u64>,
+    words_per_col: usize,
+    inline_words: [u64; 256 * 6],
+    overflow_words: Vec<u64>,
+    col_nonempty: [bool; 256],
     any_set: bool,
 }
 
 impl CarvingMask {
     pub fn new(min_y: i32, max_y: i32) -> Self {
         let height = (max_y - min_y + 1).max(0) as usize;
-        let total_bits = height * 256;
+        let words_per_col = height.div_ceil(64);
+        let overflow_words = if words_per_col > 6 {
+            vec![0u64; 256 * words_per_col]
+        } else {
+            Vec::new()
+        };
         Self {
             min_y,
             max_y,
-            bits: vec![0u64; total_bits.div_ceil(64)],
+            words_per_col,
+            inline_words: [0u64; 256 * 6],
+            overflow_words,
+            col_nonempty: [false; 256],
             any_set: false,
         }
     }
@@ -71,12 +84,33 @@ impl CarvingMask {
     }
 
     #[inline]
+    fn words(&self) -> &[u64] {
+        if self.words_per_col <= 6 {
+            &self.inline_words[..256 * self.words_per_col]
+        } else {
+            &self.overflow_words
+        }
+    }
+
+    #[inline]
+    fn words_mut(&mut self) -> &mut [u64] {
+        if self.words_per_col <= 6 {
+            &mut self.inline_words[..256 * self.words_per_col]
+        } else {
+            &mut self.overflow_words
+        }
+    }
+
+    #[inline]
     pub fn carve(&mut self, lx: usize, y: i32, lz: usize) {
         if y < self.min_y || y > self.max_y || lx >= 16 || lz >= 16 {
             return;
         }
-        let idx = ((y - self.min_y) as usize) * 256 + lz * 16 + lx;
-        self.bits[idx >> 6] |= 1u64 << (idx & 63);
+        let col = lz * 16 + lx;
+        let rel_y = (y - self.min_y) as usize;
+        let word_idx = col * self.words_per_col + (rel_y >> 6);
+        self.words_mut()[word_idx] |= 1u64 << (rel_y & 63);
+        self.col_nonempty[col] = true;
         self.any_set = true;
     }
 
@@ -85,8 +119,33 @@ impl CarvingMask {
         if y < self.min_y || y > self.max_y || lx >= 16 || lz >= 16 {
             return false;
         }
-        let idx = ((y - self.min_y) as usize) * 256 + lz * 16 + lx;
-        (self.bits[idx >> 6] & (1u64 << (idx & 63))) != 0
+        let col = lz * 16 + lx;
+        if !self.col_nonempty[col] {
+            return false;
+        }
+        let rel_y = (y - self.min_y) as usize;
+        let word_idx = col * self.words_per_col + (rel_y >> 6);
+        (self.words()[word_idx] & (1u64 << (rel_y & 63))) != 0
+    }
+
+    /// Visits every carved `wy` in column `(lx, lz)` in strictly descending `wy` order.
+    #[inline]
+    fn for_each_carved_in_col_desc(&self, lx: usize, lz: usize, mut f: impl FnMut(i32)) {
+        let col = lz * 16 + lx;
+        if !self.col_nonempty[col] {
+            return;
+        }
+        let base = col * self.words_per_col;
+        let words = &self.words()[base..base + self.words_per_col];
+        for (w_idx, &word) in words.iter().enumerate().rev() {
+            let mut w = word;
+            while w != 0 {
+                let bit = 63 - (w.leading_zeros() as usize);
+                w &= !(1u64 << bit);
+                let wy = self.min_y + ((w_idx * 64 + bit) as i32);
+                f(wy);
+            }
+        }
     }
 }
 
@@ -542,13 +601,10 @@ pub fn apply_overworld_carvers<F>(
         for lx in 0..16usize {
             let wx = base_wx + lx as i32;
             let mut has_grass = false;
-            for wy in (mask.min_y()..=mask.max_y()).rev() {
-                if !mask.is_carved(lx, wy, lz) {
-                    continue;
-                }
+            mask.for_each_carved_in_col_desc(lx, lz, |wy| {
                 let cur = chunk.get_block(lx, wy, lz);
                 if cur == bedrock {
-                    continue;
+                    return;
                 }
                 if cur == grass_block || cur == mycelium {
                     has_grass = true;
@@ -570,7 +626,7 @@ pub fn apply_overworld_carvers<F>(
                         }
                     }
                 }
-            }
+            });
         }
     }
 }
@@ -609,16 +665,13 @@ pub fn apply_nether_carvers(
         .unwrap_or(0);
     for lz in 0..16usize {
         for lx in 0..16usize {
-            for wy in (mask.min_y()..=mask.max_y()).rev() {
-                if !mask.is_carved(lx, wy, lz) {
-                    continue;
-                }
+            mask.for_each_carved_in_col_desc(lx, lz, |wy| {
                 if chunk.get_block(lx, wy, lz) == bedrock {
-                    continue;
+                    return;
                 }
                 let st = if wy < sea_level { default_fluid } else { 0 };
                 chunk.set_block(lx, wy, lz, st);
-            }
+            });
         }
     }
 }

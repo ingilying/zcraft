@@ -52,6 +52,7 @@ pub struct GameRegistries {
     pub items: Registry<()>,
     pub biomes: Registry<()>,
     block_states: Vec<BlockStateRange>,
+    state_to_block: Vec<u16>,
     total_block_states: u32,
     synchronized_registries: Vec<SynchronizedRegistry>,
     synchronized_tags: Vec<SynchronizedRegistryTags>,
@@ -63,6 +64,7 @@ pub struct GameRegistries {
 
 impl GameRegistries {
     /// Returns the process-wide frozen `GameRegistries` instance.
+    #[inline]
     pub fn global() -> &'static Self {
         static INSTANCE: OnceLock<GameRegistries> = OnceLock::new();
         INSTANCE.get_or_init(Self::load_embedded)
@@ -87,6 +89,14 @@ impl GameRegistries {
                 default_id,
             })
             .collect();
+        let mut state_to_block = vec![u16::MAX; generated::TOTAL_BLOCK_STATES as usize];
+        for (block_idx, range) in block_states.iter().enumerate() {
+            let start = range.first_id as usize;
+            let end = (start + range.count as usize).min(state_to_block.len());
+            for slot in &mut state_to_block[start..end] {
+                *slot = block_idx as u16;
+            }
+        }
 
         let synchronized_registries = generated::SYNCHRONIZED_REGISTRIES
             .iter()
@@ -134,6 +144,7 @@ impl GameRegistries {
             items,
             biomes,
             block_states,
+            state_to_block,
             total_block_states: generated::TOTAL_BLOCK_STATES,
             synchronized_registries,
             synchronized_tags,
@@ -201,20 +212,20 @@ impl GameRegistries {
         self.block_states.get(block_idx).map(|r| r.default_id)
     }
 
+    /// Zero-allocation O(1) lookup mapping a `BlockState` ID (`0..35723`) to its static block name.
+    #[inline]
+    pub fn block_name_static_from_state(&self, state_id: u32) -> Option<&'static str> {
+        let block_idx = *self.state_to_block.get(state_id as usize)?;
+        if block_idx == u16::MAX {
+            return None;
+        }
+        generated::BLOCKS.get(block_idx as usize).copied()
+    }
+
     /// Maps any vanilla `BlockState` global ID (`0..35723`) back to its owning block identifier.
     pub fn block_name_from_state(&self, state_id: u32) -> Option<String> {
-        let idx = self
-            .block_states
-            .partition_point(|r| r.first_id <= state_id)
-            .checked_sub(1)?;
-        let range = self.block_states.get(idx)?;
-        if state_id < range.first_id + range.count {
-            self.blocks
-                .get_key_by_id(idx as u32)
-                .map(ToString::to_string)
-        } else {
-            None
-        }
+        self.block_name_static_from_state(state_id)
+            .map(str::to_owned)
     }
 
     pub fn item_id(&self, name: &str) -> Option<u32> {
@@ -227,8 +238,14 @@ impl GameRegistries {
         self.biomes.id_of(&ident)
     }
 
+    /// Zero-allocation O(1) lookup mapping a biome registry ID to its static identifier string.
+    #[inline]
+    pub fn biome_name_static(&self, id: u32) -> Option<&'static str> {
+        generated::BIOMES.get(id as usize).copied()
+    }
+
     pub fn biome_name(&self, id: u32) -> Option<String> {
-        self.biomes.get_key_by_id(id).map(ToString::to_string)
+        self.biome_name_static(id).map(str::to_owned)
     }
 }
 

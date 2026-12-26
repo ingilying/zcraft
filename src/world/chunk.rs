@@ -190,14 +190,44 @@ impl ChunkSection {
         old
     }
 
+    #[inline]
     pub fn get_biome(&self, x: usize, y: usize, z: usize) -> u32 {
         debug_assert!(x < 4 && y < 4 && z < 4);
         self.biomes.get(Self::biome_index(x, y, z))
     }
 
+    #[inline]
     pub fn set_biome(&mut self, x: usize, y: usize, z: usize, biome_id: u32) -> u32 {
         debug_assert!(x < 4 && y < 4 && z < 4);
         self.biomes.set(Self::biome_index(x, y, z), biome_id)
+    }
+
+    /// Sets all 64 biome cells of this section to a single uniform `biome_id` in O(1),
+    /// keeping `PaletteStorage::Single(biome_id)` so `biomes().single_value()` returns `Some`.
+    #[inline]
+    pub fn set_uniform_biome(&mut self, biome_id: u32) {
+        self.biomes.set_uniform(biome_id);
+    }
+
+    /// Sets all 4,096 blocks of this section to a single non-fluid `state_id` in O(1).
+    #[inline]
+    pub fn fill_uniform_non_fluid(&mut self, state_id: u32) {
+        debug_assert!(!crate::core::GameRegistries::global().is_fluid_state(state_id));
+        self.blocks.set_uniform(state_id);
+        self.non_empty_block_count = if state_id == 0 { 0 } else { 4096 };
+        self.fluid_count = 0;
+    }
+
+    /// Writes a non-fluid `state_id` into an assumed-empty cell during initial terrain fill
+    /// without repeated registry fluid-range lookups.
+    #[inline]
+    pub fn set_fresh_non_fluid(&mut self, x: usize, y: usize, z: usize, state_id: u32) {
+        debug_assert!(x < 16 && y < 16 && z < 16 && state_id != 0);
+        debug_assert!(!crate::core::GameRegistries::global().is_fluid_state(state_id));
+        let old = self.blocks.set(Self::block_index(x, y, z), state_id);
+        if old == 0 {
+            self.non_empty_block_count += 1;
+        }
     }
 
     pub fn blocks(&self) -> &PalettedContainer {
@@ -421,6 +451,46 @@ impl Chunk {
             return None;
         }
         Some((sec_idx, rel & 15))
+    }
+
+    /// Fast block write for a freshly allocated `doFill` chunk (no initialized light or cached
+    /// packet) when `state_id` is known to be a non-zero, non-fluid block (e.g. `default_block`).
+    #[inline]
+    pub fn fill_cell_4x8x4_fresh_non_fluid(
+        &mut self,
+        cell_x: usize,
+        cell_y_min: i32,
+        y_span: usize,
+        cell_z: usize,
+        state_id: u32,
+    ) {
+        debug_assert!(self.block_light.is_none() && self.sky_light.is_none());
+        let rel_base = (cell_y_min - self.min_y) as usize;
+        let sec_idx = rel_base >> 4;
+        let ly0 = rel_base & 15;
+        if sec_idx < self.sections.len() && ly0 + y_span <= 16 {
+            let sec = &mut self.sections[sec_idx];
+            for dz in 0..4usize {
+                let lz = cell_z + dz;
+                for dx in 0..4usize {
+                    let lx = cell_x + dx;
+                    for dy in 0..y_span {
+                        sec.set_fresh_non_fluid(lx, ly0 + dy, lz, state_id);
+                    }
+                }
+            }
+            self.dirty = true;
+        } else {
+            for dz in 0..4usize {
+                let lz = cell_z + dz;
+                for dx in 0..4usize {
+                    let lx = cell_x + dx;
+                    for dy in 0..y_span {
+                        self.set_block(lx, cell_y_min + dy as i32, lz, state_id);
+                    }
+                }
+            }
+        }
     }
 
     /// Computes a packed heightmap (`256` columns, `ceil(log2(height + 1))` bits per entry)
@@ -731,7 +801,7 @@ impl Chunk {
         if !self.is_light_initialized() {
             self.initialize_light();
         }
-        let encoded = Bytes::from(self.encode_chunk_with_light_packet());
+        let encoded = self.initialized_packet(None).freeze();
         self.cached_packet = Some(encoded.clone());
         encoded
     }
@@ -744,10 +814,18 @@ impl Chunk {
             standalone.initialize_light();
             return standalone.encode_chunk_with_light_packet();
         }
+        self.initialized_packet(None).into()
+    }
+
+    pub(super) fn initialized_packet(
+        &self,
+        anti_xray: Option<(&AntiXrayEngine, &ChunkBlockView<'_>)>,
+    ) -> bytes::BytesMut {
+        debug_assert!(self.is_light_initialized());
         let block_layers = self.block_light.as_deref().unwrap_or(&[]);
         let sky_layers = self.sky_light.as_deref();
         let light = ChunkLightData::compute_with_sky(self, block_layers, sky_layers);
-        self.encode_chunk_packet(&light, None)
+        self.chunk_packet_buffer(&light, anti_xray)
     }
 
     /// Encodes the full MC 26.3 `ClientboundLevelChunkWithLightPacket` body with precomputed
@@ -757,24 +835,16 @@ impl Chunk {
         light: &ChunkLightData,
         anti_xray: Option<(&AntiXrayEngine, &ChunkBlockView<'_>)>,
     ) -> Vec<u8> {
-        let mut w = PacketWriter::with_capacity(4096);
-        w.write_i32(self.pos.x);
-        w.write_i32(self.pos.z);
+        self.chunk_packet_buffer(light, anti_xray).into()
+    }
 
-        // 1. Heightmaps: Map<Heightmap.Types, long[]> (MC 26.3)
-        let heightmap = self.compute_heightmap();
-        let hm_words = heightmap.raw();
-        w.write_varint(2); // WORLD_SURFACE + MOTION_BLOCKING
-        for hm_type in [HeightmapType::WorldSurface, HeightmapType::MotionBlocking] {
-            w.write_varint(hm_type as i32);
-            w.write_varint(hm_words.len() as i32);
-            for &word in hm_words {
-                w.write_i64(word as i64);
-            }
-        }
-
-        // 2. Chunk section data byte array
-        let mut sec_buf = PacketWriter::with_capacity(self.sections.len() * 32);
+    fn chunk_packet_buffer(
+        &self,
+        light: &ChunkLightData,
+        anti_xray: Option<(&AntiXrayEngine, &ChunkBlockView<'_>)>,
+    ) -> bytes::BytesMut {
+        // Serialize sections first to size the retained packet buffer.
+        let mut sec_buf = PacketWriter::with_capacity(self.sections.len() * 1024);
         for (idx, section) in self.sections.iter().enumerate() {
             let bottom_y = self.min_y + idx as i32 * 16;
             let obfuscated = anti_xray.and_then(|(engine, region)| {
@@ -791,6 +861,26 @@ impl Chunk {
                 None => section.write_network(&mut sec_buf),
             }
         }
+        let layers = light.sky_updates.len() + light.block_updates.len();
+        let capacity =
+            sec_buf.as_slice().len() + layers * (super::light::DATA_LAYER_BYTES + 2) + 1024;
+        let mut w = PacketWriter::with_capacity(capacity);
+        w.write_i32(self.pos.x);
+        w.write_i32(self.pos.z);
+
+        // 1. Heightmaps: Map<Heightmap.Types, long[]> (MC 26.3)
+        let heightmap = self.compute_heightmap();
+        let hm_words = heightmap.raw();
+        w.write_varint(2); // WORLD_SURFACE + MOTION_BLOCKING
+        for hm_type in [HeightmapType::WorldSurface, HeightmapType::MotionBlocking] {
+            w.write_varint(hm_type as i32);
+            w.write_varint(hm_words.len() as i32);
+            for &word in hm_words {
+                w.write_i64(word as i64);
+            }
+        }
+
+        // 2. Chunk section data byte array
         w.write_byte_array(sec_buf.as_slice());
 
         // 3. Block entities: packed XZ (u8), y (i16), type (VarInt), OPTIONAL_COMPOUND_TAG
@@ -818,7 +908,7 @@ impl Chunk {
         // 4. Light update data
         light.write_network(&mut w);
 
-        w.into_bytes().to_vec()
+        w.into_bytes()
     }
 }
 

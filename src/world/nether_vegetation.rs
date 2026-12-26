@@ -6,6 +6,7 @@ use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
 
 use super::chunk::Chunk;
 use super::noise::{WorldgenRandom, biome_manager_quart, obfuscate_seed_sha256};
+use super::overworld_decor::DecoGrid;
 
 fn st(name: &str) -> u32 {
     GameRegistries::global().block_state_id(name).unwrap_or(0)
@@ -189,6 +190,9 @@ struct NetherBlocks {
     glowstone: u32,
     crimson_forest_biome: u32,
     nether_wastes_biome: u32,
+    basalt_deltas_biome: u32,
+    soul_sand_valley: u32,
+    mushrooms: [u32; 2],
 }
 
 impl NetherBlocks {
@@ -232,6 +236,9 @@ impl NetherBlocks {
             glowstone: st("minecraft:glowstone"),
             crimson_forest_biome: biome_id("minecraft:crimson_forest"),
             nether_wastes_biome: biome_id("minecraft:nether_wastes"),
+            basalt_deltas_biome: biome_id("minecraft:basalt_deltas"),
+            soul_sand_valley: biome_id("minecraft:soul_sand_valley"),
+            mushrooms: [st("minecraft:brown_mushroom"), st("minecraft:red_mushroom")],
         }
     }
 
@@ -255,6 +262,90 @@ impl NetherBlocks {
             || below == self.warped_nylium
             || below == self.soul_soil
             || below == self.dirt
+    }
+}
+
+/// Step 2, feature 0. A 5x5 standalone grid decorates the inner 3x3;
+/// a 3x3 staged grid decorates its center only.
+pub(super) fn apply_basalt_pillars(
+    seed: i64,
+    center: ChunkPos,
+    min_y: i32,
+    height: i32,
+    grid: &mut [Chunk],
+) {
+    let b = NetherBlocks::get();
+    if !super::overworld_decor::BiomeMask::from_grid(grid).contains(b.soul_sand_valley) {
+        return;
+    }
+    let mut world = NetherGrid::new(seed, center, min_y, height, grid);
+    let radius = world.dim / 2 - 1;
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            let ox = (center.x + dx) * 16;
+            let oz = (center.z + dz) * 16;
+            let mut rng = WorldgenRandom::new_xoroshiro(0);
+            let decoration = rng.set_decoration_seed(seed, ox, oz);
+            rng.set_feature_seed(decoration, 0, 2);
+            for _ in 0..10 {
+                let x = ox + rng.next_u32_bounded(16) as i32;
+                let z = oz + rng.next_u32_bounded(16) as i32;
+                let y = next_inclusive(&mut rng, min_y, min_y + height - 1);
+                if DecoGrid::is_air_state(world.get(x, y, z))
+                    && !DecoGrid::is_air_state(world.get(x, y + 1, z))
+                    && world.get_biome(x, y, z) == b.soul_sand_valley
+                {
+                    place_basalt_pillar(&mut world, &mut rng, b.basalt, x, y, z);
+                }
+            }
+        }
+    }
+}
+
+fn place_basalt_pillar(
+    world: &mut NetherGrid<'_>,
+    rng: &mut WorldgenRandom,
+    basalt: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    // SingleBlockPillar consumes a continuation draw even at probability 1.
+    let column = |world: &mut NetherGrid<'_>, rng: &mut WorldgenRandom, x, z, chance| {
+        let mut bottom = y;
+        while DecoGrid::is_air_state(world.get(x, bottom, z))
+            && rng.next_f32() < chance
+            && bottom >= world.min_y
+        {
+            world.set(x, bottom, z, basalt);
+            bottom -= 1;
+        }
+        bottom + 1
+    };
+    let cap = column(world, rng, x, z, 1.0);
+    // The cap's projected patch starts one block below the last pillar block.
+    for dx in -3i32..=3 {
+        for dz in -3i32..=3 {
+            if rng.next_u32_bounded(10) as i32 >= 10 - (dx * dz).abs() {
+                continue;
+            }
+            let mut py = cap - 1;
+            while py > cap - 4 && DecoGrid::is_air_state(world.get(x + dx, py - 1, z + dz)) {
+                py -= 1;
+            }
+            if !DecoGrid::is_air_state(world.get(x + dx, py - 1, z + dz)) {
+                world.set(x + dx, py, z + dz, basalt);
+            }
+        }
+    }
+    for (dx, dz) in SIDES {
+        if rng.next_f32() < 0.5 {
+            world.set(x + dx, cap, z + dz, basalt);
+        }
+    }
+    for (dx, dz) in SIDES {
+        column(world, rng, x + dx, z + dz, 0.9);
     }
 }
 
@@ -360,6 +451,33 @@ fn apply_nether_vegetation_with_radius(
                     && (above == b.netherrack || above == b.basalt || above == b.blackstone)
                 {
                     place_glowstone_cluster(&mut world, &mut rng, b, ox, oy, oz);
+                }
+            }
+
+            // Nether step 7 indices 9 and 10. The biome filter runs once
+            // before the 96 offsets, including offsets into adjacent chunks.
+            for (index, mushroom) in b.mushrooms.into_iter().enumerate() {
+                rng.set_feature_seed(dec_seed, 9 + index as i32, 7);
+                if rng.next_f32() >= 0.5 {
+                    continue;
+                }
+                let ox = origin_x + rng.next_u32_bounded(16) as i32;
+                let oz = origin_z + rng.next_u32_bounded(16) as i32;
+                let oy = next_inclusive(&mut rng, min_y, min_y + height - 1);
+                let biome = world.get_biome(ox, oy, oz);
+                if biome != b.nether_wastes_biome && biome != b.basalt_deltas_biome {
+                    continue;
+                }
+                let light = super::light::BlockLightTable::global();
+                for _ in 0..96 {
+                    let x = ox + sample_trapezoid_int(&mut rng, -7, 7, 0);
+                    let y = oy + sample_trapezoid_int(&mut rng, -3, 3, 0);
+                    let z = oz + sample_trapezoid_int(&mut rng, -7, 7, 0);
+                    if DecoGrid::is_air_state(world.get(x, y, z))
+                        && light.is_solid_render(world.get(x, y - 1, z))
+                    {
+                        world.set(x, y, z, mushroom);
+                    }
                 }
             }
 

@@ -409,25 +409,31 @@ impl<'a> LightWorld<'a> {
             return;
         };
         let table = BlockLightTable::global();
-        let (chunk_pos, min_y, max_y) = {
-            let chunk = &self.chunks[idx];
-            (chunk.pos(), chunk.min_y(), chunk.max_y())
-        };
+        let chunk = &mut self.chunks[idx];
         let mut queues = LightQueues::default();
-        for y in min_y..max_y {
-            for lz in 0..16usize {
-                for lx in 0..16usize {
-                    let state = self.chunks[idx].get_block(lx, y, lz);
-                    let emission = table.emission(state);
-                    if emission > 0 {
-                        let (x, z) = (chunk_pos.x * 16 + lx as i32, chunk_pos.z * 16 + lz as i32);
-                        self.chunks[idx].set_block_light_at(lx, y, lz, emission);
-                        queues.increase.push_back((x, y, z, emission));
-                    }
+        for sec in 0..chunk.sections().len() {
+            // Direct palettes conservatively return true. Preserve Y/Z/X seed order.
+            let blocks = chunk.sections()[sec].blocks();
+            if !blocks.maybe_has(|state| table.emission(state) != 0) {
+                continue;
+            }
+            let bottom = chunk.min_y() + sec as i32 * 16;
+            for cell in 0..4096 {
+                let emission = table.emission(blocks.get(cell));
+                if emission > 0 {
+                    let x = pos.x * 16 + (cell & 15) as i32;
+                    let z = pos.z * 16 + ((cell >> 4) & 15) as i32;
+                    queues
+                        .increase
+                        .push_back((x, bottom + (cell >> 8) as i32, z, emission));
                 }
             }
         }
-        self.process_increase(LightChannel::Block, &mut queues, Some(chunk_pos));
+        // All sources must be present before the first propagation step.
+        for &(x, y, z, emission) in &queues.increase {
+            chunk.set_block_light_at((x & 15) as usize, y, (z & 15) as usize, emission);
+        }
+        self.process_increase(LightChannel::Block, &mut queues, Some(pos));
     }
 
     fn initialize_sky_channel(&mut self, pos: ChunkPos) {
@@ -440,12 +446,28 @@ impl<'a> LightWorld<'a> {
             (chunk.pos(), chunk.min_y(), chunk.max_y())
         };
         let mut queues = LightQueues::default();
-        let mut first_occluding_y: Vec<Option<i32>> = vec![None; 256];
+        let mut first_occluding_y = [None; 256];
+        // Only a contiguous transparent prefix from the sky is guaranteed level 15.
+        let chunk = &mut self.chunks[idx];
+        let mut scan_top = max_y;
+        for sec in (0..chunk.sections().len()).rev() {
+            if chunk.sections()[sec]
+                .blocks()
+                .maybe_has(|state| table.dampening(state) != 0)
+            {
+                break;
+            }
+            chunk.sky_light_mut().expect("initialized sky layers")[sec] = DataLayer::new_filled(15);
+            scan_top -= 16;
+        }
+        if scan_top == min_y {
+            return;
+        }
 
         for lz in 0..16usize {
             for lx in 0..16usize {
                 let col = lz * 16 + lx;
-                for y in (min_y..max_y).rev() {
+                for y in (min_y..scan_top).rev() {
                     let state = self.chunks[idx].get_block(lx, y, lz);
                     let damp = table.dampening(state);
                     if damp == 0 {
@@ -890,9 +912,20 @@ impl<'a> LightWorld<'a> {
         limit_chunk: Option<ChunkPos>,
     ) {
         let table = BlockLightTable::global();
+        let local_idx = limit_chunk.and_then(|pos| self.chunk_index(pos));
         while let Some((x, y, z, queued_level)) = queues.increase.pop_front() {
-            let Some(current) = self.get_light(channel, x, y, z) else {
+            let source_pos = ChunkPos::new(x >> 4, z >> 4);
+            let Some(source_idx) = local_idx.or_else(|| self.chunk_index(source_pos)) else {
                 continue;
+            };
+            let source = &self.chunks[source_idx];
+            if !(source.min_y()..source.max_y()).contains(&y) {
+                continue;
+            }
+            let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+            let current = match channel {
+                LightChannel::Block => source.block_light_at(lx, y, lz),
+                LightChannel::Sky => source.sky_light_at(lx, y, lz),
             };
             let level = queued_level.max(current);
             if level > current {
@@ -903,25 +936,41 @@ impl<'a> LightWorld<'a> {
             }
             for (dx, dy, dz) in DIRECTIONS {
                 let (nx, ny, nz) = (x + dx, y + dy, z + dz);
-                if let Some(limit) = limit_chunk
-                    && ChunkPos::new(nx >> 4, nz >> 4) != limit
-                {
+                // Reuse the source index for interior steps. Only a seam crossing
+                // needs a lookup, even when both reading and writing the neighbor.
+                let pos = ChunkPos::new(nx >> 4, nz >> 4);
+                let idx = if pos == source_pos {
+                    source_idx
+                } else if local_idx.is_some() {
                     continue;
-                }
-                let Some(state) = self.get_state(nx, ny, nz) else {
-                    continue;
-                };
-                let atten = i32::from(table.dampening(state).max(1));
-                let new_level = i32::from(level) - atten;
-                if new_level <= 0 {
-                    continue;
-                }
-                let Some(neighbour_level) = self.get_light(channel, nx, ny, nz) else {
+                } else if let Some(idx) = self.chunk_index(pos) {
+                    idx
+                } else {
                     continue;
                 };
-                if new_level > i32::from(neighbour_level) {
-                    let new_level = new_level as u8;
-                    self.set_light(channel, nx, ny, nz, new_level);
+                let chunk = &mut self.chunks[idx];
+                if !(chunk.min_y()..chunk.max_y()).contains(&ny) {
+                    continue;
+                }
+                let (lx, lz) = ((nx & 15) as usize, (nz & 15) as usize);
+                let neighbour_level = match channel {
+                    LightChannel::Block => chunk.block_light_at(lx, ny, lz),
+                    LightChannel::Sky => chunk.sky_light_at(lx, ny, lz),
+                };
+                if neighbour_level >= level - 1 {
+                    continue;
+                }
+                let atten = table.dampening(chunk.get_block(lx, ny, lz)).max(1);
+                let new_level = level.saturating_sub(atten);
+                if new_level > neighbour_level {
+                    match channel {
+                        LightChannel::Block => chunk.set_block_light_at(lx, ny, lz, new_level),
+                        LightChannel::Sky => chunk.set_sky_light_at(lx, ny, lz, new_level),
+                    }
+                    // Local initialization marks the whole chunk after both channels finish.
+                    if local_idx.is_none() {
+                        self.changed.insert(pos);
+                    }
                     if new_level > 1 {
                         queues.increase.push_back((nx, ny, nz, new_level));
                     }
@@ -1248,6 +1297,26 @@ mod tests {
         assert_eq!(chunk.sky_light_at(7, -46, 8), 10);
         // Directly inside the stone block itself is 0
         assert_eq!(chunk.sky_light_at(7, -45, 8), 0);
+    }
+
+    #[test]
+    fn transparent_sections_preserve_emission_and_stop_at_water() {
+        let mut chunk = Chunk::new_empty(ChunkPos::new(-2, -3), -32, 4);
+        let water = state("minecraft:water");
+        for z in 0..16 {
+            for x in 0..16 {
+                chunk.set_block(x, -1, z, water);
+            }
+        }
+        chunk.set_block(0, 16, 15, state("minecraft:torch"));
+        chunk.initialize_light();
+        let sky = chunk.sky_light().unwrap();
+        assert_eq!(sky[3].uniform_level(), Some(15));
+        assert_eq!(sky[2].uniform_level(), Some(15));
+        assert_eq!(chunk.sky_light_at(8, -1, 8), 14);
+        assert_eq!(chunk.sky_light_at(8, -2, 8), 13);
+        assert_eq!(chunk.block_light_at(0, 16, 15), 14);
+        assert_eq!(chunk.block_light_at(0, 15, 15), 13);
     }
 
     #[test]

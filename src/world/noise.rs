@@ -234,6 +234,121 @@ pub fn biome_manager_quart(zoom_seed: i64, x: i32, y: i32, z: i32) -> (i32, i32,
     (bx, by, bz)
 }
 
+/// Column-scoped `BiomeManager.getBiome` Voronoi quart evaluator for fixed `(zoom_seed, x, z)`,
+/// caching the 8 corner LCG jitter terms across consecutive `y` sharing `parent_y = (y - 2) >> 2`.
+pub struct BiomeZoomColumn {
+    zoom_seed: i64,
+    parent_x: i32,
+    parent_z: i32,
+    dx_e: [f64; 2],
+    dz_e: [f64; 2],
+    cached_py: i32,
+    /// `(dz_plus_fz_sq, fy, dx_plus_fx_sq)` for each of the 8 corners `i = 0..8`.
+    corners: [(f64, f64, f64); 8],
+}
+
+impl BiomeZoomColumn {
+    #[inline]
+    pub fn new(zoom_seed: i64, x: i32, z: i32) -> Self {
+        let abs_x = x - 2;
+        let abs_z = z - 2;
+        let parent_x = abs_x >> 2;
+        let parent_z = abs_z >> 2;
+        let fract_x = f64::from(abs_x & 3) / 4.0;
+        let fract_z = f64::from(abs_z & 3) / 4.0;
+        Self {
+            zoom_seed,
+            parent_x,
+            parent_z,
+            dx_e: [fract_x, fract_x - 1.0],
+            dz_e: [fract_z, fract_z - 1.0],
+            cached_py: i32::MIN,
+            corners: [(0.0, 0.0, 0.0); 8],
+        }
+    }
+
+    /// Exact bit-for-bit equivalent of `biome_manager_quart(zoom_seed, x, y, z)`.
+    #[inline]
+    pub fn quart_at_y(&mut self, y: i32) -> (i32, i32, i32) {
+        #[inline]
+        fn lcg_next(seed: i64, salt: i64) -> i64 {
+            seed.wrapping_mul(
+                seed.wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407),
+            )
+            .wrapping_add(salt)
+        }
+        #[inline]
+        fn fiddle(rval: i64) -> f64 {
+            ((((rval >> 24) & 1023) - 512) as f64) * (0.9 / 1024.0)
+        }
+
+        let abs_y = y - 2;
+        let parent_y = abs_y >> 2;
+        let fract_y = f64::from(abs_y & 3) / 4.0;
+
+        if self.cached_py != parent_y {
+            self.cached_py = parent_y;
+            for i in 0..8usize {
+                let x_hi = usize::from((i & 4) != 0);
+                let y_hi = i32::from((i & 2) != 0);
+                let z_hi = usize::from((i & 1) != 0);
+                let cx = i64::from(self.parent_x + x_hi as i32);
+                let cy = i64::from(parent_y + y_hi);
+                let cz = i64::from(self.parent_z + z_hi as i32);
+
+                let mut r = lcg_next(self.zoom_seed, cx);
+                r = lcg_next(r, cy);
+                r = lcg_next(r, cz);
+                r = lcg_next(r, cx);
+                r = lcg_next(r, cy);
+                r = lcg_next(r, cz);
+                let fx = fiddle(r);
+                r = lcg_next(r, self.zoom_seed);
+                let fy = fiddle(r);
+                r = lcg_next(r, self.zoom_seed);
+                let fz = fiddle(r);
+                let dz_fz = self.dz_e[z_hi] + fz;
+                let dx_fx = self.dx_e[x_hi] + fx;
+                self.corners[i] = (dz_fz * dz_fz, fy, dx_fx * dx_fx);
+            }
+        }
+
+        let dy0 = fract_y;
+        let dy1 = fract_y - 1.0;
+        let mut min_i = 0usize;
+        let mut min_dist = f64::INFINITY;
+        for (i, &(dz_sq, fy, dx_sq)) in self.corners.iter().enumerate() {
+            let dy = if (i & 2) == 0 { dy0 } else { dy1 };
+            let dy_fy = dy + fy;
+            // Preserve exact left-to-right IEEE-754 addition order: `(dz_sq + dy_sq) + dx_sq`.
+            let d = (dz_sq + dy_fy * dy_fy) + dx_sq;
+            if min_dist > d {
+                min_dist = d;
+                min_i = i;
+            }
+        }
+
+        (
+            if (min_i & 4) == 0 {
+                self.parent_x
+            } else {
+                self.parent_x + 1
+            },
+            if (min_i & 2) == 0 {
+                parent_y
+            } else {
+                parent_y + 1
+            },
+            if (min_i & 1) == 0 {
+                self.parent_z
+            } else {
+                self.parent_z + 1
+            },
+        )
+    }
+}
+
 /// Exact Paper `Mth.getSeed(int x, int y, int z)`.
 #[inline]
 pub fn mth_get_seed(x: i32, y: i32, z: i32) -> i64 {
@@ -462,8 +577,29 @@ impl WorldgenRandom {
         pub(crate) static RNG_TRACE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
-    pub fn next(&mut self, bits: u32) -> i32 {
+    #[inline]
+    fn rng_trace_enabled() -> bool {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static STATE: AtomicU8 = AtomicU8::new(0);
+        let s = STATE.load(Ordering::Relaxed);
+        if s != 0 {
+            return s == 2;
+        }
+        let enabled = std::env::var_os("ZCRAFT_TREE_TRACE").is_some();
+        STATE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+        enabled
+    }
+
+    #[cold]
+    fn record_rng_trace() {
         Self::RNG_TRACE_CALLS.with(|c| c.set(c.get().wrapping_add(1)));
+    }
+
+    #[inline]
+    pub fn next(&mut self, bits: u32) -> i32 {
+        if Self::rng_trace_enabled() {
+            Self::record_rng_trace();
+        }
         match &mut self.inner {
             VanillaRandom::Legacy(r) => r.next(bits),
             VanillaRandom::Xoroshiro(r) => (r.next_u64() >> (64 - bits)) as i32,
@@ -1490,5 +1626,24 @@ mod tests {
             max_v - min_v > 0.25,
             "BlendedNoise must have non-trivial 3D range (not crushed to ~0.001), got [{min_v}, {max_v}]"
         );
+    }
+
+    #[test]
+    fn biome_zoom_column_matches_scalar_biome_manager_quart_bit_for_bit() {
+        for seed in [42i64, -42, 0, i64::MAX, i64::MIN] {
+            let zoom_seed = obfuscate_seed_sha256(seed);
+            for x in [-33, -16, -2, -1, 0, 1, 2, 15, 47] {
+                for z in [-19, -2, -1, 0, 1, 2, 13, 64] {
+                    let mut col = BiomeZoomColumn::new(zoom_seed, x, z);
+                    for y in (-64..320).rev() {
+                        assert_eq!(
+                            col.quart_at_y(y),
+                            biome_manager_quart(zoom_seed, x, y, z),
+                            "mismatch at seed={seed} ({x},{y},{z})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

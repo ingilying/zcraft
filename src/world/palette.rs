@@ -5,19 +5,45 @@ use crate::protocol::{PacketReader, PacketWriter, ProtocolError, Result};
 
 /// Fixed-width integer array packed into `u64` words without spanning word boundaries
 /// (Minecraft 1.16+ `SimpleBitStorage` layout).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PackedLongArray {
     bits: u8,
     len: usize,
     values_per_long: usize,
+    vpl_shift: u8,
+    vpl_mask: usize,
+    vpl_recip: u64,
     mask: u64,
     data: Vec<u64>,
 }
 
+impl PartialEq for PackedLongArray {
+    fn eq(&self, other: &Self) -> bool {
+        self.bits == other.bits && self.len == other.len && self.data == other.data
+    }
+}
+
+impl Eq for PackedLongArray {}
+
 impl PackedLongArray {
+    #[inline]
+    fn div_params(values_per_long: usize) -> (u8, usize, u64) {
+        if values_per_long.is_power_of_two() {
+            (
+                values_per_long.trailing_zeros() as u8,
+                values_per_long - 1,
+                0,
+            )
+        } else {
+            let recip = (((1u128 << 64) / (values_per_long as u128)) + 1) as u64;
+            (0, usize::MAX, recip)
+        }
+    }
+
     pub fn new(bits: u8, len: usize) -> Self {
         assert!((1..=64).contains(&bits), "bits must be in 1..=64");
         let values_per_long = 64 / usize::from(bits);
+        let (vpl_shift, vpl_mask, vpl_recip) = Self::div_params(values_per_long);
         let word_count = len.div_ceil(values_per_long);
         let mask = if bits == 64 {
             u64::MAX
@@ -28,6 +54,9 @@ impl PackedLongArray {
             bits,
             len,
             values_per_long,
+            vpl_shift,
+            vpl_mask,
+            vpl_recip,
             mask,
             data: vec![0; word_count],
         }
@@ -45,6 +74,7 @@ impl PackedLongArray {
                 max: expected_words,
             });
         }
+        let (vpl_shift, vpl_mask, vpl_recip) = Self::div_params(values_per_long);
         let mask = if bits == 64 {
             u64::MAX
         } else {
@@ -54,41 +84,72 @@ impl PackedLongArray {
             bits,
             len,
             values_per_long,
+            vpl_shift,
+            vpl_mask,
+            vpl_recip,
             mask,
             data,
         })
     }
 
+    #[inline]
     pub fn bits(&self) -> u8 {
         self.bits
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[inline]
     pub fn raw(&self) -> &[u64] {
         &self.data
     }
 
-    pub fn get(&self, index: usize) -> u32 {
-        debug_assert!(index < self.len);
-        let word_idx = index / self.values_per_long;
-        let bit_offset = (index % self.values_per_long) * usize::from(self.bits);
+    #[inline]
+    fn loc(&self, index: usize) -> (usize, usize) {
+        if self.vpl_mask != usize::MAX {
+            let word_idx = index >> self.vpl_shift;
+            let bit_offset = (index & self.vpl_mask) * usize::from(self.bits);
+            (word_idx, bit_offset)
+        } else {
+            let word_idx = (((index as u64 as u128) * (self.vpl_recip as u128)) >> 64) as usize;
+            let rem = index - word_idx * self.values_per_long;
+            (word_idx, rem * usize::from(self.bits))
+        }
+    }
+
+    #[inline]
+    fn get_at(&self, word_idx: usize, bit_offset: usize) -> u32 {
         ((self.data[word_idx] >> bit_offset) & self.mask) as u32
     }
 
+    #[inline]
+    fn set_at(&mut self, word_idx: usize, bit_offset: usize, value: u32) {
+        let word = self.data[word_idx];
+        self.data[word_idx] =
+            (word & !(self.mask << bit_offset)) | ((u64::from(value) & self.mask) << bit_offset);
+    }
+
+    #[inline]
+    pub fn get(&self, index: usize) -> u32 {
+        debug_assert!(index < self.len);
+        let (word_idx, bit_offset) = self.loc(index);
+        self.get_at(word_idx, bit_offset)
+    }
+
+    #[inline]
     pub fn set(&mut self, index: usize, value: u32) -> u32 {
         debug_assert!(index < self.len);
-        let word_idx = index / self.values_per_long;
-        let bit_offset = (index % self.values_per_long) * usize::from(self.bits);
-        let old = ((self.data[word_idx] >> bit_offset) & self.mask) as u32;
-        self.data[word_idx] = (self.data[word_idx] & !(self.mask << bit_offset))
-            | ((u64::from(value) & self.mask) << bit_offset);
+        let (word_idx, bit_offset) = self.loc(index);
+        let old = self.get_at(word_idx, bit_offset);
+        self.set_at(word_idx, bit_offset, value);
         old
     }
 }
@@ -180,6 +241,13 @@ impl PalettedContainer {
         }
     }
 
+    /// Resets the entire container to a single uniform value in O(1).
+    #[inline]
+    pub fn set_uniform(&mut self, value: u32) {
+        self.inner = PaletteStorage::Single(value);
+    }
+
+    #[inline]
     pub fn get(&self, index: usize) -> u32 {
         debug_assert!(index < self.config.entry_count);
         match &self.inner {
@@ -191,16 +259,15 @@ impl PalettedContainer {
 
     /// Sets the value at `index`, returning the previous global ID.
     /// Automatically promotes `Single -> Indirect -> Direct` when distinct values grow.
+    #[inline]
     pub fn set(&mut self, index: usize, value: u32) -> u32 {
         debug_assert!(index < self.config.entry_count);
-        let old = self.get(index);
-        if old == value {
-            return old;
-        }
-
         match &mut self.inner {
             PaletteStorage::Single(current) => {
                 let current_val = *current;
+                if current_val == value {
+                    return current_val;
+                }
                 let mut storage =
                     PackedLongArray::new(self.config.min_indirect_bits, self.config.entry_count);
                 storage.set(index, 1);
@@ -208,26 +275,33 @@ impl PalettedContainer {
                     palette: vec![current_val, value],
                     storage,
                 };
+                current_val
             }
             PaletteStorage::Indirect { palette, storage } => {
+                let (word_idx, bit_offset) = storage.loc(index);
+                let old_local = storage.get_at(word_idx, bit_offset) as usize;
+                let old = palette[old_local];
+                if old == value {
+                    return old;
+                }
                 if let Some(pos) = palette.iter().position(|&v| v == value) {
-                    storage.set(index, pos as u32);
+                    storage.set_at(word_idx, bit_offset, pos as u32);
+                    old
                 } else {
                     let next_local = palette.len();
                     let capacity = 1usize << storage.bits();
                     if next_local < capacity {
                         palette.push(value);
-                        storage.set(index, next_local as u32);
+                        storage.set_at(word_idx, bit_offset, next_local as u32);
+                        old
                     } else {
                         self.grow_indirect_and_set(index, value);
+                        old
                     }
                 }
             }
-            PaletteStorage::Direct { storage } => {
-                storage.set(index, value);
-            }
+            PaletteStorage::Direct { storage } => storage.set(index, value),
         }
-        old
     }
 
     fn grow_indirect_and_set(&mut self, index: usize, value: u32) {
@@ -431,7 +505,20 @@ mod tests {
 
     #[test]
     fn packed_long_array_non_spanning_roundtrip() {
-        for bits in [1u8, 4, 5, 8, 9, 15] {
+        for bits in 1u8..=64 {
+            let vpl = 64 / usize::from(bits);
+            let arr = PackedLongArray::new(bits, 4096);
+            for idx in 0..8192usize {
+                let (w, off) = arr.loc(idx);
+                assert_eq!(w, idx / vpl, "bits={bits} idx={idx}");
+                assert_eq!(
+                    off,
+                    (idx % vpl) * usize::from(bits),
+                    "bits={bits} idx={idx}"
+                );
+            }
+        }
+        for bits in [1u8, 3, 4, 5, 6, 7, 8, 9, 15, 16] {
             let mut arr = PackedLongArray::new(bits, 256);
             let max_val = (1u32 << bits) - 1;
             for i in 0..256 {

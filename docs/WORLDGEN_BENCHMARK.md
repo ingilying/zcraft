@@ -1,4 +1,4 @@
-# 世界与区块生成性能基准报告（W0–W5）
+# 世界与区块生成性能基准报告（W0–W5、W7–W10）
 
 本报告记录 `docs/WORLDGEN_PERF_PLAN.md` 中 **W0 → W5** 六个阶段的同机实测对比、硬件退休指令数（`instructions retired`）、内存峰值以及 64 位 FNV-1a 确定性哈希审计。
 
@@ -77,3 +77,27 @@
 - **W3（-74.7% 指令数，并行 15×15 累计 4.86×）**：新增 `ChunkWgHeights` 与 `ChunkGenerator::{supports_staged_decoration, decorate_single_chunk, finalize_full_chunk}`；`ChunkManager` 实现有界 LRU `ProtoCache`（2,048 块）+ 9 相位 3×3 棋盘无锁并行装饰（覆盖主世界与下界），消除 9× 冗余装饰。
 - **W4（-84.1% 指令数，地形 3.20×，并行 15×15 累计 10.89×）**：`ImprovedNoise` 预计算 `y=0` 晶格与 `GRADIENTS_F32`、`BlendedNoise::sample` 极值短路；`DensityArena` 识别主世界 `final_density` 4×8×4 Cell 步进快路径、按 Y 切片惰性填充 `InterpGrid` 与 `slice_min/slice_max` 包围盒、`DensityScratch` 线程局部零分配复用；`fill_vanilla_terrain` 提升 5 个 Y 无关气候噪声消除 96× 重复求值、跳过纯天空/纯实心石 Cell 与纯空气顶部、扁平化 `external_biomes`、`buildSurface` 单生物群系区段跳过 `biome_manager_quart`、`carver` 复用高度与表面噪声缓存；`NoiseBasedAquifer` 扁平化 `surface_level_grid`；`MaterialCondition::Biome` 改用 `BiomeMask` 且 `OreVein` 增加 Y 范围与 toggle 包围盒剪枝。
 - **W5（初始化 2.06×–3.13×，流式低延迟）**：`ensure_tickets_loaded` 中磁盘命中区块经 `commit_loaded_chunks` 立即提交缓存并唤醒等待者；新增 `ChunkManager::schedule_chunks_streaming` 与 `PlayerChunkLoaderManager` 16 块距离优先微批流式调度及过期窗口取消；并行化 `DensityDataPack`/`MaterialRuleDataPack`/`JigsawPack`/`StructureRegistry`/`OverworldDecorPack`/`VanillaOverworldPipeline`/`VanillaDimensionPipeline` 及 `ZCraftServer::bind` 四路启动加载。
+
+## W7–W10 · 169 块光照和编码
+
+2026-12-26，使用本轮开始时保留的 release 二进制作对照，包含基于 `2729bbb` 的未提交世界生成优化。固定种子 42、`RAYON_NUM_THREADS=8`，每轮先运行对照，再运行 W10。测量 `worldgen_bench` 的 `overworld.light_encode_13x13`，不含地形生成和哈希计算。
+
+| 版本 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 中位数 |
+|---|---:|---:|---:|---:|
+| 本轮开始时 | 265.52 ms | 200.26 ms | 161.45 ms | 200.26 ms |
+| W10 | 49.47 ms | 38.45 ms | 31.25 ms | 38.45 ms |
+
+本机该步骤中位数提速 **5.21×**。三个维度及要塞的六项原有哈希在对照和新版本中均一致。旧版三轮包总长度分别为 11,548,477、11,566,927 和 11,556,678 字节。补齐接缝后，三轮以及另测的 1、4、8 线程均为 11,589,476 字节，双通道光照哈希均为 `275cf83199b73297`。哈希取自编码后内存中的光照层，未对整批网络包逐字节比较。
+
+回归通过 107 个 world 单测、两个光照压力测试、六个末地进度测试、Paper 主世界地形与三维度完整生成对照、末地进度参考对照。Paper 世界生成对照验证方块，光照另由接缝测试和增量对全量重算测试验证。
+
+### 扩大正确性对照后的哈希变更（2026-12-26）
+
+上面的性能对照保留测量时的版本。新增[批量生成及实服光照对照](WORLDGEN_PERF_PLAN.md#w7w10-正确性验收2026-12-26)后发现并修复了以下差异，未放宽方块状态 ID 的精确匹配条件。
+
+| Seed 42 基准项 | 修正前 | 修正后 | 差异来源 |
+|---|---|---|---|
+| 主世界 15×15 | `834fb67250365ca6` | `38be4db9d1458744` | 种子 42 的矿井墙上火把在 (4, 10, -8) 的朝向暴露了南北镜像错误 |
+| 下界 11×11 | `645b54ebb1dca266` | `722b704ab5eb62fe` | 种子 -42 的四块对照发现 76 处地表群系取样差异、8 处红蘑菇缺失和 2 处玄武岩柱底部缺失 |
+
+要塞、独立装饰、增量、末地和光照哈希未变。主世界光照哈希仍为 `275cf83199b73297`。上述全窗口哈希用于检测版本变化，逐格参考对照只覆盖验收表述中的样本。

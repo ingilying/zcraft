@@ -84,6 +84,17 @@ impl BiomeMask {
                 && self.overflow.iter().any(|b| other.overflow.contains(b)))
     }
 
+    #[inline]
+    pub fn union_with(&mut self, other: &Self) {
+        self.bits[0] |= other.bits[0];
+        self.bits[1] |= other.bits[1];
+        for &b in &other.overflow {
+            if !self.overflow.contains(&b) {
+                self.overflow.push(b);
+            }
+        }
+    }
+
     pub fn from_set(set: &HashSet<u32>) -> Self {
         let mut mask = Self::default();
         for &b in set {

@@ -116,6 +116,33 @@ import net.minecraft.world.ticks.LevelTickAccess;
 import org.jspecify.annotations.Nullable;
 
 public class PaperFullWorldgenDump {
+    static RegistryAccess.Frozen loadRegistries(CloseableResourceManager resources) {
+        LayeredRegistryAccess<RegistryLayer> initialLayers = RegistryLayer.createRegistryAccess();
+        List<Registry.PendingTags<?>> staticTags = TagLoader.loadTagsForExistingRegistries(
+            resources, initialLayers.getLayer(RegistryLayer.STATIC)
+        );
+        RegistryAccess.Frozen worldLoadContext = initialLayers.getAccessForLoading(RegistryLayer.WORLD);
+        List<HolderLookup.RegistryLookup<?>> worldContextRegistries =
+            TagLoader.buildUpdatedLookups(worldLoadContext, staticTags);
+
+        RegistryAccess.Frozen loadedWorld = RegistryDataLoader.load(
+            resources, worldContextRegistries, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor()
+        ).join();
+
+        List<HolderLookup.RegistryLookup<?>> dimContextRegistries = Stream.concat(
+            worldContextRegistries.stream(), loadedWorld.listRegistries()
+        ).toList();
+        RegistryAccess.Frozen loadedDims = RegistryDataLoader.load(
+            resources, dimContextRegistries, RegistryDataLoader.DIMENSION_REGISTRIES, Util.backgroundExecutor()
+        ).join();
+
+        staticTags.forEach(Registry.PendingTags::apply);
+        LayeredRegistryAccess<RegistryLayer> layers = initialLayers.replaceFrom(
+            RegistryLayer.WORLD, loadedWorld, loadedDims
+        );
+        return layers.compositeAccess();
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length < 4) {
             System.err.println("Usage: PaperFullWorldgenDump <overworld|the_nether|the_end> <seed> <out.bin> <cx1,cz1> [cx2,cz2 ...]");
@@ -145,30 +172,7 @@ public class PaperFullWorldgenDump {
             PackType.SERVER_DATA, packRepo.openAllSelected()
         );
 
-        LayeredRegistryAccess<RegistryLayer> initialLayers = RegistryLayer.createRegistryAccess();
-        List<Registry.PendingTags<?>> staticTags = TagLoader.loadTagsForExistingRegistries(
-            resources, initialLayers.getLayer(RegistryLayer.STATIC)
-        );
-        RegistryAccess.Frozen worldLoadContext = initialLayers.getAccessForLoading(RegistryLayer.WORLD);
-        List<HolderLookup.RegistryLookup<?>> worldContextRegistries =
-            TagLoader.buildUpdatedLookups(worldLoadContext, staticTags);
-
-        RegistryAccess.Frozen loadedWorld = RegistryDataLoader.load(
-            resources, worldContextRegistries, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor()
-        ).join();
-
-        List<HolderLookup.RegistryLookup<?>> dimContextRegistries = Stream.concat(
-            worldContextRegistries.stream(), loadedWorld.listRegistries()
-        ).toList();
-        RegistryAccess.Frozen loadedDims = RegistryDataLoader.load(
-            resources, dimContextRegistries, RegistryDataLoader.DIMENSION_REGISTRIES, Util.backgroundExecutor()
-        ).join();
-
-        staticTags.forEach(Registry.PendingTags::apply);
-        LayeredRegistryAccess<RegistryLayer> layers = initialLayers.replaceFrom(
-            RegistryLayer.WORLD, loadedWorld, loadedDims
-        );
-        RegistryAccess.Frozen registryAccess = layers.compositeAccess();
+        RegistryAccess.Frozen registryAccess = loadRegistries(resources);
 
         // 2. Build dimension-specific NoiseBasedChunkGenerator + RandomState + StructureTemplateManager
         ResourceKey<NoiseGeneratorSettings> settingsKey;
@@ -329,9 +333,15 @@ public class PaperFullWorldgenDump {
         }
 
         // Stage D: FEATURES (ores, rock blobs, trees, vegetation, structures, etc.)
-        // Process in deterministic chunk order (matches vanilla spiral/order independence on target)
+        boolean staged = Boolean.getBoolean("zcraft.staged");
         List<ChunkPos> sortedFeatures = new ArrayList<>(featureChunks);
         sortedFeatures.sort((a, b) -> {
+            // Reproduce the manager's decoration order for batched requests only.
+            if (staged) {
+                int phase = Integer.compare(Math.floorMod(a.z(), 3) * 3 + Math.floorMod(a.x(), 3),
+                                            Math.floorMod(b.z(), 3) * 3 + Math.floorMod(b.x(), 3));
+                if (phase != 0) return phase;
+            }
             int cz = Integer.compare(a.z(), b.z());
             return cz != 0 ? cz : Integer.compare(a.x(), b.x());
         });

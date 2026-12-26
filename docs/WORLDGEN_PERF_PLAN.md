@@ -1,6 +1,6 @@
 # 世界与区块生成性能优化计划
 
-状态：**已完成（W0–W5 全部落地并通过回归门禁）**。本文基于 2026-12-26 在 macOS arm64（rustc 1.99.1、release 构建）对真实 MC 26.3 数据包（`assets/vanilla/26.3/data`）的实测基线编写，覆盖主世界、下界与末地的区块生成、装饰、结构查询及流式加载调度。详细三轮交替实测数据、硬件退休指令数及 64 位哈希审计见 [`docs/WORLDGEN_BENCHMARK.md`](WORLDGEN_BENCHMARK.md)。
+状态：**W0–W5 已完成**。后续光照与编码优化见文末 W7–W10。本文基于 2026-12-26 在 macOS arm64（rustc 1.99.1、release 构建）对真实 MC 26.3 数据包（`assets/vanilla/26.3/data`）的实测基线编写，覆盖主世界、下界与末地的区块生成、装饰、结构查询及流式加载调度。详细三轮交替实测数据、硬件退休指令数及 64 位哈希审计见 [`docs/WORLDGEN_BENCHMARK.md`](WORLDGEN_BENCHMARK.md)。
 
 所有路径均相对仓库根目录。勾选任务前须记录对应提交、实测对比数据以及 Paper 26.3 逐方块一致性测试结果。
 
@@ -148,3 +148,45 @@ flowchart LR
 | 管线初始化（主世界 / 下界 / 末地） | 714 / 104 / 41 ms（交替） | **346 / 33 / 29 ms**（交替，服务端四路并行） | **2.06× / 3.13× / 1.41×** | — |
 | 硬件退休指令数（全基准） | 685.78 B | **108.94 B** | **6.29×（-84.1%）** | — |
 | 峰值物理内存 `peak memory footprint` | 116.27 MiB | **103.86 MiB** | **-10.7%** | — |
+
+## W7–W10 · 光照与区块包
+
+原计划止于 W5。以下编号为本轮扩展，以开始时已有地形、调色板和装饰优化的工作区为对照。W6 未单独定义。沿用上方回归门禁，另跑 `cargo test --lib light_engine_stress -- --ignored --nocapture`。
+
+### W7 · 光照初始化
+
+在 `src/world/light.rs` 中先用区段调色板筛选光源。候选区段按 Y、Z、X 顺序收集光源，全部写入后才开始传播。天空光从顶部连续填充完全透明的区段，遇到可能衰减的区段即恢复逐列扫描。直接调色板保守回退。测试覆盖负坐标、跨区段火把、恰好位于区段上沿的水层。
+
+### W8 · 光照传播
+
+单块初始化复用固定索引，跨块传播只在越界时查找相邻区块。每步至少衰减一级，因此邻格亮度已达到源亮度减一时可以省去方块读取。跨界和增量更新继续记录变化区块，压力测试每 200 批与全量重算对照。
+
+### W9 · 区块包编码
+
+在 `src/world/chunk.rs` 中先序列化区段，再按区段字节数和光照层数预留整包空间。缓存路径直接冻结缓冲区，保留公开的 `Vec<u8>` 接口。`src/world/manager.rs` 仅在防矿透开启时为编码读取邻居，光照准备仍覆盖完整 3×3 邻域。回归测试比较独立编码与批量编码的字节，并检查重复位置是否共享缓存。
+
+### W10 · 编码前补齐光照接缝
+
+旧路径只检查本次初始化的区块。两个已分别初始化的区块第一次进入同一邻域时可能漏掉接缝。回归用例 `independently_lit_neighbours_reconcile_diagonal_source_before_encoding` 在修复前得到亮度 0，预期为 12。现在对中心的四个正交邻居进行双向检查，覆盖完整 3×3 内的 12 条接缝，每条只检查一次。基准在计时结束后按请求顺序计算区块内方块光和天空光的 `light_hash`。
+
+## W7–W10 正确性验收（2026-12-26）
+
+[完整生成与光照测试](../tests/paper_full_worldgen_parity.rs)使用两种参考环境。离线测试需要 Paper 构建目录中的 `unsigned-server.jar` 和 Minecraft 依赖。实服测试使用本地 Paper 26.3 bundler、JDK 25 及 Python 3，在临时超平坦世界中通过本机回环地址运行，结束后停止服务端并清理临时目录。
+
+```sh
+# 离线严格模式，缺少参考产物时失败
+ZCRAFT_REQUIRE_PAPER=1 cargo test --test paper_full_worldgen_parity
+
+# 已接受 Minecraft EULA 后运行实服测试
+ZCRAFT_PAPER_EULA_ACCEPTED=1 \
+ZCRAFT_PAPER_SERVER_JAR=Paper/paper-server/build/libs/paper-bundler-26.3.local-SNAPSHOT.jar \
+cargo test --test paper_full_worldgen_parity chunk_packets -- --nocapture
+```
+
+- **离线生成**使用 Paper 构建中的原版生成器，逐格比较全局方块状态 ID。种子 42 的独立生成覆盖三维度各 3 块。批量路径覆盖主世界 ±42 各 4 块、下界 -42 的 4 块、末地 -42 的 3 块，共 24 个区块样本、1,933,312 个方块。主世界和下界批量对照按相同的 9 相位提交装饰，负坐标覆盖原点四角。测试约束相同装饰顺序下的结果，未验证任意探索顺序。
+- **协议与光照**由 [Java 解码器](../tools/ChunkPacketCheck.java)调用参考端的两个原生协议编解码器。先用 [原版光照引擎](../tools/ChunkLightParity.java)离线重放，再用 [实服探针](../tools/PaperLightProbe.java)在 Paper Starlight 上重放。四个相邻区块经历初始化和三批修改，覆盖玻璃、水、跨界屋顶开合、对角光源增删。16 个完整包比较区段方块、WORLD_SURFACE、MOTION_BLOCKING、掩码完整性和双通道亮度。另检查 12 个独立光照更新包，包含上下边界填充层。实服日志应出现 `ZCRAFT_LIGHT_OK 4`。
+- **范围**为上述固定场景。未对生物群系网络 ID、方块实体 NBT、防矿透混淆、下界与末地实服光照作等价性断言。未设置 `ZCRAFT_PAPER_SERVER_JAR` 时只运行离线检查。
+
+### 首次要塞搜索并发回归
+
+并行运行 `cargo test --lib world::` 时曾出现区块收尾任务等待要塞位置缓存，而缓存初始化任务又向同一个 Rayon 池提交并行搜索的情况。线程采样显示多个工作线程停在 `stronghold_positions` 的 `OnceLock`。首次搜索现在将候选环按顺序划分给临时作用域线程，线程数受 Rayon 并行度和系统可用并行度限制，完成后释放线程。每个候选保留原随机状态和搜索顺序。回归时同时检查默认并行测试、`RAYON_NUM_THREADS=2 cargo test --lib staged_prototype_pipeline_is_deterministic` 及 `end_progression_matches_reference`。

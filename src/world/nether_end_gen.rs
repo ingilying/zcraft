@@ -4,6 +4,7 @@
 //! Reads `min_y`, `height`, `logical_height`, `sea_level`, `default_block`, and `default_fluid`
 //! from vanilla `dimension_type/*.json` and `worldgen/noise_settings/{nether,end}.json`.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,24 +12,44 @@ use crate::core::{BlockStateTable, ChunkPos, GameRegistries, Identifier};
 
 use super::chunk::Chunk;
 use super::climate::{ClimatePoint, ClimateRTree};
-use super::density::{ChunkDensityContext, DensityArena, DensityDataPack, NodeId};
+use super::density::{
+    ChunkDensityContext, DensityArena, DensityDataPack, DensityScratch,
+    FastSqueezedInterpFinalDensity, NodeId,
+};
 use super::dimension::{DimensionNoiseSettings, DimensionTypeDef};
 use super::generator::ChunkGenerator;
 use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
-use super::noise::{OctaveNoise, VanillaPositionalRandom, WorldgenRandom, coord_hash};
+use super::noise::{
+    BiomeZoomColumn, OctaveNoise, VanillaPositionalRandom, WorldgenRandom, coord_hash,
+    obfuscate_seed_sha256,
+};
 use super::ore_feature::OreFeaturePack;
+use super::overworld_decor::BiomeMask;
+
+thread_local! {
+    static DIM_DENSITY_SCRATCH: RefCell<DensityScratch> = RefCell::new(DensityScratch::default());
+}
+
+#[inline]
+fn squeeze_f32(raw: f32) -> f32 {
+    let v = raw.clamp(-1.0, 1.0);
+    v / 2.0 - v * v * v / 24.0
+}
 
 /// Shared MC 26.3 vanilla 3D density + material_rule pipeline for Nether & The End.
 #[derive(Debug, Clone)]
 pub struct VanillaDimensionPipeline {
     arena: Arc<DensityArena>,
     final_density: NodeId,
+    fast_final_density: Option<FastSqueezedInterpFinalDensity>,
+    climate_2d_y_independent: bool,
     temperature: NodeId,
     vegetation: NodeId,
     erosion: NodeId,
     surface_noise: u16,
     surface_secondary_noise: u16,
     material_rules: CompiledMaterialRules,
+    material_rules_noop: bool,
     noise_min_y: i32,
     noise_height: i32,
     sea_level: i32,
@@ -114,37 +135,72 @@ impl VanillaDimensionPipeline {
             &df_pack,
             &mut arena,
         )?;
+        let default_block = default_state(default_block_name);
+        let default_fluid = default_state(default_fluid_name);
+        let fast_final_density = arena.match_fast_squeezed_interp_final_density(final_density);
+        let climate_2d_y_independent =
+            !arena.depends_on_y(temperature) && !arena.depends_on_y(vegetation);
+        let material_rules_noop = material_rules.is_noop_for_default_block(default_block);
 
         Ok(Self {
             arena: Arc::new(arena),
             final_density,
+            fast_final_density,
+            climate_2d_y_independent,
             temperature,
             vegetation,
             erosion,
             surface_noise,
             surface_secondary_noise,
             material_rules,
+            material_rules_noop,
             noise_min_y,
             noise_height,
             sea_level,
-            default_block: default_state(default_block_name),
-            default_fluid: default_state(default_fluid_name),
+            default_block,
+            default_fluid,
             use_legacy_random,
             ore_features,
         })
     }
 
     fn fill_chunk(&self, seed: i64, pos: ChunkPos, chunk: &mut Chunk, is_end: bool) {
+        DIM_DENSITY_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let base_wx = pos.x * 16;
+            let base_wz = pos.z * 16;
+            let mut ctx = ChunkDensityContext::from_scratch(
+                &self.arena,
+                &mut scratch,
+                base_wx,
+                self.noise_min_y,
+                self.noise_height,
+                base_wz,
+            );
+            self.fill_chunk_with_ctx(seed, pos, chunk, is_end, &mut ctx);
+            ctx.into_scratch(&mut scratch);
+        });
+    }
+
+    fn fill_chunk_with_ctx(
+        &self,
+        seed: i64,
+        pos: ChunkPos,
+        chunk: &mut Chunk,
+        is_end: bool,
+        ctx: &mut ChunkDensityContext<'_>,
+    ) {
         let base_wx = pos.x * 16;
         let base_wz = pos.z * 16;
         let height = self.noise_height;
         let height_usize = height as usize;
         let min_y = self.noise_min_y;
-        let mut ctx = ChunkDensityContext::new(&self.arena, base_wx, min_y, height, base_wz);
+        let max_y = min_y + height - 1;
 
         // 1. Sample 3D biomes
         let regs = GameRegistries::global();
         let nether_climate = ClimateRTree::nether();
+        let mut chunk_biome_mask = BiomeMask::default();
         if is_end {
             // End biomes depend only on chunk coordinates `(wx >> 4, wz >> 4)`, constant across the chunk.
             let sx = i64::from(pos.x);
@@ -165,11 +221,49 @@ impl VanillaDimensionPipeline {
                     biome_id_or_zero("minecraft:end_barrens")
                 }
             };
+            chunk_biome_mask.insert(biome_id);
             for section in chunk.sections_mut() {
-                for by in 0..4 {
-                    for bz in 0..4 {
-                        for bx in 0..4 {
-                            section.set_biome(bx, by, bz, biome_id);
+                section.set_uniform_biome(biome_id);
+            }
+        } else if self.climate_2d_y_independent {
+            // Nether temperature & vegetation are 2D (`y_scale = 0.0`): evaluate 16 quart columns
+            // once instead of `16 sections × 64 = 1,024` times.
+            let mut col_biomes = [[0u32; 4]; 4];
+            let mut first = u32::MAX;
+            let mut uniform = true;
+            for bz in 0..4usize {
+                let wz = base_wz + (bz as i32) * 4;
+                for bx in 0..4usize {
+                    let wx = base_wx + (bx as i32) * 4;
+                    let pt = ClimatePoint::from_floats(
+                        ctx.eval(self.temperature, wx, 0, wz) as f32,
+                        ctx.eval(self.vegetation, wx, 0, wz) as f32,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
+                    let b = nether_climate.sample(pt);
+                    if first == u32::MAX {
+                        first = b;
+                    } else if b != first {
+                        uniform = false;
+                    }
+                    chunk_biome_mask.insert(b);
+                    col_biomes[bz][bx] = b;
+                }
+            }
+            for section in chunk.sections_mut() {
+                section.set_uniform_biome(first);
+                if !uniform {
+                    for by in 0..4usize {
+                        for bz in 0..4usize {
+                            for bx in 0..4usize {
+                                let b = col_biomes[bz][bx];
+                                if b != first {
+                                    section.set_biome(bx, by, bz, b);
+                                }
+                            }
                         }
                     }
                 }
@@ -191,7 +285,9 @@ impl VanillaDimensionPipeline {
                                 0.0,
                                 0.0,
                             );
-                            section.set_biome(bx, by, bz, nether_climate.sample(pt));
+                            let b = nether_climate.sample(pt);
+                            chunk_biome_mask.insert(b);
+                            section.set_biome(bx, by, bz, b);
                         }
                     }
                 }
@@ -200,37 +296,244 @@ impl VanillaDimensionPipeline {
 
         // 2. Pass 1 (`doFill`)
         let mut world_surface = [[min_y; 16]; 16];
-        for lz in 0..16usize {
-            let wz = base_wz + lz as i32;
-            for lx in 0..16usize {
-                let wx = base_wx + lx as i32;
-                for dy in (0..height_usize).rev() {
-                    let y = min_y + dy as i32;
-                    let density = ctx.eval(self.final_density, wx, y, wz);
-                    let state = if density > 0.0 {
-                        self.default_block
-                    } else if y < self.sea_level {
-                        self.default_fluid
-                    } else {
-                        0
-                    };
-                    if state != 0 {
-                        chunk.set_block(lx, y, lz, state);
-                        if world_surface[lz][lx] == min_y {
-                            world_surface[lz][lx] = y;
+        let mut any_non_air = false;
+        if let Some(fast) = self.fast_final_density {
+            let cxz = usize::from(fast.cell_xz);
+            let cy = usize::from(fast.cell_y);
+            let nx_cells = 16 / cxz;
+            let nz_cells = 16 / cxz;
+            let ny_cells = height_usize.div_ceil(cy);
+            let has_beard = fast.has_beardifier && ctx.has_beardifiers();
+            let inv_xz = 1.0f32 / (cxz as f32);
+            let inv_y = 1.0f32 / (cy as f32);
+
+            for gy in (0..ny_cells).rev() {
+                let cell_y_min = min_y + (gy * cy) as i32;
+                let y_span = (max_y - cell_y_min + 1).clamp(0, cy as i32) as usize;
+                let cell_top_y = cell_y_min + (y_span as i32) - 1;
+
+                for gz in 0..nz_cells {
+                    let cell_z = gz * cxz;
+                    for gx in 0..nx_cells {
+                        let cell_x = gx * cxz;
+                        let corners = ctx.ensure_cell_corners(
+                            fast.slot,
+                            fast.input,
+                            fast.cell_xz,
+                            fast.cell_y,
+                            gx,
+                            gy,
+                            gz,
+                        );
+                        // Pure air cell above sea level (covers open Nether caverns & End void).
+                        if !has_beard
+                            && cell_y_min >= self.sea_level
+                            && corners.iter().all(|&v| v < -1e-4)
+                        {
+                            continue;
+                        }
+                        // Pure solid cell (`default_block` = netherrack / end_stone, non-fluid).
+                        if !has_beard && corners.iter().all(|&v| v > 1e-4) {
+                            any_non_air = true;
+                            let rel_base = (cell_y_min - chunk.min_y()) as usize;
+                            let sec_idx = rel_base >> 4;
+                            let ly0 = rel_base & 15;
+                            if sec_idx < chunk.sections().len() && ly0 + y_span <= 16 {
+                                let sec = &mut chunk.sections_mut()[sec_idx];
+                                for dz in 0..cxz {
+                                    let lz = cell_z + dz;
+                                    for dx in 0..cxz {
+                                        let lx = cell_x + dx;
+                                        if world_surface[lz][lx] == min_y {
+                                            world_surface[lz][lx] = cell_top_y;
+                                        }
+                                        for dy in 0..y_span {
+                                            sec.set_fresh_non_fluid(
+                                                lx,
+                                                ly0 + dy,
+                                                lz,
+                                                self.default_block,
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                for dz in 0..cxz {
+                                    let lz = cell_z + dz;
+                                    for dx in 0..cxz {
+                                        let lx = cell_x + dx;
+                                        if world_surface[lz][lx] == min_y {
+                                            world_surface[lz][lx] = cell_top_y;
+                                        }
+                                        for dy in 0..y_span {
+                                            chunk.set_block(
+                                                lx,
+                                                cell_y_min + dy as i32,
+                                                lz,
+                                                self.default_block,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        // Pure submerged fluid cell (e.g. Nether lava ocean `y < 32`).
+                        if !has_beard
+                            && self.default_fluid != 0
+                            && cell_top_y < self.sea_level
+                            && corners.iter().all(|&v| v < -1e-4)
+                        {
+                            any_non_air = true;
+                            for dz in 0..cxz {
+                                let lz = cell_z + dz;
+                                for dx in 0..cxz {
+                                    let lx = cell_x + dx;
+                                    if world_surface[lz][lx] == min_y {
+                                        world_surface[lz][lx] = cell_top_y;
+                                    }
+                                    for dy in 0..y_span {
+                                        chunk.set_block(
+                                            lx,
+                                            cell_y_min + dy as i32,
+                                            lz,
+                                            self.default_fluid,
+                                        );
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
+                        let [c000, c001, c100, c101, c010, c011, c110, c111] = corners;
+                        for dz in 0..cxz {
+                            let lz = cell_z + dz;
+                            let wz = base_wz + lz as i32;
+                            let fz = (dz as f32) * inv_xz;
+                            let l0 = c000 + fz * (c001 - c000);
+                            let r0 = c100 + fz * (c101 - c100);
+                            let l1 = c010 + fz * (c011 - c010);
+                            let r1 = c110 + fz * (c111 - c110);
+                            for dx in 0..cxz {
+                                let lx = cell_x + dx;
+                                let wx = base_wx + lx as i32;
+                                let fx = (dx as f32) * inv_xz;
+                                let v0 = l0 + fx * (r0 - l0);
+                                let v1 = l1 + fx * (r1 - l1);
+                                let step = (v1 - v0) * inv_y;
+                                let mut col_vals = [0.0f32; 16];
+                                let mut val = v0;
+                                for slot in &mut col_vals[..y_span] {
+                                    *slot = val;
+                                    val += step;
+                                }
+                                for dy in (0..y_span).rev() {
+                                    let y = cell_y_min + dy as i32;
+                                    let sq = squeeze_f32(col_vals[dy]);
+                                    let density = if has_beard {
+                                        f64::from(
+                                            (f64::from(sq)
+                                                + f64::from(ctx.beardifier_at(wx, y, wz)))
+                                                as f32,
+                                        )
+                                    } else {
+                                        f64::from(sq)
+                                    };
+                                    let state = if density > 0.0 {
+                                        self.default_block
+                                    } else if y < self.sea_level {
+                                        self.default_fluid
+                                    } else {
+                                        0
+                                    };
+                                    if state != 0 {
+                                        any_non_air = true;
+                                        chunk.set_block(lx, y, lz, state);
+                                        if world_surface[lz][lx] == min_y {
+                                            world_surface[lz][lx] = y;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for lz in 0..16usize {
+                let wz = base_wz + lz as i32;
+                for lx in 0..16usize {
+                    let wx = base_wx + lx as i32;
+                    for dy in (0..height_usize).rev() {
+                        let y = min_y + dy as i32;
+                        let density = ctx.eval(self.final_density, wx, y, wz);
+                        let state = if density > 0.0 {
+                            self.default_block
+                        } else if y < self.sea_level {
+                            self.default_fluid
+                        } else {
+                            0
+                        };
+                        if state != 0 {
+                            any_non_air = true;
+                            chunk.set_block(lx, y, lz, state);
+                            if world_surface[lz][lx] == min_y {
+                                world_surface[lz][lx] = y;
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 3. Pass 2 (`MaterialSystem.buildSurface`)
+        // 3. Pass 2 (`MaterialSystem.buildSurface`): skip completely for dimensions whose
+        //    material rule is an unconditional `default_block` (e.g. `minecraft:end`) or empty void.
+        if self.material_rules_noop || !any_non_air {
+            return;
+        }
+        // MaterialSystem evaluates biome conditions through BiomeManager. Its
+        // jittered nearest quart can be one cell beyond any horizontal edge.
+        let zoom_seed = obfuscate_seed_sha256(seed);
+        let mut surface_biomes = [[0u32; 6]; 6];
+        let zoom_nether = !is_end && self.climate_2d_y_independent;
+        if zoom_nether {
+            for (z, row) in surface_biomes.iter_mut().enumerate() {
+                for (x, biome) in row.iter_mut().enumerate() {
+                    *biome = if (1..=4).contains(&x) && (1..=4).contains(&z) {
+                        chunk.sections()[0].get_biome(x - 1, 0, z - 1)
+                    } else {
+                        let wx = base_wx + (x as i32 - 1) * 4;
+                        let wz = base_wz + (z as i32 - 1) * 4;
+                        let id = nether_climate.sample(ClimatePoint::from_floats(
+                            ctx.eval(self.temperature, wx, 0, wz) as f32,
+                            ctx.eval(self.vegetation, wx, 0, wz) as f32,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                        ));
+                        chunk_biome_mask.insert(id);
+                        id
+                    };
+                }
+            }
+        }
+        let mixed = zoom_nether
+            && surface_biomes
+                .iter()
+                .flatten()
+                .any(|&b| b != surface_biomes[0][0]);
         let noise_random = VanillaPositionalRandom::from_world_seed(seed, self.use_legacy_random);
         let mut stone_depth_below_col = vec![0i32; height_usize];
+        let mut col_states = vec![0u32; height_usize];
         for lz in 0..16usize {
             let wz = base_wz + lz as i32;
             for lx in 0..16usize {
                 let wx = base_wx + lx as i32;
+                let top_dy = ((world_surface[lz][lx] - min_y) as usize).min(height_usize - 1);
+                if top_dy == 0 && chunk.get_block(lx, min_y, lz) == 0 {
+                    continue;
+                }
                 let h_n = world_surface[lz.saturating_sub(1)][lx];
                 let h_s = world_surface[(lz + 1).min(15)][lx];
                 let h_w = world_surface[lz][lx.saturating_sub(1)];
@@ -248,14 +551,11 @@ impl VanillaDimensionPipeline {
                 let surface_secondary = self.arena.noises[self.surface_secondary_noise as usize]
                     .sample(f64::from(wx), 0.0, f64::from(wz));
 
-                let top_dy = ((world_surface[lz][lx] - min_y) as usize).min(height_usize - 1);
-                if top_dy == 0 && chunk.get_block(lx, min_y, lz) == 0 {
-                    continue;
-                }
                 let mut below_run = 0i32;
                 for dy in 0..=top_dy {
                     let y = min_y + dy as i32;
                     let st = chunk.get_block(lx, y, lz);
+                    col_states[dy] = st;
                     let is_solid = st != 0 && !regs.is_fluid_state(st);
                     if is_solid {
                         below_run += 1;
@@ -266,11 +566,12 @@ impl VanillaDimensionPipeline {
                     }
                 }
 
+                let mut zoom = mixed.then(|| BiomeZoomColumn::new(zoom_seed, wx, wz));
                 let mut stone_depth_above = 0i32;
                 let mut water_height = i32::MIN;
                 for dy in (0..=top_dy).rev() {
                     let y = min_y + dy as i32;
-                    let old = chunk.get_block(lx, y, lz);
+                    let old = col_states[dy];
                     if old == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
@@ -281,8 +582,6 @@ impl VanillaDimensionPipeline {
                     } else {
                         stone_depth_above += 1;
                         let sec_idx = dy >> 4;
-                        let biome_id =
-                            chunk.sections()[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2);
                         let surf_ctx = SurfaceContext {
                             x: wx,
                             y,
@@ -294,9 +593,27 @@ impl VanillaDimensionPipeline {
                             surface_secondary,
                             preliminary_surface: 0,
                             steep,
-                            biome_id,
+                            biome_id: 0,
                         };
-                        if let Some(new_state) = self.material_rules.evaluate(&surf_ctx, &mut ctx)
+                        let evaluated = {
+                            let sections = chunk.sections();
+                            let mut get_biome = |_: &mut ChunkDensityContext<'_>| {
+                                if let Some(column) = &mut zoom {
+                                    let (qx, _, qz) = column.quart_at_y(y);
+                                    surface_biomes[(qz - pos.z * 4 + 1) as usize]
+                                        [(qx - pos.x * 4 + 1) as usize]
+                                } else {
+                                    sections[sec_idx].get_biome(lx >> 2, (dy & 15) >> 2, lz >> 2)
+                                }
+                            };
+                            self.material_rules.evaluate_lazy_biome(
+                                &surf_ctx,
+                                ctx,
+                                Some(&chunk_biome_mask),
+                                &mut get_biome,
+                            )
+                        };
+                        if let Some(new_state) = evaluated
                             && new_state != old
                         {
                             chunk.set_block(lx, y, lz, new_state);
@@ -421,6 +738,13 @@ impl ChunkGenerator for NetherChunkGenerator {
                     grid.push((*get_terrain(cp)).clone());
                 }
             }
+            super::nether_vegetation::apply_basalt_pillars(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                &mut grid,
+            );
             super::nether_fortress::apply_nether_fortresses(
                 self.seed,
                 pos,
@@ -459,6 +783,13 @@ impl ChunkGenerator for NetherChunkGenerator {
         ocean_floor_wg: &[i32],
     ) {
         if let Some(pipe) = &self.vanilla_pipeline {
+            super::nether_vegetation::apply_basalt_pillars(
+                self.seed,
+                pos,
+                pipe.noise_min_y,
+                pipe.noise_height,
+                grid_3x3,
+            );
             super::nether_fortress::apply_nether_fortresses_single_chunk(
                 self.seed,
                 pos,
@@ -486,6 +817,9 @@ impl ChunkGenerator for NetherChunkGenerator {
 
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         if self.vanilla_pipeline.is_some() {
+            if self.terrain_radius_at(pos) == 0 {
+                return self.generate_terrain(pos);
+            }
             return self.generate_chunk_with_terrain(pos, &|cp| {
                 std::sync::Arc::new(self.generate_terrain(cp))
             });
@@ -653,6 +987,17 @@ impl ChunkGenerator for EndChunkGenerator {
         }
     }
 
+    #[inline]
+    fn terrain_radius_at(&self, pos: ChunkPos) -> i32 {
+        if self.vanilla_pipeline.is_some()
+            && i64::from(pos.x) * i64::from(pos.x) + i64::from(pos.z) * i64::from(pos.z) > 4000
+        {
+            1
+        } else {
+            0
+        }
+    }
+
     fn generate_terrain(&self, pos: ChunkPos) -> Chunk {
         if let Some(pipe) = &self.vanilla_pipeline {
             let mut chunk = Chunk::new_empty(pos, self.min_y, self.section_count);
@@ -690,6 +1035,9 @@ impl ChunkGenerator for EndChunkGenerator {
 
     fn generate_chunk(&self, pos: ChunkPos) -> Chunk {
         if self.vanilla_pipeline.is_some() {
+            if self.terrain_radius_at(pos) == 0 {
+                return self.generate_terrain(pos);
+            }
             return self.generate_chunk_with_terrain(pos, &|cp| {
                 std::sync::Arc::new(self.generate_terrain(cp))
             });

@@ -931,6 +931,40 @@ impl DensityArena {
         self.depends_on_y[node.0 as usize]
     }
 
+    /// Recognizes `Add(Gradient(Y, ..), rhs_2d)` (e.g. `minecraft:overworld/depth`) so callers
+    /// can evaluate `rhs_2d` once per column and add the linear Y gradient analytically.
+    pub fn match_y_gradient_plus_2d(&self, node: NodeId) -> Option<FastYGradientPlus2d> {
+        let DensityOp::Add(l, r) = *self.ops.get(node.0 as usize)? else {
+            return None;
+        };
+        let (grad_id, rhs_2d) = if !self.depends_on_y(r) {
+            (l, r)
+        } else if !self.depends_on_y(l) {
+            (r, l)
+        } else {
+            return None;
+        };
+        let DensityOp::Gradient {
+            axis: Axis::Y,
+            from_coord,
+            to_coord,
+            from_val,
+            to_val,
+        } = *self.ops.get(grad_id.0 as usize)?
+        else {
+            return None;
+        };
+        let factor = (to_val as f32 - from_val as f32) / (to_coord - from_coord) as f32;
+        Some(FastYGradientPlus2d {
+            from_coord,
+            min_coord: from_coord.min(to_coord),
+            max_coord: from_coord.max(to_coord),
+            from_val: from_val as f32,
+            factor,
+            rhs_2d,
+        })
+    }
+
     /// If `node` is a top-level `RangeChoice(Y, [min_inc, max_exc), _, Constant(<= 0))`,
     /// returns `Some((min_inc_i32, max_exc_i32))` so callers can fast-reject out-of-range Y.
     pub fn extract_y_positive_range(&self, node: NodeId) -> Option<(i32, i32)> {
@@ -1036,6 +1070,50 @@ impl DensityArena {
         }
     }
 
+    /// Recognizes `Squeeze(Interpolated(cxz, cy))` or `Add(Squeeze(Interpolated(cxz, cy)), Beardifier)`
+    /// (the exact `final_density` shape of vanilla Nether `4×8×4` and The End `8×4×8`).
+    pub fn match_fast_squeezed_interp_final_density(
+        &self,
+        node: NodeId,
+    ) -> Option<FastSqueezedInterpFinalDensity> {
+        let (sq_node, has_beardifier) = match self.ops.get(node.0 as usize)? {
+            DensityOp::Add(l, r)
+                if matches!(self.ops.get(r.0 as usize), Some(DensityOp::Beardifier)) =>
+            {
+                (*l, true)
+            }
+            DensityOp::Add(l, r)
+                if matches!(self.ops.get(l.0 as usize), Some(DensityOp::Beardifier)) =>
+            {
+                (*r, true)
+            }
+            DensityOp::Squeeze(_) => (node, false),
+            _ => return None,
+        };
+        let DensityOp::Squeeze(interp_node) = *self.ops.get(sq_node.0 as usize)? else {
+            return None;
+        };
+        let DensityOp::Interpolated {
+            slot,
+            input,
+            cell_xz,
+            cell_y,
+        } = *self.ops.get(interp_node.0 as usize)?
+        else {
+            return None;
+        };
+        if (16 % usize::from(cell_xz)) != 0 || !(1..=16).contains(&cell_y) {
+            return None;
+        }
+        Some(FastSqueezedInterpFinalDensity {
+            slot: slot as usize,
+            input,
+            cell_xz,
+            cell_y,
+            has_beardifier,
+        })
+    }
+
     /// Recognizes vanilla 26.3 Overworld's `final_density` AST shape:
     /// `Add(Min(Squeeze(Interp4x8x4), RangeChoice(Interp4x8x4, Const, Add(Interp4x8x4, Mul(Max(Abs(Interp4x8x4), Abs(Interp4x8x4)), Const)))), Beardifier)`
     /// so `fill_vanilla_terrain` can evaluate 4×8×4 cells without per-voxel AST dispatch.
@@ -1119,6 +1197,39 @@ impl DensityArena {
             noodle_mul: *noodle_mul,
         })
     }
+}
+
+/// Compiled handle for `Add(Gradient(Y), rhs_2d)` (e.g. Overworld `depth`).
+#[derive(Debug, Clone, Copy)]
+pub struct FastYGradientPlus2d {
+    pub from_coord: f64,
+    pub min_coord: f64,
+    pub max_coord: f64,
+    pub from_val: f32,
+    pub factor: f32,
+    pub rhs_2d: NodeId,
+}
+
+impl FastYGradientPlus2d {
+    /// Exact IEEE-754 float equivalent of `ChunkDensityContext::eval` for `Add(Gradient(Y), rhs_2d)`
+    /// given `rhs_val = ctx.eval(self.rhs_2d, x, 0, z)`.
+    #[inline]
+    pub fn eval_at_y(self, y: i32, rhs_val: f64) -> f32 {
+        let relative = f64::from(y).clamp(self.min_coord, self.max_coord) - self.from_coord;
+        let grad = f64::from(self.from_val + relative as f32 * self.factor);
+        (grad + rhs_val) as f32
+    }
+}
+
+/// Compiled handle for `Squeeze(Interpolated)` / `Add(Squeeze(Interpolated), Beardifier)`
+/// cell-stepped `final_density` (vanilla Nether `4×8×4` and The End `8×4×8`).
+#[derive(Debug, Clone, Copy)]
+pub struct FastSqueezedInterpFinalDensity {
+    pub slot: usize,
+    pub input: NodeId,
+    pub cell_xz: u8,
+    pub cell_y: u8,
+    pub has_beardifier: bool,
 }
 
 /// Compiled handle for vanilla Overworld's 4×8×4 cell-stepped `final_density` fast path.
@@ -1727,19 +1838,22 @@ impl<'a> ChunkDensityContext<'a> {
         ))
     }
 
-    /// Ensures the two Y-slices (`gy`, `gy + 1`) for a 4×8×4 `Interpolated` slot are populated
-    /// and returns the 8 corner values `[c000, c001, c100, c101, c010, c011, c110, c111]`.
+    /// Ensures the two Y-slices (`gy`, `gy + 1`) for an arbitrary `(cell_xz, cell_y)` `Interpolated`
+    /// slot are populated and returns the 8 corner values `[c000, c001, c100, c101, c010, c011, c110, c111]`.
     #[inline]
-    pub fn ensure_cell_corners_4x8x4(
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_cell_corners(
         &mut self,
         slot: usize,
         input: NodeId,
+        cell_xz: u8,
+        cell_y: u8,
         gx: usize,
         gy: usize,
         gz: usize,
     ) -> [f32; 8] {
-        self.ensure_interp_slice(slot, input, 4, 8, gy);
-        self.ensure_interp_slice(slot, input, 4, 8, gy + 1);
+        self.ensure_interp_slice(slot, input, cell_xz, cell_y, gy);
+        self.ensure_interp_slice(slot, input, cell_xz, cell_y, gy + 1);
         let grid = self.interp_grids[slot].as_ref().unwrap();
         let stride_y = grid.nz * grid.nx;
         let b0 = gy * stride_y + gz * grid.nx + gx;
@@ -1755,6 +1869,20 @@ impl<'a> ChunkDensityContext<'a> {
             v[b1 + 1],
             v[b1 + grid.nx + 1],
         ]
+    }
+
+    /// Ensures the two Y-slices (`gy`, `gy + 1`) for a 4×8×4 `Interpolated` slot are populated
+    /// and returns the 8 corner values `[c000, c001, c100, c101, c010, c011, c110, c111]`.
+    #[inline]
+    pub fn ensure_cell_corners_4x8x4(
+        &mut self,
+        slot: usize,
+        input: NodeId,
+        gx: usize,
+        gy: usize,
+        gz: usize,
+    ) -> [f32; 8] {
+        self.ensure_cell_corners(slot, input, 4, 8, gx, gy, gz)
     }
 
     /// Trilinearly interpolates a 4×8×4 cell from its 8 corners (`[dz][dx][dy]`), matching

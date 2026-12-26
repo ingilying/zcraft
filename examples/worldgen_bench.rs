@@ -162,8 +162,25 @@ async fn main() {
     let encoded = ow_mgr.encode_chunks_batch_parallel(&ring6).await;
     let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
     let enc_bytes: usize = encoded.iter().map(|(_, b)| b.len()).sum();
+    // Audit both channels outside the timed region in deterministic request order.
+    assert_eq!(encoded.len(), ring6.len());
+    let mut light_hash = 0xCBF2_9CE4_8422_2325;
+    for (pos, _) in &encoded {
+        let handle = ow_mgr.get_loaded_sync(*pos).expect("lit chunk");
+        let chunk = handle.read().expect("chunk lock");
+        for layer in chunk
+            .block_light()
+            .unwrap()
+            .iter()
+            .chain(chunk.sky_light().unwrap())
+        {
+            for &byte in layer.as_bytes() {
+                light_hash = fnv1a_update(light_hash, u64::from(byte));
+            }
+        }
+    }
     println!(
-        "overworld.light_encode_13x13 chunks={} wall_ms={enc_ms:.2} ms_per_chunk={:.2} bytes={enc_bytes}",
+        "overworld.light_encode_13x13 chunks={} wall_ms={enc_ms:.2} ms_per_chunk={:.2} bytes={enc_bytes} light_hash={light_hash:016x}",
         encoded.len(),
         enc_ms / encoded.len().max(1) as f64
     );

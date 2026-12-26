@@ -46,6 +46,17 @@ pub struct AquiferConfig {
     pub default_block: u32,
     pub default_fluid: u32,
     pub lava_fluid: u32,
+    positional_random: XoroshiroPositionalRandomFactory,
+}
+
+/// Reusable heap buffers for `NoiseBasedAquifer` so per-chunk terrain generation avoids
+/// allocating and dropping four collections on every chunk.
+#[derive(Default)]
+pub struct AquiferScratch {
+    aquifer_cache: Vec<Option<FluidStatus>>,
+    aquifer_location_cache: Vec<Option<(i32, i32, i32)>>,
+    surface_level_grid: Vec<i32>,
+    surface_level_overflow: HashMap<(i32, i32), i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +94,8 @@ pub struct NoiseBasedAquifer<'a> {
     min_grid_z: i32,
     grid_size_x: usize,
     grid_size_z: usize,
+    last_anchor: (i32, i32, i32),
+    anchor_cells: [(usize, i32, i32); 12],
 }
 
 impl AquiferConfig {
@@ -128,6 +141,9 @@ impl AquiferConfig {
         let default_block = regs.block_state_id(default_block_name).unwrap_or(1);
         let default_fluid = regs.block_state_id(default_fluid_name).unwrap_or(0);
         let lava_fluid = regs.block_state_id("minecraft:lava").unwrap_or(0);
+        let positional_random = XoroshiroPositionalRandomFactory::from_world_seed(seed)
+            .from_hash_of("minecraft:aquifer")
+            .fork_positional();
 
         Ok(Some(Self {
             barrier,
@@ -140,13 +156,14 @@ impl AquiferConfig {
             default_block,
             default_fluid,
             lava_fluid,
+            positional_random,
         }))
     }
 
     /// Creates a chunk-scoped `NoiseBasedAquifer` matching Paper 26.3's `Aquifer.Config.create`.
     pub fn create_for_volume(
         &self,
-        seed: i64,
+        _seed: i64,
         ctx: &mut ChunkDensityContext<'_>,
         min_x: i32,
         min_y: i32,
@@ -155,9 +172,32 @@ impl AquiferConfig {
         max_y: i32,
         max_z: i32,
     ) -> NoiseBasedAquifer<'_> {
-        let positional_random = XoroshiroPositionalRandomFactory::from_world_seed(seed)
-            .from_hash_of("minecraft:aquifer")
-            .fork_positional();
+        let mut scratch = AquiferScratch::default();
+        self.create_for_volume_from_scratch(
+            &mut scratch,
+            ctx,
+            min_x,
+            min_y,
+            min_z,
+            max_x,
+            max_y,
+            max_z,
+        )
+    }
+
+    /// Creates a chunk-scoped `NoiseBasedAquifer` reusing heap buffers from `scratch`.
+    pub fn create_for_volume_from_scratch(
+        &self,
+        scratch: &mut AquiferScratch,
+        ctx: &mut ChunkDensityContext<'_>,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        max_x: i32,
+        max_y: i32,
+        max_z: i32,
+    ) -> NoiseBasedAquifer<'_> {
+        let positional_random = self.positional_random;
 
         let min_grid_x = grid_x(min_x - 5);
         let max_grid_x = grid_x(max_x - 5) + 1;
@@ -180,23 +220,41 @@ impl AquiferConfig {
         let surf_max_qz = from_grid_z(max_grid_z + 1, 9) >> 2;
         let surf_size_x = (surf_max_qx - surf_min_qx + 1).max(1) as usize;
         let surf_size_z = (surf_max_qz - surf_min_qz + 1).max(1) as usize;
+
+        let mut aquifer_cache = std::mem::take(&mut scratch.aquifer_cache);
+        aquifer_cache.resize(total_grid_size, None);
+        aquifer_cache.fill(None);
+
+        let mut aquifer_location_cache = std::mem::take(&mut scratch.aquifer_location_cache);
+        aquifer_location_cache.resize(total_grid_size, None);
+        aquifer_location_cache.fill(None);
+
+        let mut surface_level_grid = std::mem::take(&mut scratch.surface_level_grid);
+        surface_level_grid.resize(surf_size_x * surf_size_z, i32::MIN);
+        surface_level_grid.fill(i32::MIN);
+
+        let mut surface_level_overflow = std::mem::take(&mut scratch.surface_level_overflow);
+        surface_level_overflow.clear();
+
         let mut aquifer = NoiseBasedAquifer {
             config: self,
             positional_random,
-            aquifer_cache: vec![None; total_grid_size],
-            aquifer_location_cache: vec![None; total_grid_size],
+            aquifer_cache,
+            aquifer_location_cache,
             surf_min_qx,
             surf_min_qz,
             surf_size_x,
             surf_size_z,
-            surface_level_grid: vec![i32::MIN; surf_size_x * surf_size_z],
-            surface_level_overflow: HashMap::new(),
+            surface_level_grid,
+            surface_level_overflow,
             skip_sampling_above_y: i32::MAX,
             min_grid_x,
             min_grid_y,
             min_grid_z,
             grid_size_x,
             grid_size_z,
+            last_anchor: (i32::MIN, i32::MIN, i32::MIN),
+            anchor_cells: [(0, 0, 0); 12],
         };
 
         let max_surface = aquifer.max_surface_level(
@@ -266,6 +324,14 @@ fn map(val: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 
 }
 
 impl<'a> NoiseBasedAquifer<'a> {
+    /// Returns internal heap allocations back into `scratch` for reuse on the next chunk.
+    pub fn into_scratch(self, scratch: &mut AquiferScratch) {
+        scratch.aquifer_cache = self.aquifer_cache;
+        scratch.aquifer_location_cache = self.aquifer_location_cache;
+        scratch.surface_level_grid = self.surface_level_grid;
+        scratch.surface_level_overflow = self.surface_level_overflow;
+    }
+
     /// Returns the Y coordinate above which `compute_substance` unconditionally returns
     /// global fluid (air above sea level) without local Voronoi aquifer sampling.
     #[inline]
@@ -393,9 +459,41 @@ impl<'a> NoiseBasedAquifer<'a> {
             return Some(self.config.lava_fluid);
         }
 
-        let x_anchor = grid_x(block_x - 5);
         let y_anchor = grid_y(block_y + 1);
-        let z_anchor = grid_z(block_z - 5);
+        let anchor_key = (block_x, y_anchor, block_z);
+        if self.last_anchor != anchor_key {
+            let x_anchor = grid_x(block_x - 5);
+            let z_anchor = grid_z(block_z - 5);
+            let mut k = 0usize;
+            for x1 in 0..=1 {
+                let sgx = x_anchor + x1;
+                for y1 in -1..=1 {
+                    let sgy = y_anchor + y1;
+                    for z1 in 0..=1 {
+                        let sgz = z_anchor + z1;
+                        let idx = self.get_index(sgx, sgy, sgz);
+                        let (lx, ly, lz) = match self.aquifer_location_cache[idx] {
+                            Some(loc) => loc,
+                            None => {
+                                let mut r = self.positional_random.at(sgx, sgy, sgz);
+                                let loc = (
+                                    from_grid_x(sgx, r.next_u32_bounded(10) as i32),
+                                    from_grid_y(sgy, r.next_u32_bounded(9) as i32),
+                                    from_grid_z(sgz, r.next_u32_bounded(10) as i32),
+                                );
+                                self.aquifer_location_cache[idx] = Some(loc);
+                                loc
+                            }
+                        };
+                        let dx = lx - block_x;
+                        let dz = lz - block_z;
+                        self.anchor_cells[k] = (idx, ly, dx * dx + dz * dz);
+                        k += 1;
+                    }
+                }
+            }
+            self.last_anchor = anchor_key;
+        }
 
         let mut d1 = i32::MAX;
         let mut d2 = i32::MAX;
@@ -404,47 +502,24 @@ impl<'a> NoiseBasedAquifer<'a> {
         let mut i2 = 0usize;
         let mut i3 = 0usize;
 
-        for x1 in 0..=1 {
-            for y1 in -1..=1 {
-                for z1 in 0..=1 {
-                    let sgx = x_anchor + x1;
-                    let sgy = y_anchor + y1;
-                    let sgz = z_anchor + z1;
-                    let idx = self.get_index(sgx, sgy, sgz);
-                    let (lx, ly, lz) = match self.aquifer_location_cache[idx] {
-                        Some(loc) => loc,
-                        None => {
-                            let mut r = self.positional_random.at(sgx, sgy, sgz);
-                            let loc = (
-                                from_grid_x(sgx, r.next_u32_bounded(10) as i32),
-                                from_grid_y(sgy, r.next_u32_bounded(9) as i32),
-                                from_grid_z(sgz, r.next_u32_bounded(10) as i32),
-                            );
-                            self.aquifer_location_cache[idx] = Some(loc);
-                            loc
-                        }
-                    };
-                    let dx = lx - block_x;
-                    let dy = ly - block_y;
-                    let dz = lz - block_z;
-                    let dist = dx * dx + dy * dy + dz * dz;
-                    if d1 >= dist {
-                        i3 = i2;
-                        i2 = i1;
-                        i1 = idx;
-                        d3 = d2;
-                        d2 = d1;
-                        d1 = dist;
-                    } else if d2 >= dist {
-                        i3 = i2;
-                        i2 = idx;
-                        d3 = d2;
-                        d2 = dist;
-                    } else if d3 >= dist {
-                        i3 = idx;
-                        d3 = dist;
-                    }
-                }
+        for &(idx, ly, horiz_sq) in &self.anchor_cells {
+            let dy = ly - block_y;
+            let dist = horiz_sq + dy * dy;
+            if d1 >= dist {
+                i3 = i2;
+                i2 = i1;
+                i1 = idx;
+                d3 = d2;
+                d2 = d1;
+                d1 = dist;
+            } else if d2 >= dist {
+                i3 = i2;
+                i2 = idx;
+                d3 = d2;
+                d2 = dist;
+            } else if d3 >= dist {
+                i3 = idx;
+                d3 = dist;
             }
         }
 

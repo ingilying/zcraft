@@ -2,10 +2,10 @@
 //! `NoiseBasedChunkGenerator` (`STRUCTURE_STARTS` + `STRUCTURE_REFERENCES` + `BIOMES`
 //! + `TERRAIN [NOISE + AQUIFER + SURFACE + CARVERS]` + `FEATURES [ores, rock blobs,
 //! trees, vegetation, structures]`) against ZCraft's chunk generators across
-//!   Overworld, The Nether, and The End (3 non-trivial chunks per dimension, same seed).
+//!   Overworld, The Nether, and The End. Also covers staged batches and light packets.
 //!
 //! Calls Paper's worldgen classes directly via `tools/PaperFullWorldgenDump.java`
-//! (no `DedicatedServer`, no network, no `eula.txt` / `server.properties`).
+//! The optional ZCRAFT_PAPER_SERVER_JAR probe additionally checks a temporary Paper server.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,6 +65,10 @@ const PAPER_LIBRARIES: &str = "Paper/paper-server/.gradle/caches/paperweight/jar
 fn paper_available() -> bool {
     let ok = Path::new(PAPER_JAR).exists() && Path::new(PAPER_LIBRARIES).is_dir();
     if !ok {
+        assert!(
+            std::env::var_os("ZCRAFT_REQUIRE_PAPER").is_none(),
+            "missing Paper jar or dependencies"
+        );
         eprintln!("skipping: {PAPER_JAR} or {PAPER_LIBRARIES} not found");
     }
     ok
@@ -116,6 +120,8 @@ fn ensure_dumper_compiled() -> &'static Path {
             .args(["-nowarn", "-cp", cp, "-d"])
             .arg(&class_dir)
             .arg("tools/PaperFullWorldgenDump.java")
+            .arg("tools/ChunkLightParity.java")
+            .arg("tools/ChunkPacketCheck.java")
             .output()
             .expect("failed to execute javac");
         assert!(
@@ -127,9 +133,14 @@ fn ensure_dumper_compiled() -> &'static Path {
     })
 }
 
-fn generate_paper_full_chunks_bin(dim: &str, seed: i64, chunks: &[ChunkPos]) -> PathBuf {
+fn generate_paper_full_chunks_bin(
+    dim: &str,
+    seed: i64,
+    chunks: &[ChunkPos],
+    staged: bool,
+) -> PathBuf {
     let out_bin = std::env::temp_dir().join(format!(
-        "zcraft_paper_full_worldgen_{dim}_{seed}_{}.bin",
+        "zcraft_paper_full_worldgen_{dim}_{seed}_{staged}_{}.bin",
         std::process::id()
     ));
     let class_dir = ensure_dumper_compiled();
@@ -138,6 +149,7 @@ fn generate_paper_full_chunks_bin(dim: &str, seed: i64, chunks: &[ChunkPos]) -> 
 
     let run_cp = format!("{}:{cp}", class_dir.display());
     let mut cmd = Command::new(&java);
+    cmd.arg(format!("-Dzcraft.staged={staged}"));
     cmd.args(["-Xmx2G", "-cp", &run_cp, "PaperFullWorldgenDump", dim])
         .arg(seed.to_string())
         .arg(&out_bin);
@@ -233,13 +245,16 @@ fn run_dimension_parity(
     expected_height: i32,
     min_distinct_states: usize,
     chunks: &[ChunkPos],
-    zcraft_gen: &dyn ChunkGenerator,
+    reference: (i64, bool),
+    generate: impl Fn(ChunkPos) -> zcraft::world::Chunk,
 ) {
     if !paper_available() {
         return;
     }
-    let bin_path = generate_paper_full_chunks_bin(dim, SEED, chunks);
+    let (seed, staged) = reference;
+    let bin_path = generate_paper_full_chunks_bin(dim, seed, chunks, staged);
     let bytes = std::fs::read(&bin_path).expect("read paper full worldgen bin");
+    std::fs::remove_file(bin_path).unwrap();
     assert!(bytes.len() >= 20);
 
     let p_seed = i64::from_le_bytes(bytes[0..8].try_into().unwrap());
@@ -248,7 +263,7 @@ fn run_dimension_parity(
     let p_chunk_count = i32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
     assert_eq!(
         (p_seed, p_min_y, p_height, p_chunk_count),
-        (SEED, expected_min_y, expected_height, chunks.len())
+        (seed, expected_min_y, expected_height, chunks.len())
     );
 
     let blocks_per_chunk = (p_height as usize) * 16 * 16;
@@ -267,7 +282,7 @@ fn run_dimension_parity(
         let pos = ChunkPos::new(cx, cz);
         assert_eq!(pos, expected_pos);
 
-        let zcraft_chunk = zcraft_gen.generate_chunk(pos);
+        let zcraft_chunk = generate(pos);
         let mut paper_distinct = HashSet::new();
         let mut chunk_mismatches = 0usize;
         let mut by_category: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -355,7 +370,7 @@ fn run_dimension_parity(
     assert_eq!(
         total_mismatches,
         0,
-        "[{dim}] Full worldgen parity mismatch across {} chunks (seed={SEED}): \
+        "[{dim}] Full worldgen parity mismatch across {} chunks (seed={seed}, staged={staged}): \
          {total_matched}/{total_blocks} matched ({total_pct:.2}%), {total_mismatches} mismatches.{report}",
         chunks.len()
     );
@@ -371,7 +386,15 @@ fn paper_26_3_overworld_full_worldgen_three_chunks_exact_parity() {
     let zcraft_gen = NoiseChunkGenerator::from_datapack(SEED, overworld_pack, structures)
         .with_vanilla_density_pipeline(data_dir);
 
-    run_dimension_parity("overworld", -64, 384, 12, &OVERWORLD_CHUNKS, &zcraft_gen);
+    run_dimension_parity(
+        "overworld",
+        -64,
+        384,
+        12,
+        &OVERWORLD_CHUNKS,
+        (SEED, false),
+        |pos| zcraft_gen.generate_chunk(pos),
+    );
 }
 
 #[test]
@@ -385,7 +408,15 @@ fn paper_26_3_nether_full_worldgen_three_chunks_exact_parity() {
     let zcraft_gen = NetherChunkGenerator::new(SEED, &dim_types.nether(), &nether_settings)
         .with_vanilla_density_pipeline(data_dir);
 
-    run_dimension_parity("the_nether", 0, 256, 6, &NETHER_CHUNKS, &zcraft_gen);
+    run_dimension_parity(
+        "the_nether",
+        0,
+        256,
+        6,
+        &NETHER_CHUNKS,
+        (SEED, false),
+        |pos| zcraft_gen.generate_chunk(pos),
+    );
 }
 
 #[test]
@@ -399,5 +430,203 @@ fn paper_26_3_end_full_worldgen_three_chunks_exact_parity() {
     let zcraft_gen = EndChunkGenerator::new(SEED, &dim_types.the_end(), &end_settings)
         .with_vanilla_density_pipeline(data_dir);
 
-    run_dimension_parity("the_end", 0, 256, 2, &END_CHUNKS, &zcraft_gen);
+    run_dimension_parity("the_end", 0, 256, 2, &END_CHUNKS, (SEED, false), |pos| {
+        zcraft_gen.generate_chunk(pos)
+    });
+}
+
+const SEAM: [ChunkPos; 4] = [
+    ChunkPos::new(-1, -1),
+    ChunkPos::new(0, -1),
+    ChunkPos::new(-1, 0),
+    ChunkPos::ZERO,
+];
+
+#[tokio::test]
+async fn nether_and_end_batches_match_negative_seed_reference() {
+    if !paper_available() {
+        return;
+    }
+    let dir = Path::new("assets/vanilla/26.3/data");
+    let dims = DimensionTypeRegistry::load_from_datapack(dir);
+    let seed = -42;
+    let nether = NetherChunkGenerator::new(
+        seed,
+        &dims.nether(),
+        &DimensionNoiseSettings::load_from_datapack(dir, "nether").unwrap(),
+    )
+    .with_vanilla_density_pipeline(dir);
+    let end = EndChunkGenerator::new(
+        seed,
+        &dims.the_end(),
+        &DimensionNoiseSettings::load_from_datapack(dir, "end").unwrap(),
+    )
+    .with_vanilla_density_pipeline(dir);
+    for (name, generator, positions, min_states) in [
+        (
+            "the_nether",
+            Arc::new(nether) as Arc<dyn ChunkGenerator>,
+            SEAM.as_slice(),
+            6,
+        ),
+        ("the_end", Arc::new(end), END_CHUNKS.as_slice(), 2),
+    ] {
+        let staged = generator.supports_staged_decoration();
+        let manager = zcraft::world::ChunkManager::in_memory(generator);
+        assert_eq!(
+            manager.ensure_tickets_loaded(positions).await,
+            positions.len()
+        );
+        run_dimension_parity(name, 0, 256, min_states, positions, (seed, staged), |pos| {
+            manager
+                .get_loaded_sync(pos)
+                .unwrap()
+                .read()
+                .unwrap()
+                .clone()
+        });
+    }
+}
+
+#[tokio::test]
+async fn staged_overworld_matches_reference_across_negative_seam() {
+    if !paper_available() {
+        return;
+    }
+    let dir = Path::new("assets/vanilla/26.3/data");
+    let positions = SEAM;
+    for seed in [-42, 42] {
+        let generator = NoiseChunkGenerator::new(seed).with_vanilla_density_pipeline(dir);
+        let manager = zcraft::world::ChunkManager::in_memory(Arc::new(generator));
+        assert_eq!(
+            manager.ensure_tickets_loaded(&positions).await,
+            positions.len()
+        );
+        run_dimension_parity("overworld", -64, 384, 12, &positions, (seed, true), |pos| {
+            manager
+                .get_loaded_sync(pos)
+                .unwrap()
+                .read()
+                .unwrap()
+                .clone()
+        });
+    }
+}
+
+#[tokio::test]
+async fn chunk_packets_match_reference_light_after_boundary_edits() {
+    let live_jar = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR");
+    let offline = paper_available();
+    if !offline && live_jar.is_none() {
+        return;
+    }
+    let manager = zcraft::world::ChunkManager::in_memory(Arc::new(zcraft::world::VoidGenerator));
+    let positions = SEAM;
+    manager.ensure_tickets_loaded(&positions).await;
+    let mut initial = Vec::new();
+    for z in -16..16 {
+        for x in -16..16 {
+            for y in -64..=-49 {
+                initial.push((x, y, z, "stone"));
+            }
+        }
+    }
+    for z in -4..=4 {
+        for x in -4..=4 {
+            initial.push((x, 0, z, "stone"));
+        }
+    }
+    initial.extend([
+        (6, 15, 6, "glass"),
+        (5, 16, 6, "glass"),
+        (7, 16, 6, "glass"),
+        (6, 16, 5, "glass"),
+        (6, 16, 7, "glass"),
+        (0, -2, 0, "glowstone"),
+        (-5, 15, -5, "glass"),
+        (6, 16, 6, "water"),
+    ]);
+    let frames = [
+        initial,
+        vec![(0, -2, 0, "air"), (0, 0, 0, "air")],
+        vec![(-1, -1, -1, "glowstone"), (0, 0, 0, "stone")],
+        vec![(-1, -1, -1, "air"), (6, 16, 6, "air")],
+    ];
+    let mut data = Vec::from((frames.len() as i32).to_be_bytes());
+    for (step, edits) in frames.iter().enumerate() {
+        data.extend((edits.len() as i32).to_be_bytes());
+        for &(x, y, z, name) in edits {
+            let id = GameRegistries::global()
+                .block_state_id(&format!("minecraft:{name}"))
+                .unwrap();
+            for value in [x, y, z, id as i32] {
+                data.extend(value.to_be_bytes());
+            }
+            let handle = manager
+                .get_loaded_sync(ChunkPos::new(x >> 4, z >> 4))
+                .unwrap();
+            handle
+                .write()
+                .unwrap()
+                .set_block((x & 15) as usize, y, (z & 15) as usize, id);
+        }
+        // Each edit batch changes a light source at the common corner, so
+        // every chunk must receive a standalone update before any re-encode.
+        let updates = if step == 0 {
+            Vec::new()
+        } else {
+            let updates = manager.relight_around_sync(ChunkPos::ZERO);
+            assert_eq!(updates.len(), positions.len());
+            updates
+        };
+        let packets = manager.encode_chunks_batch_parallel(&positions).await;
+        assert_eq!(packets.len(), positions.len());
+        for (pos, body) in packets {
+            assert_eq!(manager.encode_chunk_cached(pos).await.unwrap(), body);
+            data.extend((body.len() as i32).to_be_bytes());
+            data.extend_from_slice(&body);
+            if step > 0 {
+                let (_, update) = updates.iter().find(|(p, _)| *p == pos).unwrap();
+                data.extend((update.len() as i32).to_be_bytes());
+                data.extend_from_slice(update);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!("zcraft-light-{}.bin", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    if offline {
+        let dir = ensure_dumper_compiled();
+        let result = Command::new(find_java_bin("java"))
+            .args([
+                "-Xmx1G",
+                "-cp",
+                &format!("{}:{}", dir.display(), build_paper_classpath()),
+                "ChunkLightParity",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("CHUNK_LIGHT_OK 4"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    if let Some(jar) = live_jar {
+        let live = Command::new("python3")
+            .arg("tools/paper_light_parity.py")
+            .arg(jar)
+            .arg(&path)
+            .output()
+            .unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&live.stdout));
+        assert!(
+            live.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&live.stdout),
+            String::from_utf8_lossy(&live.stderr)
+        );
+    }
+    std::fs::remove_file(path).unwrap();
 }

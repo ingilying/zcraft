@@ -970,11 +970,13 @@ impl MineshaftBlocks {
     }
 
     fn oriented_torch(&self, dir: Option<Dir>, local_south: bool) -> u32 {
+        // StructurePiece.setOrientation mirrors SOUTH and WEST before
+        // rotating EAST/WEST clockwise. NORTH keeps the local facing.
         let idx = match (dir, local_south) {
-            (Some(Dir::South) | None, true) => 2,
-            (Some(Dir::South) | None, false) => 0,
-            (Some(Dir::North), true) => 0,
-            (Some(Dir::North), false) => 2,
+            (Some(Dir::North) | None, true) => 2,
+            (Some(Dir::North) | None, false) => 0,
+            (Some(Dir::South), true) => 0,
+            (Some(Dir::South), false) => 2,
             (Some(Dir::West), true) => 1,
             (Some(Dir::West), false) => 3,
             (Some(Dir::East), true) => 3,

@@ -94,6 +94,14 @@ pub trait ChunkGenerator: Send + Sync {
         0
     }
 
+    /// Position-specific Chebyshev radius of `TERRAIN`-stage neighbors needed for `pos`.
+    /// Defaults to [`Self::terrain_radius`]; generators whose cross-chunk features only run in
+    /// specific regions (e.g. outer End chorus plants) can return `0` elsewhere to skip border work.
+    #[inline]
+    fn terrain_radius_at(&self, _pos: ChunkPos) -> i32 {
+        self.terrain_radius()
+    }
+
     /// Generates only the `TERRAIN`-stage chunk at `pos` (biomes + 3D noise + aquifer + carvers + surface).
     /// Depends only on `pos` and is completely parallelizable and reusable across neighboring chunks.
     fn generate_terrain(&self, pos: ChunkPos) -> Chunk {

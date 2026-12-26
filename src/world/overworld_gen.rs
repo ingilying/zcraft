@@ -11,19 +11,19 @@ use rayon::prelude::*;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries};
 
-use super::aquifer::AquiferConfig;
+use super::aquifer::{AquiferConfig, AquiferScratch};
 use super::chunk::Chunk;
 use super::climate::{ClimatePoint, ClimateRTree};
 use super::density::{
     BeardifierBox, ChunkDensityContext, DensityArena, DensityDataPack, DensityScratch,
-    FastOverworldFinalDensity, NodeId,
+    FastOverworldFinalDensity, FastYGradientPlus2d, NodeId,
 };
 use super::generator::ChunkGenerator;
 use super::jigsaw::{BoundingBox, JigsawPack, StructureStart};
 use super::material_rule::{CompiledMaterialRules, MaterialRuleDataPack, SurfaceContext};
 use super::noise::{
-    OctaveNoise, XoroshiroPositionalRandomFactory, biome_manager_quart, coord_hash,
-    obfuscate_seed_sha256,
+    BiomeZoomColumn, OctaveNoise, XoroshiroPositionalRandomFactory, biome_manager_quart,
+    coord_hash, obfuscate_seed_sha256,
 };
 use super::ore_feature::OreFeaturePack;
 use super::overworld_decor::{BiomeMask, OverworldDecorPack};
@@ -40,8 +40,8 @@ type JigsawCellCache = RwLock<HashMap<(usize, i32, i32), Option<(ChunkPos, Arc<S
 const MAX_JIGSAW_CELL_CACHE: usize = 16_384;
 
 thread_local! {
-    static OVERWORLD_DENSITY_SCRATCH: RefCell<DensityScratch> =
-        RefCell::new(DensityScratch::default());
+    static OVERWORLD_DENSITY_SCRATCH: RefCell<(DensityScratch, AquiferScratch)> =
+        RefCell::new((DensityScratch::default(), AquiferScratch::default()));
 }
 
 #[inline]
@@ -56,6 +56,7 @@ pub struct VanillaOverworldPipeline {
     arena: Arc<DensityArena>,
     final_density: NodeId,
     fast_final_density: Option<FastOverworldFinalDensity>,
+    fast_depth: Option<FastYGradientPlus2d>,
     climate_2d_y_independent: bool,
     temperature: NodeId,
     vegetation: NodeId,
@@ -171,6 +172,7 @@ impl VanillaOverworldPipeline {
                         let spawn_targets = compile_spawn_targets(&arena, &settings_json);
                         let fast_final_density =
                             arena.match_fast_overworld_final_density(final_density);
+                        let fast_depth = arena.match_y_gradient_plus_2d(depth);
                         let climate_2d_y_independent = !arena.depends_on_y(temperature)
                             && !arena.depends_on_y(vegetation)
                             && !arena.depends_on_y(continents)
@@ -180,6 +182,7 @@ impl VanillaOverworldPipeline {
                             Arc::new(arena),
                             final_density,
                             fast_final_density,
+                            fast_depth,
                             climate_2d_y_independent,
                             temperature,
                             vegetation,
@@ -209,6 +212,7 @@ impl VanillaOverworldPipeline {
             arena,
             final_density,
             fast_final_density,
+            fast_depth,
             climate_2d_y_independent,
             temperature,
             vegetation,
@@ -228,6 +232,7 @@ impl VanillaOverworldPipeline {
             arena,
             final_density,
             fast_final_density,
+            fast_depth,
             climate_2d_y_independent,
             temperature,
             vegetation,
@@ -523,46 +528,55 @@ impl NoiseChunkGenerator {
             let height = (self.section_count * 16) as i32;
             let preferred = BiomeMask::from_set(&placement.preferred_biomes);
             let climate = ClimateRTree::overworld();
-            let candidates = placement.candidates(self.seed);
-            candidates
-                .into_par_iter()
-                .map_init(
-                    || ChunkDensityContext::new_point(&pipe.arena, self.min_y, height),
-                    |ctx, (chunk, mut random)| {
-                        let ox = chunk.x * 16 + 8;
-                        let oz = chunk.z * 16 + 8;
-                        let mut selected = chunk;
-                        let mut found = 0u32;
-                        let mut leaf = None;
-                        // Preserve exact `(dz, dx)` order so `ClimateRTree::sample_cached`
-                        // maintains vanilla's exact tie-breaking leaf preference.
-                        for dz in -28..=28 {
-                            let z = oz + 4 * dz;
-                            for dx in -28..=28 {
-                                let x = ox + 4 * dx;
-                                let biome = climate.sample_cached(
-                                    ClimatePoint::from_floats(
-                                        ctx.eval(pipe.temperature, x, 0, z) as f32,
-                                        ctx.eval(pipe.vegetation, x, 0, z) as f32,
-                                        ctx.eval(pipe.continents, x, 0, z) as f32,
-                                        ctx.eval(pipe.erosion, x, 0, z) as f32,
-                                        ctx.eval(pipe.depth, x, 0, z) as f32,
-                                        ctx.eval(pipe.ridges, x, 0, z) as f32,
-                                    ),
-                                    &mut leaf,
-                                );
-                                if preferred.contains(biome) {
-                                    found += 1;
-                                    if found == 1 || random.next_u32_bounded(found) == 0 {
-                                        selected = BlockPos::new(x, 0, z).chunk_pos();
+            // Chunk finalizers can occupy every Rayon worker waiting on this
+            // OnceLock. Its initializer must never join work on that same pool.
+            // Partition the ordered candidates once and keep each RNG with its ring slot.
+            let mut candidates = placement.candidates(self.seed);
+            let workers = rayon::current_num_threads()
+                .min(std::thread::available_parallelism().map_or(1, usize::from));
+            let batch = candidates.len().div_ceil(workers).max(1);
+            std::thread::scope(|scope| {
+                for group in candidates.chunks_mut(batch) {
+                    scope.spawn(|| {
+                        let mut ctx =
+                            ChunkDensityContext::new_point(&pipe.arena, self.min_y, height);
+                        for (chunk, random) in group {
+                            let ox = chunk.x * 16 + 8;
+                            let oz = chunk.z * 16 + 8;
+                            let mut selected = *chunk;
+                            let mut found = 0u32;
+                            let mut leaf = None;
+                            // Preserve exact `(dz, dx)` order so `ClimateRTree::sample_cached`
+                            // maintains vanilla's exact tie-breaking leaf preference.
+                            for dz in -28..=28 {
+                                let z = oz + 4 * dz;
+                                for dx in -28..=28 {
+                                    let x = ox + 4 * dx;
+                                    let biome = climate.sample_cached(
+                                        ClimatePoint::from_floats(
+                                            ctx.eval(pipe.temperature, x, 0, z) as f32,
+                                            ctx.eval(pipe.vegetation, x, 0, z) as f32,
+                                            ctx.eval(pipe.continents, x, 0, z) as f32,
+                                            ctx.eval(pipe.erosion, x, 0, z) as f32,
+                                            ctx.eval(pipe.depth, x, 0, z) as f32,
+                                            ctx.eval(pipe.ridges, x, 0, z) as f32,
+                                        ),
+                                        &mut leaf,
+                                    );
+                                    if preferred.contains(biome) {
+                                        found += 1;
+                                        if found == 1 || random.next_u32_bounded(found) == 0 {
+                                            selected = BlockPos::new(x, 0, z).chunk_pos();
+                                        }
                                     }
                                 }
                             }
+                            *chunk = selected;
                         }
-                        selected
-                    },
-                )
-                .collect()
+                    });
+                }
+            });
+            candidates.into_iter().map(|(pos, _)| pos).collect()
         })
     }
 
@@ -666,18 +680,29 @@ impl NoiseChunkGenerator {
         let base_wz = pos.z * 16;
         let height = (self.section_count * 16) as i32;
         let mut ctx = ChunkDensityContext::new(&pipe.arena, base_wx, self.min_y, height, base_wz);
-        self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, false);
+        let mut aq_scratch = AquiferScratch::default();
+        self.fill_vanilla_terrain(
+            pos,
+            pipe,
+            &mut chunk,
+            &mut ctx,
+            &mut aq_scratch,
+            false,
+            false,
+        );
         chunk
     }
 
     /// Runs Paper 26.3's exact terrain pipeline (`fillBiomesFromNoise`, `doFill` with
     /// `NoiseBasedAquifer`, `MaterialSystem.buildSurface`, and optional `generateCarvers`) into `chunk`.
+    #[allow(clippy::too_many_arguments)]
     fn fill_vanilla_terrain(
         &self,
         pos: ChunkPos,
         pipe: &VanillaOverworldPipeline,
         chunk: &mut Chunk,
         ctx: &mut ChunkDensityContext<'_>,
+        aq_scratch: &mut AquiferScratch,
         place_ores: bool,
         run_carvers: bool,
     ) -> ([[i32; 16]; 16], [[usize; 16]; 16]) {
@@ -689,42 +714,81 @@ impl NoiseChunkGenerator {
 
         // 1. Sample 3D biomes into each section's 4x4x4 container via 6D ClimateRTree
         let climate = ClimateRTree::overworld();
+        let mut sec_biome_masks: Vec<BiomeMask> = Vec::with_capacity(self.section_count);
         if pipe.climate_2d_y_independent {
-            // Hoist the 5 Y-independent climate noises across all 96 quart heights per column
-            // (eliminates 96x redundant temperature & vegetation NormalNoise evaluations).
-            let mut col_climate = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32); 16];
+            // Hoist the 5 Y-independent climate noises (+ optional 2D depth offset) across all
+            // 96 quart heights per column.
+            let mut col_climate = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f64); 16];
             for bz in 0..4usize {
                 let wz = base_wz + (bz as i32) * 4;
                 for bx in 0..4usize {
                     let wx = base_wx + (bx as i32) * 4;
+                    let depth_rhs = pipe
+                        .fast_depth
+                        .map_or(0.0, |fd| ctx.eval(fd.rhs_2d, wx, 0, wz));
                     col_climate[bz * 4 + bx] = (
                         ctx.eval(pipe.temperature, wx, 0, wz) as f32,
                         ctx.eval(pipe.vegetation, wx, 0, wz) as f32,
                         ctx.eval(pipe.continents, wx, 0, wz) as f32,
                         ctx.eval(pipe.erosion, wx, 0, wz) as f32,
                         ctx.eval(pipe.ridges, wx, 0, wz) as f32,
+                        depth_rhs,
                     );
                 }
             }
             for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
                 let sec_base_y = self.min_y + (sec_idx as i32) * 16;
+                let mut cells = [0u32; 64];
+                let mut mask = BiomeMask::default();
+                let mut first = u32::MAX;
+                let mut uniform = true;
                 for by in 0..4usize {
                     let wy = sec_base_y + (by as i32) * 4;
                     for bz in 0..4usize {
                         let wz = base_wz + (bz as i32) * 4;
                         for bx in 0..4usize {
-                            let wx = base_wx + (bx as i32) * 4;
-                            let (temp, veg, cont, eros, ridge) = col_climate[bz * 4 + bx];
-                            let depth = ctx.eval(pipe.depth, wx, wy, wz) as f32;
+                            let (temp, veg, cont, eros, ridge, depth_rhs) =
+                                col_climate[bz * 4 + bx];
+                            let depth = match pipe.fast_depth {
+                                Some(fd) => fd.eval_at_y(wy, depth_rhs),
+                                None => {
+                                    let wx = base_wx + (bx as i32) * 4;
+                                    ctx.eval(pipe.depth, wx, wy, wz) as f32
+                                }
+                            };
                             let pt = ClimatePoint::from_floats(temp, veg, cont, eros, depth, ridge);
-                            section.set_biome(bx, by, bz, climate.sample(pt));
+                            let b = climate.sample(pt);
+                            if first == u32::MAX {
+                                first = b;
+                            } else if b != first {
+                                uniform = false;
+                            }
+                            mask.insert(b);
+                            cells[(by << 4) | (bz << 2) | bx] = b;
                         }
                     }
                 }
+                if uniform {
+                    section.set_uniform_biome(first);
+                } else {
+                    section.set_uniform_biome(first);
+                    for by in 0..4usize {
+                        for bz in 0..4usize {
+                            for bx in 0..4usize {
+                                let b = cells[(by << 4) | (bz << 2) | bx];
+                                if b != first {
+                                    section.set_biome(bx, by, bz, b);
+                                }
+                            }
+                        }
+                    }
+                }
+                sec_biome_masks.push(mask);
             }
         } else {
             for (sec_idx, section) in chunk.sections_mut().iter_mut().enumerate() {
                 let sec_base_y = self.min_y + (sec_idx as i32) * 16;
+                let mut mask = BiomeMask::default();
                 for by in 0..4 {
                     let wy = sec_base_y + (by as i32) * 4;
                     for bz in 0..4 {
@@ -739,17 +803,20 @@ impl NoiseChunkGenerator {
                                 ctx.eval(pipe.depth, wx, wy, wz) as f32,
                                 ctx.eval(pipe.ridges, wx, wy, wz) as f32,
                             );
-                            section.set_biome(bx, by, bz, climate.sample(pt));
+                            let b = climate.sample(pt);
+                            mask.insert(b);
+                            section.set_biome(bx, by, bz, b);
                         }
                     }
                 }
+                sec_biome_masks.push(mask);
             }
         }
 
         // 2. Pass 1 (`doFill`): 3D final_density + exact Paper 26.3 NoiseBasedAquifer
         let mut aquifer = pipe.aquifer.as_ref().map(|aq| {
-            aq.create_for_volume(
-                self.seed,
+            aq.create_for_volume_from_scratch(
+                aq_scratch,
                 ctx,
                 base_wx,
                 self.min_y,
@@ -767,12 +834,14 @@ impl NoiseChunkGenerator {
                 .as_ref()
                 .map_or(self.sea_level - 1, |aq| aq.skip_sampling_above_y());
             let noodle_in_dominates = fast.noodle_in_range > 0.5;
+            let mut deferred_upper_half_solid: Option<usize> = None;
 
             for gy in (0..ny_cells).rev() {
                 let cell_y_min = self.min_y + (gy * 8) as i32;
                 let y_span = (max_y - cell_y_min + 1).clamp(0, 8) as usize;
                 let cell_above_aquifer =
                     !has_beard && cell_y_min > skip_above_y && cell_y_min >= self.sea_level;
+                let mut slice_solid_mask: u16 = 0;
 
                 for gz in 0..4usize {
                     let cell_z = gz * 4;
@@ -814,16 +883,9 @@ impl NoiseChunkGenerator {
                                     if world_surface[lz][lx] == self.min_y {
                                         world_surface[lz][lx] = cell_top_y;
                                     }
-                                    for dy in 0..y_span {
-                                        chunk.set_block(
-                                            lx,
-                                            cell_y_min + dy as i32,
-                                            lz,
-                                            self.default_block,
-                                        );
-                                    }
                                 }
                             }
+                            slice_solid_mask |= 1u16 << (gz * 4 + gx);
                             continue;
                         }
 
@@ -961,6 +1023,58 @@ impl NoiseChunkGenerator {
                         }
                     }
                 }
+
+                // Commit pure-solid 4×8×4 cells for `gy`, coalescing paired odd+even halves into
+                // an O(1) uniform section fill whenever an entire 16×16×16 section is solid rock.
+                if y_span == 8 && (gy & 1) == 1 && slice_solid_mask == u16::MAX {
+                    deferred_upper_half_solid = Some(gy);
+                } else {
+                    if let Some(upper_gy) = deferred_upper_half_solid.take() {
+                        if upper_gy == gy + 1 && y_span == 8 && slice_solid_mask == u16::MAX {
+                            chunk.sections_mut()[gy >> 1]
+                                .fill_uniform_non_fluid(self.default_block);
+                            continue;
+                        }
+                        let upper_y_min = self.min_y + (upper_gy * 8) as i32;
+                        for gz in 0..4usize {
+                            for gx in 0..4usize {
+                                chunk.fill_cell_4x8x4_fresh_non_fluid(
+                                    gx * 4,
+                                    upper_y_min,
+                                    8,
+                                    gz * 4,
+                                    self.default_block,
+                                );
+                            }
+                        }
+                    }
+                    let mut m = slice_solid_mask;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        chunk.fill_cell_4x8x4_fresh_non_fluid(
+                            (bit & 3) * 4,
+                            cell_y_min,
+                            y_span,
+                            (bit >> 2) * 4,
+                            self.default_block,
+                        );
+                    }
+                }
+            }
+            if let Some(upper_gy) = deferred_upper_half_solid.take() {
+                let upper_y_min = self.min_y + (upper_gy * 8) as i32;
+                for gz in 0..4usize {
+                    for gx in 0..4usize {
+                        chunk.fill_cell_4x8x4_fresh_non_fluid(
+                            gx * 4,
+                            upper_y_min,
+                            8,
+                            gz * 4,
+                            self.default_block,
+                        );
+                    }
+                }
             }
         } else {
             for lz in 0..16usize {
@@ -1011,6 +1125,17 @@ impl NoiseChunkGenerator {
             .map(|sec| sec.biomes().single_value())
             .collect();
         let sec_count = sec_single_biome.len();
+        let mut sec_window_masks: Vec<BiomeMask> = Vec::with_capacity(sec_count);
+        for i in 0..sec_count {
+            let mut m = sec_biome_masks[i].clone();
+            if i > 0 {
+                m.union_with(&sec_biome_masks[i - 1]);
+            }
+            if i + 1 < sec_count {
+                m.union_with(&sec_biome_masks[i + 1]);
+            }
+            sec_window_masks.push(m);
+        }
         // Paper `MaterialSystem.buildSurface` passes `biomeManager::getBiome` to
         // `MaterialRuleContext`, so biome conditions (e.g. underground `sulfur_caves`)
         // use the zoomed BiomeManager lookup, not the raw quart-cell container entry.
@@ -1090,6 +1215,7 @@ impl NoiseChunkGenerator {
                 let mut stone_depth_above = 0i32;
                 let mut water_height = i32::MIN;
                 let mut top_solid_y = self.min_y;
+                let mut zoom_col = BiomeZoomColumn::new(zoom_seed, wx, wz);
 
                 for dy in (0..=top_dy).rev() {
                     let y = self.min_y + dy as i32;
@@ -1120,84 +1246,14 @@ impl NoiseChunkGenerator {
                         } else {
                             None
                         };
-                        let biome_id = if let Some(b) = fast_biome {
-                            b
-                        } else {
-                            let (qx, qy, qz) = biome_manager_quart(zoom_seed, wx, y, wz);
-                            let qy = qy.clamp(min_qy, max_qy);
-                            if (chunk_qx0..chunk_qx0 + 4).contains(&qx)
-                                && (chunk_qz0..chunk_qz0 + 4).contains(&qz)
-                            {
-                                let rel_qy = qy - min_qy;
-                                let sec_idx = (rel_qy >> 2) as usize;
-                                let local_qy = (rel_qy & 3) as usize;
-                                chunk.sections()[sec_idx].get_biome(
-                                    (qx - chunk_qx0) as usize,
-                                    local_qy,
-                                    (qz - chunk_qz0) as usize,
-                                )
+                        let possible_biomes = if interior_xz {
+                            if (2..14).contains(&ly_sec) {
+                                Some(&sec_biome_masks[sec_idx_y])
                             } else {
-                                let col_ix = (qx - ext_qx0) as usize;
-                                let col_iz = (qz - ext_qz0) as usize;
-                                let rel_qy = (qy - min_qy) as usize;
-                                if col_ix < 6 && col_iz < 6 {
-                                    let col_slot = col_iz * 6 + col_ix;
-                                    let cell_slot = col_slot * qy_count + rel_qy;
-                                    let cached = ext_biomes[cell_slot];
-                                    if cached != u32::MAX {
-                                        cached
-                                    } else {
-                                        let wxq = qx * 4;
-                                        let wyq = qy * 4;
-                                        let wzq = qz * 4;
-                                        let pt = if pipe.climate_2d_y_independent {
-                                            let (temp, veg, cont, eros, ridge) = *ext_climate_2d
-                                                [col_slot]
-                                                .get_or_insert_with(|| {
-                                                    (
-                                                        ctx.eval(pipe.temperature, wxq, 0, wzq)
-                                                            as f32,
-                                                        ctx.eval(pipe.vegetation, wxq, 0, wzq)
-                                                            as f32,
-                                                        ctx.eval(pipe.continents, wxq, 0, wzq)
-                                                            as f32,
-                                                        ctx.eval(pipe.erosion, wxq, 0, wzq) as f32,
-                                                        ctx.eval(pipe.ridges, wxq, 0, wzq) as f32,
-                                                    )
-                                                });
-                                            let depth = ctx.eval(pipe.depth, wxq, wyq, wzq) as f32;
-                                            ClimatePoint::from_floats(
-                                                temp, veg, cont, eros, depth, ridge,
-                                            )
-                                        } else {
-                                            ClimatePoint::from_floats(
-                                                ctx.eval(pipe.temperature, wxq, wyq, wzq) as f32,
-                                                ctx.eval(pipe.vegetation, wxq, wyq, wzq) as f32,
-                                                ctx.eval(pipe.continents, wxq, wyq, wzq) as f32,
-                                                ctx.eval(pipe.erosion, wxq, wyq, wzq) as f32,
-                                                ctx.eval(pipe.depth, wxq, wyq, wzq) as f32,
-                                                ctx.eval(pipe.ridges, wxq, wyq, wzq) as f32,
-                                            )
-                                        };
-                                        let sampled = climate.sample(pt);
-                                        ext_biomes[cell_slot] = sampled;
-                                        sampled
-                                    }
-                                } else {
-                                    let wxq = qx * 4;
-                                    let wyq = qy * 4;
-                                    let wzq = qz * 4;
-                                    let pt = ClimatePoint::from_floats(
-                                        ctx.eval(pipe.temperature, wxq, wyq, wzq) as f32,
-                                        ctx.eval(pipe.vegetation, wxq, wyq, wzq) as f32,
-                                        ctx.eval(pipe.continents, wxq, wyq, wzq) as f32,
-                                        ctx.eval(pipe.erosion, wxq, wyq, wzq) as f32,
-                                        ctx.eval(pipe.depth, wxq, wyq, wzq) as f32,
-                                        ctx.eval(pipe.ridges, wxq, wyq, wzq) as f32,
-                                    );
-                                    climate.sample(pt)
-                                }
+                                Some(&sec_window_masks[sec_idx_y])
                             }
+                        } else {
+                            None
                         };
                         let surf_ctx = SurfaceContext {
                             x: wx,
@@ -1210,9 +1266,129 @@ impl NoiseChunkGenerator {
                             surface_secondary,
                             preliminary_surface: prelim,
                             steep,
-                            biome_id,
+                            biome_id: fast_biome.unwrap_or(0),
                         };
-                        let evaluated = pipe.material_rules.evaluate(&surf_ctx, ctx);
+                        let evaluated = {
+                            let sections = chunk.sections();
+                            let mut resolve_biome = |df_ctx: &mut ChunkDensityContext<'_>| -> u32 {
+                                if let Some(b) = fast_biome {
+                                    return b;
+                                }
+                                let (qx, qy, qz) = zoom_col.quart_at_y(y);
+                                let qy = qy.clamp(min_qy, max_qy);
+                                if (chunk_qx0..chunk_qx0 + 4).contains(&qx)
+                                    && (chunk_qz0..chunk_qz0 + 4).contains(&qz)
+                                {
+                                    let rel_qy = qy - min_qy;
+                                    let sec_idx = (rel_qy >> 2) as usize;
+                                    let local_qy = (rel_qy & 3) as usize;
+                                    sections[sec_idx].get_biome(
+                                        (qx - chunk_qx0) as usize,
+                                        local_qy,
+                                        (qz - chunk_qz0) as usize,
+                                    )
+                                } else {
+                                    let col_ix = (qx - ext_qx0) as usize;
+                                    let col_iz = (qz - ext_qz0) as usize;
+                                    let rel_qy = (qy - min_qy) as usize;
+                                    if col_ix < 6 && col_iz < 6 {
+                                        let col_slot = col_iz * 6 + col_ix;
+                                        let cell_slot = col_slot * qy_count + rel_qy;
+                                        let cached = ext_biomes[cell_slot];
+                                        if cached != u32::MAX {
+                                            cached
+                                        } else {
+                                            let wxq = qx * 4;
+                                            let wyq = qy * 4;
+                                            let wzq = qz * 4;
+                                            let pt = if pipe.climate_2d_y_independent {
+                                                let (temp, veg, cont, eros, ridge) =
+                                                    *ext_climate_2d[col_slot].get_or_insert_with(
+                                                        || {
+                                                            (
+                                                                df_ctx.eval(
+                                                                    pipe.temperature,
+                                                                    wxq,
+                                                                    0,
+                                                                    wzq,
+                                                                )
+                                                                    as f32,
+                                                                df_ctx.eval(
+                                                                    pipe.vegetation,
+                                                                    wxq,
+                                                                    0,
+                                                                    wzq,
+                                                                )
+                                                                    as f32,
+                                                                df_ctx.eval(
+                                                                    pipe.continents,
+                                                                    wxq,
+                                                                    0,
+                                                                    wzq,
+                                                                )
+                                                                    as f32,
+                                                                df_ctx.eval(
+                                                                    pipe.erosion,
+                                                                    wxq,
+                                                                    0,
+                                                                    wzq,
+                                                                )
+                                                                    as f32,
+                                                                df_ctx.eval(
+                                                                    pipe.ridges,
+                                                                    wxq,
+                                                                    0,
+                                                                    wzq,
+                                                                )
+                                                                    as f32,
+                                                            )
+                                                        },
+                                                    );
+                                                let depth =
+                                                    df_ctx.eval(pipe.depth, wxq, wyq, wzq) as f32;
+                                                ClimatePoint::from_floats(
+                                                    temp, veg, cont, eros, depth, ridge,
+                                                )
+                                            } else {
+                                                ClimatePoint::from_floats(
+                                                    df_ctx.eval(pipe.temperature, wxq, wyq, wzq)
+                                                        as f32,
+                                                    df_ctx.eval(pipe.vegetation, wxq, wyq, wzq)
+                                                        as f32,
+                                                    df_ctx.eval(pipe.continents, wxq, wyq, wzq)
+                                                        as f32,
+                                                    df_ctx.eval(pipe.erosion, wxq, wyq, wzq) as f32,
+                                                    df_ctx.eval(pipe.depth, wxq, wyq, wzq) as f32,
+                                                    df_ctx.eval(pipe.ridges, wxq, wyq, wzq) as f32,
+                                                )
+                                            };
+                                            let sampled = climate.sample(pt);
+                                            ext_biomes[cell_slot] = sampled;
+                                            sampled
+                                        }
+                                    } else {
+                                        let wxq = qx * 4;
+                                        let wyq = qy * 4;
+                                        let wzq = qz * 4;
+                                        let pt = ClimatePoint::from_floats(
+                                            df_ctx.eval(pipe.temperature, wxq, wyq, wzq) as f32,
+                                            df_ctx.eval(pipe.vegetation, wxq, wyq, wzq) as f32,
+                                            df_ctx.eval(pipe.continents, wxq, wyq, wzq) as f32,
+                                            df_ctx.eval(pipe.erosion, wxq, wyq, wzq) as f32,
+                                            df_ctx.eval(pipe.depth, wxq, wyq, wzq) as f32,
+                                            df_ctx.eval(pipe.ridges, wxq, wyq, wzq) as f32,
+                                        );
+                                        climate.sample(pt)
+                                    }
+                                }
+                            };
+                            pipe.material_rules.evaluate_lazy_biome(
+                                &surf_ctx,
+                                ctx,
+                                possible_biomes,
+                                &mut resolve_biome,
+                            )
+                        };
                         let new_state = match evaluated {
                             Some(st) => st,
                             None if place_ores => self.pick_underground_block(wx, y, wz),
@@ -1317,6 +1493,10 @@ impl NoiseChunkGenerator {
                 aquifer.as_mut(),
                 &mut top_material,
             );
+        }
+
+        if let Some(aq) = aquifer {
+            aq.into_scratch(aq_scratch);
         }
 
         (heights, biome_indices)
@@ -1449,10 +1629,11 @@ impl NoiseChunkGenerator {
         let (beardifiers, _) = self.collect_active_jigsaws(pos, pipe);
 
         OVERWORLD_DENSITY_SCRATCH.with(|cell| {
-            let mut scratch = cell.borrow_mut();
+            let mut guard = cell.borrow_mut();
+            let (density_scratch, aq_scratch) = &mut *guard;
             let mut ctx = ChunkDensityContext::from_scratch(
                 &pipe.arena,
-                &mut scratch,
+                density_scratch,
                 base_wx,
                 self.min_y,
                 height,
@@ -1461,8 +1642,8 @@ impl NoiseChunkGenerator {
             if !beardifiers.is_empty() {
                 ctx.set_beardifiers(beardifiers);
             }
-            self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, false, true);
-            ctx.into_scratch(&mut scratch);
+            self.fill_vanilla_terrain(pos, pipe, &mut chunk, &mut ctx, aq_scratch, false, true);
+            ctx.into_scratch(density_scratch);
         });
         chunk
     }

@@ -928,13 +928,18 @@ impl ChunkManager {
         } else if self.generator.supports_staged_decoration() {
             self.generate_staged_batch(&to_generate).await
         } else {
-            let radius = self.generator.terrain_radius();
-            if radius > 0 {
+            let max_radius = to_generate
+                .iter()
+                .map(|&p| self.generator.terrain_radius_at(p))
+                .max()
+                .unwrap_or(0);
+            if max_radius > 0 {
                 let mut terrain_needed: Vec<ChunkPos> =
-                    Vec::with_capacity(to_generate.len() * ((2 * radius + 1) as usize));
+                    Vec::with_capacity(to_generate.len() * ((2 * max_radius + 1) as usize));
                 for &pos in &to_generate {
-                    for dz in -radius..=radius {
-                        for dx in -radius..=radius {
+                    let r = self.generator.terrain_radius_at(pos);
+                    for dz in -r..=r {
+                        for dx in -r..=r {
                             terrain_needed.push(ChunkPos::new(pos.x + dx, pos.z + dz));
                         }
                     }
@@ -1101,7 +1106,7 @@ impl ChunkManager {
             }
         }
 
-        let radius = self.generator.terrain_radius();
+        let radius = self.generator.terrain_radius_at(pos);
         if radius > 0 {
             let mut terrain_needed =
                 Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
@@ -1263,23 +1268,26 @@ impl ChunkManager {
 
     /// Initializes light on every already-loaded chunk in `loaded`, applies pending
     /// incremental edits for `center`, and reconciles `center`'s seams with its neighbours.
-    fn prepare_loaded_light(loaded: &[(ChunkPos, ChunkHandle)]) {
+    fn prepare_loaded_light(loaded: &[(ChunkPos, ChunkHandle)], center: ChunkPos) {
         let mut guards: Vec<std::sync::RwLockWriteGuard<'_, Chunk>> = loaded
             .iter()
             .map(|(_, h)| h.write().expect("chunk lock poisoned"))
             .collect();
         let changed: Vec<ChunkPos> = {
             let mut world = LightWorld::new(guards.iter_mut().map(|g| &mut **g));
-            let newly_initialized: Vec<ChunkPos> = loaded
-                .iter()
-                .map(|&(pos, _)| pos)
-                .filter(|&pos| world.ensure_chunk_initialized(pos))
-                .collect();
+            for &(pos, _) in loaded {
+                world.ensure_chunk_initialized(pos);
+            }
             for &(pos, _) in loaded {
                 world.apply_pending_changes(pos);
             }
-            for pos in newly_initialized {
-                world.check_chunk_edges(pos);
+            // A pair may have been initialized in disjoint jobs without ever
+            // sharing a light world. Each seam in this 3x3 touches exactly one
+            // cardinal neighbour, including the seams to diagonal sources.
+            for &(pos, _) in loaded {
+                if pos.x.abs_diff(center.x) + pos.z.abs_diff(center.z) == 1 {
+                    world.check_chunk_edges(pos);
+                }
             }
             world.changed_chunks().iter().copied().collect()
         };
@@ -1295,21 +1303,24 @@ impl ChunkManager {
         loaded: &[(ChunkPos, ChunkHandle)],
         center: ChunkPos,
         anti_xray: Option<&AntiXrayEngine>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Bytes> {
+        let center_idx = loaded.iter().position(|(p, _)| *p == center)?;
+        // Without obfuscation the encoder only reads the center's reconciled light.
+        let Some(engine) = anti_xray else {
+            let chunk = loaded[center_idx].1.read().expect("chunk lock poisoned");
+            return chunk
+                .is_light_initialized()
+                .then(|| chunk.initialized_packet(None).freeze());
+        };
         let guards: Vec<std::sync::RwLockReadGuard<'_, Chunk>> = loaded
             .iter()
             .map(|(_, h)| h.read().expect("chunk lock poisoned"))
             .collect();
-        let center_idx = loaded.iter().position(|(p, _)| *p == center)?;
         let view = ChunkBlockView::new(guards.iter().map(|g| &**g));
         let chunk = &*guards[center_idx];
-        let block_light = chunk.block_light()?;
-        if chunk.has_skylight() && chunk.sky_light().is_none() {
-            return None;
-        }
-        let light = ChunkLightData::compute_with_sky(chunk, block_light, chunk.sky_light());
-        let ax = anti_xray.map(|engine| (engine, &view));
-        Some(chunk.encode_chunk_packet(&light, ax))
+        chunk
+            .is_light_initialized()
+            .then(|| chunk.initialized_packet(Some((engine, &view))).freeze())
     }
 
     /// Loads `pos` if needed and returns its cached MC 26.3 chunk packet bytes (`Bytes`).
@@ -1331,7 +1342,7 @@ impl ChunkManager {
         let loaded = self.loaded_around_sync(pos, 1);
         let anti_xray = self.anti_xray.clone();
         let encoded = tokio::task::spawn_blocking(move || {
-            Self::prepare_loaded_light(&loaded);
+            Self::prepare_loaded_light(&loaded, pos);
             Self::encode_loaded_center(&loaded, pos, anti_xray.as_deref())
         })
         .await
@@ -1348,7 +1359,6 @@ impl ChunkManager {
         if let Some(cached) = chunk.get_cached_packet() {
             return Ok(cached);
         }
-        let encoded = Bytes::from(encoded);
         chunk.set_cached_packet(encoded.clone());
         Ok(encoded)
     }
@@ -1385,7 +1395,7 @@ impl ChunkManager {
                 to_encode
                     .into_par_iter()
                     .map(|(idx, pos, handle, loaded)| {
-                        Self::prepare_loaded_light(&loaded);
+                        Self::prepare_loaded_light(&loaded, pos);
                         let Some(encoded) =
                             Self::encode_loaded_center(&loaded, pos, anti_xray.as_deref())
                         else {
@@ -1395,9 +1405,8 @@ impl ChunkManager {
                         if let Some(cached) = chunk.get_cached_packet() {
                             return (idx, pos, Some(cached));
                         }
-                        let bytes = Bytes::from(encoded);
-                        chunk.set_cached_packet(bytes.clone());
-                        (idx, pos, Some(bytes))
+                        chunk.set_cached_packet(encoded.clone());
+                        (idx, pos, Some(encoded))
                     })
                     .collect::<Vec<_>>()
             })
@@ -1683,6 +1692,47 @@ mod tests {
             }
         }
         section.unwrap().get_block(x, local_y, z)
+    }
+
+    #[tokio::test]
+    async fn batch_packet_matches_standalone_and_reuses_cached_bytes() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let pos = ChunkPos::new(-2, 1);
+        let handle = mgr.get_or_load_chunk(pos).await.unwrap();
+        let expected = {
+            let mut chunk = handle.write().unwrap();
+            chunk.set_block(4, -48, 8, state("minecraft:torch"));
+            chunk.encode_chunk_with_light_packet()
+        };
+        let batch = mgr
+            .encode_chunks_batch_parallel(&[pos, ChunkPos::ZERO, pos])
+            .await;
+        assert_eq!(batch.len(), 2);
+        let cached = mgr.encode_chunk_cached(pos).await.unwrap();
+        for (actual_pos, bytes) in batch {
+            assert_eq!(actual_pos, pos);
+            assert_eq!(bytes.as_ref(), expected.as_slice());
+            assert_eq!(bytes.as_ptr(), cached.as_ptr());
+        }
+    }
+
+    #[tokio::test]
+    async fn independently_lit_neighbours_reconcile_diagonal_source_before_encoding() {
+        let mgr = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let center = mgr.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+        let east = mgr.get_or_load_chunk(ChunkPos::new(1, 0)).await.unwrap();
+        let diagonal = mgr.get_or_load_chunk(ChunkPos::new(1, 1)).await.unwrap();
+        diagonal
+            .write()
+            .unwrap()
+            .set_block(0, -48, 0, state("minecraft:torch"));
+        for chunk in [&center, &east, &diagonal] {
+            chunk.write().unwrap().initialize_light();
+        }
+        let bytes = mgr.encode_chunk_cached(ChunkPos::ZERO).await.unwrap();
+        let guard = center.read().unwrap();
+        assert_eq!(guard.block_light_at(15, -48, 15), 12);
+        assert_eq!(bytes.as_ref(), guard.encode_chunk_with_light_packet());
     }
 
     #[tokio::test]

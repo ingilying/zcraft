@@ -56,6 +56,95 @@ impl StructureRotation {
             return state;
         }
         let table = BlockStateTable::global();
+        if !table.has_any_properties(state) {
+            return state;
+        }
+        let mut props = [("", ""); 16];
+        let mut len = 0usize;
+        for pair in table.raw_properties(state) {
+            if len >= props.len() {
+                return self.transform_state_owned(state, mirror, water);
+            }
+            props[len] = pair;
+            len += 1;
+        }
+        let turns = self as usize;
+        let directions = ["north", "east", "south", "west"];
+        let rotate = |dir: &str| -> Option<&'static str> {
+            directions.iter().position(|&d| d == dir).map(|i| {
+                let i = if mirror { (4 - i) % 4 } else { i };
+                directions[(i + turns) % 4]
+            })
+        };
+        let swap_shape = |val: &'static str| -> Option<&'static str> {
+            match val {
+                "inner_left" => Some("inner_right"),
+                "inner_right" => Some("inner_left"),
+                "outer_left" => Some("outer_right"),
+                "outer_right" => Some("outer_left"),
+                "ascending_left" => Some("ascending_right"),
+                "ascending_right" => Some("ascending_left"),
+                "bottom_left" => Some("bottom_right"),
+                "bottom_right" => Some("bottom_left"),
+                "top_left" => Some("top_right"),
+                "top_right" => Some("top_left"),
+                _ => None,
+            }
+        };
+
+        let mut changed = false;
+        for (key, value) in &mut props[..len] {
+            match *key {
+                "facing" => {
+                    if let Some(d) = rotate(value)
+                        && d != *value
+                    {
+                        *value = d;
+                        changed = true;
+                    }
+                }
+                "axis" if turns % 2 == 1 && *value != "y" => {
+                    *value = if *value == "x" { "z" } else { "x" };
+                    changed = true;
+                }
+                "waterlogged" if water && *value != "true" => {
+                    *value = "true";
+                    changed = true;
+                }
+                "hinge" if mirror => {
+                    *value = if *value == "left" { "right" } else { "left" };
+                    changed = true;
+                }
+                "shape" if mirror => {
+                    if let Some(swapped) = swap_shape(value) {
+                        *value = swapped;
+                        changed = true;
+                    } else if value.ends_with("_left") || value.ends_with("_right") {
+                        return self.transform_state_owned(state, mirror, water);
+                    }
+                }
+                _ => {
+                    if let Some(d) = rotate(key)
+                        && d != *key
+                    {
+                        *key = d;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return state;
+        }
+        GameRegistries::global()
+            .block_name_static_from_state(state)
+            .and_then(|name| table.state_id_from_str_pairs(name, &props[..len]))
+            .unwrap_or(state)
+    }
+
+    #[cold]
+    fn transform_state_owned(self, state: u32, mirror: bool, water: bool) -> u32 {
+        let table = BlockStateTable::global();
         let mut props = table.properties(state);
         if props.is_empty() {
             return state;
@@ -96,8 +185,8 @@ impl StructureRotation {
             }
         }
         GameRegistries::global()
-            .block_name_from_state(state)
-            .and_then(|name| table.state_id(&name, &props))
+            .block_name_static_from_state(state)
+            .and_then(|name| table.state_id(name, &props))
             .unwrap_or(state)
     }
 
