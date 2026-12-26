@@ -8,21 +8,18 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 use crate::api::DamageKind;
-use crate::core::{
-    Aabb, BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3,
-};
+use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
 use crate::entity::{
-    Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, GameMode, GuardianState,
+    Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, GameMode, GuardianState,
     HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget, MobCore, MobKind,
-    MobNavigation, PlayerState, ProjectileData, ProjectileKind, SkeletonRangedState, Tameable,
-    Transform, build_mob_entity,
+    MobNavigation, MoveIntent, PlayerState, ProjectileData, ProjectileKind, SkeletonRangedState,
+    Tameable, Transform, Velocity, build_mob_entity,
 };
 use crate::protocol::entity_data::{
-    DATA_AGEABLE_BABY, DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET,
-    DATA_MOB_FLAGS, DATA_SHARED_FLAGS, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data,
-    encode_set_equipment,
+    DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET, DATA_MOB_FLAGS,
+    DATA_SHARED_FLAGS, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data, encode_set_equipment,
 };
 use crate::protocol::packets::{
     encode_explode, encode_level_particles, encode_section_blocks_update, ids,
@@ -97,7 +94,7 @@ fn is_burning_block(state: u32) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NavigationKind {
+pub(super) enum NavigationKind {
     Ground,
     Water,
     Air,
@@ -105,7 +102,7 @@ enum NavigationKind {
     Climber,
 }
 
-fn navigation_kind(kind: MobKind) -> NavigationKind {
+pub(super) fn navigation_kind(kind: MobKind) -> NavigationKind {
     match kind {
         MobKind::GlowSquid | MobKind::Guardian => NavigationKind::Water,
         MobKind::Bat | MobKind::Blaze | MobKind::Ghast | MobKind::Phantom => NavigationKind::Air,
@@ -115,7 +112,7 @@ fn navigation_kind(kind: MobKind) -> NavigationKind {
     }
 }
 
-fn can_open_wooden_door(kind: MobKind) -> bool {
+pub(super) fn can_open_wooden_door(kind: MobKind) -> bool {
     matches!(kind, MobKind::Villager | MobKind::Piglin)
 }
 
@@ -189,11 +186,64 @@ impl NavigationKind {
     }
 }
 
-fn mob_node_center_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, pos: BlockPos) -> Vec3 {
+#[derive(Clone, Copy)]
+struct NavigationBody {
+    kind: MobKind,
+    collider: Collider,
+}
+
+fn navigation_node(pos: Vec3, nav: NavigationKind) -> BlockPos {
+    let mut node = pos.block_pos();
+    if matches!(
+        nav,
+        NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
+    ) {
+        node.y = pos.y.ceil() as i32;
+    }
+    node
+}
+
+/// A grounded waypoint can be directly above or below the mob. Only normalize
+/// horizontal motion when there is distance left to travel on that plane.
+fn waypoint_intent(
+    delta: Vec3,
+    speed: f64,
+    ground: bool,
+    water_landing: bool,
+) -> Option<MoveIntent> {
+    let horizontal = delta.x.hypot(delta.z);
+    let distance = if ground {
+        horizontal
+    } else {
+        horizontal.hypot(delta.y)
+    };
+    if distance <= (speed * 0.5).max(0.2) && (!ground || delta.y.abs() <= 0.5) {
+        return None;
+    }
+    let mut intent = MoveIntent {
+        velocity: Vec3::ZERO,
+        jump: ground && delta.y > 0.4,
+    };
+    if distance > 1e-7 && !(ground && water_landing && delta.y < 0.0) {
+        let scale = speed / distance;
+        intent.velocity = Vec3::new(
+            delta.x * scale,
+            if ground { 0.0 } else { delta.y * scale },
+            delta.z * scale,
+        );
+    }
+    Some(intent)
+}
+
+fn mob_node_center_cached(
+    cache: &mut OwnedChunkReadCache,
+    body_spec: NavigationBody,
+    pos: BlockPos,
+) -> Vec3 {
     let mut x = f64::from(pos.x) + 0.5;
     let mut z = f64::from(pos.z) + 0.5;
-    if navigation_kind(kind) == NavigationKind::Climber {
-        let (radius, _) = kind.dimensions();
+    if navigation_kind(body_spec.kind) == NavigationKind::Climber {
+        let radius = body_spec.collider.half_width;
         let inset = (radius - 0.5 + 0.001).max(0.0);
         let light = crate::world::BlockLightTable::global();
         if light.has_collision(cache.get_block(pos.offset(1, 0, 0))) {
@@ -212,26 +262,24 @@ fn mob_node_center_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, pos: B
     Vec3::new(x, f64::from(pos.y), z)
 }
 
-fn mob_body_clear_at_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, center: Vec3) -> bool {
-    let (radius, height) = kind.dimensions();
-    let body = Aabb::new(
-        center.x - radius,
-        center.y,
-        center.z - radius,
-        center.x + radius,
-        center.y + height,
-        center.z + radius,
-    );
+fn mob_body_clear_at_cached(
+    cache: &mut OwnedChunkReadCache,
+    body_spec: NavigationBody,
+    center: Vec3,
+) -> bool {
+    let body = body_spec.collider.bounding_box(center);
     let shapes = BlockCollisionTable::global();
     for x in body.min_x.floor() as i32..=(body.max_x - 0.001).floor() as i32 {
         for z in body.min_z.floor() as i32..=(body.max_z - 0.001).floor() as i32 {
             if !cache.is_loaded(BlockPos::new(x, center.y.floor() as i32, z).chunk_pos()) {
                 return false;
             }
-            for y in body.min_y.floor() as i32..=(body.max_y - 0.001).floor() as i32 {
+            for y in body.min_y.floor() as i32 - 1..=(body.max_y - 0.001).floor() as i32 {
                 let block = BlockPos::new(x, y, z);
                 let state = cache.get_block(block);
-                if shapes.intersects(state, block, &body) || is_hazard_block(state) {
+                if shapes.intersects(state, block, &body)
+                    || (y >= body.min_y.floor() as i32 && is_hazard_block(state))
+                {
                     return false;
                 }
             }
@@ -241,8 +289,12 @@ fn mob_body_clear_at_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, cent
 }
 
 /// Height of the highest supporting surface directly below this ground node.
-fn mob_node_y_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, pos: BlockPos) -> Option<f64> {
-    let nav = navigation_kind(kind);
+fn mob_node_y_cached(
+    cache: &mut OwnedChunkReadCache,
+    body_spec: NavigationBody,
+    pos: BlockPos,
+) -> Option<f64> {
+    let nav = navigation_kind(body_spec.kind);
     if nav == NavigationKind::Climber {
         let light = crate::world::BlockLightTable::global();
         if [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -259,7 +311,7 @@ fn mob_node_y_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, pos: BlockP
     {
         return Some(f64::from(pos.y));
     }
-    let (half_width, _) = kind.dimensions();
+    let half_width = body_spec.collider.half_width;
     let x = f64::from(pos.x) + 0.5;
     let z = f64::from(pos.z) + 0.5;
     let mut support: Option<f64> = None;
@@ -291,30 +343,30 @@ fn mob_node_y_cached(cache: &mut OwnedChunkReadCache, kind: MobKind, pos: BlockP
 #[inline]
 fn mob_node_y_memoized(
     cache: &mut OwnedChunkReadCache,
-    kind: MobKind,
+    body_spec: NavigationBody,
     pos: BlockPos,
     heights: &mut HashMap<BlockPos, Option<f64>>,
 ) -> Option<f64> {
     if let Some(&cached) = heights.get(&pos) {
         return cached;
     }
-    let y = mob_node_y_cached(cache, kind, pos);
+    let y = mob_node_y_cached(cache, body_spec, pos);
     heights.insert(pos, y);
     y
 }
 
 fn mob_ground_edge_clear_cached(
     cache: &mut OwnedChunkReadCache,
-    kind: MobKind,
+    body_spec: NavigationBody,
     from: BlockPos,
     to: BlockPos,
     max_fall: i32,
     heights: &mut HashMap<BlockPos, Option<f64>>,
 ) -> bool {
-    let Some(from_y) = mob_node_y_memoized(cache, kind, from, heights) else {
+    let Some(from_y) = mob_node_y_memoized(cache, body_spec, from, heights) else {
         return false;
     };
-    let Some(to_y) = mob_node_y_memoized(cache, kind, to, heights) else {
+    let Some(to_y) = mob_node_y_memoized(cache, body_spec, to, heights) else {
         return false;
     };
     let rise = to_y - from_y;
@@ -323,9 +375,9 @@ fn mob_ground_edge_clear_cached(
     }
     if rise < -1.0 {
         for y in (to.y + 1)..=from.y {
-            let mut center = mob_node_center_cached(cache, kind, BlockPos::new(to.x, y, to.z));
+            let mut center = mob_node_center_cached(cache, body_spec, BlockPos::new(to.x, y, to.z));
             center.y = f64::from(y);
-            if !mob_body_clear_at_cached(cache, kind, center) {
+            if !mob_body_clear_at_cached(cache, body_spec, center) {
                 return false;
             }
         }
@@ -335,15 +387,15 @@ fn mob_ground_edge_clear_cached(
 
 fn mob_transition_clear_cached(
     cache: &mut OwnedChunkReadCache,
-    kind: MobKind,
+    body_spec: NavigationBody,
     from: BlockPos,
     to: BlockPos,
     heights: &mut HashMap<BlockPos, Option<f64>>,
 ) -> bool {
-    let Some(from_y) = mob_node_y_memoized(cache, kind, from, heights) else {
+    let Some(from_y) = mob_node_y_memoized(cache, body_spec, from, heights) else {
         return false;
     };
-    let Some(to_y) = mob_node_y_memoized(cache, kind, to, heights) else {
+    let Some(to_y) = mob_node_y_memoized(cache, body_spec, to, heights) else {
         return false;
     };
     for fraction in [0.25, 0.5, 0.75] {
@@ -352,7 +404,7 @@ fn mob_transition_clear_cached(
             from_y + (to_y - from_y) * fraction,
             f64::from(from.z) + 0.5 + f64::from(to.z - from.z) * fraction,
         );
-        if !mob_body_clear_at_cached(cache, kind, center) {
+        if !mob_body_clear_at_cached(cache, body_spec, center) {
             return false;
         }
     }
@@ -363,20 +415,19 @@ fn mob_transition_clear_cached(
 /// returning `Some(feet_state)` when passable so callers avoid re-reading `pos`.
 fn mob_can_occupy_feet_cached(
     cache: &mut OwnedChunkReadCache,
-    kind: MobKind,
+    body_spec: NavigationBody,
     pos: BlockPos,
     heights: Option<&mut HashMap<BlockPos, Option<f64>>>,
 ) -> Option<u32> {
-    let (half_width, height) = kind.dimensions();
     let feet = cache.get_block(pos);
-    let nav = match navigation_kind(kind) {
+    let nav = match navigation_kind(body_spec.kind) {
         NavigationKind::Amphibious if path_block(feet) == PathBlock::Water => NavigationKind::Water,
         NavigationKind::Amphibious => NavigationKind::Ground,
         other => other,
     };
     let feet_y = match heights {
-        Some(h) => mob_node_y_memoized(cache, kind, pos, h)?,
-        None => mob_node_y_cached(cache, kind, pos)?,
+        Some(h) => mob_node_y_memoized(cache, body_spec, pos, h)?,
+        None => mob_node_y_cached(cache, body_spec, pos)?,
     };
     let path_types = BlockPathTypeTable::global();
     if matches!(nav, NavigationKind::Ground | NavigationKind::Climber) {
@@ -390,22 +441,15 @@ fn mob_can_occupy_feet_cached(
                 | path_type::DAMAGING
                 | path_type::DOOR_IRON_CLOSED
                 | path_type::LEAVES
-        ) || (pt == path_type::DOOR_WOOD_CLOSED && !can_open_wooden_door(kind))
+        ) || (pt == path_type::DOOR_WOOD_CLOSED && !can_open_wooden_door(body_spec.kind))
         {
             return None;
         }
     }
-    let center = mob_node_center_cached(cache, kind, pos);
-    let cx = center.x;
-    let cz = center.z;
-    let body = Aabb::new(
-        cx - half_width,
-        feet_y,
-        cz - half_width,
-        cx + half_width,
-        feet_y + height,
-        cz + half_width,
-    );
+    let center = mob_node_center_cached(cache, body_spec, pos);
+    let body = body_spec
+        .collider
+        .bounding_box(Vec3::new(center.x, feet_y, center.z));
     let shapes = BlockCollisionTable::global();
     let min_x = body.min_x.floor() as i32;
     let max_x = (body.max_x - 0.001).floor() as i32;
@@ -413,23 +457,26 @@ fn mob_can_occupy_feet_cached(
     let max_z = (body.max_z - 0.001).floor() as i32;
     let min_y = body.min_y.floor() as i32;
     let max_y = (body.max_y - 0.001).floor() as i32;
-    let opens_wood_door = can_open_wooden_door(kind);
+    let opens_wood_door = can_open_wooden_door(body_spec.kind);
     for x in min_x..=max_x {
         for z in min_z..=max_z {
             if !cache.is_loaded(BlockPos::new(x, pos.y, z).chunk_pos()) {
                 return None;
             }
-            for y in min_y..=max_y {
+            for y in min_y - 1..=max_y {
                 let block = BlockPos::new(x, y, z);
                 let state = if block == pos {
                     feet
                 } else {
                     cache.get_block(block)
                 };
-                let passable_door =
-                    opens_wood_door && path_types.type_id(state) == path_type::DOOR_WOOD_CLOSED;
+                let passable_door = opens_wood_door
+                    && matches!(
+                        path_types.type_id(state),
+                        path_type::DOOR_WOOD_CLOSED | path_type::DOOR_OPEN
+                    );
                 if (!passable_door && shapes.intersects(state, block, &body))
-                    || is_hazard_block(state)
+                    || (y >= body.min_y.floor() as i32 && is_hazard_block(state))
                 {
                     return None;
                 }
@@ -448,21 +495,21 @@ fn mob_can_occupy_feet_cached(
 /// Integer form of the relevant Paper `PathType` malus values.
 fn mob_path_cost_cached(
     cache: &mut OwnedChunkReadCache,
-    kind: MobKind,
+    body_spec: NavigationBody,
     pos: BlockPos,
     on_rail: bool,
     heights: &mut HashMap<BlockPos, Option<f64>>,
 ) -> Option<i32> {
-    let feet = mob_can_occupy_feet_cached(cache, kind, pos, Some(heights))?;
+    let feet = mob_can_occupy_feet_cached(cache, body_spec, pos, Some(heights))?;
     if BlockPathTypeTable::global().type_id(feet) == path_type::RAIL && !on_rail {
         return None;
     }
-    if navigation_kind(kind) == NavigationKind::Air {
+    if navigation_kind(body_spec.kind) == NavigationKind::Air {
         return Some(1);
     }
     let in_water = path_block(feet) == PathBlock::Water;
     let swims = matches!(
-        navigation_kind(kind),
+        navigation_kind(body_spec.kind),
         NavigationKind::Water | NavigationKind::Amphibious
     );
     let mut malus = if in_water && !swims { 8 } else { 0 };
@@ -910,6 +957,7 @@ impl ServerLevel {
         for (mob_id, mob_handle) in active_mobs {
             let (
                 mob_kind,
+                collider,
                 mob_pos,
                 needs_repath,
                 was_burning,
@@ -924,19 +972,33 @@ impl ServerLevel {
                 stroll_ready,
                 active_waypoint,
             ) = {
-                let Some((ident, tf, core, nav, combat, age, ranged, tame, leash, hand)) =
-                    self.entities.query_handle_mut::<(
-                        &EntityIdentity,
-                        &Transform,
-                        &mut MobCore,
-                        &mut MobNavigation,
-                        &mut MobCombatTarget,
-                        Option<&mut Ageable>,
-                        Option<&mut SkeletonRangedState>,
-                        Option<&Tameable>,
-                        Option<&Leashable>,
-                        Option<&HandEquipment>,
-                    )>(mob_handle)
+                let Some((
+                    ident,
+                    tf,
+                    collider,
+                    core,
+                    intent,
+                    nav,
+                    combat,
+                    age,
+                    ranged,
+                    tame,
+                    leash,
+                    hand,
+                )) = self.entities.query_handle_mut::<(
+                    &EntityIdentity,
+                    &Transform,
+                    &Collider,
+                    &mut MobCore,
+                    &mut MoveIntent,
+                    &mut MobNavigation,
+                    &mut MobCombatTarget,
+                    Option<&mut Ageable>,
+                    Option<&mut SkeletonRangedState>,
+                    Option<&Tameable>,
+                    Option<&Leashable>,
+                    Option<&HandEquipment>,
+                )>(mob_handle)
                 else {
                     continue;
                 };
@@ -958,6 +1020,8 @@ impl ServerLevel {
                     0
                 };
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
+                intent.velocity = Vec3::ZERO;
+                intent.jump = false;
                 let burning = core.fire_ticks > 0;
                 if core.fire_ticks > 0 {
                     core.fire_ticks = core.fire_ticks.saturating_sub(1);
@@ -965,6 +1029,7 @@ impl ServerLevel {
                 dim_id.clone_from(&ident.dimension);
                 (
                     core.mob_kind,
+                    *collider,
                     tf.position,
                     nav.repath_cooldown == 0 || nav.path_index >= nav.path.len(),
                     burning,
@@ -981,6 +1046,10 @@ impl ServerLevel {
                     core.stroll_cooldown == 0,
                     nav.path.get(nav.path_index).copied(),
                 )
+            };
+            let body_spec = NavigationBody {
+                kind: mob_kind,
+                collider,
             };
             if has_opened_doors {
                 self.close_passed_mob_doors(&dim_id, mob_id, mob_kind, mob_pos)
@@ -1015,32 +1084,14 @@ impl ServerLevel {
                 let feet_state = dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos());
                 if path_block(feet_state) == PathBlock::Water {
                     let tp = Vec3::new(mob_pos.x + 8.0, mob_pos.y + 1.0, mob_pos.z + 8.0);
-                    self.entities.set_transform(mob_id, tp, None, None, true);
+                    self.entities.set_transform(mob_id, tp, None, None, false);
+                    self.entities.set_velocity(mob_id, Vec3::ZERO);
                     particle_broadcasts.push((dim_id.clone(), tp));
                     continue;
                 }
             }
 
-            // Gravity for non-flying mobs
             let nav_kind = navigation_kind(mob_kind);
-            if nav_kind == NavigationKind::Ground
-                || (mob_kind == MobKind::Drowned
-                    && path_block(dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos()))
-                        != PathBlock::Water)
-            {
-                let below_bp = BlockPos::new(
-                    mob_pos.x.floor() as i32,
-                    (mob_pos.y - 0.1).floor() as i32,
-                    mob_pos.z.floor() as i32,
-                );
-                let below_state = dim_cache.for_dim(&dim_id).get_block(below_bp);
-                if !crate::world::BlockLightTable::global().has_collision(below_state) {
-                    let fallen = Vec3::new(mob_pos.x, mob_pos.y - 0.4, mob_pos.z);
-                    if let Some(tf) = self.entities.query_handle_mut::<&mut Transform>(mob_handle) {
-                        tf.set_transform(fallen, None, None, false);
-                    }
-                }
-            }
 
             let spider_dark = if mob_kind == MobKind::Spider {
                 let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
@@ -1346,6 +1397,12 @@ impl ServerLevel {
                     &mut explosions,
                 )
             {
+                // A swelling creeper plants its feet instead of sliding from residual momentum.
+                if let Some(velocity) = self.entities.query_handle_mut::<&mut Velocity>(mob_handle)
+                {
+                    velocity.0.x = 0.0;
+                    velocity.0.z = 0.0;
+                }
                 continue;
             }
 
@@ -1361,14 +1418,17 @@ impl ServerLevel {
                     let dx = hpos.x - mob_pos.x;
                     let dz = hpos.z - mob_pos.z;
                     let len = dx.hypot(dz).max(1e-6);
-                    let next_pos = Vec3::new(
-                        mob_pos.x + dx / len * 0.25,
-                        mob_pos.y,
-                        mob_pos.z + dz / len * 0.25,
-                    );
-                    if let Some(tf) = self.entities.query_handle_mut::<&mut Transform>(mob_handle) {
-                        tf.position = next_pos;
-                        tf.dirty = true;
+                    let speed = 0.25_f64.min(len);
+                    if let Some((intent, tf)) = self
+                        .entities
+                        .query_handle_mut::<(&mut MoveIntent, &mut Transform)>(mob_handle)
+                    {
+                        intent.velocity = Vec3::new(dx / len * speed, 0.0, dz / len * speed);
+                        let yaw = (dz).atan2(dx).to_degrees() as f32 - 90.0;
+                        if (tf.yaw - yaw).abs() > 0.01 {
+                            tf.yaw = yaw;
+                            tf.dirty = true;
+                        }
                     }
                     continue;
                 }
@@ -1393,7 +1453,7 @@ impl ServerLevel {
                 || matches!(mob_kind, MobKind::Blaze | MobKind::Ghast | MobKind::Witch))
                 && self.tick_ranged_attack(
                     mob_id,
-                    mob_kind,
+                    body_spec,
                     &dim_id,
                     mob_pos,
                     nearest.map(|(_, pos, _)| pos),
@@ -1499,11 +1559,7 @@ impl ServerLevel {
                     let dz = owner.z - mob_pos.z;
                     let len = dx.hypot(dz).max(1e-4);
                     let speed = mob_kind.move_speed() * 1.25;
-                    desired_step = Some(Vec3::new(
-                        mob_pos.x + dx / len * speed,
-                        mob_pos.y,
-                        mob_pos.z + dz / len * speed,
-                    ));
+                    desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
                 } else if active_goal == Some(MobGoal::Panic)
                     && let Some((_, ppos)) = nearest_visible
                 {
@@ -1511,11 +1567,7 @@ impl ServerLevel {
                     let dz = mob_pos.z - ppos.z;
                     let len = dx.hypot(dz).max(1e-4);
                     let speed = mob_kind.move_speed() * 1.4;
-                    desired_step = Some(Vec3::new(
-                        mob_pos.x + dx / len * speed,
-                        mob_pos.y,
-                        mob_pos.z + dz / len * speed,
-                    ));
+                    desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
                 } else if active_goal == Some(MobGoal::TemptAndBreed)
                     && let Some((_, ppos)) = nearest_visible
                 {
@@ -1523,11 +1575,7 @@ impl ServerLevel {
                     let dz = ppos.z - mob_pos.z;
                     let len = dx.hypot(dz).max(1e-4);
                     let speed = mob_kind.move_speed();
-                    desired_step = Some(Vec3::new(
-                        mob_pos.x + dx / len * speed,
-                        mob_pos.y,
-                        mob_pos.z + dz / len * speed,
-                    ));
+                    desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
                 } else if active_goal == Some(MobGoal::RandomStroll) {
                     let target_wp = if let Some(wp) = active_waypoint {
                         Some(wp)
@@ -1585,32 +1633,39 @@ impl ServerLevel {
                         } else {
                             let speed = (mob_kind.move_speed() * 0.75).min(dist);
                             desired_step = Some(Vec3::new(
-                                mob_pos.x + dx / dist * speed,
-                                mob_pos.y + dy / dist * speed,
-                                mob_pos.z + dz / dist * speed,
+                                dx / dist * speed,
+                                dy / dist * speed,
+                                dz / dist * speed,
                             ));
                         }
                     }
                 }
 
-                if let Some(next_pos) = desired_step {
-                    let next_bp = next_pos.block_pos();
+                if let Some(desired_velocity) = desired_step {
+                    let probe = Vec3::new(
+                        mob_pos.x + desired_velocity.x,
+                        mob_pos.y + desired_velocity.y,
+                        mob_pos.z + desired_velocity.z,
+                    );
+                    let next_bp = navigation_node(probe, nav_kind);
                     if mob_can_occupy_feet_cached(
                         dim_cache.for_dim(&dim_id),
-                        mob_kind,
+                        body_spec,
                         next_bp,
                         None,
                     )
                     .is_some()
                     {
-                        let yaw = (next_pos.z - mob_pos.z)
-                            .atan2(next_pos.x - mob_pos.x)
-                            .to_degrees() as f32
-                            - 90.0;
-                        if let Some(tf) =
-                            self.entities.query_handle_mut::<&mut Transform>(mob_handle)
+                        let yaw =
+                            desired_velocity.z.atan2(desired_velocity.x).to_degrees() as f32 - 90.0;
+                        if let Some((intent, tf)) = self
+                            .entities
+                            .query_handle_mut::<(&mut MoveIntent, &mut Transform)>(mob_handle)
                         {
-                            tf.set_transform(next_pos, Some(yaw), Some(0.0), true);
+                            intent.velocity = desired_velocity;
+                            tf.yaw = yaw;
+                            tf.pitch = 0.0;
+                            tf.dirty = true;
                         }
                     } else if let Some(nav) = self
                         .entities
@@ -1651,32 +1706,18 @@ impl ServerLevel {
                     continue;
                 }
             } else if needs_repath {
-                let start_block = if matches!(
-                    nav_kind,
-                    NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
-                ) {
-                    BlockPos::new(
-                        mob_pos.x.floor() as i32,
-                        mob_pos.y.ceil() as i32,
-                        mob_pos.z.floor() as i32,
-                    )
-                } else {
-                    mob_pos.block_pos()
-                };
-                let goal_block = if matches!(
-                    nav_kind,
-                    NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
-                ) {
-                    BlockPos::new(
-                        target_pos.x.floor() as i32,
-                        target_pos.y.ceil() as i32,
-                        target_pos.z.floor() as i32,
-                    )
-                } else {
-                    target_pos.block_pos()
-                };
+                let start_block = navigation_node(mob_pos, nav_kind);
+                let goal_block = navigation_node(target_pos, nav_kind);
                 cost_cache.clear();
                 heights.clear();
+                // Mid-jump or straddling a ledge, the block under the node center
+                // may be air even though part of the actual collider has support.
+                if matches!(
+                    nav_kind,
+                    NavigationKind::Ground | NavigationKind::Amphibious
+                ) {
+                    heights.insert(start_block, Some(mob_pos.y));
+                }
                 let max_fall = self
                     .entities
                     .query_handle::<&LivingStats>(mob_handle)
@@ -1722,7 +1763,7 @@ impl ServerLevel {
                             return cached;
                         }
                         let cost =
-                            mob_path_cost_cached(ctx.cache, mob_kind, p, on_rail, ctx.heights);
+                            mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
                         ctx.cost_cache.insert(p, cost);
                         cost
                     },
@@ -1734,7 +1775,7 @@ impl ServerLevel {
                             for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
                                 for fall in 4..=max_fall {
                                     let next = current.offset(dx, -fall, dz);
-                                    if mob_node_y_memoized(ctx.cache, mob_kind, next, ctx.heights)
+                                    if mob_node_y_memoized(ctx.cache, body_spec, next, ctx.heights)
                                         .is_some()
                                     {
                                         out.push(next);
@@ -1747,7 +1788,7 @@ impl ServerLevel {
                             out.retain(|&next| {
                                 mob_transition_clear_cached(
                                     ctx.cache,
-                                    mob_kind,
+                                    body_spec,
                                     current,
                                     next,
                                     ctx.heights,
@@ -1760,7 +1801,7 @@ impl ServerLevel {
                             out.retain(|&next| {
                                 mob_ground_edge_clear_cached(
                                     ctx.cache,
-                                    mob_kind,
+                                    body_spec,
                                     current,
                                     next,
                                     max_fall,
@@ -1826,7 +1867,7 @@ impl ServerLevel {
                     }
                 }
                 let Some(feet_state) =
-                    mob_can_occupy_feet_cached(dim_cache.for_dim(&dim_id), mob_kind, wp, None)
+                    mob_can_occupy_feet_cached(dim_cache.for_dim(&dim_id), body_spec, wp, None)
                 else {
                     if let Some(nav) = self
                         .entities
@@ -1843,8 +1884,8 @@ impl ServerLevel {
             }
             let waypoint_pos = next_waypoint.and_then(|wp| {
                 let cache = dim_cache.for_dim(&dim_id);
-                mob_node_y_cached(cache, mob_kind, wp).map(|y| {
-                    let mut center = mob_node_center_cached(cache, mob_kind, wp);
+                mob_node_y_cached(cache, body_spec, wp).map(|y| {
+                    let mut center = mob_node_center_cached(cache, body_spec, wp);
                     center.y = y;
                     center
                 })
@@ -1860,46 +1901,44 @@ impl ServerLevel {
                 continue;
             }
             if let Some(wp_pos) = waypoint_pos
-                && let Some((tf, nav)) = self
-                    .entities
-                    .query_handle_mut::<(&mut Transform, &mut MobNavigation)>(mob_handle)
+                && let Some((tf, nav, intent)) =
+                    self.entities
+                        .query_handle_mut::<(&mut Transform, &mut MobNavigation, &mut MoveIntent)>(
+                            mob_handle,
+                        )
             {
                 let dx = wp_pos.x - mob_pos.x;
                 let dy = wp_pos.y - mob_pos.y;
                 let dz = wp_pos.z - mob_pos.z;
-                let dist = if nav_kind == NavigationKind::Ground {
-                    dx.hypot(dz)
+                let grounded_navigation = nav_kind == NavigationKind::Ground
+                    || (nav_kind == NavigationKind::Amphibious
+                        && !super::mob_physics::is_water(
+                            dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos()),
+                        ));
+                if let Some(movement) = waypoint_intent(
+                    Vec3::new(dx, dy, dz),
+                    mob_kind.move_speed(),
+                    grounded_navigation,
+                    water_landing,
+                ) {
+                    *intent = movement;
                 } else {
-                    dx.hypot(dz).hypot(dy)
-                };
-                let speed = mob_kind.move_speed();
-                let (next_pos, yaw) = if dist <= speed {
                     nav.path_index += 1;
-                    (wp_pos, (-dx).atan2(dz).to_degrees() as f32)
-                } else {
-                    let next = Vec3::new(
-                        mob_pos.x + dx / dist * speed,
-                        if nav_kind == NavigationKind::Ground {
-                            wp_pos.y
-                        } else {
-                            mob_pos.y + dy / dist * speed
-                        },
-                        mob_pos.z + dz / dist * speed,
-                    );
-                    (next, (-dx).atan2(dz).to_degrees() as f32)
-                };
-                let drop = mob_pos.y - next_pos.y;
-                if nav_kind == NavigationKind::Ground && !water_landing && drop > 3.0 {
-                    fall_damage.push((mob_id, crate::entity::calculate_fall_damage(drop)));
                 }
-                tf.set_transform(
-                    next_pos,
-                    Some(yaw),
-                    Some(0.0),
-                    nav_kind == NavigationKind::Ground,
-                );
+                let yaw = if dx.hypot(dz) > 1e-7 {
+                    (-dx).atan2(dz).to_degrees() as f32
+                } else {
+                    tf.yaw
+                };
+                if (tf.yaw - yaw).abs() > 0.01 || tf.pitch != 0.0 {
+                    tf.yaw = yaw;
+                    tf.pitch = 0.0;
+                    tf.dirty = true;
+                }
             }
         }
+
+        fall_damage.extend(self.tick_mob_physics());
 
         (
             self.ai_work.path_searches,
@@ -2110,13 +2149,14 @@ impl ServerLevel {
     fn tick_ranged_attack(
         &mut self,
         mob_id: EntityId,
-        mob_kind: MobKind,
+        body_spec: NavigationBody,
         dim_id: &str,
         mob_pos: Vec3,
         target_pos: Option<Vec3>,
         cache: &mut OwnedChunkReadCache,
         ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
     ) -> bool {
+        let mob_kind = body_spec.kind;
         let Some(target_pos) = target_pos else {
             if mob_kind == MobKind::Skeleton
                 && let Some(ranged) = self
@@ -2238,16 +2278,29 @@ impl ServerLevel {
                     mob_pos.y,
                     mob_pos.z + (dz / dist * forward + dx / dist * side) * speed,
                 );
-                if mob_can_occupy_feet_cached(cache, mob_kind, step.block_pos(), None).is_some()
-                    && mob_body_clear_at_cached(cache, mob_kind, step)
+                if mob_can_occupy_feet_cached(
+                    cache,
+                    body_spec,
+                    navigation_node(step, NavigationKind::Ground),
+                    None,
+                )
+                .is_some()
+                    && mob_body_clear_at_cached(cache, body_spec, step)
                 {
-                    self.entities.set_transform(
-                        mob_id,
-                        step,
-                        Some((-dx).atan2(dz).to_degrees() as f32),
-                        None,
-                        true,
+                    let strafe = Vec3::new(
+                        (dx / dist * forward - dz / dist * side) * speed,
+                        0.0,
+                        (dz / dist * forward + dx / dist * side) * speed,
                     );
+                    let yaw = (-dx).atan2(dz).to_degrees() as f32;
+                    if let Some((intent, tf)) = self
+                        .entities
+                        .query_one_mut::<(&mut MoveIntent, &mut Transform)>(mob_id)
+                    {
+                        intent.velocity = strafe;
+                        tf.yaw = yaw;
+                        tf.dirty = true;
+                    }
                 }
                 return true;
             }
@@ -2319,25 +2372,10 @@ impl ServerLevel {
         pos: Vec3,
     ) -> Option<EntityId> {
         let id = self.spawn_mob_in(dim_id, mob_kind, pos)?;
-        if let Some((core, age)) = self
-            .entities
-            .query_one_mut::<(&mut MobCore, Option<&mut Ageable>)>(id)
-        {
+        if let Some(core) = self.entities.query_one_mut::<&mut MobCore>(id) {
             core.persistence_required = true;
-            if let Some(age) = age {
-                age.is_baby = true;
-            }
         }
-        if let Ok(body) =
-            encode_set_entity_data(id, &[(DATA_AGEABLE_BABY, EntityDataValue::Boolean(true))])
-        {
-            self.broadcast_to_observers(
-                dim_id,
-                id,
-                false,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
-            );
-        }
+        self.set_mob_baby(id, true);
         Some(id)
     }
 }
@@ -2425,5 +2463,57 @@ mod navigation_tests {
         assert_eq!(navigation_kind(MobKind::Spider), NavigationKind::Climber);
         NavigationKind::Climber.neighbors(center, &mut nodes);
         assert!(nodes.contains(&center.offset(0, 1, 0)));
+    }
+    use crate::world::{ChunkManager, SuperflatGenerator};
+    use std::sync::Arc;
+
+    #[test]
+    fn vertical_ground_waypoints_do_not_advance_or_normalize_zero() {
+        let fall = waypoint_intent(Vec3::new(0., -3., 0.), 0.1, true, false).unwrap();
+        assert_eq!(fall.velocity, Vec3::ZERO);
+        assert!(!fall.jump);
+        let rise = waypoint_intent(Vec3::new(0., 1., 0.), 0.1, true, false).unwrap();
+        assert!(rise.jump);
+        assert_eq!(rise.velocity, Vec3::ZERO);
+        assert!(waypoint_intent(Vec3::ZERO, 0.1, true, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn navigation_uses_slab_top_and_actual_baby_collider() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let handle = chunks.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+        let slab = GameRegistries::global()
+            .block_state_id("minecraft:stone_slab")
+            .unwrap();
+        handle.write().unwrap().set_block(3, -48, 3, slab);
+        handle.write().unwrap().set_block(6, -47, 3, 1);
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        let body = |kind, baby| NavigationBody {
+            kind,
+            collider: Collider::for_mob(kind, baby),
+        };
+        let pos = Vec3::new(3.5, -47.5, 3.5);
+        let node = navigation_node(pos, NavigationKind::Ground);
+        for kind in [MobKind::Skeleton, MobKind::Cow] {
+            assert!(
+                mob_can_occupy_feet_cached(&mut cache, body(kind, false), node, None).is_some()
+            );
+        }
+        let tunnel = BlockPos::new(6, -48, 3);
+        for baby in [true, false] {
+            assert_eq!(
+                mob_path_cost_cached(
+                    &mut cache,
+                    body(MobKind::Zombie, baby),
+                    tunnel,
+                    false,
+                    &mut HashMap::new()
+                )
+                .is_some(),
+                baby
+            );
+        }
     }
 }

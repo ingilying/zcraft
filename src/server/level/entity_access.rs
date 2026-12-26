@@ -8,10 +8,10 @@ use uuid::Uuid;
 use crate::core::{BlockPos, Vec3};
 use crate::entity::ai::MobGoal;
 use crate::entity::{
-    ActivationState, Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, GuardianState,
-    ItemEntityData, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation, PlayerData,
-    PrimedTntData, ProjectileData, SkeletonRangedState, Tameable, Transform, VillagerState,
-    entity_from_nbt, entity_to_nbt,
+    ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
+    GuardianState, ItemEntityData, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
+    PlayerData, PrimedTntData, ProjectileData, SkeletonRangedState, Tameable, Transform,
+    VillagerState, entity_from_nbt, entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
 
@@ -378,10 +378,49 @@ impl ServerLevel {
         self.entities.get_comp::<Ageable>(id).map(|a| a.is_baby)
     }
 
-    /// Sets whether an ageable mob is a baby.
+    /// Sets whether an ageable mob is a baby, keeping its collider and synced entity
+    /// metadata in sync with Paper 26.3's baby dimensions.
     pub fn set_mob_baby(&mut self, id: EntityId, is_baby: bool) -> bool {
-        if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id) {
-            age.is_baby = is_baby;
+        let updated = if let Some((ident, age, core, collider)) =
+            self.entities
+                .query_one_mut::<(&EntityIdentity, &mut Ageable, &MobCore, &mut Collider)>(id)
+        {
+            if age.is_baby != is_baby {
+                age.age_ticks = if is_baby && !core.mob_kind.uses_zombie_baby_nbt() {
+                    -24_000
+                } else {
+                    0
+                };
+                age.is_baby = is_baby;
+            }
+            *collider = Collider::for_mob(core.mob_kind, is_baby);
+            Some((ident.dimension.clone(), core.mob_kind))
+        } else {
+            None
+        };
+        if let Some((dim, kind)) = updated {
+            let data_id = if kind == MobKind::Piglin {
+                crate::protocol::entity_data::DATA_PIGLIN_BABY
+            } else {
+                crate::protocol::entity_data::DATA_AGEABLE_BABY
+            };
+            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                id,
+                &[(
+                    data_id,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(is_baby),
+                )],
+            ) {
+                self.broadcast_to_observers(
+                    &dim,
+                    id,
+                    false,
+                    super::OutboundPacket::new(
+                        crate::protocol::packets::ids::PLAY_CB_SET_ENTITY_DATA,
+                        body,
+                    ),
+                );
+            }
             true
         } else {
             false

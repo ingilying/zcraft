@@ -3,9 +3,9 @@
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
 use crate::core::{GameRegistries, Identifier, Vec3};
 use crate::entity::{
-    Ageable, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget, MobCore,
-    MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity, VillagerState,
-    knockback_velocity,
+    Ageable, Collider, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget,
+    MobCore, MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity,
+    VillagerState, knockback_velocity,
 };
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
@@ -313,11 +313,14 @@ impl ServerLevel {
         amount: f32,
     ) -> bool {
         let (can_hurt, victim_pos) = {
-            let mut q = self
-                .entities
-                .query_one::<(&Transform, &LivingStats, Option<&PlayerState>)>(victim_id);
+            let mut q = self.entities.query_one::<(
+                &Transform,
+                &LivingStats,
+                Option<&PlayerState>,
+                Option<&MobCore>,
+            )>(victim_id);
             match q.get() {
-                Ok((tf, living, player)) => {
+                Ok((tf, living, player, mob)) => {
                     let is_invuln_mode = player.is_some_and(|p| match kind {
                         DamageKind::OutOfWorld => p.game_mode == GameMode::Spectator,
                         _ => matches!(p.game_mode, GameMode::Creative | GameMode::Spectator),
@@ -331,8 +334,13 @@ impl ServerLevel {
                     ) && player.is_some_and(|p| {
                         crate::entity::has_effect(&p.effects, "minecraft:fire_resistance")
                     });
+                    let fall_immune = kind == DamageKind::Fall
+                        && mob.is_some_and(|m| m.mob_kind.is_fall_damage_immune());
                     let living_ok = !living.dead && living.invulnerable_ticks == 0;
-                    (!is_invuln_mode && !fire_immune && living_ok, tf.position)
+                    (
+                        !is_invuln_mode && !fire_immune && !fall_immune && living_ok,
+                        tf.position,
+                    )
                 }
                 Err(_) => return false,
             }
@@ -853,17 +861,19 @@ impl ServerLevel {
                             level: villager.level,
                         },
                     )];
-                    if let Some((core, vstate, age)) = self.entities.query_one_mut::<(
-                        &mut MobCore,
-                        &mut VillagerState,
-                        Option<&mut Ageable>,
-                    )>(
-                        converted_id
-                    ) {
+                    if let Some((core, vstate, age, collider)) =
+                        self.entities.query_one_mut::<(
+                            &mut MobCore,
+                            &mut VillagerState,
+                            Option<&mut Ageable>,
+                            &mut Collider,
+                        )>(converted_id)
+                    {
                         *vstate = villager;
                         core.persistence_required = persistence_required;
                         if let Some(age) = age {
                             age.is_baby = is_baby;
+                            *collider = Collider::for_mob(MobKind::ZombieVillager, is_baby);
                         }
                     }
                     if is_baby {

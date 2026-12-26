@@ -24,9 +24,9 @@ pub use ai::{MobKind, find_path};
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,
     ExperienceOrbBundle, FallingBlockBundle, GuardianState, HandEquipment, ItemBundle, Leashable,
-    MobCombatTarget, MobCore, MobNavigation, PlayerBundle, PlayerState, PrimedTntBundle,
-    ProjectileBundle, SheepState, SkeletonRangedState, Tameable, VehicleBundle, Velocity,
-    VillagerState, build_mob_entity, entity_blocks_building,
+    MobCombatTarget, MobCore, MobNavigation, MoveIntent, PlayerBundle, PlayerState,
+    PrimedTntBundle, ProjectileBundle, SheepState, SkeletonRangedState, Tameable, VehicleBundle,
+    Velocity, VillagerState, build_mob_entity, entity_blocks_building,
 };
 pub use dragon::{DragonPhase, ENDER_DRAGON_MAX_HEALTH, EndCrystalState, EnderDragonFight};
 pub use effect::{ActiveEffect, effect_amplifier, has_effect};

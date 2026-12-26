@@ -201,10 +201,11 @@ impl MobKind {
         match self {
             Self::Generic(species) => species.spec().health,
             Self::Pig | Self::Cow | Self::GlowSquid | Self::Cat | Self::Ghast => 10.0,
+            Self::MagmaCube => 1.0,
             Self::Sheep | Self::Endermite | Self::Wolf => 8.0,
             Self::Chicken => 4.0,
             Self::Bat => 6.0,
-            Self::Spider | Self::Piglin | Self::MagmaCube => 16.0,
+            Self::Spider | Self::Piglin => 16.0,
             Self::Witch => 26.0,
             Self::Guardian => 30.0,
             Self::Enderman => 40.0,
@@ -269,8 +270,12 @@ impl MobKind {
             Self::Enderman => 7.0,
             Self::Guardian => 6.0,
             Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
-            Self::Wolf | Self::MagmaCube => 4.0,
-            Self::Zombie | Self::ZombieVillager | Self::Drowned | Self::Phantom => 3.0,
+            Self::Wolf => 4.0,
+            Self::Zombie
+            | Self::ZombieVillager
+            | Self::Drowned
+            | Self::Phantom
+            | Self::MagmaCube => 3.0,
             Self::Spider | Self::Endermite => 2.0,
             _ => 0.0,
         }
@@ -290,13 +295,13 @@ impl MobKind {
             Self::IronGolem => (0.7, 2.7),
             Self::Ghast => (2.0, 4.0),
             Self::WitherSkeleton => (0.35, 2.4),
-            Self::MagmaCube => (0.5, 1.0),
+            Self::MagmaCube => (0.26, 0.52),
             Self::Guardian => (0.425, 0.85),
             Self::Phantom => (0.45, 0.5),
             Self::Villager | Self::Witch => (0.3, 1.95),
+            Self::Skeleton => (0.3, 1.99),
             Self::Zombie
             | Self::ZombieVillager
-            | Self::Skeleton
             | Self::ZombifiedPiglin
             | Self::Piglin
             | Self::Drowned => (0.3, 1.95),
@@ -305,6 +310,121 @@ impl MobKind {
             Self::Enderman => (0.3, 2.9),
             Self::Blaze => (0.3, 1.8),
             Self::Endermite => (0.2, 0.3),
+        }
+    }
+
+    /// Returns `(half_width, height)` for this species, matching Paper 26.3's
+    /// species-specific `BABY_DIMENSIONS` overrides and `AgeableMob#getAgeScale` (0.5).
+    pub fn collider_dimensions(self, is_baby: bool) -> (f64, f64) {
+        if !is_baby {
+            return self.dimensions();
+        }
+        match self {
+            Self::Chicken => (0.15, 0.4),
+            Self::Villager
+            | Self::Zombie
+            | Self::ZombieVillager
+            | Self::Drowned
+            | Self::ZombifiedPiglin
+            | Self::Piglin => (0.245, 0.98),
+            Self::Generic(species) => match species.spec().entity {
+                "minecraft:husk" => (0.245, 0.98),
+                "minecraft:hoglin" | "minecraft:zoglin" => (0.375, 0.85),
+                "minecraft:rabbit" => (0.12, 0.4),
+                "minecraft:polar_bear" => (0.35, 0.7),
+                "minecraft:strider" => (0.225, 0.85),
+                "minecraft:squid" => (0.25, 0.5),
+                "minecraft:armadillo" => {
+                    let (hw, h) = self.dimensions();
+                    (hw * 0.6, h * 0.6)
+                }
+                "minecraft:happy_ghast" => {
+                    let (hw, h) = self.dimensions();
+                    (hw * 0.2375, h * 0.2375)
+                }
+                _ => {
+                    let (hw, h) = self.dimensions();
+                    (hw * 0.5, h * 0.5)
+                }
+            },
+            _ => {
+                let (half_width, height) = self.dimensions();
+                (half_width * 0.5, height * 0.5)
+            }
+        }
+    }
+
+    /// Returns `(half_width, height)` used by `NaturalSpawner` (`EntityType#getSpawnAABB`),
+    /// applying Paper 26.3's `spawnDimensionsScale` for cube mobs.
+    pub fn spawn_dimensions(self) -> (f64, f64) {
+        let (half_width, height) = self.dimensions();
+        let scale = match self {
+            Self::MagmaCube => 4.0,
+            Self::Generic(species) => match species.spec().entity {
+                "minecraft:magma_cube" | "minecraft:slime" => 4.0,
+                "minecraft:sulfur_cube" => 2.0,
+                _ => 1.0,
+            },
+            _ => 1.0,
+        };
+        (half_width * scale, height * scale)
+    }
+
+    /// Whether this species is in Paper 26.3's `#minecraft:fall_damage_immune` entity-type tag.
+    pub fn is_fall_damage_immune(self) -> bool {
+        match self {
+            Self::IronGolem
+            | Self::Bat
+            | Self::Blaze
+            | Self::Cat
+            | Self::Chicken
+            | Self::Ghast
+            | Self::Phantom
+            | Self::MagmaCube => true,
+            Self::Generic(species) => matches!(
+                species.spec().entity,
+                "minecraft:allay"
+                    | "minecraft:bat"
+                    | "minecraft:bee"
+                    | "minecraft:blaze"
+                    | "minecraft:breeze"
+                    | "minecraft:cat"
+                    | "minecraft:chicken"
+                    | "minecraft:copper_golem"
+                    | "minecraft:ghast"
+                    | "minecraft:happy_ghast"
+                    | "minecraft:iron_golem"
+                    | "minecraft:magma_cube"
+                    | "minecraft:ocelot"
+                    | "minecraft:parrot"
+                    | "minecraft:phantom"
+                    | "minecraft:shulker"
+                    | "minecraft:snow_golem"
+                    | "minecraft:wither"
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether baby state is persisted via `IsBaby: 1b` (`Zombie`/`Piglin` families) rather
+    /// than `AgeableMob`'s `Age: Int < 0`.
+    pub fn uses_zombie_baby_nbt(self) -> bool {
+        match self {
+            Self::Zombie
+            | Self::ZombieVillager
+            | Self::Drowned
+            | Self::ZombifiedPiglin
+            | Self::Piglin => true,
+            Self::Generic(species) => matches!(
+                species.spec().entity,
+                "minecraft:zombie"
+                    | "minecraft:zombie_villager"
+                    | "minecraft:drowned"
+                    | "minecraft:zombified_piglin"
+                    | "minecraft:piglin"
+                    | "minecraft:husk"
+            ),
+            _ => false,
         }
     }
 

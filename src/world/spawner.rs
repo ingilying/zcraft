@@ -283,21 +283,33 @@ impl BiomeSpawnTable {
         category: MobCategory,
         rng: &mut Xoroshiro128PlusPlus,
     ) -> Option<&'a SpawnEntry> {
+        pick_weighted(
+            self.spawn_entries(biome_id, active_structures, category),
+            rng,
+        )
+    }
+
+    /// Pack members must remain in the same effective spawn list, including structure overrides.
+    pub(crate) fn spawn_entries(
+        &self,
+        biome_id: u32,
+        active_structures: &[&str],
+        category: MobCategory,
+    ) -> &[SpawnEntry] {
         for &sid in active_structures {
             if let Some(list) = self
                 .structure_overrides
                 .get(sid)
                 .and_then(|m| m.get(&category))
-                && let Some(entry) = pick_weighted(list, rng)
+                && list.iter().any(|entry| entry.weight > 0)
             {
-                return Some(entry);
+                return list;
             }
         }
-        let list = self
-            .by_biome
+        self.by_biome
             .get(&biome_id)
-            .and_then(|m| m.get(&category))?;
-        pick_weighted(list, rng)
+            .and_then(|m| m.get(&category))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

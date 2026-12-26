@@ -65,6 +65,12 @@ impl Collider {
         Self { half_width, height }
     }
 
+    /// Builds the collider for `kind`, using species-specific baby dimensions.
+    pub fn for_mob(kind: MobKind, is_baby: bool) -> Self {
+        let (half_width, height) = kind.collider_dimensions(is_baby);
+        Self { half_width, height }
+    }
+
     /// Computes this entity's world-space AABB at `pos`.
     #[inline]
     pub fn bounding_box(self, pos: Vec3) -> Aabb {
@@ -364,6 +370,15 @@ impl MobCore {
     }
 }
 
+/// Desired movement produced by AI goals for this tick's physics integration.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveIntent {
+    /// Desired velocity in blocks/tick.
+    pub velocity: Vec3,
+    /// Whether the AI requests a jump on this tick.
+    pub jump: bool,
+}
+
 /// Layer 2 pathfinding & stuck-detection state present on every mob entity.
 #[derive(Debug, Clone, Default)]
 pub struct MobNavigation {
@@ -456,6 +471,8 @@ impl HandEquipment {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Ageable {
     pub is_baby: bool,
+    /// Signed vanilla Age: negative for juveniles, positive during breeding cooldown.
+    pub age_ticks: i32,
     pub love_ticks: u16,
     pub panic_ticks: u16,
 }
@@ -549,6 +566,8 @@ pub const fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Cat
             | MobKind::Zombie
             | MobKind::Drowned
+            | MobKind::ZombifiedPiglin
+            | MobKind::Piglin
     )
 }
 
@@ -611,7 +630,7 @@ pub fn build_mob_entity(
         .ok()
         .and_then(|ident| regs.entity_types.id_of(&ident))
         .unwrap_or(0);
-    let (half_width, height) = mob_kind.dimensions();
+    let (half_width, height) = mob_kind.collider_dimensions(false);
     let max_health = mob_kind.max_health();
 
     builder.add_bundle(CoreBundle {
@@ -633,6 +652,7 @@ pub fn build_mob_entity(
         ..Default::default()
     });
     builder.add(MobCore::new(mob_kind));
+    builder.add(MoveIntent::default());
     builder.add(MobNavigation::default());
     builder.add(MobCombatTarget::default());
 

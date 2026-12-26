@@ -440,7 +440,8 @@ async fn zombie_takes_fall_damage_after_a_four_block_path_drop() {
     let initial_health = level.entity_health(zombie).unwrap();
     level.tick().await;
     assert!(level.mob_path(zombie).unwrap().iter().any(|p| p.y == -48));
-    for _ in 0..20 {
+    // Real gravity needs enough ticks to walk off the ledge and fall four blocks.
+    for _ in 0..40 {
         level.tick().await;
     }
     assert!(level.entity_position(zombie).unwrap().y <= -48.0);
@@ -1287,5 +1288,142 @@ async fn idle_strolls_have_an_independent_start_budget() {
             level.ai_work().oldest_stroll_ticks,
             if pending > 0 { 3 - pending as u32 } else { 0 }
         );
+    }
+}
+
+#[tokio::test]
+async fn natural_spider_packs_spread_without_overlapping_or_loading_chunks() {
+    use zcraft::entity::{Collider, EntityIdentity, MobCore, Transform};
+    use zcraft::world::{BiomeSpawnTable, MobCategory, SpawnEntry};
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let player = level.entity_position(1).unwrap();
+    level.day_time = 18000;
+    let mut table = BiomeSpawnTable::default();
+    table.by_biome.entry(0).or_default().insert(
+        MobCategory::Monster,
+        vec![SpawnEntry {
+            entity_type: "minecraft:spider".into(),
+            weight: 1,
+            min_count: 4,
+            max_count: 4,
+        }],
+    );
+    level.set_spawn_table(Arc::new(table));
+    for x in -5..=5 {
+        for z in -4..=4 {
+            level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(x, z))
+                .await
+                .unwrap();
+        }
+    }
+    let loaded = level.chunks.loaded_chunk_count_sync();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Spectator)
+        .unwrap();
+    level.run_natural_spawn_pass(MobCategory::Monster).await;
+    assert!(level.find_mobs_by_kind(MobKind::Spider).is_empty());
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    // No AI ticks between passes: the spawner itself must provide separation.
+    for seed in 0..8 {
+        level.level_data.seed = seed;
+        level.run_natural_spawn_pass(MobCategory::Monster).await;
+    }
+    assert_eq!(level.chunks.loaded_chunk_count_sync(), loaded);
+    let mut boxes = Vec::new();
+    for (id, tf, collider, mob) in level
+        .entities
+        .query::<(&EntityIdentity, &Transform, &Collider, &MobCore)>()
+        .iter()
+    {
+        assert_eq!(mob.mob_kind, MobKind::Spider);
+        assert!((24.0 * 24.0..=128.0 * 128.0).contains(&tf.position.distance_squared(player)));
+        assert_eq!(tf.position.y, -48.);
+        let bounds = collider.bounding_box(tf.position);
+        assert!(
+            boxes.iter().all(|other| !bounds.intersects(other)),
+            "overlap at {:?} for {}",
+            tf.position,
+            id.id
+        );
+        boxes.push(bounds);
+    }
+    assert!(boxes.len() >= 4);
+    assert!(boxes.len() <= MobCategory::Monster.cap_for_chunks(loaded));
+}
+
+#[tokio::test]
+async fn land_mobs_jump_onto_a_full_block_when_chasing() {
+    for kind in [MobKind::Zombie, MobKind::Drowned] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Target").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.day_time = 18000;
+        level.set_entity_transform(1, Vec3::new(7.5, -47., 8.5), None, None, true);
+        for x in 4..=9 {
+            for z in 5..=11 {
+                level.set_world_block(BlockPos::new(x, -48, z), 1).await;
+            }
+        }
+        let id = level.spawn_mob(kind, Vec3::new(2.5, -48., 8.5)).unwrap();
+        for _ in 0..80 {
+            level.tick().await;
+            if level.entity_position(id).unwrap().x > 4.5 {
+                break;
+            }
+        }
+        let pos = level.entity_position(id).unwrap();
+        assert!(
+            pos.x > 4.5 && pos.y >= -47.001,
+            "{kind:?} stopped at {pos:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fall_immunity_and_baby_metadata_apply_to_live_mobs() {
+    use zcraft::protocol::entity_data::{
+        DATA_AGEABLE_BABY, DATA_PIGLIN_BABY, EntityDataValue, encode_set_entity_data,
+    };
+    let (mut level, handle) = make_level();
+    let mut rx = join(&mut level, &handle, 1, "Observer").await;
+    for kind in [
+        MobKind::IronGolem,
+        MobKind::Cat,
+        MobKind::Chicken,
+        MobKind::MagmaCube,
+    ] {
+        let id = level.spawn_mob(kind, Vec3::new(4.5, -48., 4.5)).unwrap();
+        let before = level.entity_health(id);
+        assert!(!level.hurt(id, None, DamageKind::Fall, 8.));
+        assert_eq!(level.entity_health(id), before);
+    }
+    for (kind, index) in [
+        (MobKind::Chicken, DATA_AGEABLE_BABY),
+        (MobKind::Piglin, DATA_PIGLIN_BABY),
+    ] {
+        let id = level.spawn_mob(kind, Vec3::new(4.5, -48., 4.5)).unwrap();
+        drain(&mut rx);
+        for baby in [true, false] {
+            assert!(level.set_mob_baby(id, baby));
+            let expected =
+                encode_set_entity_data(id, &[(index, EntityDataValue::Boolean(baby))]).unwrap();
+            assert!(
+                drain(&mut rx)
+                    .iter()
+                    .any(|packet| packet.id == ids::PLAY_CB_SET_ENTITY_DATA
+                        && packet.body[..] == expected[..])
+            );
+        }
     }
 }

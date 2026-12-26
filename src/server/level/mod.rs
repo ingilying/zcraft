@@ -17,6 +17,7 @@ mod entity_access;
 mod environment;
 mod inventory;
 mod mob_ai;
+mod mob_physics;
 mod net;
 mod player_actions;
 mod player_data;
@@ -1918,8 +1919,13 @@ impl ServerLevel {
             ));
         }
         if age_opt.is_some_and(|a| a.is_baby) {
+            let baby_data_id = if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Piglin) {
+                crate::protocol::entity_data::DATA_PIGLIN_BABY
+            } else {
+                crate::protocol::entity_data::DATA_AGEABLE_BABY
+            };
             mob_metadata.push((
-                crate::protocol::entity_data::DATA_AGEABLE_BABY,
+                baby_data_id,
                 crate::protocol::entity_data::EntityDataValue::Boolean(true),
             ));
         }

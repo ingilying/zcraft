@@ -10,9 +10,9 @@ use crate::core::{BlockPos, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::{
-    Ageable, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment, ItemBundle,
-    ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
-    SheepState, Tameable, Transform, Velocity, build_mob_entity,
+    Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
+    ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
+    MobNavigation, SheepState, Tameable, Transform, Velocity, build_mob_entity,
 };
 
 /// Serializes an entity in `hecs::World` to vanilla-style entity NBT (`id`, `Pos`, `Motion`,
@@ -102,10 +102,22 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     {
         tag.insert("Sheared", NbtTag::Byte(1));
     }
-    if let Some(age) = entity.get::<&Ageable>()
-        && age.is_baby
-    {
-        tag.insert("IsBaby", NbtTag::Byte(1));
+    if let Some(age) = entity.get::<&Ageable>() {
+        if entity
+            .get::<&MobCore>()
+            .is_some_and(|c| c.mob_kind.uses_zombie_baby_nbt())
+        {
+            if age.is_baby {
+                tag.insert("IsBaby", NbtTag::Byte(1));
+            }
+        } else if age.age_ticks != 0 || age.is_baby {
+            let ticks = if age.is_baby && age.age_ticks >= 0 {
+                -24_000
+            } else {
+                age.age_ticks
+            };
+            tag.insert("Age", NbtTag::Int(ticks));
+        }
     }
     if let Some(tame) = entity.get::<&Tameable>() {
         if let Some(owner) = tame.owner_uuid {
@@ -240,10 +252,21 @@ pub fn entity_from_nbt(
     {
         sheep.sheared = sheared != 0;
     }
-    if let Some(age) = out.get_mut::<&mut Ageable>()
-        && let Some(is_baby) = tag.get_byte("IsBaby")
-    {
-        age.is_baby = is_baby != 0;
+    let mut is_baby = false;
+    if let Some(age) = out.get_mut::<&mut Ageable>() {
+        let ticks = tag.get_int("Age");
+        let flag = tag.get_byte("IsBaby").map(|b| b != 0);
+        // Older ZCraft worlds wrote IsBaby for all species. Prefer the native field.
+        age.is_baby = if mob_kind.uses_zombie_baby_nbt() {
+            flag.or_else(|| ticks.map(|a| a < 0)).unwrap_or(false)
+        } else {
+            age.age_ticks = ticks.unwrap_or_default();
+            ticks.map(|a| a < 0).or(flag).unwrap_or(false)
+        };
+        is_baby = age.is_baby;
+    }
+    if is_baby && let Some(collider) = out.get_mut::<&mut Collider>() {
+        *collider = Collider::for_mob(mob_kind, true);
     }
     if let Some(tame) = out.get_mut::<&mut Tameable>() {
         if let Some(NbtTag::IntArray(values)) = tag.get("Owner") {
@@ -317,6 +340,40 @@ mod tests {
     use super::*;
     use crate::entity::EntityStore;
     use crate::world::DIM_OVERWORLD;
+
+    #[test]
+    fn baby_nbt_restores_species_specific_colliders() {
+        for (kind, expected) in [
+            (MobKind::Chicken, (0.15, 0.4)),
+            (MobKind::Villager, (0.245, 0.98)),
+            (MobKind::Zombie, (0.245, 0.98)),
+            (MobKind::Piglin, (0.245, 0.98)),
+        ] {
+            let mut store = EntityStore::new();
+            let uuid = Uuid::new_v4();
+            store.with_spawn_builder(1, uuid, |b| {
+                build_mob_entity(b, 1, uuid, DIM_OVERWORLD.to_owned(), kind, Vec3::ZERO);
+            });
+            let mut tag = entity_to_nbt(store.entity_ref(1).unwrap());
+            if kind.uses_zombie_baby_nbt() {
+                tag.insert("IsBaby", NbtTag::Byte(1));
+            } else {
+                tag.insert("Age", NbtTag::Int(-100));
+            }
+            let mut builder = hecs::EntityBuilder::new();
+            let restored = entity_from_nbt(2, DIM_OVERWORLD, &tag, &mut builder).unwrap();
+            store.spawn_builder(2, restored, &mut builder);
+            assert!(store.get_comp::<Ageable>(2).unwrap().is_baby);
+            let collider = store.get_comp::<Collider>(2).unwrap();
+            assert_eq!((collider.half_width, collider.height), expected);
+            let saved = entity_to_nbt(store.entity_ref(2).unwrap());
+            if kind.uses_zombie_baby_nbt() {
+                assert_eq!(saved.get_byte("IsBaby"), Some(1));
+            } else {
+                assert_eq!(saved.get_int("Age"), Some(-100));
+            }
+        }
+    }
 
     #[test]
     fn skeleton_main_hand_roundtrips_and_controls_bow_goal() {

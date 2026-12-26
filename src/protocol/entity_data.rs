@@ -21,6 +21,7 @@ pub const DATA_SKIN_PARTS: u8 = 16;
 pub const DATA_MOB_FLAGS: u8 = 15;
 pub const DATA_AGEABLE_BABY: u8 = 16;
 pub const DATA_AGEABLE_AGE_LOCKED: u8 = 17;
+pub const DATA_PIGLIN_BABY: u8 = 17;
 pub const DATA_SHEEP_WOOL: u8 = 18;
 pub const DATA_CREEPER_SWELL_DIR: u8 = 16;
 pub const DATA_CREEPER_IS_POWERED: u8 = 17;
