@@ -494,3 +494,90 @@ async fn player_moves_check_walls_ground_and_water_before_damage() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn arrows_sweep_shapes_and_choose_the_first_impact() {
+    use zcraft::entity::ProjectileKind;
+    use zcraft::world::DIM_OVERWORLD;
+    let (mut level, _handle) = make_level();
+    let wall = BlockPos::new(5, -48, 4);
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    level.set_world_block(wall, glass).await;
+    let shoot = |level: &mut ServerLevel| {
+        level
+            .spawn_projectile_in(
+                DIM_OVERWORLD,
+                1,
+                ProjectileKind::Arrow,
+                Vec3::new(1.5, -47.25, 4.5),
+                Vec3::new(9., 0., 0.),
+            )
+            .unwrap()
+    };
+    let behind = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(7.5, -48., 4.5))
+        .unwrap();
+    let before = level.entity_health(behind).unwrap();
+    let arrow = shoot(&mut level);
+    level.tick_projectiles().await;
+    assert!(!level.has_entity(arrow));
+    assert_eq!(level.entity_health(behind), Some(before));
+    let front = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 4.5))
+        .unwrap();
+    let hp = level.entity_health(front).unwrap();
+    shoot(&mut level);
+    level.tick_projectiles().await;
+    assert!(level.entity_health(front).unwrap() < hp);
+    level.set_entity_transform(front, Vec3::new(3.5, -48., 8.5), None, None, true);
+    level
+        .set_world_block(
+            wall,
+            GameRegistries::global()
+                .block_state_id("minecraft:stone_slab")
+                .unwrap(),
+        )
+        .await;
+    shoot(&mut level);
+    level.tick_projectiles().await;
+    assert!(level.entity_health(behind).unwrap() < before);
+}
+
+#[tokio::test]
+async fn arrow_applies_air_drag_after_flight_and_water_drag_before() {
+    use zcraft::entity::ProjectileKind;
+    let (mut level, _handle) = make_level();
+    let origin = Vec3::new(4.5, -47.5, 4.5);
+    for (state, travel, next) in [
+        (0, 1., 0.99),
+        (
+            GameRegistries::global()
+                .block_state_id("minecraft:water")
+                .unwrap(),
+            0.6,
+            0.6,
+        ),
+    ] {
+        level.set_world_block(origin.block_pos(), state).await;
+        let arrow = level
+            .spawn_projectile_in(
+                zcraft::world::DIM_OVERWORLD,
+                1,
+                ProjectileKind::Arrow,
+                origin,
+                Vec3::new(1., 0., 0.),
+            )
+            .unwrap();
+        level.tick_projectiles().await;
+        assert_eq!(
+            level.entity_position(arrow),
+            Some(Vec3::new(origin.x + travel, origin.y, origin.z))
+        );
+        assert_eq!(
+            level.entity_velocity(arrow),
+            Some(Vec3::new(next, -0.05, 0.))
+        );
+    }
+}

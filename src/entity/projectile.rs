@@ -33,6 +33,38 @@ impl ProjectileKind {
         }
     }
 
+    /// Return this tick's displacement and next tick's velocity. Arrows
+    /// apply air drag and gravity after flight, thrown items before flight.
+    pub(crate) fn flight(self, velocity: Vec3, water: bool) -> (Vec3, Vec3) {
+        let scale = |k: f64| Vec3::new(velocity.x * k, velocity.y * k, velocity.z * k);
+        match self {
+            Self::Arrow | Self::Trident => {
+                let drag = if water && self == Self::Arrow {
+                    0.6
+                } else {
+                    0.99
+                };
+                let mut next = scale(drag);
+                let displacement = if water { next } else { velocity };
+                next.y -= self.gravity();
+                (displacement, next)
+            }
+            Self::LargeFireball | Self::SmallFireball => {
+                let speed = velocity.length_squared().sqrt();
+                let acceleration = if speed > 0. { 0.1 / speed } else { 0. };
+                let next = scale((1. + acceleration) * if water { 0.8 } else { 0.95 });
+                (next, next)
+            }
+            Self::EnderEye => (velocity, velocity),
+            _ => {
+                let drag = if water { 0.8 } else { 0.99 };
+                let mut next = scale(drag);
+                next.y -= self.gravity() * drag;
+                (next, next)
+            }
+        }
+    }
+
     pub fn gravity(self) -> f64 {
         match self {
             Self::Arrow | Self::Trident => 0.05,

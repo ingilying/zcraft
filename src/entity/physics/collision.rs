@@ -41,6 +41,53 @@ pub(crate) fn resolve_block_movement(
     resolve(body, delta, step, grounded, |pos| table.boxes(state(pos)))
 }
 
+// Paper 26.3 shapes extend up to 0.25 beyond a cell and 0.5 above it.
+fn candidate_blocks(bounds: Aabb) -> impl Iterator<Item = BlockPos> {
+    let x = (bounds.min_x - 0.25).floor() as i32..=(bounds.max_x + 0.25).floor() as i32;
+    let y = (bounds.min_y - 0.5).floor() as i32..=(bounds.max_y + 0.25).floor() as i32;
+    let z = (bounds.min_z - 0.25).floor() as i32..=(bounds.max_z + 0.25).floor() as i32;
+    y.flat_map(move |by| {
+        let xs = x.clone();
+        z.clone()
+            .flat_map(move |bz| xs.clone().map(move |bx| BlockPos::new(bx, by, bz)))
+    })
+}
+
+/// Return the first block contact along the flight segment. Split long rays
+/// so candidate volume grows linearly even for diagonal flights.
+pub(crate) fn first_block_hit(
+    from: Vec3,
+    to: Vec3,
+    mut state: impl FnMut(BlockPos) -> u32,
+) -> Option<f64> {
+    let table = BlockCollisionTable::global();
+    let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    let parts = (delta.length_squared().sqrt() / 3.).ceil().max(1.) as u32;
+    let mut start = from;
+    for part in 1..=parts {
+        let t = f64::from(part) / f64::from(parts);
+        let end = Vec3::new(
+            from.x + t * delta.x,
+            from.y + t * delta.y,
+            from.z + t * delta.z,
+        );
+        let bounds = Aabb::new(start.x, start.y, start.z, end.x, end.y, end.z);
+        let mut nearest = None;
+        for pos in candidate_blocks(bounds) {
+            for &shape in table.boxes(state(pos)) {
+                let bb = BlockCollisionTable::world_box(shape, pos);
+                if let Some(hit) = crate::entity::segment_aabb_intersect(start, end, bb, 0.) {
+                    nearest = Some(hit.min(nearest.unwrap_or(1.)));
+                }
+            }
+        }
+        if let Some(hit) = nearest {
+            return Some((f64::from(part - 1) + hit) / f64::from(parts));
+        }
+        start = end;
+    }
+    None
+}
 fn resolve(
     body: Aabb,
     delta: Vec3,
@@ -59,16 +106,11 @@ fn resolve(
     );
     // Include shapes projecting out of their block (e.g. fences and moving pistons).
     let mut boxes = SmallVec::<[Aabb; 8]>::new();
-    for y in (swept.min_y - 0.5).floor() as i32..=(swept.max_y + 0.25).floor() as i32 {
-        for z in (swept.min_z - 0.25).floor() as i32..=(swept.max_z + 0.25).floor() as i32 {
-            for x in (swept.min_x - 0.25).floor() as i32..=(swept.max_x + 0.25).floor() as i32 {
-                let pos = BlockPos::new(x, y, z);
-                for &shape in shapes(pos) {
-                    let bb = BlockCollisionTable::world_box(shape, pos);
-                    if swept.intersects(&bb) {
-                        boxes.push(bb);
-                    }
-                }
+    for pos in candidate_blocks(swept) {
+        for &shape in shapes(pos) {
+            let bb = BlockCollisionTable::world_box(shape, pos);
+            if swept.intersects(&bb) {
+                boxes.push(bb);
             }
         }
     }

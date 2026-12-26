@@ -30,7 +30,7 @@ pub struct CollisionResult {
 mod collision;
 mod environment;
 pub use collision::resolve_aabb_movement;
-pub(crate) use collision::{offset_aabb, resolve_block_movement};
+pub(crate) use collision::{first_block_hit, offset_aabb, resolve_block_movement};
 pub(crate) use environment::{Fluid, fluid_at, ground_friction, is_water, track_fall};
 
 /// Paper 26.3 LivingEntity.calculateFallDamage with default attributes.

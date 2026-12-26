@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, GameplayTables, Identifier, Vec3};
+use crate::entity::physics::{first_block_hit, fluid_at};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, ProjectileBundle,
     ProjectileData, ProjectileKind, Transform, Velocity, launch_velocity, segment_aabb_intersect,
@@ -265,7 +266,6 @@ impl ServerLevel {
         // Lazily built 16x16-chunk grid of living entities; avoids O(P * L) full scans when
         // hundreds of arrows are airborne while keeping exact `hecs` iteration tie-breaking.
         let mut living_grid = None;
-        let gameplay_tables = GameplayTables::global();
         for id in ids {
             let Some((data, dim, old_pos, old_vel)) = self
                 .entities
@@ -282,35 +282,22 @@ impl ServerLevel {
                 self.tick_ender_eye(id);
                 continue;
             }
-            let gravity = data.kind.gravity();
-            let new_vel = Vec3::new(old_vel.x, old_vel.y - gravity, old_vel.z);
-            let new_pos = Vec3::new(
-                old_pos.x + new_vel.x,
-                old_pos.y + new_vel.y,
-                old_pos.z + new_vel.z,
-            );
-
-            // Block collision (synchronous lookup via loaded chunk cache).
-            let block_pos = BlockPos::new(
-                new_pos.x.floor() as i32,
-                new_pos.y.floor() as i32,
-                new_pos.z.floor() as i32,
-            );
-            let block_state = chunk_cache.for_dim(&dim).get_block(block_pos);
-            let hit_block =
-                block_state != 0 && gameplay_tables.block_destroy_speed(block_state) > 0.0;
-            if hit_block {
-                removed.push((dim.clone(), id));
-                if matches!(
-                    data.kind,
-                    ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
-                ) {
-                    living_grid = None;
-                }
-                self.projectile_impact(id, &data, new_pos, dim.clone(), None)
-                    .await;
-                continue;
-            }
+            let cache = chunk_cache.for_dim(&dim);
+            let bp = old_pos.block_pos();
+            let water = fluid_at(cache.get_block(bp), old_pos.y, || {
+                cache.get_block(bp.offset(0, 1, 0))
+            })
+            .water();
+            let (motion, new_vel) = data.kind.flight(old_vel, water);
+            let point = |t: f64| {
+                Vec3::new(
+                    old_pos.x + t * motion.x,
+                    old_pos.y + t * motion.y,
+                    old_pos.z + t * motion.z,
+                )
+            };
+            let new_pos = point(1.);
+            let block_hit = first_block_hit(old_pos, new_pos, |p| cache.get_block(p));
 
             // Entity collision (closest hit along the segment).
             let grid = living_grid.get_or_insert_with(|| LivingTargets::collect(&self.entities));
@@ -357,9 +344,19 @@ impl ServerLevel {
                     {
                         hit_entity = None;
                         hit_crystal = None;
+                        best_t = t;
                         hit_dragon = true;
                     }
                 }
+            }
+            // Blocks win ties. Resolve the actual impact point, not the end of the tick.
+            if let Some(t) = block_hit
+                && t <= best_t
+            {
+                best_t = t;
+                hit_entity = None;
+                hit_crystal = None;
+                hit_dragon = false;
             }
             if let Some(cid) = hit_crystal {
                 removed.push((dim.clone(), id));
@@ -373,7 +370,7 @@ impl ServerLevel {
                 self.damage_ender_dragon(data.shooter_id, dmg, true).await;
                 continue;
             }
-            if let Some(target) = hit_entity {
+            if best_t <= 1. {
                 removed.push((dim.clone(), id));
                 if matches!(
                     data.kind,
@@ -381,7 +378,7 @@ impl ServerLevel {
                 ) {
                     living_grid = None;
                 }
-                self.projectile_impact(id, &data, new_pos, dim.clone(), Some(target))
+                self.projectile_impact(id, &data, point(best_t), dim.clone(), hit_entity)
                     .await;
                 continue;
             }
