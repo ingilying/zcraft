@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
 use crate::core::{Aabb, GameRegistries, Vec3};
-use crate::entity::physics::{ITEM_GRAVITY, VERTICAL_DRAG, resolve_aabb_movement};
+use crate::entity::physics::{ITEM_GRAVITY, VERTICAL_DRAG, resolve_block_movement};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, ItemBundle, ItemEntityData,
     ItemStack, LivingStats, PlayerState, Transform, Velocity,
@@ -15,7 +15,7 @@ use crate::entity::{
 use crate::protocol::packets::{
     encode_container_set_content, encode_container_set_slot, encode_take_item_entity, ids,
 };
-use crate::world::{BlockLightTable, DIM_OVERWORLD};
+use crate::world::DIM_OVERWORLD;
 use rand::Rng;
 
 use super::{ITEM_DESPAWN_AGE, OutboundPacket, PLAYER_DROP_PICKUP_DELAY, ServerLevel};
@@ -434,8 +434,6 @@ impl ServerLevel {
                 .push((ident.id, pickup_box));
         }
 
-        let light_table = BlockLightTable::global();
-
         {
             let dimensions = &self.dimensions;
             let fallback_chunks = &self.chunks;
@@ -483,9 +481,7 @@ impl ServerLevel {
                 } else {
                     vel.y -= ITEM_GRAVITY;
                 }
-                let res = resolve_aabb_movement(aabb, vel, |bp| {
-                    light_table.is_solid(cache.get_block(bp))
-                });
+                let res = resolve_block_movement(aabb, vel, 0., false, |bp| cache.get_block(bp));
                 let new_pos = Vec3::new(
                     old_pos.x + res.delta.x,
                     old_pos.y + res.delta.y,
@@ -498,12 +494,7 @@ impl ServerLevel {
                         0.0
                     };
                 }
-                if (res.delta.x - vel.x).abs() > 1e-9 {
-                    vel.x = 0.0;
-                }
-                if (res.delta.z - vel.z).abs() > 1e-9 {
-                    vel.z = 0.0;
-                }
+                res.stop_blocked_axes(&mut vel);
                 let horiz_drag = if res.on_ground { 0.588 } else { 0.98 };
                 vel.x *= horiz_drag;
                 vel.z *= horiz_drag;

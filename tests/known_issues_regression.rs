@@ -408,3 +408,41 @@ async fn op_and_deop_commands_update_permissions_and_persist_ops_json() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn dropped_items_land_on_glass_and_bottom_slabs() {
+    let (mut level, handle) = make_level();
+    let chunk = level
+        .chunks
+        .get_or_load_chunk(BlockPos::new(0, -48, 0).chunk_pos())
+        .await
+        .unwrap();
+    let (_uuid, _rx) = join_player(&handle, 1, "Alice");
+    level.tick().await;
+    for (name, top) in [("minecraft:glass", -45.0), ("minecraft:oak_slab", -45.5)] {
+        let state = GameRegistries::global().block_state_id(name).unwrap();
+        {
+            let mut chunk = chunk.write().unwrap();
+            for x in 1..16 {
+                for z in 1..16 {
+                    chunk.set_block(x, -46, z, state);
+                }
+            }
+        }
+        let item = level
+            .spawn_item_entity(
+                ItemStack::from_name("minecraft:diamond", 1).unwrap(),
+                Vec3::new(8.5, -44., 8.5),
+                32767,
+            )
+            .unwrap();
+        for _ in 0..60 {
+            level.tick().await;
+        }
+        let tf = level.entity_transform(item).unwrap();
+        assert!(
+            tf.on_ground && (tf.position.y - top).abs() < 1e-6,
+            "{name}: {tf:?}"
+        );
+    }
+}
