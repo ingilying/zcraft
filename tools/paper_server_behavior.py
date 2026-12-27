@@ -280,9 +280,30 @@ def main():
                 console.command("fill 0 -49 0 15 -49 5 stone",
                                 "setblock 10 -48 1 stone_slab[type=bottom]",
                                 "setblock 10 -48 3 stone")
-                subprocess.run([java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1",
-                                str(port), "VanillaBot", data_dir, "minecraft:stone", "movement_parity"],
-                               cwd=work, check=True, timeout=90)
+                with subprocess.Popen(
+                    [java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1", str(port),
+                     "VanillaBot", data_dir, "minecraft:stone", "paper_movement"],
+                    cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                ) as client:
+                    probe = Console(client)
+                    try:
+                        for stage, commands in [
+                            ("ELYTRA", ["item replace entity VanillaBot armor.chest with minecraft:elytra"]),
+                            ("BOAT", ["summon minecraft:oak_boat 27.5 -42 2.5 {NoGravity:1b}",
+                                      "ride VanillaBot mount @e[type=minecraft:oak_boat,limit=1]"]),
+                        ]:
+                            probe.read_until(lambda line: f"FIXTURE {stage}" in line, 60)
+                            console.command(*commands)
+                            client.stdin.write("1")
+                            client.stdin.flush()
+                        probe.read_until(lambda line: "VANILLA_HEADLESS_OK" in line, 30)
+                        if client.wait(timeout=10) != 0:
+                            raise RuntimeError("Movement replay failed")
+                        print("\n".join(probe.log))
+                    finally:
+                        if client.poll() is None:
+                            client.kill()
         return
     if sys.argv[1] == "--end-portal":
         jar, fixture, java, classpath, data_dir = sys.argv[2:]

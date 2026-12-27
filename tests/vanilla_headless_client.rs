@@ -448,8 +448,24 @@ async fn vanilla_minecraft_classes_protocol_parity() {
 #[tokio::test]
 async fn movement_parity() {
     use zcraft::core::{BlockPos, GameRegistries};
+    use zcraft::nbt::{NbtCompound, NbtTag, write_gzip_named_root};
     use zcraft::world::{ChunkManager, SuperflatGenerator};
     let dir = std::env::temp_dir().join(format!("zcraft_movement_{}", uuid::Uuid::new_v4()));
+    let player_dir = dir.join("playerdata");
+    std::fs::create_dir_all(&player_dir).unwrap();
+    let uuid = zcraft::protocol::offline_player_uuid("VanillaBot");
+    let mut chest = zcraft::entity::ItemStack::from_name("minecraft:elytra", 1)
+        .unwrap()
+        .to_nbt();
+    chest.insert("Slot", NbtTag::Byte(6));
+    let mut player = NbtCompound::new();
+    player.insert("playerGameType", NbtTag::Int(0));
+    player.insert("Inventory", NbtTag::List(vec![NbtTag::Compound(chest)]));
+    std::fs::write(
+        player_dir.join(format!("{uuid}.dat")),
+        write_gzip_named_root("", &NbtTag::Compound(player)).unwrap(),
+    )
+    .unwrap();
     let chunks = ChunkManager::with_region_dir(
         dir.join("region"),
         std::sync::Arc::new(SuperflatGenerator::default()),
@@ -906,7 +922,7 @@ async fn run_vanilla_client_session(
                     .collect::<Vec<_>>()
             };
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 5);
+            assert_eq!(actual.len(), 6);
             assert_eq!(actual, trace(&String::from_utf8_lossy(&reference.stdout)));
         } else {
             assert!(

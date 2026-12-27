@@ -1299,3 +1299,38 @@ async fn unloaded_chunk_policy_checks_both_vehicle_and_passenger() {
         );
     }
 }
+
+// Replay the same two inputs as the Paper boat probe, through the level action queue.
+#[tokio::test]
+async fn boat_corrects_only_the_second_move_to_last_accepted_position() {
+    use zcraft::{
+        entity::VehicleKind,
+        protocol::{PacketReader, packets::ids},
+        world::DIM_OVERWORLD,
+    };
+    let (mut level, h) = make_level();
+    let (_, mut rx) = join_player(&h, 1, "BoatProbe");
+    level.tick().await;
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, Vec3::new(27.5, -42., 2.5));
+    assert!(level.mount_vehicle(1, boat));
+    let accepted = Vec3::new(47.5, -42., 2.5);
+    for x in [47.5, 68.5] {
+        h.send(LevelAction::PlayerMoveVehicle {
+            entity_id: 1,
+            position: Vec3::new(x, -42., 2.5),
+            yaw: 0.,
+            pitch: 0.,
+            on_ground: false,
+        });
+        level.tick().await;
+        let mut corrections = Vec::new();
+        while let Ok(pkt) = rx.try_recv() {
+            if pkt.id == ids::PLAY_CB_MOVE_VEHICLE {
+                corrections.push(PacketReader::new(&pkt.body).read_vec3().unwrap());
+            }
+        }
+        assert_eq!(corrections, if x == 47.5 { vec![] } else { vec![accepted] });
+        assert_eq!(level.entity_position(boat), Some(accepted));
+        assert_eq!(level.entity_position(1), Some(accepted));
+    }
+}

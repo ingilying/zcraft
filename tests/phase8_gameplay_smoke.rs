@@ -561,6 +561,7 @@ async fn step10_xp_orb_mending_and_step11_villager_vehicle_totem() {
             .any(|p| p.id == ids::PLAY_CB_SET_PASSENGERS),
         "mounting boat must send SetPassengers(109)"
     );
+    let before = level.entity_transform(1).unwrap();
     tx.send(LevelAction::PlayerMoveVehicle {
         entity_id: 1,
         position: Vec3::new(3.0, -48.0, 3.0),
@@ -571,9 +572,13 @@ async fn step10_xp_orb_mending_and_step11_villager_vehicle_totem() {
     level.tick().await;
     let move_pkts = drain(&mut rx);
     assert!(
-        move_pkts.iter().any(|p| p.id == ids::PLAY_CB_MOVE_VEHICLE),
-        "moving boat must echo MoveVehicle(58)"
+        !move_pkts.iter().any(|p| p.id == ids::PLAY_CB_MOVE_VEHICLE),
+        "accepted boat movement should not trigger correction"
     );
+    let rider = level.entity_transform(1).unwrap();
+    assert_eq!(rider.position, Vec3::new(3., -48., 3.));
+    assert_eq!((rider.yaw, rider.pitch), (before.yaw, before.pitch));
+    assert_eq!(level.entity_transform(boat_id).unwrap().yaw, 45.);
 
     // 4. Villager interact opens MerchantMenu and sends MerchantOffers(53)
     let vid: EntityId = level.spawn_mob(MobKind::Villager, ppos).unwrap();

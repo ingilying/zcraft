@@ -801,7 +801,9 @@ public final class VanillaHeadlessClient {
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         CompletableFuture<ClientboundPlayerPositionPacket> portalArrival = new CompletableFuture<>();
-        boolean movementParity = scenario.equals("movement_parity");
+        boolean paperMovement = scenario.equals("paper_movement");
+        boolean movementParity = paperMovement || scenario.equals("movement_parity");
+        var vehicleCorrections = new java.util.concurrent.LinkedBlockingQueue<net.minecraft.world.phys.Vec3>();
         var corrections = new java.util.concurrent.LinkedBlockingQueue<ClientboundPlayerPositionPacket>();
         boolean portalParity = scenario.equals("end_portal_parity");
         AtomicReference<CompletableFuture<ClientboundChunkBatchFinishedPacket>> activeBatchFinishedRef =
@@ -883,6 +885,9 @@ public final class VanillaHeadlessClient {
                                 p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
                             if (movementParity) corrections.add(p);
                             if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
+                        }
+                        else if (paperMovement && pkt instanceof net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket p) {
+                            vehicleCorrections.add(p.movingTo().position());
                         }
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
@@ -1159,6 +1164,49 @@ public final class VanillaHeadlessClient {
                     throw new AssertionError("Unexpected edge rollback " + edge);
                 }
                 System.out.println("MOVEMENT dx=edge rollback=" + edge.change().position().z);
+                if (paperMovement) awaitFixture("ELYTRA");
+                Thread.sleep(200);
+                sendPosition(conn, 10.5, -42, 2.700001);
+                Thread.sleep(200);
+                // The public packet constructor requires an Entity. Decode the same
+                // fields through Mojang's codec for this headless connection.
+                var command = new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+                try {
+                    command.writeVarInt(loginPkt.playerId());
+                    command.writeEnum(net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.START_FALL_FLYING);
+                    command.writeVarInt(0);
+                    conn.send(net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.STREAM_CODEC.decode(command));
+                } finally {
+                    command.release();
+                }
+                Thread.sleep(200);
+                sendPosition(conn, 27.5, -42, 2.700001);
+                Thread.sleep(200);
+                sendPosition(conn, 45.5, -42, 2.700001);
+                var glide = corrections.poll(5, TimeUnit.SECONDS);
+                if (glide == null || glide.change().position().distanceToSqr(27.5, -42, 2.700001) > 1.e-10) {
+                    throw new AssertionError("Unexpected glide rollback " + glide);
+                }
+                System.out.println("MOVEMENT dx=glide rollback=" + glide.change().position().x);
+                if (paperMovement) {
+                    awaitFixture("BOAT");
+                    Thread.sleep(300);
+                    vehicleCorrections.clear();
+                    for (double x : new double[]{47.5, 68.5}) {
+                        var target = net.minecraft.core.PositionAndRotation.of(new net.minecraft.world.phys.Vec3(x, -42, 2.5), 0, 0);
+                        conn.send(new net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket(target, false));
+                        conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                        Thread.sleep(200);
+                        if (x == 47.5 && !vehicleCorrections.isEmpty()) {
+                            throw new AssertionError("Accepted vehicle movement was echoed");
+                        }
+                    }
+                    var boat = vehicleCorrections.poll(5, TimeUnit.SECONDS);
+                    if (boat == null || Math.abs(boat.x - 47.5) > 1.e-6) {
+                        throw new AssertionError("Unexpected boat rollback " + boat);
+                    }
+                    System.out.println("BOAT rollback=" + boat.x);
+                }
                 conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
                 return;
             }
@@ -1674,6 +1722,16 @@ public final class VanillaHeadlessClient {
             + " invSlots=" + invPkt.items().size()
             + " totalPlayPackets=" + totalPlayPackets.get());
         conn.disconnect(net.minecraft.network.chat.Component.literal("Test complete"));
+    }
+
+    private static void awaitFixture(String stage) throws Exception {
+        System.out.println("FIXTURE " + stage);
+        if (System.in.read() != '1') throw new AssertionError("Fixture setup failed: " + stage);
+    }
+
+    private static void sendPosition(Connection conn, double x, double y, double z) {
+        conn.send(new ServerboundMovePlayerPacket.Pos(x, y, z, false, false));
+        conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
     }
 
     private static io.netty.channel.EventLoop connectionEventLoop(Connection conn) {

@@ -309,19 +309,13 @@ impl ServerLevel {
                 vtf.on_ground = on_ground;
                 vtf.dirty = true;
                 ptf.position = position;
-                ptf.yaw = yaw;
-                ptf.pitch = pitch;
+                // The passenger can look independently of the vehicle heading.
                 ptf.on_ground = on_ground;
                 ptf.dirty = true;
             }
         }
-        self.send_to(
-            entity_id,
-            OutboundPacket::new(
-                ids::PLAY_CB_MOVE_VEHICLE,
-                encode_move_vehicle(position, yaw, pitch),
-            ),
-        );
+        // The controlling client already applied this move. Paper sends
+        // ClientboundMoveVehiclePacket only on correction.
     }
 
     /// Handles `ServerboundPaddleBoat (35)` from a mounted player.
