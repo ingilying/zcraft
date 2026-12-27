@@ -24,6 +24,12 @@ and boots with an initial fall distance of 8 stop at 90.9. These checks run
 separately from the JSON output. Rust tests cover player input and equipment,
 tagged mobs, landing damage and the same support heights.
 
+Two more live checks run outside the JSON trace. Armor stands with step height
+explicitly set to 0.6 climb a bottom slab with 2.5 blocks of headroom and stop
+with only 2 blocks. Finally the driver sets a 32-block world border and checks
+that a dropped item slides along it. Rust uses the same offsets from the
+default border at ±29,999,984.
+
 Run `cargo test --test paper_server_behavior physics` for offline replay.
 With an accepted Minecraft EULA and the existing dedicated Paper test environment
 (`ZCRAFT_PAPER_SERVER_JAR`, `ZCRAFT_PAPER_EULA_ACCEPTED`), the same command

@@ -237,6 +237,34 @@ def portal_comparison(jar, fixture, java, classpath, data_dir):
         print(client.stdout, end="")
 
 
+def probe_position(console, tag):
+    raw = console.command(f"data get entity @e[tag={tag},limit=1] Pos")
+    match = re.search(r"entity data: \[([^\]]+)\]", raw)
+    if not match:
+        raise RuntimeError(f"Missing position for {tag}: {raw}")
+    x, y, z = (float(value.strip().rstrip("dD")) for value in match[1].split(","))
+    return x, y, z
+
+
+def check_step_clearance(console):
+    # A 1.975-block armor stand needs 2.475 blocks of clearance to climb a slab.
+    for tag, z, ceiling in [("step_ok", 2, "stone_slab[type=top]"), ("step_blocked", 5, "stone")]:
+        console.command(
+            f"fill 2 100 {z} 3 100 {z} stone",
+            f"setblock 3 101 {z} stone_slab[type=bottom]",
+            f"fill 2 103 {z} 3 103 {z} {ceiling}",
+            f'summon armor_stand 2.5 101 {z}.5 '
+            f'{{Tags:["{tag}"],Motion:[1d,-0.1d,0d],OnGround:1b}}',
+            # Armor stands default to zero step height. Use the player's step height.
+            f"attribute @e[tag={tag},limit=1] minecraft:step_height base set 0.6",
+        )
+    console.step(1)
+    for tag, expected_x, expected_y in [("step_ok", 3.5, 101.5), ("step_blocked", 2.75, 101.0)]:
+        x, y, _ = probe_position(console, tag)
+        if abs(x - expected_x) > 1e-6 or abs(y - expected_y) > 1e-6:
+            raise RuntimeError(f"Unexpected {tag} landing: {x}, {y}")
+
+
 def check_powder_snow(console):
     # Same initial position and motion, varying only equipment and fall distance.
     probes = [("bare", 2, 0, False, 90.8), ("boots", 5, 0, True, 91.0),
@@ -251,10 +279,22 @@ def check_powder_snow(console):
             console.command(f"item replace entity @e[tag={tag},limit=1] armor.feet with leather_boots")
     console.step(1)
     for tag, _, _, _, expected in probes:
-        raw = console.command(f"data get entity @e[tag={tag},limit=1] Pos")
-        match = re.search(r"entity data: \[[^,]+, ([^,]+),", raw)
-        if not match or abs(float(match[1].rstrip("dD")) - expected) > 1e-6:
-            raise RuntimeError(f"Unexpected powder snow height for {tag}, expected {expected}: {raw}")
+        _, y, _ = probe_position(console, tag)
+        if abs(y - expected) > 1e-6:
+            raise RuntimeError(f"Unexpected powder snow height for {tag}, expected {expected}: {y}")
+
+
+def check_border_slide(console):
+    # Move the border to a loaded chunk seam. The item is 0.25 blocks wide.
+    console.command(
+        "worldborder center 0.0 0.0", "worldborder set 32",
+        'summon item 15.5 90.5 5.5 {Tags:["border_slide"],Item:{id:"minecraft:stone",count:1},'
+        'Motion:[1d,0d,0.25d],PickupDelay:100s}',
+    )
+    console.step(1)
+    x, _, z = probe_position(console, "border_slide")
+    if abs(x - 15.875) > 1e-6 or abs(z - 5.75) > 1e-6:
+        raise RuntimeError(f"Unexpected world border slide: {x}, {z}")
 
 
 def physics_scene(console, case):
@@ -298,6 +338,8 @@ def physics_scene(console, case):
             samples.append(dict(tick=tick, name=tag, position=vector("Pos"),
                                 velocity=vector("Motion"), grounded=ground[1] in ("1b", "true")))
     check_powder_snow(console)
+    check_step_clearance(console)
+    check_border_slide(console)
     return samples
 
 

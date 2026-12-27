@@ -1822,3 +1822,48 @@ async fn powder_snow_cushions_high_falls_only_on_its_supporting_surface() {
         assert_eq!(living.health == 20., cushioned);
     }
 }
+
+#[tokio::test]
+async fn world_border_checks_new_contacts_but_allows_teleport_and_reentry() {
+    const BORDER: f64 = 29_999_984.;
+    for mode in [GameMode::Survival, GameMode::Creative, GameMode::Spectator] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Border");
+        level.tick().await;
+        level.ops.insert("border".into());
+        level.with_player_mut(1, |p| p.game_mode = mode);
+        let start = Vec3::new(BORDER - 0.5, 80., 0.5);
+        level.set_entity_transform(1, start, None, None, false);
+        let go = |x| {
+            h.send(LevelAction::PlayerMove {
+                entity_id: 1,
+                position: Vec3::new(x, 80., 0.5),
+                yaw: None,
+                pitch: None,
+                on_ground: false,
+            })
+        };
+        // Only the player's box crosses the border, by less than the moved-wrongly threshold.
+        go(BORDER - 0.2);
+        level.tick().await;
+        let expected = if mode == GameMode::Spectator {
+            BORDER - 0.2
+        } else {
+            start.x
+        };
+        assert_eq!(level.entity_position(1).unwrap().x, expected);
+        execute_command(&mut level, 1, "tp 29999985.5 80 0.5").await;
+        assert_eq!(level.entity_position(1).unwrap().x, BORDER + 1.5);
+        let teleport_id = level
+            .with_player(1, |p| p.pending_teleport_id)
+            .flatten()
+            .unwrap();
+        h.send(LevelAction::PlayerAcceptTeleport {
+            entity_id: 1,
+            teleport_id,
+        });
+        go(start.x);
+        level.tick().await;
+        assert_eq!(level.entity_position(1).unwrap(), start);
+    }
+}

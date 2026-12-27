@@ -9,6 +9,38 @@ use std::sync::OnceLock;
 const EPS: f64 = 1e-7;
 const FULL_BLOCK: [[f64; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
 
+/// Paper WorldBorder's default extent. The command teleport coordinate
+/// range is intentionally separate from the collision planes.
+const BORDER: f64 = 29_999_984.;
+
+fn crosses_border(b: Aabb) -> bool {
+    b.min_x < -BORDER - EPS
+        || b.max_x > BORDER + EPS
+        || b.min_z < -BORDER - EPS
+        || b.max_z > BORDER + EPS
+}
+
+fn add_border_planes(swept: Aabb, boxes: &mut SmallVec<[Aabb; 8]>) {
+    if !crosses_border(swept) {
+        return;
+    }
+    // Feed the planes into the normal sweep so a clipped axis neither changes
+    // the axis order nor cancels motion parallel to the wall.
+    let inf = f64::INFINITY;
+    if swept.min_x < -BORDER {
+        boxes.push(Aabb::new(-inf, -inf, -inf, -BORDER, inf, inf));
+    }
+    if swept.max_x > BORDER {
+        boxes.push(Aabb::new(BORDER, -inf, -inf, inf, inf, inf));
+    }
+    if swept.min_z < -BORDER {
+        boxes.push(Aabb::new(-inf, -inf, -inf, inf, inf, -BORDER));
+    }
+    if swept.max_z > BORDER {
+        boxes.push(Aabb::new(-inf, -inf, BORDER, inf, inf, inf));
+    }
+}
+
 impl CollisionResult {
     /// Stop only the blocked horizontal components. Vertical restitution is entity-specific.
     pub(crate) fn stop_blocked_axes(&self, velocity: &mut Vec3) {
@@ -265,6 +297,9 @@ pub(crate) fn has_new_block_collision(
     let shapes = context.shapes(new.min_y);
     let old = inset(old);
     let new = inset(new);
+    if crosses_border(new) && !crosses_border(old) {
+        return true;
+    }
     candidate_blocks(new).any(|pos| {
         shapes(pos, state(pos)).iter().any(|shape| {
             let bb = BlockCollisionTable::world_box(*shape, pos);
@@ -326,6 +361,7 @@ fn resolve(
     );
     // Include shapes projecting out of their block (e.g. fences and moving pistons).
     let mut boxes = SmallVec::<[Aabb; 8]>::new();
+    add_border_planes(swept, &mut boxes);
     for pos in candidate_blocks(swept) {
         for &shape in shapes(pos) {
             let bb = BlockCollisionTable::world_box(shape, pos);
@@ -590,6 +626,31 @@ mod tests {
     }
 
     #[test]
+    fn armor_stand_step_matches_paper_at_two_ceiling_heights() {
+        let body = Aabb::new(2.25, 101., 2.25, 2.75, 101. + f64::from(1.975_f32), 2.75);
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let bottom = regs.block_state_id("minecraft:stone_slab").unwrap();
+        let top = BlockStateTable::global()
+            .state_id_from_str_pairs("minecraft:stone_slab", &[("type", "top")])
+            .unwrap();
+        for (ceiling, dx, dy) in [(top, 1., 0.5), (stone, 0.25, 0.)] {
+            let hit =
+                resolve_block_movement(body, Vec3::new(1., -0.1, 0.), 0.6, true, |pos| {
+                    match (pos.x, pos.y, pos.z) {
+                        (2..=3, 100, 2) => stone,
+                        (3, 101, 2) => bottom,
+                        (2..=3, 103, 2) => ceiling,
+                        _ => 0,
+                    }
+                });
+            assert_eq!(hit.delta, Vec3::new(dx, dy, 0.));
+            assert_eq!(hit.horizontal_collision, ceiling == stone);
+            assert!(hit.vertical_collision && hit.on_ground);
+        }
+    }
+
+    #[test]
     fn low_overhang_allows_level_progress_but_not_an_obstructed_step() {
         let body = Aabb::new(0.2, 0., 0.2, 0.8, 1.8, 0.8);
         for slab in [false, true] {
@@ -636,6 +697,23 @@ mod tests {
         assert!(!hit.on_ground);
         assert!((hit.delta.x - 0.2).abs() < EPS);
         assert_eq!(hit.delta.y, -0.05);
+    }
+
+    #[test]
+    fn world_border_stops_outward_motion_and_preserves_sliding() {
+        for sign in [-1., 1.] {
+            let near = (BORDER - 0.5) * sign;
+            for (x, z, dx, dz, clipped_x, clipped_z) in [
+                (near, 5.5, sign, 0.25, sign * 0.375, 0.25),
+                (5.5, near, 0.25, sign, 0.25, sign * 0.375),
+                (near, near, sign, sign, sign * 0.375, sign * 0.375),
+            ] {
+                let body = Aabb::new(x - 0.125, 90.5, z - 0.125, x + 0.125, 90.75, z + 0.125);
+                let hit = resolve_block_movement(body, Vec3::new(dx, -0.04, dz), 0., false, |_| 0);
+                assert_eq!(hit.delta, Vec3::new(clipped_x, -0.04, clipped_z));
+                assert!(hit.horizontal_collision && !hit.vertical_collision && !hit.on_ground);
+            }
+        }
     }
 
     #[test]
