@@ -105,6 +105,7 @@ impl LivingTargets {
         &self,
         entities: &EntityStore,
         shooter_id: Option<EntityId>,
+        pierced: &[EntityId],
         dim: &str,
         trace: &Trace,
         mut state: impl FnMut(BlockPos) -> u32,
@@ -149,7 +150,7 @@ impl LivingTargets {
                         || cx != q_min_cx.max((bounds.min_x.floor() as i32)>>4)
                         || cz != q_min_cz.max((bounds.min_z.floor() as i32)>>4)
                         || other_ident.dimension != dim
-                        || shooter_id == Some(other_ident.id)
+                        || shooter_id == Some(other_ident.id) || pierced.contains(&other_ident.id)
                     {
                         continue;
                     }

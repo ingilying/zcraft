@@ -703,13 +703,18 @@ impl ServerLevel {
             }
             player.inventory.set(slot, updated);
             self.sync_inventory(entity_id);
-            self.spawn_projectile(
+            if let Some(id) = self.spawn_projectile(
                 Some(entity_id),
                 crate::entity::ProjectileKind::Arrow,
                 3.15,
                 2.0,
                 None,
-            );
+            ) && let Some(arrow) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::ProjectileData>(id)
+            {
+                arrow.arrow = crate::entity::projectile::ArrowEffects::from_weapon(&stack, true);
+            }
             return;
         }
         if name == "minecraft:firework_rocket" && player.fall_flying {
@@ -849,13 +854,19 @@ impl ServerLevel {
             1.0
         };
         let damage = 2.0 * power_mult;
-        self.spawn_projectile(
+        if let Some(id) = self.spawn_projectile(
             Some(entity_id),
             crate::entity::ProjectileKind::Arrow,
             speed,
             damage,
             None,
-        );
+        ) && let Some(arrow) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::ProjectileData>(id)
+        {
+            arrow.arrow =
+                crate::entity::projectile::ArrowEffects::from_weapon(&bow_stack, charge >= 1.);
+        }
     }
 
     /// A submerged sprint starts swimming. Continued surface contact keeps it

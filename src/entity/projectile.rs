@@ -98,9 +98,42 @@ impl ProjectileKind {
     }
 }
 
+/// Values are snapshotted when the weapon fires, before the shooter can swap items.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ArrowEffects {
+    pub critical: bool,
+    pub burning: bool,
+    pub punch: u8,
+    pub piercing: u8,
+    pub pierced: Vec<i32>,
+}
+impl ArrowEffects {
+    pub fn from_weapon(stack: &super::ItemStack, critical: bool) -> Self {
+        let level = |name| super::mining::enchantment_level(stack, name).unwrap_or(0);
+        Self {
+            critical,
+            burning: level("minecraft:flame") > 0,
+            punch: level("minecraft:punch"),
+            piercing: level("minecraft:piercing"),
+            pierced: Vec::new(),
+        }
+    }
+
+    pub fn damage(&self, base: f32, speed: f64) -> f32 {
+        use rand::Rng;
+        let damage = (f64::from(speed as f32) * f64::from(base)).ceil() as i32;
+        if self.critical {
+            damage.saturating_add(rand::thread_rng().gen_range(0..damage / 2 + 2)) as f32
+        } else {
+            damage as f32
+        }
+    }
+}
+
 /// Runtime data attached to projectile entities.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectileData {
+    pub arrow: ArrowEffects,
     pub kind: ProjectileKind,
     pub shooter_id: Option<i32>,
     pub left_owner: bool,

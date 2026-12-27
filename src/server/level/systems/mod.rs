@@ -176,6 +176,7 @@ mod tests {
             grid.closest_hit(
                 entities,
                 Some(1),
+                &[],
                 DIM_OVERWORLD,
                 &super::projectile::Trace::new(
                     Vec3::new(12., 1., 0.),

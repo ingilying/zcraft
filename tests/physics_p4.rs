@@ -750,3 +750,61 @@ async fn wind_interacts_once_with_unpowered_mechanisms_without_breaking_them() {
     assert_eq!(get(3, 79, 0), locked);
     assert_eq!(get(4, 81, 0), block("minecraft:iron_trapdoor"));
 }
+
+#[tokio::test]
+async fn piercing_arrows_hit_each_target_once_up_to_their_limit_and_stop_at_walls() {
+    for (piercing, wall) in [(1, false), (4, true)] {
+        let (mut level, _) = make_level();
+        if wall {
+            set(&mut level, 5, 80, 0, block("minecraft:stone")).await;
+        }
+        let [a, b, c] = [2., 4., 6.].map(|x| {
+            level
+                .spawn_mob(MobKind::Pig, Vec3::new(x, 80., 0.5))
+                .unwrap()
+        });
+        let arrow = level
+            .spawn_projectile_in(
+                DIM_OVERWORLD,
+                0,
+                ProjectileKind::Arrow,
+                Vec3::new(0., 80.4, 0.5),
+                Vec3::new(7., 0., 0.),
+            )
+            .unwrap();
+        let data = level
+            .entities
+            .query_one_mut::<&mut zcraft::entity::ProjectileData>(arrow)
+            .unwrap();
+        data.damage = 0.5;
+        data.arrow.piercing = piercing;
+        data.arrow.punch = 1;
+        data.arrow.burning = true;
+        let health = level.entity_health(a).unwrap();
+        level.tick_projectiles().await;
+        for target in [a, b] {
+            assert_eq!(level.entity_health(target), Some(health - 4.));
+            assert_eq!(level.entities.living(target).unwrap().fire_ticks, 100);
+            assert!(level.entity_velocity(target).unwrap().x >= 0.6);
+        }
+        assert_eq!(level.entity_health(c), Some(health));
+        assert!(!level.has_entity(arrow));
+    }
+}
+
+#[test]
+fn arrow_enchantments_are_captured_at_launch_and_crit_bonus_is_bounded() {
+    use zcraft::entity::projectile::ArrowEffects;
+    let mut bow = ItemStack::from_name("minecraft:bow", 1).unwrap();
+    for (name, lvl) in [("minecraft:flame", 1), ("minecraft:punch", 2)] {
+        let id = GameplayTables::global().enchantment_id(name).unwrap();
+        bow.components_mut().enchantments.push((id as u16, lvl));
+    }
+    let effects = ArrowEffects::from_weapon(&bow, true);
+    assert!(effects.burning && effects.critical);
+    assert_eq!(effects.punch, 2);
+    for _ in 0..64 {
+        assert!((6.0..=10.).contains(&effects.damage(2., 3.)));
+    }
+    assert_eq!(ArrowEffects::from_weapon(&bow, false).damage(2., 3.), 6.);
+}

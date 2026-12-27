@@ -76,6 +76,7 @@ impl ServerLevel {
                 collider: kind.collider(),
                 activation: ActivationState::default(),
                 projectile: ProjectileData {
+                    arrow: Default::default(),
                     kind,
                     shooter_id,
                     damage,
@@ -121,6 +122,7 @@ impl ServerLevel {
                 collider: kind.collider(),
                 activation: ActivationState::default(),
                 projectile: ProjectileData {
+                    arrow: Default::default(),
                     kind,
                     shooter_id: Some(shooter_id),
                     damage: if kind == ProjectileKind::Arrow {
@@ -175,6 +177,7 @@ impl ServerLevel {
                 collider: ProjectileKind::EnderEye.collider(),
                 activation: ActivationState::default(),
                 projectile: ProjectileData {
+                    arrow: Default::default(),
                     kind: ProjectileKind::EnderEye,
                     shooter_id: Some(entity_id),
                     damage: 0.0,
@@ -281,8 +284,8 @@ impl ServerLevel {
         // Lazily built 16x16-chunk grid of living entities; avoids O(P * L) full scans when
         // hundreds of arrows are airborne while keeping exact `hecs` iteration tie-breaking.
         let mut living_grid = None;
-        for id in ids {
-            let Some((data, dim, old_pos, old_vel, body, collider)) = self
+        'projectiles: for id in ids {
+            let Some((mut data, dim, old_pos, old_vel, body, collider)) = self
                 .entities
                 .query_one::<(
                     &EntityIdentity,
@@ -326,14 +329,11 @@ impl ServerLevel {
             let block_contact = first_block_contact(old_pos, new_pos, |p| cache.get_block(p));
             let block_hit = block_contact.map(|(t, _)| t);
             // Water inertia applies before the hit, air drag and gravity after it.
-            let base_damage = data.damage;
-            let arrow_damage = || {
-                let speed =
-                    old_vel.length_squared().sqrt() * if water { f64::from(0.6_f32) } else { 1. };
-                (f64::from(speed as f32) * f64::from(base_damage))
-                    .clamp(0., i32::MAX as f64)
-                    .ceil() as f32
-            };
+            let impact_speed =
+                old_vel.length_squared().sqrt() * if water { f64::from(0.6_f32) } else { 1. };
+            if data.arrow.burning && (water || body_fluid(body, |p| cache.get_block(p)).water()) {
+                data.arrow.burning = false;
+            }
 
             // Projectile.checkLeftOwner is sticky. Once outside the owner's
             // expanded path a returning projectile can hit its shooter.
@@ -360,108 +360,137 @@ impl ServerLevel {
             let limit = block_hit.unwrap_or(1.);
             let trace = Trace::new(old_pos, point(limit), data.kind, data.age);
             let grid = living_grid.get_or_insert_with(|| LivingTargets::collect(&self.entities));
-            let hit = grid.closest_hit(&self.entities, excluded, &dim, &trace, |p| {
-                cache.get_block(p)
-            });
-            let mut hit_entity = hit.map(|(target, _)| target);
-            let mut best_t = hit.map_or(block_hit.unwrap_or(2.), |(_, t)| t * limit);
-            let mut priority = hit
-                .and_then(|(target, t)| {
-                    self.entities
-                        .position(target)
-                        .map(|pos| trace.priority(pos, t))
-                })
-                .unwrap_or(f64::INFINITY);
-            // Also check End Crystals (2x2x2) and Ender Dragon (16x8x16) in `minecraft:the_end`.
-            let mut hit_crystal = None;
-            let mut hit_dragon = false;
-            if dim == crate::world::DIM_THE_END && self.dragon_fight.active {
-                for c in &self.dragon_fight.crystals {
-                    if !c.alive || data.kind == ProjectileKind::WindCharge {
-                        continue;
+            // Re-query the clipped segment after each pierce. Already struck
+            // entities are excluded for the entire lifetime of this arrow.
+            loop {
+                let hit = grid.closest_hit(
+                    &self.entities,
+                    excluded,
+                    &data.arrow.pierced,
+                    &dim,
+                    &trace,
+                    |p| cache.get_block(p),
+                );
+                let mut hit_entity = hit.map(|(target, _)| target);
+                let mut best_t = hit.map_or(block_hit.unwrap_or(2.), |(_, t)| t * limit);
+                let mut priority = hit
+                    .and_then(|(target, t)| {
+                        self.entities
+                            .position(target)
+                            .map(|pos| trace.priority(pos, t))
+                    })
+                    .unwrap_or(f64::INFINITY);
+                // Also check End Crystals (2x2x2) and Ender Dragon (16x8x16) in `minecraft:the_end`.
+                let mut hit_crystal = None;
+                let mut hit_dragon = false;
+                if dim == crate::world::DIM_THE_END && self.dragon_fight.active {
+                    for c in &self.dragon_fight.crystals {
+                        if !c.alive || data.kind == ProjectileKind::WindCharge {
+                            continue;
+                        }
+                        let cbox = Aabb::new(
+                            c.pos.x - 1.0,
+                            c.pos.y,
+                            c.pos.z - 1.0,
+                            c.pos.x + 1.0,
+                            c.pos.y + 2.0,
+                            c.pos.z + 1.0,
+                        );
+                        if let Some(t) = trace.hit(cbox, |p| cache.get_block(p))
+                            && trace.priority(c.pos, t) < priority
+                        {
+                            priority = trace.priority(c.pos, t);
+                            best_t = t * limit;
+                            hit_entity = None;
+                            hit_crystal = Some(c.entity_id);
+                            hit_dragon = false;
+                        }
                     }
-                    let cbox = Aabb::new(
-                        c.pos.x - 1.0,
-                        c.pos.y,
-                        c.pos.z - 1.0,
-                        c.pos.x + 1.0,
-                        c.pos.y + 2.0,
-                        c.pos.z + 1.0,
-                    );
-                    if let Some(t) = trace.hit(cbox, |p| cache.get_block(p))
-                        && trace.priority(c.pos, t) < priority
-                    {
-                        priority = trace.priority(c.pos, t);
-                        best_t = t * limit;
-                        hit_entity = None;
-                        hit_crystal = Some(c.entity_id);
-                        hit_dragon = false;
+                    if self.dragon_fight.dragon_entity_id.is_some() {
+                        let dpos = self.dragon_fight.pos;
+                        let dbox = Aabb::new(
+                            dpos.x - 8.0,
+                            dpos.y - 2.0,
+                            dpos.z - 8.0,
+                            dpos.x + 8.0,
+                            dpos.y + 6.0,
+                            dpos.z + 8.0,
+                        );
+                        if let Some(t) = trace.hit(dbox, |p| cache.get_block(p))
+                            && trace.priority(dpos, t) < priority
+                        {
+                            hit_entity = None;
+                            hit_crystal = None;
+                            best_t = t * limit;
+                            hit_dragon = true;
+                        }
                     }
                 }
-                if self.dragon_fight.dragon_entity_id.is_some() {
-                    let dpos = self.dragon_fight.pos;
-                    let dbox = Aabb::new(
-                        dpos.x - 8.0,
-                        dpos.y - 2.0,
-                        dpos.z - 8.0,
-                        dpos.x + 8.0,
-                        dpos.y + 6.0,
-                        dpos.z + 8.0,
-                    );
-                    if let Some(t) = trace.hit(dbox, |p| cache.get_block(p))
-                        && trace.priority(dpos, t) < priority
-                    {
-                        hit_entity = None;
-                        hit_crystal = None;
-                        best_t = t * limit;
-                        hit_dragon = true;
-                    }
-                }
-            }
-            if let Some(cid) = hit_crystal {
-                removed.push((dim.clone(), id));
-                self.destroy_end_crystal(cid).await;
-                living_grid = None;
-                continue;
-            }
-            if hit_dragon {
-                removed.push((dim.clone(), id));
-                let speed = new_vel.x.hypot(new_vel.y).hypot(new_vel.z).max(0.5);
-                let dmg = if data.kind == ProjectileKind::Arrow {
-                    arrow_damage()
-                } else {
-                    ((speed * f64::from(data.damage)).ceil() as f32).max(1.0)
-                };
-                self.damage_ender_dragon(data.shooter_id, dmg, true).await;
-                continue;
-            }
-            if best_t <= 1. {
-                removed.push((dim.clone(), id));
-                if matches!(
-                    data.kind,
-                    ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
-                ) {
+                if let Some(cid) = hit_crystal {
+                    removed.push((dim.clone(), id));
+                    self.destroy_end_crystal(cid).await;
                     living_grid = None;
+                    continue 'projectiles;
                 }
-                let mut position = point(best_t);
-                if data.kind == ProjectileKind::WindCharge
-                    && hit_entity.is_none()
-                    && let Some((_, normal)) = block_contact
+                if hit_dragon {
+                    removed.push((dim.clone(), id));
+                    let speed = new_vel.x.hypot(new_vel.y).hypot(new_vel.z).max(0.5);
+                    let dmg = if data.kind == ProjectileKind::Arrow {
+                        data.arrow.damage(data.damage, impact_speed)
+                    } else {
+                        ((speed * f64::from(data.damage)).ceil() as f32).max(1.0)
+                    };
+                    self.damage_ender_dragon(data.shooter_id, dmg, true).await;
+                    continue 'projectiles;
+                }
+                if let Some(target) = hit_entity
+                    && data.kind == ProjectileKind::Arrow
+                    && data.arrow.piercing > 0
                 {
-                    position.x += normal.x * 0.25;
-                    position.y += normal.y * 0.25;
-                    position.z += normal.z * 0.25;
+                    if data.arrow.pierced.len() > usize::from(data.arrow.piercing) {
+                        removed.push((dim.clone(), id));
+                        continue 'projectiles;
+                    }
+                    data.arrow.pierced.push(target);
+                    let damage = data.arrow.damage(data.damage, impact_speed);
+                    self.arrow_hit(id, &data, target, damage, Vec3::new(motion.x, 0., motion.z));
+                    continue;
                 }
-                let mut data = data;
-                if data.kind == ProjectileKind::Arrow {
-                    data.damage = arrow_damage();
-                }
-                let knockback_dir = Vec3::new(motion.x, 0.0, motion.z);
-                self.projectile_impact(id, &data, position, dim.clone(), hit_entity, knockback_dir)
+                if best_t <= 1. {
+                    removed.push((dim.clone(), id));
+                    if matches!(
+                        data.kind,
+                        ProjectileKind::EnderPearl | ProjectileKind::LargeFireball
+                    ) {
+                        living_grid = None;
+                    }
+                    let mut position = point(best_t);
+                    if data.kind == ProjectileKind::WindCharge
+                        && hit_entity.is_none()
+                        && let Some((_, normal)) = block_contact
+                    {
+                        position.x += normal.x * 0.25;
+                        position.y += normal.y * 0.25;
+                        position.z += normal.z * 0.25;
+                    }
+                    if data.kind == ProjectileKind::Arrow {
+                        data.damage = data.arrow.damage(data.damage, impact_speed);
+                    }
+                    let knockback_dir = Vec3::new(motion.x, 0.0, motion.z);
+                    self.projectile_impact(
+                        id,
+                        &data,
+                        position,
+                        dim.clone(),
+                        hit_entity,
+                        knockback_dir,
+                    )
                     .await;
-                continue;
-            }
+                    continue 'projectiles;
+                }
 
+                break;
+            }
             let mut new_vel = new_vel;
             // Projectile.tick calls Entity.tick (baseTick/fluid interaction) after moving.
             super::systems::movement::apply_flow(
@@ -476,6 +505,12 @@ impl ServerLevel {
                     .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(id)
             {
                 velocity.0 = new_vel;
+                if data.arrow.burning
+                    && body_fluid(collider.bounding_box(new_pos), |p| cache.get_block(p)).water()
+                {
+                    data.arrow.burning = false;
+                }
+                p.arrow = data.arrow;
                 p.left_owner = excluded.is_none();
                 p.age += 1;
                 if p.age > 400 {
@@ -503,6 +538,57 @@ impl ServerLevel {
         }
     }
 
+    fn arrow_hit(
+        &mut self,
+        id: EntityId,
+        data: &ProjectileData,
+        target: EntityId,
+        damage: f32,
+        direction: Vec3,
+    ) {
+        if !self.hurt_with_knockback_direction(
+            target,
+            data.shooter_id,
+            crate::api::DamageKind::Arrow,
+            damage,
+            direction,
+            id,
+        ) {
+            return;
+        }
+        if data.arrow.burning
+            && let Some(living) = self.entities.living_mut(target)
+        {
+            living.fire_ticks = living.fire_ticks.max(100);
+        }
+        let length = direction.x.hypot(direction.z);
+        if data.arrow.punch > 0 && length > 1e-9 {
+            let resistance = self
+                .entities
+                .get_comp::<crate::entity::MobCore>(target)
+                .map_or(0., |m| f64::from(m.mob_kind.knockback_resistance()));
+            let scale = 0.6 * f64::from(data.arrow.punch) * (1. - resistance).max(0.) / length;
+            if scale > 0.
+                && let Some(mut v) = self.entities.velocity(target)
+            {
+                v.x += direction.x * scale;
+                v.z += direction.z * scale;
+                v.y += 0.1;
+                self.entities.set_velocity(target, v);
+                let dim = self.entity_dimension(target).to_owned();
+                self.broadcast_to_observers(
+                    &dim,
+                    target,
+                    true,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SET_ENTITY_MOTION,
+                        crate::protocol::packets::encode_set_entity_motion(target, v),
+                    ),
+                );
+            }
+        }
+    }
+
     async fn projectile_impact(
         &mut self,
         projectile_id: EntityId,
@@ -515,14 +601,7 @@ impl ServerLevel {
         match data.kind {
             ProjectileKind::Arrow => {
                 if let Some(target) = target {
-                    self.hurt_with_knockback_direction(
-                        target,
-                        data.shooter_id,
-                        crate::api::DamageKind::Arrow,
-                        data.damage,
-                        knockback_dir,
-                        projectile_id,
-                    );
+                    self.arrow_hit(projectile_id, data, target, data.damage, knockback_dir);
                 }
             }
             ProjectileKind::SmallFireball => {

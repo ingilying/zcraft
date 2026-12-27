@@ -537,13 +537,20 @@ impl ServerLevel {
         }
         let mut ev_amount = ev.amount;
         let knockback_direction = projectile.map(|(direction, _)| direction);
+        let piercing = kind == DamageKind::Arrow
+            && projectile.is_some_and(|(_, id)| {
+                self.entities
+                    .get_comp::<crate::entity::ProjectileData>(id)
+                    .is_some_and(|p| p.arrow.piercing > 0)
+            });
         // A shield faces the incoming projectile, even if the shooter has moved.
         if matches!(
             kind,
             DamageKind::Melee | DamageKind::Arrow | DamageKind::Trident | DamageKind::WindCharge
-        ) && let Some(attacker_pos) = knockback_direction
-            .map(|d| Vec3::new(victim_pos.x - d.x, victim_pos.y, victim_pos.z - d.z))
-            .or_else(|| attacker_id.and_then(|aid| self.entities.position(aid)))
+        ) && !piercing
+            && let Some(attacker_pos) = knockback_direction
+                .map(|d| Vec3::new(victim_pos.x - d.x, victim_pos.y, victim_pos.z - d.z))
+                .or_else(|| attacker_id.and_then(|aid| self.entities.position(aid)))
         {
             let victim_yaw = self
                 .entities
