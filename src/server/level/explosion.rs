@@ -1,0 +1,166 @@
+//! Living-entity part of ServerExplosion. Evaluate rays against the intact terrain.
+use super::{ServerLevel, world_sim::OwnedChunkReadCache};
+use crate::api::DamageKind;
+use crate::core::{Aabb, Vec3};
+use crate::entity::{
+    Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState, Transform, Velocity,
+};
+use crate::world::BlockCollisionTable;
+use std::collections::HashMap;
+
+fn visible(cache: &mut OwnedChunkReadCache, from: Vec3, to: Vec3) -> bool {
+    let shapes = BlockCollisionTable::global();
+    // Walk voxel boundaries in increasing segment parameter, including the
+    // origin and destination voxels. Test the actual collider in each voxel.
+    let mut block = from.block_pos();
+    let end = to.block_pos();
+    let axis = |start: f64, finish: f64| {
+        let d = finish - start;
+        if d == 0. {
+            return (0, f64::INFINITY, f64::INFINITY);
+        }
+        let step = if d > 0. { 1 } else { -1 };
+        let edge = start.floor() + if step > 0 { 1. } else { 0. };
+        (step, (edge - start) / d, 1. / d.abs())
+    };
+    let (sx, mut x, dx) = axis(from.x, to.x);
+    let (sy, mut y, dy) = axis(from.y, to.y);
+    let (sz, mut z, dz) = axis(from.z, to.z);
+    loop {
+        if shapes.ray_intersects(cache.get_block(block), block, from, to) {
+            return false;
+        }
+        if block == end {
+            return true;
+        }
+        if block.x == end.x {
+            x = f64::INFINITY;
+        }
+        if block.y == end.y {
+            y = f64::INFINITY;
+        }
+        if block.z == end.z {
+            z = f64::INFINITY;
+        }
+        if x < y && x < z {
+            block.x += sx;
+            x += dx;
+        } else if y < z {
+            block.y += sy;
+            y += dy;
+        } else {
+            block.z += sz;
+            z += dz;
+        }
+    }
+}
+
+fn exposure(cache: &mut OwnedChunkReadCache, bb: Aabb, center: Vec3) -> f64 {
+    let step = |len: f64| 1. / (len * 2. + 1.);
+    let offset = |s: f64| (1. - (1. / s).floor() * s) / 2.;
+    let (w, h) = (bb.max_x - bb.min_x, bb.max_y - bb.min_y);
+    let (xs, ys, zs) = (step(w), step(h), step(bb.max_z - bb.min_z));
+    let mut hits = 0;
+    let mut count = 0;
+    let mut x = 0.;
+    while x <= 1. {
+        let mut y = 0.;
+        while y <= 1. {
+            let mut z = 0.;
+            while z <= 1. {
+                let from = Vec3::new(
+                    bb.min_x + x * w + offset(xs),
+                    bb.min_y + y * h,
+                    bb.min_z + z * (bb.max_z - bb.min_z) + offset(zs),
+                );
+                hits += i32::from(visible(cache, from, center));
+                count += 1;
+                z += zs;
+            }
+            y += ys;
+        }
+        x += xs;
+    }
+    f64::from(hits as f32 / count as f32)
+}
+
+impl ServerLevel {
+    pub(super) fn blast_living(
+        &mut self,
+        dim: &str,
+        owner: Option<EntityId>,
+        center: Vec3,
+        radius: f32,
+    ) -> HashMap<EntityId, Vec3> {
+        let mut players = HashMap::new();
+        let Some(world) = self.dimensions.get(dim) else {
+            return players;
+        };
+        let mut cache = OwnedChunkReadCache::new(world.chunks.clone());
+        let range = f64::from(radius) * 2.;
+        let mut targets = Vec::new();
+        for (ident, tf, col, living, player) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &LivingStats,
+                Option<&PlayerState>,
+            )>()
+            .iter()
+        {
+            if ident.dimension != dim
+                || living.dead
+                || player.is_some_and(|p| p.game_mode == GameMode::Spectator)
+            {
+                continue;
+            }
+            let pos = tf.position;
+            let distance = pos.distance_squared(center).sqrt() / range;
+            if !distance.is_finite() || distance > 1. {
+                continue;
+            }
+            let impact = (1. - distance) * exposure(&mut cache, col.bounding_box(pos), center);
+            let damage = ((impact * impact + impact) * 7. * f64::from(radius) + 1.) as f32;
+            let mut delta = Vec3::new(
+                pos.x - center.x,
+                pos.y + player.map_or(col.height * 0.85, |p| p.eye_height()) - center.y,
+                pos.z - center.z,
+            );
+            let resistance = player.map_or(0., |p| {
+                let level = crate::entity::combat::blast_protection(p.inventory.slots());
+                f64::from(0.15_f32 * f32::from(level)).min(1.)
+            });
+            let length = delta.length_squared().sqrt();
+            let scale = if length < 1e-5 {
+                0.
+            } else {
+                impact * (1. - resistance) / length
+            };
+            delta.x *= scale;
+            delta.y *= scale;
+            delta.z *= scale;
+            if player.is_some_and(|p| !(p.game_mode == GameMode::Creative && p.flying)) {
+                players.insert(ident.id, delta);
+            }
+            targets.push((ident.id, damage, delta));
+        }
+        // The caller supplies damage attribution (e.g. TNT owner), not the
+        // already removed explosive entity. The owner can be hit too.
+        for (id, damage, delta) in targets {
+            if self.hurt_outcome(id, owner, DamageKind::Explosion, damage)
+                == super::combat::DamageOutcome::Cancelled
+            {
+                players.remove(&id);
+                continue;
+            }
+            if let Some(mut v) = self.entities.get_comp_mut::<Velocity>(id) {
+                v.x += delta.x;
+                v.y += delta.y;
+                v.z += delta.z;
+            }
+        }
+        players
+    }
+}

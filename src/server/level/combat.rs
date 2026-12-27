@@ -17,6 +17,13 @@ use crate::world::noise::coord_hash;
 
 use super::{OutboundPacket, ServerLevel};
 
+#[derive(PartialEq, Eq)]
+pub(super) enum DamageOutcome {
+    Applied,
+    Ignored,
+    Cancelled,
+}
+
 fn zombie_infection_chance(difficulty: u8) -> u8 {
     match difficulty {
         2 => 50,
@@ -330,6 +337,16 @@ impl ServerLevel {
         kind: DamageKind,
         amount: f32,
     ) -> bool {
+        self.hurt_outcome(victim_id, attacker_id, kind, amount) == DamageOutcome::Applied
+    }
+
+    pub(super) fn hurt_outcome(
+        &mut self,
+        victim_id: EntityId,
+        attacker_id: Option<EntityId>,
+        kind: DamageKind,
+        amount: f32,
+    ) -> DamageOutcome {
         let (can_hurt, victim_pos) = {
             let mut q = self.entities.query_one::<(
                 &Transform,
@@ -360,12 +377,12 @@ impl ServerLevel {
                         tf.position,
                     )
                 }
-                Err(_) => return false,
+                Err(_) => return DamageOutcome::Ignored,
             }
         };
 
         if !can_hurt || amount <= 0.0 {
-            return false;
+            return DamageOutcome::Ignored;
         }
 
         let mut ev = EntityDamageEvent {
@@ -376,8 +393,11 @@ impl ServerLevel {
             cancelled: false,
         };
         self.events.dispatch(&mut ev);
-        if ev.cancelled || ev.amount <= 0.0 {
-            return false;
+        if ev.cancelled {
+            return DamageOutcome::Cancelled;
+        }
+        if ev.amount <= 0.0 {
+            return DamageOutcome::Ignored;
         }
         let mut ev_amount = ev.amount;
         // Shield blocking (front 180 degrees) and axe disable.
@@ -461,7 +481,7 @@ impl ServerLevel {
                         }
                     }
                 }
-                return false;
+                return DamageOutcome::Ignored;
             }
         }
         match kind {
@@ -482,7 +502,12 @@ impl ServerLevel {
                     for i in [5usize, 6, 7, 8] {
                         stacks.push(&slots[i]);
                     }
-                    let epf = crate::entity::combat::protection_epf_for(&stacks, false);
+                    let mut epf = crate::entity::combat::protection_epf_for(&stacks, false);
+                    if kind == DamageKind::Explosion {
+                        epf = epf.saturating_add(
+                            crate::entity::combat::blast_protection(slots).saturating_mul(2),
+                        );
+                    }
                     let resistance =
                         crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
                     (armor, toughness, epf, resistance)
@@ -521,7 +546,7 @@ impl ServerLevel {
             DamageKind::OutOfWorld => {}
         }
         if ev_amount <= 0.0 {
-            return false;
+            return DamageOutcome::Ignored;
         }
 
         let damage_type_id = match kind {
@@ -558,7 +583,7 @@ impl ServerLevel {
             .unwrap_or(0.0);
 
         let Some(entity_type_id) = self.entities.entity_type_id(victim_id) else {
-            return false;
+            return DamageOutcome::Ignored;
         };
         let apply_damage = |living: &mut LivingStats| -> (f32, i32, f32, bool) {
             living.health = (living.health - ev_amount).max(0.0);
@@ -586,7 +611,7 @@ impl ServerLevel {
         } else {
             self.entities.living_mut(victim_id).map(apply_damage)
         }) else {
-            return false;
+            return DamageOutcome::Ignored;
         };
 
         let mut totem_used = false;
@@ -907,7 +932,7 @@ impl ServerLevel {
                             OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, encoded),
                         );
                     }
-                    return true;
+                    return DamageOutcome::Applied;
                 }
                 // Roll data-driven vanilla entity death drops (`loot_table/entities/<mob>.json`)
                 if let Some(key) = GameRegistries::global()
@@ -933,7 +958,7 @@ impl ServerLevel {
             }
         }
 
-        true
+        DamageOutcome::Applied
     }
 
     pub(super) async fn handle_player_respawn(&mut self, entity_id: EntityId) {

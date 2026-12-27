@@ -17,6 +17,7 @@ mod entity_access;
 mod entity_push;
 pub use entity_push::{CollisionRule, CollisionTeam};
 mod environment;
+mod explosion;
 mod inventory;
 mod mob_ai;
 mod mob_physics;

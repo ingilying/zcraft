@@ -105,6 +105,13 @@ pub fn protection_epf_for(stacks: &[&ItemStack], is_fall: bool) -> u8 {
     epf.min(20) as u8
 }
 
+pub(crate) fn blast_protection(slots: &[ItemStack]) -> u8 {
+    slots[5..=8]
+        .iter()
+        .filter_map(|item| super::mining::enchantment_level(item, "minecraft:blast_protection"))
+        .fold(0, u8::saturating_add)
+}
+
 pub fn apply_enchantment_protection(damage: f32, epf: u8) -> f32 {
     damage * (1.0 - f32::from(epf.min(20)) * 0.04)
 }

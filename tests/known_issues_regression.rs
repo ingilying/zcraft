@@ -1995,3 +1995,128 @@ async fn movement_effects_expire_on_mobs_without_double_moving_players() {
         level.remove_effect(1, effect);
     }
 }
+
+#[tokio::test]
+async fn explosion_impulses_are_personal_and_range_limited() {
+    use zcraft::protocol::packets::ids;
+    use zcraft::world::DIM_OVERWORLD;
+    let (mut level, h) = make_level();
+    let mut receivers = Vec::new();
+    for id in 1..=6 {
+        receivers.push(join_player(&h, id, &format!("Blast{id}")).1);
+    }
+    level.tick().await;
+    let center = Vec3::new(8., 80., 8.);
+    for (id, dx) in [(1, -3.), (2, 3.), (3, 4.5), (4, 64.), (5, 2.), (6, 1.)] {
+        level.set_entity_transform(id, Vec3::new(8. + dx, 80., 8.), None, None, false);
+        level.set_entity_velocity(id, Vec3::ZERO);
+        level.with_player_mut(id, |p| {
+            p.game_mode = match id {
+                5 => GameMode::Spectator,
+                6 => GameMode::Creative,
+                _ => GameMode::Survival,
+            };
+            p.flying = id == 6;
+            if id == 2 {
+                let mut boots = ItemStack::from_name("minecraft:diamond_boots", 1).unwrap();
+                let ench = zcraft::core::GameplayTables::global()
+                    .enchantment_id("minecraft:blast_protection")
+                    .unwrap();
+                boots.components_mut().enchantments.push((ench as u16, 4));
+                p.inventory.set(8, boots);
+            }
+        });
+    }
+    level
+        .trigger_explosion(DIM_OVERWORLD, Some(1), center, 2., false)
+        .await;
+    assert!(level.entity_health(1).unwrap() < 20.);
+    // Protection IV contributes 8 EPF on top of the boots' armor.
+    assert!(level.entity_health(2).unwrap() > 16.);
+    for (index, rx) in receivers.iter_mut().enumerate() {
+        let packets = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|p| p.id == ids::PLAY_CB_EXPLODE)
+            .collect::<Vec<_>>();
+        if index == 3 {
+            assert!(packets.is_empty());
+            continue;
+        }
+        assert_eq!(packets.len(), 1);
+        let bytes = &packets[0].body;
+        if index >= 2 {
+            assert_eq!(bytes[32], 0);
+            continue;
+        }
+        assert_eq!(bytes[32], 1);
+        let read = |offset| f64::from_be_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        let v = Vec3::new(read(33), read(41), read(49));
+        assert_eq!(v, level.entity_velocity(index as i32 + 1).unwrap());
+        assert_eq!(v.x < 0., index == 0);
+        assert!(v.y > 0. && v.z == 0.);
+        let expected = if index == 0 { 0.25 } else { 0.1 };
+        assert!((v.length_squared().sqrt() - expected).abs() < 1e-6);
+    }
+}
+
+#[tokio::test]
+async fn explosion_uses_intact_cover_and_adds_to_mob_motion() {
+    use zcraft::world::DIM_OVERWORLD;
+    let (mut level, _h) = make_level();
+    let center = Vec3::new(8.5, 80., 8.5);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for y in 79..=81 {
+        for z in 7..=9 {
+            level.set_world_block(BlockPos::new(9, y, z), stone).await;
+        }
+    }
+    let behind = level
+        .spawn_mob(MobKind::Pig, Vec3::new(11.5, 80., 8.5))
+        .unwrap();
+    let open = level
+        .spawn_mob(MobKind::Pig, Vec3::new(5.5, 80., 8.5))
+        .unwrap();
+    let initial = Vec3::new(0.1, 0.1, 0.);
+    for id in [behind, open] {
+        level.set_entity_velocity(id, initial);
+    }
+    level
+        .trigger_explosion(DIM_OVERWORLD, None, center, 2., true)
+        .await;
+    assert_eq!(level.get_world_block(BlockPos::new(9, 80, 8)).await, 0);
+    assert_eq!(level.entity_velocity(behind), Some(initial));
+    let v = level.entity_velocity(open).unwrap();
+    assert!(v.x < 0. && v.y > initial.y);
+    assert!((v.distance_squared(initial).sqrt() - 0.25).abs() < 1e-6);
+    assert!(level.entity_health(open).unwrap() < level.entity_health(behind).unwrap());
+}
+
+#[tokio::test]
+async fn cancelled_explosion_damage_suppresses_impulse_but_immunity_does_not() {
+    use zcraft::api::{DamageKind, EntityDamageEvent, EventPriority};
+    let (mut level, _h) = make_level();
+    let pos = Vec3::new(8., 90., 8.);
+    let a = level.spawn_mob(MobKind::Pig, pos).unwrap();
+    let b = level.spawn_mob(MobKind::Pig, pos).unwrap();
+    level.with_living_mut(b, |l| l.invulnerable_ticks = 10);
+    level
+        .events
+        .register::<EntityDamageEvent, _>(EventPriority::Normal, false, move |ev| {
+            if ev.kind == DamageKind::Explosion && ev.victim_id == a {
+                ev.cancelled = true;
+            }
+        });
+    level
+        .trigger_explosion(
+            zcraft::world::DIM_OVERWORLD,
+            None,
+            Vec3::new(5., 90., 8.),
+            2.,
+            false,
+        )
+        .await;
+    assert_eq!(level.entity_health(a), level.entity_health(b));
+    assert_eq!(level.entity_velocity(a), Some(Vec3::ZERO));
+    assert!(level.entity_velocity(b).unwrap().x > 0.);
+}

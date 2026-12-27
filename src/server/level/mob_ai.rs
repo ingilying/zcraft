@@ -809,6 +809,10 @@ impl ServerLevel {
         radius: f32,
         break_blocks: bool,
     ) -> usize {
+        if radius <= 0. || !radius.is_finite() || !center.length_squared().is_finite() {
+            return 0;
+        }
+        let impulses = self.blast_living(dim_id, source_id, center, radius);
         type SectionUpdates = HashMap<(i32, i32, i32), Vec<(u8, u8, u8, u32)>>;
         let mut destroyed_by_section: SectionUpdates = HashMap::new();
         let mut affected_chunks: HashSet<ChunkPos> = HashSet::new();
@@ -874,47 +878,30 @@ impl ServerLevel {
             }
         }
 
-        // Distance-attenuated explosion damage to living entities within 2 * radius
-        let blast_range = f64::from(radius * 2.0);
-        let targets: Vec<(EntityId, f32)> = self
-            .entities
-            .query::<(&EntityIdentity, &Transform, &LivingStats)>()
-            .iter()
-            .filter(|(ident, _, living)| {
-                ident.dimension == dim_id && Some(ident.id) != source_id && !living.dead
-            })
-            .filter_map(|(ident, tf, _)| {
-                let dist = tf.position.distance_squared(center).sqrt();
-                if dist > blast_range {
-                    return None;
-                }
-                let impact = (1.0 - dist / blast_range).max(0.0);
-                let dmg = ((impact * impact + impact) * 7.0 * f64::from(radius) + 1.0) as f32;
-                Some((ident.id, dmg))
-            })
-            .collect();
-
-        for (tid, dmg) in targets {
-            self.hurt(tid, source_id, DamageKind::Generic, dmg);
-        }
-
         // Broadcast MC 26.3 `ClientboundExplodePacket` (`id = 36`)
         let explosion_particle = GameplayTables::global()
             .particle_type_id("minecraft:explosion_emitter")
             .unwrap_or(29) as i32;
-        let explode_body = encode_explode(
-            center,
-            radius,
-            total_destroyed as i32,
-            Some(Vec3::new(0.0, 0.4, 0.0)),
-            explosion_particle,
-            "minecraft:entity.generic.explode",
-            true,
-        );
-        self.broadcast_in_dimension(
-            dim_id,
-            OutboundPacket::new(ids::PLAY_CB_EXPLODE, explode_body),
-        );
+        for (ident, tf, _) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &PlayerState)>()
+            .iter()
+        {
+            if ident.dimension != dim_id || tf.position.distance_squared(center) >= 4096. {
+                continue;
+            }
+            let body = encode_explode(
+                center,
+                radius,
+                total_destroyed as i32,
+                impulses.get(&ident.id).copied(),
+                explosion_particle,
+                "minecraft:entity.generic.explode",
+                true,
+            );
+            self.net
+                .send_to(ident.id, OutboundPacket::new(ids::PLAY_CB_EXPLODE, body));
+        }
         total_destroyed
     }
 
