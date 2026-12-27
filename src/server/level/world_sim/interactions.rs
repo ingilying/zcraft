@@ -21,17 +21,97 @@ use crate::world::{TickKind, TickPriority};
 use super::super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
+    /// Wind charge TRIGGER explosions use the normal explosion ray shell, but
+    /// only blocks in blocks_wind_charge_explosions stop the rays.
+    pub(in crate::server::level) async fn trigger_wind_blocks(
+        &mut self,
+        dim: &str,
+        center: Vec3,
+        radius: f32,
+    ) {
+        let mut affected = std::collections::HashSet::new();
+        let mut cache = crate::world::TickChunkCache::new(self.chunks_for_dimension(dim));
+        let regs = GameRegistries::global();
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    if ![x, y, z].iter().any(|&n| n == 0 || n == 15) {
+                        continue;
+                    }
+                    let [dx, dy, dz] = [x, y, z].map(|n| f64::from(n) - 7.5);
+                    let scale = 0.3 / dx.hypot(dy).hypot(dz);
+                    let mut power = radius * (0.7 + 0.6 * rand::random::<f32>());
+                    let mut point = center;
+                    while power > 0. {
+                        let pos = point.block_pos();
+                        let state = cache.get_block(pos);
+                        if state != 0
+                            && let Some(name) = regs.block_name_static_from_state(state)
+                        {
+                            if matches!(name, "minecraft:bedrock" | "minecraft:barrier")
+                                || self
+                                    .gameplay_data
+                                    .tags
+                                    .has_block_tag("minecraft:blocks_wind_charge_explosions", name)
+                            {
+                                break;
+                            }
+                            affected.insert(pos);
+                        }
+                        point.x += dx * scale;
+                        point.y += dy * scale;
+                        point.z += dz * scale;
+                        power -= 0.225;
+                    }
+                }
+            }
+        }
+        let table = BlockStateTable::global();
+        for pos in affected {
+            let state = self.get_world_block_sync(dim, pos);
+            let Some(name) = regs.block_name_static_from_state(state) else {
+                continue;
+            };
+            if name == "minecraft:bell" {
+                self.play_block_sound(dim, pos, "minecraft:block.bell.use");
+            } else if name == "minecraft:lever"
+                || ((name.ends_with("_button")
+                    || name.ends_with("_trapdoor")
+                    || name.ends_with("_fence_gate")
+                    || (name.ends_with("_door") && table.has_property(state, "half", "lower")))
+                    && !table.has_property(state, "powered", "true"))
+            {
+                self.try_interact_block(dim, pos, state, name).await;
+            }
+        }
+    }
+
     /// Attempts to handle a non-sneaking block interaction (doors, trapdoors, fence gates,
     /// buttons). Returns `true` if the click was consumed.
     pub(super) async fn try_interact_block(
         &mut self,
-        entity_id: EntityId,
         dim: &str,
         pos: BlockPos,
         clicked_state: u32,
         name: &str,
     ) -> bool {
         let table = BlockStateTable::global();
+
+        if name == "minecraft:lever" {
+            let powered = table.has_property(clicked_state, "powered", "true");
+            self.set_world_block_in(
+                dim,
+                pos,
+                table.with_property(
+                    clicked_state,
+                    "powered",
+                    if powered { "false" } else { "true" },
+                ),
+            )
+            .await;
+            self.play_block_sound(dim, pos, "minecraft:block.lever.click");
+            return true;
+        }
 
         // 1. Wooden doors (iron_door only opens via redstone).
         if name.ends_with("_door") && name != "minecraft:iron_door" {
@@ -115,7 +195,6 @@ impl ServerLevel {
                 self.schedule_dim_tick(dim, pos, TickKind::Block, delay, TickPriority::High);
                 self.play_block_sound(dim, pos, "minecraft:block.stone_button.click_on");
             }
-            let _ = entity_id;
             return true;
         }
 

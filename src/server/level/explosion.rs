@@ -96,9 +96,10 @@ impl ServerLevel {
         self.blast_impulses(dim, owner, center, radius, false)
     }
 
-    pub(super) fn wind_burst(&mut self, dim: &str, center: Vec3) {
+    pub(super) async fn wind_burst(&mut self, dim: &str, center: Vec3) {
         let radius = 1.2_f32;
         let impulses = self.blast_impulses(dim, None, center, radius, true);
+        self.trigger_wind_blocks(dim, center, radius).await;
         let particle = crate::core::GameplayTables::global()
             .particle_type_id("minecraft:gust_emitter_small")
             .unwrap_or_default() as i32;

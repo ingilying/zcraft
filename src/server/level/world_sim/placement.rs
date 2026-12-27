@@ -167,14 +167,7 @@ impl ServerLevel {
                     return;
                 }
                 if name == "minecraft:lever" {
-                    let table = crate::core::BlockStateTable::global();
-                    let props = table.properties(clicked);
-                    let powered = props.iter().any(|(k, v)| k == "powered" && v == "true");
-                    if let Some(new_state) =
-                        table.state_id(&name, &[("powered".to_owned(), (!powered).to_string())])
-                    {
-                        self.set_world_block_in(&dim, pos, new_state).await;
-                    }
+                    self.try_interact_block(&dim, pos, clicked, &name).await;
                     self.send_to(
                         entity_id,
                         OutboundPacket::new(
@@ -395,10 +388,7 @@ impl ServerLevel {
                     );
                     return;
                 }
-                if self
-                    .try_interact_block(entity_id, &dim, pos, clicked, &name)
-                    .await
-                {
+                if self.try_interact_block(&dim, pos, clicked, &name).await {
                     self.send_to(
                         entity_id,
                         OutboundPacket::new(

@@ -716,3 +716,37 @@ async fn glide_collision_flag_requires_an_accepted_wall_contact() {
     }
     assert_eq!(level.entity_position(1).unwrap().x, 5.);
 }
+
+#[tokio::test]
+async fn wind_interacts_once_with_unpowered_mechanisms_without_breaking_them() {
+    let (mut level, _) = make_level();
+    let table = BlockStateTable::global();
+    set(&mut level, 4, 80, 0, block("minecraft:stone")).await;
+    let lever = table.with_property(block("minecraft:lever"), "facing", "east");
+    let locked = table.with_property(block("minecraft:oak_trapdoor"), "powered", "true");
+    for (x, y, z, state) in [
+        (3, 80, 1, lever),
+        (3, 81, 0, block("minecraft:stone_button")),
+        (3, 80, -1, block("minecraft:oak_trapdoor")),
+        (3, 79, 0, locked),
+        (4, 81, 0, block("minecraft:iron_trapdoor")),
+    ] {
+        set(&mut level, x, y, z, state).await;
+    }
+    level
+        .spawn_projectile_in(
+            DIM_OVERWORLD,
+            0,
+            ProjectileKind::WindCharge,
+            Vec3::new(3., 80.5, 0.5),
+            Vec3::new(1.5, 0., 0.),
+        )
+        .unwrap();
+    level.tick_projectiles().await;
+    let get = |x, y, z| level.get_world_block_sync(DIM_OVERWORLD, BlockPos::new(x, y, z));
+    assert_eq!(get(3, 80, 1), table.with_property(lever, "powered", "true"));
+    assert!(table.has_property(get(3, 81, 0), "powered", "true"));
+    assert!(table.has_property(get(3, 80, -1), "open", "true"));
+    assert_eq!(get(3, 79, 0), locked);
+    assert_eq!(get(4, 81, 0), block("minecraft:iron_trapdoor"));
+}

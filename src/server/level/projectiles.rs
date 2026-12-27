@@ -568,7 +568,7 @@ impl ServerLevel {
                         projectile_id,
                     );
                 }
-                self.wind_burst(&dim, position);
+                self.wind_burst(&dim, position).await;
             }
             ProjectileKind::FishingBobber | ProjectileKind::EnderEye => {}
             ProjectileKind::Snowball | ProjectileKind::Egg => {
