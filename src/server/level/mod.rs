@@ -1053,6 +1053,7 @@ impl ServerLevel {
 
         // 5. Block events (deduplicated FIFO, e.g. pistons)
         self.run_block_events().await;
+        self.tick_piston_moves().await;
         self.profile.mark(TickPhase::WorldSimulation);
 
         // 6. Entities & 7. Block entities (paused when all dimensions exceed emptyTime >= 300)

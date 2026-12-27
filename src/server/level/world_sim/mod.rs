@@ -344,6 +344,17 @@ impl ServerLevel {
     }
 
     pub async fn set_world_block_in(&mut self, dim_id: &str, pos: BlockPos, block_state_id: u32) {
+        self.set_world_block_in_inner(dim_id, pos, block_state_id, None)
+            .await;
+    }
+
+    async fn set_world_block_in_inner(
+        &mut self,
+        dim_id: &str,
+        pos: BlockPos,
+        block_state_id: u32,
+        piston_final: Option<u32>,
+    ) {
         if dim_id == "minecraft:the_nether"
             && GameRegistries::global()
                 .block_name_from_state(block_state_id)
@@ -374,6 +385,9 @@ impl ServerLevel {
             let mut chunk = handle.write().expect("chunk lock poisoned");
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
             if res.is_some() {
+                if let Some(state) = piston_final {
+                    chunk.piston_destinations.insert(pos, state);
+                }
                 sync_block_entity_for_block(
                     &mut chunk,
                     pos,

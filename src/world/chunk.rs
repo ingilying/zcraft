@@ -278,6 +278,8 @@ pub struct Chunk {
     min_y: i32,
     sections: Vec<ChunkSection>,
     block_entities: HashMap<BlockPos, BlockEntity>,
+    /// Final states of transient moving pistons. Cleared on any replacement.
+    pub(crate) piston_destinations: HashMap<BlockPos, u32>,
     dirty: bool,
     cached_packet: Option<Bytes>,
     /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).
@@ -316,6 +318,7 @@ impl Chunk {
                 .map(|_| ChunkSection::new_empty())
                 .collect(),
             block_entities: HashMap::new(),
+            piston_destinations: HashMap::new(),
             dirty: false,
             cached_packet: None,
             has_skylight: true,
@@ -334,6 +337,7 @@ impl Chunk {
             min_y,
             sections,
             block_entities: HashMap::new(),
+            piston_destinations: HashMap::new(),
             dirty: false,
             cached_packet: None,
             has_skylight: true,
@@ -428,6 +432,13 @@ impl Chunk {
         let (sec_idx, local_y) = self.section_coords(y)?;
         let old = self.sections[sec_idx].set_block(local_x & 15, local_y, local_z & 15, state_id);
         if old != state_id {
+            if !self.piston_destinations.is_empty() {
+                self.piston_destinations.remove(&BlockPos::new(
+                    self.pos.x * 16 + (local_x & 15) as i32,
+                    y,
+                    self.pos.z * 16 + (local_z & 15) as i32,
+                ));
+            }
             self.dirty = true;
             self.cached_packet = None;
             if self.block_light.is_some() || self.sky_light.is_some() {

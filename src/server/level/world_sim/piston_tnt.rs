@@ -3,12 +3,13 @@
 use uuid::Uuid;
 
 use super::super::ServerLevel;
-use super::super::dimension::BlockEvent;
+use super::super::dimension::{BlockEvent, PistonMove};
 use super::interactions::set_prop;
-use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
+use crate::core::{Aabb, BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
+use crate::entity::physics::resolve_block_movement;
 use crate::entity::{
-    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, PrimedTntBundle,
-    PrimedTntData, Transform, Velocity,
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, GameMode, LivingStats,
+    PlayerState, PrimedTntBundle, PrimedTntData, Transform, Velocity,
 };
 
 /// Vanilla piston push limit.
@@ -65,6 +66,19 @@ fn parse_direction(s: &str) -> Direction {
     }
 }
 
+fn moving_piston_state(dir: Direction, sticky: bool) -> Option<u32> {
+    crate::core::BlockStateTable::global().state_id(
+        "minecraft:moving_piston",
+        &[
+            ("facing".to_owned(), dir_to_facing_str(dir).to_owned()),
+            (
+                "type".to_owned(),
+                if sticky { "sticky" } else { "normal" }.to_owned(),
+            ),
+        ],
+    )
+}
+
 fn is_immovable_block(state_id: u32) -> bool {
     let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
         return false;
@@ -93,6 +107,7 @@ fn is_immovable_block(state_id: u32) -> bool {
             | "minecraft:beacon"
             | "minecraft:enchanting_table"
             | "minecraft:brewing_stand"
+            | "minecraft:moving_piston"
             | "minecraft:piston_head"
     ) {
         return true;
@@ -219,17 +234,24 @@ impl ServerLevel {
         let is_sticky = name == "minecraft:sticky_piston";
 
         if ev.event_id == PISTON_EVENT_EXTEND && !extended {
-            let Some(moved) = self.collect_piston_push_blocks(dim, ev.pos.relative(dir), dir)
+            let Some(mut moved) = self.collect_piston_push_blocks(dim, ev.pos.relative(dir), dir)
             else {
                 return;
             };
+            moved.retain(|(pos, _)| *pos != ev.pos);
             for &(bpos, _) in &moved {
                 self.set_world_block_in(dim, bpos, 0).await;
             }
+            let moving = moving_piston_state(dir, is_sticky);
+            let mut moves = Vec::new();
             for (bpos, bst) in moved {
-                self.set_world_block_in(dim, bpos.relative(dir), bst).await;
+                let destination = bpos.relative(dir);
+                if let Some(ms) = moving {
+                    self.set_world_block_in_inner(dim, destination, ms, Some(bst))
+                        .await;
+                }
+                moves.push((bpos, destination, bst));
             }
-
             let head_type = if is_sticky { "sticky" } else { "normal" };
             if let Some(head_state) = table.state_id(
                 "minecraft:piston_head",
@@ -239,8 +261,23 @@ impl ServerLevel {
                     ("short".to_owned(), "false".to_owned()),
                 ],
             ) {
-                self.set_world_block_in(dim, ev.pos.relative(dir), head_state)
-                    .await;
+                let destination = ev.pos.relative(dir);
+                if let Some(ms) = moving {
+                    self.set_world_block_in_inner(dim, destination, ms, Some(head_state))
+                        .await;
+                    moves.push((ev.pos, destination, head_state));
+                }
+            }
+            if let Some(dim_runtime) = self.dimensions.get_mut(dim) {
+                for (source, destination, moved_state) in moves {
+                    dim_runtime.runtime.piston_moves.push(PistonMove {
+                        source,
+                        destination,
+                        moved_state,
+                        movement: dir,
+                        progress: 0,
+                    });
+                }
             }
             set_prop(&mut props, "extended", "true".to_owned());
             if let Some(new_piston) = table.state_id(name, &props) {
@@ -253,6 +290,8 @@ impl ServerLevel {
                 .block_name_from_state(head_state)
                 .as_deref()
                 == Some("minecraft:piston_head")
+                || GameRegistries::global().block_name_static_from_state(head_state)
+                    == Some("minecraft:moving_piston")
             {
                 self.set_world_block_in(dim, head_pos, 0).await;
             }
@@ -260,14 +299,34 @@ impl ServerLevel {
                 let pull_pos = head_pos.relative(dir);
                 let pull_dir = dir.opposite();
                 let pull_state = self.get_world_block_sync(dim, pull_pos);
-                if pull_state != 0 && !is_immovable_block(pull_state) {
-                    if let Some(pulled) = self.collect_piston_push_blocks(dim, pull_pos, pull_dir) {
-                        for &(bpos, _) in &pulled {
-                            self.set_world_block_in(dim, bpos, 0).await;
-                        }
-                        for (bpos, bst) in pulled {
-                            self.set_world_block_in(dim, bpos.relative(pull_dir), bst)
+                if pull_state != 0
+                    && !is_immovable_block(pull_state)
+                    && let Some(mut pulled) =
+                        self.collect_piston_push_blocks(dim, pull_pos, pull_dir)
+                {
+                    pulled.retain(|(pos, _)| *pos != ev.pos);
+                    for &(bpos, _) in &pulled {
+                        self.set_world_block_in(dim, bpos, 0).await;
+                    }
+                    let moving = moving_piston_state(dir, true);
+                    let mut moves = Vec::new();
+                    for (bpos, bst) in pulled {
+                        let destination = bpos.relative(pull_dir);
+                        if let Some(ms) = moving {
+                            self.set_world_block_in_inner(dim, destination, ms, Some(bst))
                                 .await;
+                        }
+                        moves.push((bpos, destination, bst));
+                    }
+                    if let Some(dim_runtime) = self.dimensions.get_mut(dim) {
+                        for (source, destination, moved_state) in moves {
+                            dim_runtime.runtime.piston_moves.push(PistonMove {
+                                source,
+                                destination,
+                                moved_state,
+                                movement: pull_dir,
+                                progress: 0,
+                            });
                         }
                     }
                 }
@@ -275,6 +334,127 @@ impl ServerLevel {
             set_prop(&mut props, "extended", "false".to_owned());
             if let Some(new_piston) = table.state_id(name, &props) {
                 self.set_world_block_in(dim, ev.pos, new_piston).await;
+            }
+        }
+    }
+
+    /// Advances moving piston blocks two half-block steps and pushes entities
+    /// intersecting the moving shape. Each entity moves at most once per tick.
+    pub(in crate::server::level) async fn tick_piston_moves(&mut self) {
+        let dims: Vec<String> = self.dimensions.keys().cloned().collect();
+        // Mirrors Entity.limitPistonMovement: cumulative piston displacement per
+        // entity axis is clamped to ±0.51 within one game tick.
+        let mut piston_deltas: std::collections::HashMap<(EntityId, usize), f64> =
+            std::collections::HashMap::new();
+        for dim in dims {
+            let moves = self
+                .dimensions
+                .get_mut(&dim)
+                .map(|d| std::mem::take(&mut d.runtime.piston_moves))
+                .unwrap_or_default();
+            if moves.is_empty() {
+                continue;
+            }
+            let mut remaining = Vec::new();
+            let chunks = self.chunks_for_dimension(&dim);
+            for mut mv in moves {
+                // A replacement, unload or cancelled extension invalidates the move.
+                let Some(handle) = chunks.get_loaded_sync(mv.destination.chunk_pos()) else {
+                    continue;
+                };
+                if handle
+                    .read()
+                    .expect("chunk lock poisoned")
+                    .piston_destinations
+                    .get(&mv.destination)
+                    != Some(&mv.moved_state)
+                {
+                    continue;
+                }
+                // Half-block progress step; vanilla uses two ticks per block.
+                let step = mv.movement.step();
+                let delta = Vec3::new(
+                    f64::from(step.0) * 0.5,
+                    f64::from(step.1) * 0.5,
+                    f64::from(step.2) * 0.5,
+                );
+                // Sweep only the leading half of the moving block on this tick.
+                // The old destination-wide box pushed entities before contact.
+                let progress = f64::from(mv.progress);
+                let start = Vec3::new(
+                    f64::from(mv.source.x) + delta.x * progress,
+                    f64::from(mv.source.y) + delta.y * progress,
+                    f64::from(mv.source.z) + delta.z * progress,
+                );
+                let target_box = Aabb::new(
+                    start.x + if delta.x > 0. { 1. } else { delta.x },
+                    start.y + if delta.y > 0. { 1. } else { delta.y },
+                    start.z + if delta.z > 0. { 1. } else { delta.z },
+                    start.x + if delta.x < 0. { 0. } else { 1. + delta.x },
+                    start.y + if delta.y < 0. { 0. } else { 1. + delta.y },
+                    start.z + if delta.z < 0. { 0. } else { 1. + delta.z },
+                );
+                let honey = GameRegistries::global().block_name_static_from_state(mv.moved_state)
+                    == Some("minecraft:honey_block");
+                let carry_box = Aabb::new(
+                    start.x,
+                    start.y + 0.999,
+                    start.z,
+                    start.x + 1.,
+                    start.y + 2.,
+                    start.z + 1.,
+                );
+                for (ident, tf, col, living, player) in self.entities.query_mut::<(
+                    &EntityIdentity,
+                    &mut Transform,
+                    &Collider,
+                    Option<&LivingStats>,
+                    Option<&PlayerState>,
+                )>() {
+                    if ident.dimension != dim
+                        || living.is_some_and(|l| l.dead)
+                        || player.is_some_and(|p| p.game_mode == GameMode::Spectator)
+                    {
+                        continue;
+                    }
+                    let body = col.bounding_box(tf.position);
+                    if !body.intersects(&target_box) && !(honey && body.intersects(&carry_box)) {
+                        continue;
+                    }
+                    let axis = match mv.movement.axis() {
+                        crate::core::Axis::X => 0usize,
+                        crate::core::Axis::Y => 1,
+                        crate::core::Axis::Z => 2,
+                    };
+                    let amount = [delta.x, delta.y, delta.z][axis];
+                    let entry = piston_deltas.entry((ident.id, axis)).or_insert(0.0);
+                    let clamped = (*entry + amount).clamp(-0.51, 0.51);
+                    let applied = clamped - *entry;
+                    *entry = clamped;
+                    let mut push = Vec3::ZERO;
+                    match axis {
+                        0 => push.x = applied,
+                        1 => push.y = applied,
+                        _ => push.z = applied,
+                    }
+                    tf.position = Vec3::new(
+                        tf.position.x + push.x,
+                        tf.position.y + push.y,
+                        tf.position.z + push.z,
+                    );
+                    tf.dirty = true;
+                }
+
+                mv.progress += 1;
+                if mv.progress >= 2 {
+                    self.set_world_block_in(&dim, mv.destination, mv.moved_state)
+                        .await;
+                } else {
+                    remaining.push(mv);
+                }
+            }
+            if let Some(d) = self.dimensions.get_mut(&dim) {
+                d.runtime.piston_moves.extend(remaining);
             }
         }
     }
@@ -401,12 +581,13 @@ impl ServerLevel {
             let fallback_chunks = &self.chunks;
             let (world, cmd, pending_despawns) = self.entities.split_mut();
 
-            for (handle, (ident, tf, velocity, tnt)) in world.query_mut::<(
+            for (handle, (ident, tf, velocity, col, tnt)) in world.query_mut::<(
                 hecs::Entity,
                 (
                     &EntityIdentity,
                     &mut Transform,
                     &mut Velocity,
+                    &Collider,
                     &mut PrimedTntData,
                 ),
             )>() {
@@ -414,26 +595,38 @@ impl ServerLevel {
                 let dim = &ident.dimension;
                 let pos = tf.position;
                 let mut vel = velocity.0;
-                vel.y = (vel.y - 0.04) * 0.98;
-                let next_y = pos.y + vel.y;
-                let below = super::block_sync_in(
-                    dimensions,
-                    fallback_chunks,
-                    dim,
-                    BlockPos::new(
-                        pos.x.floor() as i32,
-                        next_y.floor() as i32,
-                        pos.z.floor() as i32,
-                    ),
+                // PrimedTnt applies gravity before moving, then air drag and a ground bounce.
+                vel.y -= 0.04;
+                let res =
+                    resolve_block_movement(col.bounding_box(pos), vel, 0., tf.on_ground, |p| {
+                        super::block_sync_in(dimensions, fallback_chunks, dim, p)
+                    });
+                let new_pos = Vec3::new(
+                    pos.x + res.delta.x,
+                    pos.y + res.delta.y,
+                    pos.z + res.delta.z,
                 );
-                let new_pos = if below != 0 && vel.y < 0.0 {
+                let want_x = vel.x;
+                let want_z = vel.z;
+                if res.horizontal_collision {
+                    if (res.delta.x - want_x).abs() > 1e-9 {
+                        vel.x = 0.0;
+                    }
+                    if (res.delta.z - want_z).abs() > 1e-9 {
+                        vel.z = 0.0;
+                    }
+                }
+                if res.vertical_collision {
                     vel.y = 0.0;
-                    Vec3::new(pos.x, next_y.floor() + 1.0, pos.z)
-                } else {
-                    Vec3::new(pos.x, next_y, pos.z)
-                };
+                }
+                let drag = f64::from(0.98_f32);
+                vel = Vec3::new(vel.x * drag, vel.y * drag, vel.z * drag);
+                if res.on_ground {
+                    vel = Vec3::new(vel.x * 0.7, vel.y * -0.5, vel.z * 0.7);
+                }
 
                 tf.position = new_pos;
+                tf.on_ground = res.on_ground;
                 velocity.0 = vel;
                 tf.dirty = true;
                 if tnt.fuse_ticks <= 1 {

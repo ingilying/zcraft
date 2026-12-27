@@ -101,6 +101,16 @@ impl AnvilIdMapper for RegistryAnvilMapper {
 
 /// Serializes a `Chunk` into a standard MC 26.3 (`DataVersion = 5023`) Anvil root `NbtCompound`.
 pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
+    // Save a completed move without advancing the live world's animation.
+    // The runtime queue is intentionally not needed when reopening this chunk.
+    if !chunk.piston_destinations.is_empty() {
+        let mut snapshot = chunk.clone();
+        for (pos, state) in std::mem::take(&mut snapshot.piston_destinations) {
+            let (x, _, z) = pos.section_local();
+            snapshot.set_block(x.into(), pos.y, z.into(), state);
+        }
+        return chunk_to_nbt(&snapshot, mapper);
+    }
     let min_section_y = chunk.min_y() >> 4;
     let mut root = NbtCompound::new();
     root.insert("DataVersion", NbtTag::Int(WORLD_VERSION));

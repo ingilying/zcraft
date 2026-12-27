@@ -259,6 +259,128 @@ async fn old_minecart_follows_curves_slopes_derails_and_collides() {
 }
 
 #[tokio::test]
+async fn pistons_move_blocks_in_two_steps_push_entities_and_carry_honey() {
+    let (mut level, handle) = make_level();
+    let _rx = join_player(&handle, 1, "Observer");
+    let _ = level
+        .chunks
+        .get_or_load_chunk(BlockPos::new(2, -48, 2).chunk_pos())
+        .await
+        .unwrap();
+    level.tick().await;
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    let stone = block("minecraft:stone");
+    let redstone = block("minecraft:redstone_block");
+    set(&mut level, 2, -48, 2, piston).await;
+    set(&mut level, 3, -48, 2, stone).await;
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(4.5, -48.0, 2.5))
+        .unwrap();
+    level.set_entity_active(pig, false);
+    level.set_entity_on_ground(pig, true);
+    set(&mut level, 1, -48, 2, redstone).await;
+    let mut moving_seen = false;
+    let mut positions = Vec::new();
+    for _ in 0..8 {
+        level.tick().await;
+        let moving = level.get_world_block_sync(DIM_OVERWORLD, BlockPos::new(4, -48, 2));
+        if GameRegistries::global()
+            .block_name_from_state(moving)
+            .as_deref()
+            == Some("minecraft:moving_piston")
+        {
+            moving_seen = true;
+        }
+        positions.push(level.entity_position(pig).unwrap().x);
+    }
+    assert!(
+        moving_seen,
+        "moving_piston must appear during 2-tick progress"
+    );
+    assert!(
+        level.entity_position(pig).unwrap().x > 4.5,
+        "piston must push entity {positions:?}"
+    );
+    assert_eq!(
+        GameRegistries::global()
+            .block_name_from_state(
+                level.get_world_block_sync(DIM_OVERWORLD, BlockPos::new(4, -48, 2))
+            )
+            .as_deref(),
+        Some("minecraft:stone")
+    );
+
+    // Honey block carries an entity standing on its top surface (floating so
+    // the floor is not part of the sticky structure).
+    let honey = block("minecraft:honey_block");
+    set(&mut level, 2, -47, 6, piston).await;
+    set(&mut level, 3, -47, 6, honey).await;
+    let top_pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(3.5, -46.0, 6.5))
+        .unwrap();
+    level.set_entity_active(top_pig, false);
+    level.set_entity_on_ground(top_pig, true);
+    set(&mut level, 1, -48, 6, redstone).await;
+    let _ = set(&mut level, 1, -47, 6, redstone).await;
+    for _ in 0..8 {
+        level.tick().await;
+    }
+    assert_eq!(
+        GameRegistries::global()
+            .block_name_from_state(
+                level.get_world_block_sync(DIM_OVERWORLD, BlockPos::new(4, -47, 6))
+            )
+            .as_deref(),
+        Some("minecraft:honey_block")
+    );
+    assert!(
+        level.entity_position(top_pig).unwrap().x > 4.0,
+        "honey carries entity: {:?}",
+        level.entity_position(top_pig)
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_piston_push_is_clamped_to_half_a_block_like_paper() {
+    let (mut level, handle) = make_level();
+    let _rx = join_player(&handle, 1, "Observer");
+    let _ = level
+        .chunks
+        .get_or_load_chunk(BlockPos::new(2, -47, 2).chunk_pos())
+        .await
+        .unwrap();
+    level.tick().await;
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    let stone = block("minecraft:stone");
+    let redstone = block("minecraft:redstone_block");
+    // Two adjacent moving blocks both enter the same wide entity's box.
+    set(&mut level, 2, -47, 2, piston).await;
+    set(&mut level, 2, -47, 3, piston).await;
+    set(&mut level, 3, -47, 2, stone).await;
+    set(&mut level, 3, -47, 3, stone).await;
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(4.2, -47.0, 2.9))
+        .unwrap();
+    level.set_entity_active(pig, false);
+    level.set_entity_on_ground(pig, true);
+    level.set_entity_position(pig, Vec3::new(4.0, -47.0, 2.9));
+    set(&mut level, 1, -47, 2, redstone).await;
+    set(&mut level, 1, -47, 3, redstone).await;
+    level.tick().await;
+    let moved = level.entity_position(pig).unwrap().x - 4.0;
+    assert!(
+        (0.5..=0.5101).contains(&moved),
+        "cumulative piston push must clamp to 0.51: {moved}"
+    );
+}
+
+#[tokio::test]
 async fn distant_mount() {
     let (mut level, h) = make_level();
     let _rx = join_player(&h, 1, "rider");
@@ -274,6 +396,72 @@ async fn distant_mount() {
 
     assert!(level.entity_position(1).unwrap().x < 10.);
 }
+#[tokio::test]
+async fn piston_replace() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "observer");
+    level.tick().await;
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    set(&mut level, 2, -48, 2, piston).await;
+    set(&mut level, 3, -48, 2, block("minecraft:stone")).await;
+    set(&mut level, 1, -48, 2, block("minecraft:redstone_block")).await;
+    let dest = BlockPos::new(4, -48, 2);
+    for _ in 0..8 {
+        level.tick().await;
+        if GameRegistries::global()
+            .block_name_static_from_state(level.get_world_block_sync(DIM_OVERWORLD, dest))
+            == Some("minecraft:moving_piston")
+        {
+            // Round-trip a save taken while only the placeholder exists.
+            let handle = level.chunks.get_loaded_sync(dest.chunk_pos()).unwrap();
+            {
+                use zcraft::world::{RegistryAnvilMapper, chunk_from_nbt, chunk_to_nbt};
+                let chunk = handle.read().unwrap();
+                let saved = chunk_to_nbt(&chunk, &RegistryAnvilMapper);
+                let loaded =
+                    chunk_from_nbt(&saved, &RegistryAnvilMapper, chunk.sections().len()).unwrap();
+                assert_eq!(loaded.get_block(4, -48, 2), block("minecraft:stone"));
+                assert_ne!(chunk.get_block(4, -48, 2), block("minecraft:stone"));
+            }
+            set(&mut level, 4, -48, 2, block("minecraft:diamond_block")).await;
+            level.tick().await;
+            let actual = level.get_world_block_sync(DIM_OVERWORLD, dest);
+            assert_eq!(actual, block("minecraft:diamond_block"));
+            return;
+        }
+    }
+    panic!("piston never entered its moving state")
+}
+#[tokio::test]
+async fn bare_head() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "observer");
+    level.tick().await;
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    set(&mut level, 2, -48, 2, piston).await;
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(3.5, -48., 2.5))
+        .unwrap();
+    level.set_entity_active(pig, false);
+    level.set_entity_on_ground(pig, true);
+    set(&mut level, 1, -48, 2, block("minecraft:redstone_block")).await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    let dest = level.get_world_block_sync(DIM_OVERWORLD, BlockPos::new(3, -48, 2));
+    assert_eq!(
+        GameRegistries::global().block_name_static_from_state(dest),
+        Some("minecraft:piston_head")
+    );
+    assert!(level.entity_position(pig).unwrap().x >= 4.);
+}
+
 #[tokio::test]
 async fn client_mount_requires_same_dimension_and_allows_nearby_boat() {
     let (mut level, h) = make_level();
