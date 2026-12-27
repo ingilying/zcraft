@@ -579,3 +579,102 @@ async fn reloaded_piston_finishes_only_its_remaining_half_step() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn validated_vehicle_motion_is_not_integrated_again() {
+    for kind in [VehicleKind::Boat, VehicleKind::Horse] {
+        let (mut level, h) = make_level();
+        let _rx = join_player(&h, 1, "rider");
+        level.tick().await;
+        let start = Vec3::new(4., -48., 4.);
+        let id = level.spawn_vehicle(DIM_OVERWORLD, kind, start);
+        assert!(level.mount_vehicle(1, id));
+        level.with_player_mut(1, |p| p.pending_teleport_id = None);
+        let position = Vec3::new(4., -48., 4.25);
+        h.send(LevelAction::PlayerPaddleBoat {
+            entity_id: 1,
+            left: true,
+            right: true,
+        });
+        h.send(LevelAction::PlayerMoveVehicle {
+            entity_id: 1,
+            position,
+            yaw: 0.,
+            pitch: 0.,
+            on_ground: true,
+        });
+        for _ in 0..2 {
+            level.tick().await;
+            assert_eq!(level.entity_position(id), Some(position));
+            assert_eq!(level.entity_position(1), Some(position));
+        }
+    }
+}
+
+#[tokio::test]
+async fn powered_cart_needs_a_backstop_and_accelerates_after_travel() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "watch");
+    level.tick().await;
+    let rail = state(
+        "minecraft:powered_rail",
+        &[("shape", "east_west"), ("powered", "true")],
+    );
+    set(&mut level, 6, -48, 6, rail).await;
+    let cart = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Minecart,
+        Vec3::new(6.5, -48., 6.5),
+    );
+    level.tick().await;
+    assert_eq!(level.entity_velocity(cart).unwrap().x, 0.);
+    set(&mut level, 5, -48, 6, block("minecraft:stone")).await;
+    level.tick().await;
+    assert_eq!(level.entity_position(cart).unwrap().x, 6.5);
+    assert_eq!(level.entity_velocity(cart).unwrap().x, 0.02);
+    level.tick().await;
+    assert!((level.entity_position(cart).unwrap().x - 6.52).abs() < 1e-6);
+    assert!((level.entity_velocity(cart).unwrap().x - 0.0792).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn cart_climbs_two_supported_slopes_and_cart_pair_exchanges_impulses_once() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "watch");
+    level.tick().await;
+    let slope = state("minecraft:rail", &[("shape", "ascending_east")]);
+    for i in 0..2 {
+        set(&mut level, 4 + i, -49 + i, 5, block("minecraft:stone")).await;
+        set(&mut level, 4 + i, -48 + i, 5, slope).await;
+    }
+    let cart = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Minecart,
+        Vec3::new(4.6, -48., 5.5),
+    );
+    level.set_entity_velocity(cart, Vec3::new(0.4, 0., 0.));
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    let pos = level.entity_position(cart).unwrap();
+    assert!(pos.x > 5.3 && pos.y > -46.7, "slope {pos:?}");
+    let rail = state("minecraft:rail", &[("shape", "east_west")]);
+    for x in 3..=7 {
+        set(&mut level, x, -48, 9, rail).await;
+    }
+    let a = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Minecart,
+        Vec3::new(4.3, -48., 9.5),
+    );
+    let b = level.spawn_vehicle(
+        DIM_OVERWORLD,
+        VehicleKind::Minecart,
+        Vec3::new(5.7, -48., 9.5),
+    );
+    level.set_entity_velocity(a, Vec3::new(0.25, 0., 0.));
+    level.set_entity_velocity(b, Vec3::new(-0.25, 0., 0.));
+    level.tick().await;
+    assert!((level.entity_velocity(a).unwrap().x + 0.002).abs() < 1e-6);
+    assert!((level.entity_velocity(b).unwrap().x - 0.002).abs() < 1e-6);
+}

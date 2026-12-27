@@ -670,10 +670,13 @@ async fn boats_float_horses_land_and_carts_stop_at_walls() {
         VehicleKind::Minecart,
         Vec3::new(8.5, -48., 4.5),
     );
+    // A stationary cart would kick away from the conductor. Drive into it
+    // explicitly to exercise wall clipping before the powered rail restarts it.
+    level.set_entity_velocity(cart, Vec3::new(0.2, 0., 0.));
     level.tick().await;
     assert!(level.entity_position(boat).unwrap().y > -47.55);
     assert!((level.entity_position(cart).unwrap().x - 8.51).abs() < 1e-6);
-    assert_eq!(level.entity_velocity(cart).unwrap().x, 0.);
+    assert_eq!(level.entity_velocity(cart).unwrap().x, -0.02);
     for _ in 0..16 {
         level.tick().await;
     }

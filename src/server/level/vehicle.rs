@@ -260,6 +260,7 @@ impl ServerLevel {
                 },
                 activation: ActivationState::default(),
                 vehicle: VehicleData {
+                    client_driven: false,
                     kind,
                     passenger_id: None,
                     left_paddle: false,
@@ -324,6 +325,7 @@ impl ServerLevel {
         }
         if let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id) {
             v.passenger_id = Some(player_id);
+            v.client_driven = false;
         }
         let pkt = OutboundPacket::new(
             ids::PLAY_CB_SET_PASSENGERS,
@@ -354,6 +356,7 @@ impl ServerLevel {
         let dismount_pos = self.find_dismount_position(player_id, vehicle_id);
         if let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id) {
             v.passenger_id = None;
+            v.client_driven = false;
             v.left_paddle = false;
             v.right_paddle = false;
             v.input_forward = false;
@@ -459,6 +462,11 @@ impl ServerLevel {
             .query_one::<(&Transform, &Collider, &EntityIdentity, &VehicleData)>(vehicle_id)
             .get()
             .ok()
+            .filter(|(_, _, id, v)| {
+                v.passenger_id == Some(entity_id)
+                    && id.dimension == self.entity_dimension(entity_id)
+                    && v.kind != VehicleKind::Minecart
+            })
             .map(|(tf, col, id, v)| (*tf, *col, id.dimension.clone(), v.kind))
         else {
             return;
@@ -532,6 +540,11 @@ impl ServerLevel {
                 ptf.dirty = true;
             }
         }
+        if let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id) {
+            v.client_driven = true;
+            v.horse_jump_pending = 0.;
+        }
+        self.entities.set_velocity(vehicle_id, Vec3::ZERO);
         // The controlling client already applied this move. Paper sends
         // ClientboundMoveVehiclePacket only on correction.
     }
@@ -624,6 +637,11 @@ impl ServerLevel {
                     }
                 }
             }
+            // Keep environment and ejection timers running, but never integrate
+            // the same paddle or horse input again after MoveVehicle takes over.
+            if vehicle.client_driven && vehicle.passenger_id.is_some() {
+                continue;
+            }
             let has_input = vehicle.left_paddle
                 || vehicle.right_paddle
                 || vehicle.input_forward
@@ -713,7 +731,7 @@ impl ServerLevel {
                 vehicle.kind == VehicleKind::Boat && !tf.on_ground && water == BoatWater::Dry;
             let mut vel = velocity.0;
             let mut on_ground = tf.on_ground;
-            let mut next_pos = pos;
+            let next_pos;
             if vehicle.kind == VehicleKind::Minecart {
                 let mut rail_bp = None;
                 for candidate in [bp, bp.offset(0, -1, 0)] {
@@ -758,30 +776,7 @@ impl ServerLevel {
                         vel.z = 0.0;
                     }
                     let speed_len = vel.x.hypot(vel.z);
-                    if powered {
-                        if speed_len > 0.01 {
-                            vel.x += vel.x / speed_len * 0.06;
-                            vel.z += vel.z / speed_len * 0.06;
-                        } else {
-                            let old_x = vel.x;
-                            match shape.as_str() {
-                                "east_west" | "ascending_east" | "ascending_west" => {
-                                    let sign = if old_x < 0.0 { -1.0 } else { 1.0 };
-                                    vel.x = sign * 0.06;
-                                    vel.z = 0.0;
-                                }
-                                "north_south" | "ascending_north" | "ascending_south" => {
-                                    vel.z = 0.06;
-                                    vel.x = 0.0;
-                                }
-                                _ => {
-                                    let inv = length.recip();
-                                    vel.x = x_d * inv * 0.02;
-                                    vel.z = z_d * inv * 0.02;
-                                }
-                            }
-                        }
-                    } else if name == "minecraft:powered_rail" && !powered {
+                    if name == "minecraft:powered_rail" && !powered {
                         if speed_len < 0.03 {
                             vel.x = 0.0;
                             vel.z = 0.0;
@@ -803,7 +798,16 @@ impl ServerLevel {
                         (vel.z * scale).clamp(-max_speed, max_speed),
                     );
                     let hit = resolve_block_movement(
-                        collider.bounding_box(Vec3::new(rx, ry, rz)),
+                        // On slopes the cart travels at the high exit before projection.
+                        collider.bounding_box(Vec3::new(
+                            rx,
+                            if shape.starts_with("ascending_") {
+                                f64::from(rail_pos.y) + 1.
+                            } else {
+                                ry
+                            },
+                            rz,
+                        )),
                         motion,
                         0.0,
                         true,
@@ -833,8 +837,11 @@ impl ServerLevel {
                     vel.x *= slow;
                     vel.z *= slow;
                     vel.y = 0.0;
-                    let new_bp =
-                        BlockPos::new(nx.floor() as i32, ny.floor() as i32, nz.floor() as i32);
+                    let new_bp = BlockPos::new(
+                        nx.floor() as i32,
+                        rail_pos.y + i32::from(shape.starts_with("ascending_")),
+                        nz.floor() as i32,
+                    );
                     let new_rail = [new_bp, new_bp.offset(0, -1, 0)].into_iter().find_map(|p| {
                         let s = cache.get_block(p);
                         GameRegistries::global()
@@ -854,6 +861,26 @@ impl ServerLevel {
                         nx = sx;
                         nz = sz;
                         ny = sy;
+                    }
+                    // OldMinecartBehavior applies powered acceleration after movement.
+                    if powered {
+                        let speed = vel.x.hypot(vel.z);
+                        if speed > 0.01 {
+                            vel.x += vel.x / speed * 0.06;
+                            vel.z += vel.z / speed * 0.06;
+                        } else {
+                            let mut conductor = |x, z| {
+                                crate::world::BlockLightTable::global()
+                                    .is_solid_render(cache.get_block(rail_pos.offset(x, 0, z)))
+                            };
+                            match shape.as_str() {
+                                "east_west" if conductor(-1, 0) => vel.x = 0.02,
+                                "east_west" if conductor(1, 0) => vel.x = -0.02,
+                                "north_south" if conductor(0, -1) => vel.z = 0.02,
+                                "north_south" if conductor(0, 1) => vel.z = -0.02,
+                                _ => {}
+                            }
+                        }
                     }
                     next_pos = Vec3::new(nx, ny, nz);
                     on_ground = true;
@@ -899,7 +926,7 @@ impl ServerLevel {
                 vel.x *= drag;
                 vel.z *= drag;
             }
-            if true {
+            {
                 let step = if vehicle.kind == VehicleKind::Horse {
                     1.
                 } else {
@@ -952,6 +979,7 @@ impl ServerLevel {
             }
         }
         // Minecart collisions push nearby entities and other carts.
+        let mut resolved_pairs = std::collections::HashSet::new();
         for (cart_id, dim, cart_pos, cart_vel) in minecart_moves {
             if cart_vel.x.hypot(cart_vel.z) < 0.1 {
                 continue;
@@ -996,6 +1024,10 @@ impl ServerLevel {
                         .get_comp::<VehicleData>(other)
                         .is_some_and(|v| v.kind == VehicleKind::Minecart);
                 if other_is_cart {
+                    if !resolved_pairs.insert((cart_id.min(other), cart_id.max(other))) {
+                        continue;
+                    }
+                    let cart_vel = self.entities.velocity(cart_id).unwrap_or(cart_vel);
                     let other_vel = self.entities.velocity(other).unwrap_or(Vec3::ZERO);
                     let xdd = (other_vel.x + cart_vel.x) / 2.0;
                     let zdd = (other_vel.z + cart_vel.z) / 2.0;

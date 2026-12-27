@@ -409,6 +409,8 @@ impl VehicleKind {
 /// Vehicle state attached to rideable entities.
 #[derive(Debug, Clone)]
 pub struct VehicleData {
+    /// The rider has started supplying validated MoveVehicle positions.
+    pub client_driven: bool,
     pub kind: VehicleKind,
     pub passenger_id: Option<EntityId>,
     pub left_paddle: bool,

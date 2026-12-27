@@ -838,6 +838,15 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
         )
         .unwrap();
     level.set_world_block(rail_pos, prail).await;
+    // A stationary cart needs a conductor opposite the launch direction.
+    level
+        .set_world_block(
+            rail_pos.offset(-1, 0, 0),
+            GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap(),
+        )
+        .await;
     let cart_id = level.spawn_vehicle(
         DIM_OVERWORLD,
         VehicleKind::Minecart,
