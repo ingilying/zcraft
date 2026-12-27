@@ -401,6 +401,17 @@ fn valid_destination(x: f64, y: f64, z: f64) -> bool {
         && (-30_000_000.0..30_000_000.0).contains(&z)
 }
 
+// Vec3Argument centers absolute integer X/Z. Explicit decimals (including .0)
+// preserve the requested coordinate, and the vertical axis is never centered.
+fn teleport_horizontal(raw: &str) -> Result<f64, std::num::ParseFloatError> {
+    let value = raw.parse::<f64>()?;
+    Ok(if raw.parse::<i64>().is_ok() {
+        value + 0.5
+    } else {
+        value
+    })
+}
+
 async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     // Support `/tp <dimension>` and `/tp <dimension> <x> <y> <z>`
     if let Some(&first) = args.first()
@@ -410,9 +421,9 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
             None
         } else if args.len() == 4 {
             let (Ok(x), Ok(y), Ok(z)) = (
-                args[1].parse::<f64>(),
+                teleport_horizontal(args[1]),
                 args[2].parse::<f64>(),
-                args[3].parse::<f64>(),
+                teleport_horizontal(args[3]),
             ) else {
                 send_reply(
                     level,
@@ -468,9 +479,9 @@ async fn handle_tp(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
         return;
     }
     let (Ok(x), Ok(y), Ok(z)) = (
-        args[0].parse::<f64>(),
+        teleport_horizontal(args[0]),
         args[1].parse::<f64>(),
-        args[2].parse::<f64>(),
+        teleport_horizontal(args[2]),
     ) else {
         send_reply(
             level,
@@ -830,6 +841,13 @@ fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
 mod tests {
     use super::*;
     use crate::protocol::PacketReader;
+
+    #[test]
+    fn horizontal_teleport_coordinates_center_only_integer_literals() {
+        for (raw, expected) in [("0", 0.5), ("-2", -1.5), ("-2.0", -2.), ("4.25", 4.25)] {
+            assert_eq!(teleport_horizontal(raw).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn command_tree_encodes_and_filters_by_permission() {

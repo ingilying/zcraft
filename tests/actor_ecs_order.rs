@@ -605,7 +605,10 @@ async fn same_dimension_teleport_and_spectator_mode_interrupt_actions() {
     });
     level.tick().await;
     assert!(level.mining_session(1).is_none());
-    assert_eq!(level.entity_position(1).unwrap().x, 5.);
+    assert_eq!(
+        level.entity_position(1),
+        Some(zcraft::core::Vec3::new(5.5, -48., 1.5))
+    );
     level
         .with_player_mut(1, |p| {
             p.inventory

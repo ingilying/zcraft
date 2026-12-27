@@ -1262,7 +1262,7 @@ async fn unloaded_chunk_policy_checks_margin_without_loading_or_blocking_tp() {
         level.tick().await;
         assert_eq!(level.entity_position(1), Some(target));
         execute_command(&mut level, 1, "tp 5000 90 8").await;
-        assert_eq!(level.entity_position(1), Some(Vec3::new(5000., 90., 8.)));
+        assert_eq!(level.entity_position(1), Some(Vec3::new(5000.5, 90., 8.5)));
     }
 }
 
@@ -1558,4 +1558,54 @@ async fn teleport_moves_the_player_ticket_before_ack_and_without_a_sweep() {
     h.send(LevelAction::PlayerLeave { entity_id: 1 });
     level.tick().await;
     assert_eq!(load(&mut level, previous), ChunkLoadLevel::Unloaded);
+}
+
+#[tokio::test]
+async fn remote_command_sends_position_before_streaming_the_destination() {
+    use zcraft::{
+        core::ChunkPos,
+        protocol::{PacketReader, packets::ids},
+    };
+    let (mut level, h) = make_level();
+    let (_, mut rx) = join_player(&h, 1, "Remote");
+    level.tick().await;
+    level.ops.insert("remote".into());
+    assert!(!level.chunks.is_loaded_sync(ChunkPos::new(256, 0)));
+    execute_command(&mut level, 1, "tp 4104 80 8").await;
+    let mut positioned = false;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            while let Ok(packet) = rx.try_recv() {
+                let mut r = PacketReader::new(&packet.body);
+                match packet.id {
+                    ids::PLAY_CB_PLAYER_POSITION => {
+                        let teleport_id = r.read_varint().unwrap();
+                        assert_eq!(r.read_vec3().unwrap(), Vec3::new(4104.5, 80., 8.5));
+                        positioned = true;
+                        h.send(LevelAction::PlayerAcceptTeleport {
+                            entity_id: 1,
+                            teleport_id,
+                        });
+                    }
+                    ids::PLAY_CB_LEVEL_CHUNK_WITH_LIGHT => {
+                        if (r.read_i32().unwrap(), r.read_i32().unwrap()) == (256, 0) {
+                            assert!(positioned);
+                            return;
+                        }
+                    }
+                    ids::PLAY_CB_CHUNK_BATCH_FINISHED => {
+                        h.send(LevelAction::PlayerChunkBatchReceived {
+                            entity_id: 1,
+                            desired_chunks_per_tick: 10.,
+                        })
+                    }
+                    _ => {}
+                }
+            }
+            level.tick().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("destination chunk never arrived");
 }
