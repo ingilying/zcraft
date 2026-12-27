@@ -339,7 +339,7 @@ impl ServerLevel {
     }
 
     /// Advances moving piston blocks two half-block steps and pushes entities
-    /// intersecting the moving shape. Each entity moves at most once per tick.
+    /// intersecting the moving shape. Displacements accumulate per axis.
     pub(in crate::server::level) async fn tick_piston_moves(&mut self) {
         let dims: Vec<String> = self.dimensions.keys().cloned().collect();
         // Mirrors Entity.limitPistonMovement: cumulative piston displacement per
@@ -386,30 +386,46 @@ impl ServerLevel {
                     f64::from(mv.source.y) + delta.y * progress,
                     f64::from(mv.source.z) + delta.z * progress,
                 );
-                let target_box = Aabb::new(
-                    start.x + if delta.x > 0. { 1. } else { delta.x },
-                    start.y + if delta.y > 0. { 1. } else { delta.y },
-                    start.z + if delta.z > 0. { 1. } else { delta.z },
-                    start.x + if delta.x < 0. { 0. } else { 1. + delta.x },
-                    start.y + if delta.y < 0. { 0. } else { 1. + delta.y },
-                    start.z + if delta.z < 0. { 0. } else { 1. + delta.z },
-                );
-                let honey = GameRegistries::global().block_name_static_from_state(mv.moved_state)
-                    == Some("minecraft:honey_block");
+                let axis = match mv.movement.axis() {
+                    crate::core::Axis::X => 0,
+                    crate::core::Axis::Y => 1,
+                    crate::core::Axis::Z => 2,
+                };
+                let amount = [delta.x, delta.y, delta.z][axis];
+                let name = GameRegistries::global().block_name_static_from_state(mv.moved_state);
+                let honey = name == Some("minecraft:honey_block") && axis != 1;
+                let slime = name == Some("minecraft:slime_block");
+                let sweeps: Vec<_> = crate::world::BlockCollisionTable::global()
+                    .boxes(mv.moved_state)
+                    .iter()
+                    .map(|b| {
+                        let mut lo = [start.x + b[0], start.y + b[1], start.z + b[2]];
+                        let mut hi = [start.x + b[3], start.y + b[4], start.z + b[5]];
+                        if amount > 0. {
+                            lo[axis] = hi[axis];
+                            hi[axis] += amount;
+                        } else {
+                            hi[axis] = lo[axis];
+                            lo[axis] += amount;
+                        }
+                        Aabb::new(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+                    })
+                    .collect();
                 let carry_box = Aabb::new(
                     start.x,
-                    start.y + 0.999,
+                    start.y + 0.9374,
                     start.z,
                     start.x + 1.,
                     start.y + 2.,
                     start.z + 1.,
                 );
-                for (ident, tf, col, living, player) in self.entities.query_mut::<(
+                for (ident, tf, col, living, player, velocity) in self.entities.query_mut::<(
                     &EntityIdentity,
                     &mut Transform,
                     &Collider,
                     Option<&LivingStats>,
                     Option<&PlayerState>,
+                    Option<&mut Velocity>,
                 )>() {
                     if ident.dimension != dim
                         || living.is_some_and(|l| l.dead)
@@ -418,15 +434,47 @@ impl ServerLevel {
                         continue;
                     }
                     let body = col.bounding_box(tf.position);
-                    if !body.intersects(&target_box) && !(honey && body.intersects(&carry_box)) {
+                    let depth = sweeps
+                        .iter()
+                        .filter(|s| body.intersects(s))
+                        .map(|s| {
+                            if amount > 0. {
+                                [
+                                    s.max_x - body.min_x,
+                                    s.max_y - body.min_y,
+                                    s.max_z - body.min_z,
+                                ][axis]
+                            } else {
+                                [
+                                    body.max_x - s.min_x,
+                                    body.max_y - s.min_y,
+                                    body.max_z - s.min_z,
+                                ][axis]
+                            }
+                        })
+                        .fold(0.0_f64, f64::max);
+                    let amount = if depth > 0. {
+                        if slime
+                            && player.is_none()
+                            && let Some(velocity) = velocity
+                        {
+                            match axis {
+                                0 => velocity.0.x = amount.signum(),
+                                1 => velocity.0.y = amount.signum(),
+                                _ => velocity.0.z = amount.signum(),
+                            }
+                        }
+                        amount.signum() * (depth.min(0.5) + 0.01)
+                    } else if honey
+                        && tf.on_ground
+                        && body.intersects(&carry_box)
+                        && (start.x..=start.x + 1.).contains(&tf.position.x)
+                        && (start.z..=start.z + 1.).contains(&tf.position.z)
+                    {
+                        amount
+                    } else {
                         continue;
-                    }
-                    let axis = match mv.movement.axis() {
-                        crate::core::Axis::X => 0usize,
-                        crate::core::Axis::Y => 1,
-                        crate::core::Axis::Z => 2,
                     };
-                    let amount = [delta.x, delta.y, delta.z][axis];
                     let entry = piston_deltas.entry((ident.id, axis)).or_insert(0.0);
                     let clamped = (*entry + amount).clamp(-0.51, 0.51);
                     let applied = clamped - *entry;
@@ -437,6 +485,10 @@ impl ServerLevel {
                         1 => push.y = applied,
                         _ => push.z = applied,
                     }
+                    let push = resolve_block_movement(body, push, 0., tf.on_ground, |p| {
+                        super::block_sync_in(&self.dimensions, &self.chunks, &dim, p)
+                    })
+                    .delta;
                     tf.position = Vec3::new(
                         tf.position.x + push.x,
                         tf.position.y + push.y,

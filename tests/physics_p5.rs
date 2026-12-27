@@ -487,3 +487,38 @@ async fn client_mount_requires_same_dimension_and_allows_nearby_boat() {
         Some(Some(boat))
     );
 }
+
+#[tokio::test]
+async fn slime_launch_preserves_tangential_speed_and_piston_push_stops_at_wall() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "observer");
+    level.tick().await;
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    set(&mut level, 2, -46, 2, piston).await;
+    set(&mut level, 3, -46, 2, block("minecraft:slime_block")).await;
+    set(&mut level, 5, -46, 2, block("minecraft:obsidian")).await;
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(4.5, -46., 2.5))
+        .unwrap();
+    level.set_entity_active(pig, false);
+    set(&mut level, 2, -46, 7, piston).await;
+    set(&mut level, 3, -46, 7, block("minecraft:slime_block")).await;
+    let launched = level
+        .spawn_mob(MobKind::Pig, Vec3::new(4.5, -46., 7.5))
+        .unwrap();
+    level.set_entity_velocity(launched, Vec3::new(0., 0.1, 0.2));
+    set(&mut level, 1, -46, 7, block("minecraft:redstone_block")).await;
+    set(&mut level, 1, -46, 2, block("minecraft:redstone_block")).await;
+    level.tick().await;
+    // The mob travel step integrates the piston velocity before drag.
+    let pos = level.entity_position(launched).unwrap();
+    assert!(
+        (pos.x - 5.96).abs() < 1e-5 && (pos.y + 45.9).abs() < 1e-5 && (pos.z - 7.7).abs() < 1e-5,
+        "launch {pos:?}"
+    );
+    let x = level.entity_position(pig).unwrap().x;
+    assert!((x - 4.55).abs() < 1e-5, "wall clip {x}");
+}
