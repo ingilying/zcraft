@@ -419,8 +419,11 @@ fn vanilla_classes_read_zcraft_block_entities_and_enchanted_items() {
         chunk.set_block_entity(
             BlockPos::new(3, -48, 1),
             BlockEntity::Furnace {
+                id: "minecraft:furnace",
                 burn_time: 1200,
                 cook_time: 80,
+                lit_total_time: 1600,
+                cooking_total_time: 200,
                 items: [
                     ItemStack::from_name("minecraft:raw_iron", 4).unwrap(),
                     ItemStack::from_name("minecraft:coal", 2).unwrap(),

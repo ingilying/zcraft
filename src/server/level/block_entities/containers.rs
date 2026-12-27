@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use crate::api::{InventoryCloseEvent, InventoryOpenEvent};
 use crate::core::{BlockPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::menu::{
-    ClickOutcome, OpenMenu, OpenMenuKind, click_menu_slots, consume_crafting_grid,
-    move_item_stack_to,
+    ClickOutcome, OpenMenu, OpenMenuKind, click_furnace_menu_slots, click_menu_slots,
+    consume_crafting_grid, move_item_stack_to,
 };
 use crate::entity::{
     EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, PlayerState, Transform,
@@ -673,9 +673,10 @@ impl ServerLevel {
                 }
                 return true;
             }
-            OpenMenuKind::Furnace { .. } => {
+            OpenMenuKind::Furnace { recipe_kind, .. } => {
+                let recipe_kind = *recipe_kind;
                 let output_before = slots.get(2).map(|s| s.count).unwrap_or(0);
-                let outcome = click_menu_slots(
+                let outcome = click_furnace_menu_slots(
                     &mut slots,
                     Some(&mut offhand),
                     &mut carried,
@@ -684,10 +685,22 @@ impl ServerLevel {
                     button,
                     mode,
                     creative,
-                    0,
-                    2,
-                    3,
                     &policies,
+                    |stack| {
+                        if stack.is_empty() {
+                            return false;
+                        }
+                        GameRegistries::global()
+                            .items
+                            .get_key_by_id(stack.item_id)
+                            .is_some_and(|name| {
+                                let name = name.to_string();
+                                self.gameplay_data
+                                    .recipes
+                                    .match_smelting(recipe_kind, &name, &self.gameplay_data.tags)
+                                    .is_some()
+                            })
+                    },
                 );
                 let output_after = slots.get(2).map(|s| s.count).unwrap_or(0);
                 let taken_output = output_before.saturating_sub(output_after);
@@ -892,17 +905,26 @@ impl ServerLevel {
                 let existing = self.read_block_entity(dim, *pos).await;
                 let be = match existing {
                     Some(BlockEntity::Furnace {
+                        id,
                         burn_time,
                         cook_time,
+                        lit_total_time,
+                        cooking_total_time,
                         ..
                     }) => BlockEntity::Furnace {
+                        id,
                         burn_time,
                         cook_time,
+                        lit_total_time,
+                        cooking_total_time,
                         items,
                     },
                     _ => BlockEntity::Furnace {
+                        id: "minecraft:furnace",
                         burn_time: 0,
                         cook_time: 0,
+                        lit_total_time: 0,
+                        cooking_total_time: 0,
                         items,
                     },
                 };

@@ -7,6 +7,38 @@ use crate::entity::{EntityId, EntityIdentity, ItemStack, PlayerState};
 use crate::protocol::packets::{encode_container_set_data, encode_container_set_slot, ids};
 use crate::world::block_entity::BlockEntity;
 
+/// Toggles only the `lit` property on a furnace-like block state, preserving `facing`.
+fn furnace_lit_state(state: u32, is_lit: bool) -> u32 {
+    BlockStateTable::global().with_property(state, "lit", if is_lit { "true" } else { "false" })
+}
+
+/// Vanilla furnace data slots: 0 fuel ticks left, 1 fuel ticks total, 2 cook ticks spent,
+/// 3 cook ticks total.
+pub(crate) fn furnace_data_properties(
+    burn_time: i32,
+    lit_total_time: i32,
+    cook_time: i32,
+    cooking_total_time: i32,
+) -> [(i16, i16); 4] {
+    let clamp = |value: i32| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    [
+        (0, clamp(burn_time)),
+        (1, clamp(lit_total_time)),
+        (2, clamp(cook_time)),
+        (3, clamp(cooking_total_time)),
+    ]
+}
+
+/// Total cook ticks for a recipe. Blast furnaces and smokers run at 2x speed.
+pub(crate) fn furnace_cook_total(recipe_kind: &str, recipe_cooking_time: u32) -> i32 {
+    let divisor = match recipe_kind {
+        "minecraft:blasting" | "minecraft:smoking" => 2,
+        _ => 1,
+    };
+    let total = recipe_cooking_time.div_ceil(divisor).max(1);
+    total.min(i32::MAX as u32) as i32
+}
+
 use super::super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
@@ -25,12 +57,16 @@ impl ServerLevel {
         let Some(BlockEntity::Furnace {
             burn_time,
             cook_time,
+            lit_total_time,
+            cooking_total_time,
             ..
         }) = self.read_block_entity(&dim, pos).await
         else {
             return;
         };
-        for (prop, value) in [(0i16, burn_time), (1, 200), (2, cook_time), (3, 200)] {
+        for (prop, value) in
+            furnace_data_properties(burn_time, lit_total_time, cook_time, cooking_total_time)
+        {
             self.send_to(
                 entity_id,
                 OutboundPacket::new(
@@ -62,8 +98,11 @@ impl ServerLevel {
                 continue;
             };
             let BlockEntity::Furnace {
+                id: _,
                 mut burn_time,
                 mut cook_time,
+                mut lit_total_time,
+                mut cooking_total_time,
                 mut items,
             } = be
             else {
@@ -88,13 +127,16 @@ impl ServerLevel {
                     let _ = state;
                     "minecraft:smelting"
                 });
+            let block_state = self.get_world_block_in(&dim, pos).await;
+            let block_name = GameRegistries::global().block_name_from_state(block_state);
+            let id = match block_name.as_deref() {
+                Some("minecraft:blast_furnace") => "minecraft:blast_furnace",
+                Some("minecraft:smoker") => "minecraft:smoker",
+                _ => "minecraft:furnace",
+            };
             let recipe_kind = if recipe_kind == "minecraft:smelting" {
                 // Derive from the block in the world for unopened active furnaces.
-                let state = self.get_world_block_in(&dim, pos).await;
-                match GameRegistries::global()
-                    .block_name_from_state(state)
-                    .as_deref()
-                {
+                match block_name.as_deref() {
                     Some("minecraft:blast_furnace") => "minecraft:blasting",
                     Some("minecraft:smoker") => "minecraft:smoking",
                     _ => "minecraft:smelting",
@@ -129,27 +171,41 @@ impl ServerLevel {
             if burn_time > 0 {
                 burn_time -= 1;
             }
-            if burn_time == 0 && can_smelt {
+            if burn_time == 0 {
                 let fuel_id = items[1].item_id;
                 let fuel_ticks = if items[1].is_empty() {
                     0
                 } else {
                     GameplayTables::global().item_fuel_ticks(fuel_id)
                 };
-                if fuel_ticks > 0 {
-                    items[1].split(1);
-                    burn_time = fuel_ticks.min(i16::MAX as u32) as i16;
+                if can_smelt && fuel_ticks > 0 {
+                    let fuel = items[1].split(1);
+                    if items[1].is_empty()
+                        && GameRegistries::global()
+                            .items
+                            .get_key_by_id(fuel.item_id)
+                            .is_some_and(|k| k.to_string() == "minecraft:lava_bucket")
+                    {
+                        items[1] = ItemStack::from_name("minecraft:bucket", 1).expect("bucket");
+                    }
+                    burn_time = fuel_ticks.min(i32::MAX as u32) as i32;
+                    lit_total_time = burn_time;
+                } else {
+                    lit_total_time = 0;
+                    cook_time = 0;
                 }
             }
             let mut smelted = false;
             if burn_time > 0 && can_smelt {
-                cook_time += 1;
                 let total = recipe_result
                     .as_ref()
-                    .map(|(_, _, cooking)| *cooking as i16)
-                    .unwrap_or(200)
-                    .max(1);
-                if cook_time >= total {
+                    .map(|(_, _, cooking)| furnace_cook_total(recipe_kind, *cooking))
+                    .unwrap_or(200);
+                if cook_time == 0 || cooking_total_time <= 0 {
+                    cooking_total_time = total;
+                }
+                cook_time += 1;
+                if cook_time >= cooking_total_time {
                     if let Some((result_id, count, _)) = &recipe_result
                         && let Some(result_stack) = ItemStack::from_name(result_id, *count)
                     {
@@ -163,34 +219,30 @@ impl ServerLevel {
                                 .min(items[2].max_stack_size());
                         }
                         cook_time = 0;
+                        cooking_total_time = total;
                         smelted = true;
                     }
                 }
-            } else if burn_time <= 0 {
+            } else {
                 cook_time = 0;
+                if burn_time <= 0 {
+                    cooking_total_time = 0;
+                }
             }
             let is_lit = burn_time > 0;
             if was_lit != is_lit {
                 let state = self.get_world_block_in(&dim, pos).await;
-                if let Some(name) = GameRegistries::global().block_name_from_state(state)
-                    && let Some(new_state) = BlockStateTable::global().state_id(
-                        &name,
-                        &[(
-                            "lit".to_owned(),
-                            if is_lit {
-                                "true".to_owned()
-                            } else {
-                                "false".to_owned()
-                            },
-                        )],
-                    )
-                {
+                let new_state = furnace_lit_state(state, is_lit);
+                if new_state != state {
                     self.set_world_block_in(&dim, pos, new_state).await;
                 }
             }
             be = BlockEntity::Furnace {
+                id,
                 burn_time,
                 cook_time,
+                lit_total_time,
+                cooking_total_time,
                 items: items.clone(),
             };
             self.write_block_entity(&dim, pos, be).await;
@@ -200,7 +252,12 @@ impl ServerLevel {
                 if smelted_xp {
                     self.add_xp(viewer_id, 1);
                 }
-                for (prop, value) in [(0i16, burn_time), (1, 200), (2, cook_time), (3, 200)] {
+                for (prop, value) in furnace_data_properties(
+                    burn_time,
+                    lit_total_time,
+                    cook_time,
+                    cooking_total_time,
+                ) {
                     self.send_to(
                         viewer_id,
                         OutboundPacket::new(
@@ -230,6 +287,54 @@ impl ServerLevel {
             if burn_time == 0 && !can_smelt && items[0].is_empty() && items[1].is_empty() {
                 self.unmark_furnace_active(&dim, pos);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn furnace_data_slots_reflect_real_totals() {
+        assert_eq!(
+            furnace_data_properties(1599, 1600, 12, 200),
+            [(0, 1599), (1, 1600), (2, 12), (3, 200)]
+        );
+        assert_eq!(
+            furnace_data_properties(19999, 20000, 0, 0),
+            [(0, 19999), (1, 20000), (2, 0), (3, 0)]
+        );
+        assert_eq!(
+            furnace_data_properties(99, 100, 1, 100),
+            [(0, 99), (1, 100), (2, 1), (3, 100)]
+        );
+    }
+
+    #[test]
+    fn cooking_totals_match_furnace_speed() {
+        assert_eq!(furnace_cook_total("minecraft:smelting", 200), 200);
+        assert_eq!(furnace_cook_total("minecraft:blasting", 200), 100);
+        assert_eq!(furnace_cook_total("minecraft:smoking", 200), 100);
+    }
+
+    #[test]
+    fn lit_toggle_preserves_furnace_facing() {
+        let table = BlockStateTable::global();
+        for block in [
+            "minecraft:furnace",
+            "minecraft:blast_furnace",
+            "minecraft:smoker",
+        ] {
+            let state = table
+                .state_id_from_str_pairs(block, &[("facing", "east"), ("lit", "false")])
+                .expect("furnace-like state");
+            let lit = furnace_lit_state(state, true);
+            assert_eq!(table.get_property(lit, "facing"), Some("east"));
+            assert_eq!(table.get_property(lit, "lit"), Some("true"));
+            let unlit = furnace_lit_state(lit, false);
+            assert_eq!(table.get_property(unlit, "facing"), Some("east"));
+            assert_eq!(table.get_property(unlit, "lit"), Some("false"));
         }
     }
 }

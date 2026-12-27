@@ -100,8 +100,11 @@ impl ServerLevel {
                             }
                         }
                         BlockEntity::Furnace {
+                            id,
                             burn_time,
                             cook_time,
+                            lit_total_time,
+                            cooking_total_time,
                             items: mut f_items,
                         } if !f_items[2].is_empty() && hopper_can_accept(&items, &f_items[2]) => {
                             // Hoppers beneath a furnace extract finished output from slot 2.
@@ -112,8 +115,11 @@ impl ServerLevel {
                                 &dim,
                                 above_pos,
                                 BlockEntity::Furnace {
+                                    id,
                                     burn_time,
                                     cook_time,
+                                    lit_total_time,
+                                    cooking_total_time,
                                     items: f_items,
                                 },
                             )
@@ -162,8 +168,11 @@ impl ServerLevel {
                             }
                         }
                         BlockEntity::Furnace {
+                            id,
                             burn_time,
                             cook_time,
+                            lit_total_time,
+                            cooking_total_time,
                             items: mut furnace_items,
                         } => {
                             let candidate = items[source_slot].clone();
@@ -214,8 +223,11 @@ impl ServerLevel {
                                     &dim,
                                     target_pos,
                                     BlockEntity::Furnace {
+                                        id,
                                         burn_time,
                                         cook_time,
+                                        lit_total_time,
+                                        cooking_total_time,
                                         items: furnace_items,
                                     },
                                 )

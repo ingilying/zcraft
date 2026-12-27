@@ -20,8 +20,13 @@ pub enum BlockEntity {
         back_lines: [String; 4],
     },
     Furnace {
-        burn_time: i16,
-        cook_time: i16,
+        /// Block entity type id (`minecraft:furnace`, `minecraft:blast_furnace`, or
+        /// `minecraft:smoker`) preserved across save/load.
+        id: &'static str,
+        burn_time: i32,
+        cook_time: i32,
+        lit_total_time: i32,
+        cooking_total_time: i32,
         /// `0 = input`, `1 = fuel`, `2 = output`.
         items: [ItemStack; 3],
     },
@@ -65,8 +70,11 @@ impl BlockEntity {
 
     pub fn new_furnace() -> Self {
         Self::Furnace {
+            id: "minecraft:furnace",
             burn_time: 0,
             cook_time: 0,
+            lit_total_time: 0,
+            cooking_total_time: 0,
             items: [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()],
         }
     }
@@ -96,7 +104,7 @@ impl BlockEntity {
         match self {
             Self::Chest { .. } => "minecraft:chest",
             Self::Sign { .. } => "minecraft:sign",
-            Self::Furnace { .. } => "minecraft:furnace",
+            Self::Furnace { id, .. } => id,
             Self::Hopper { .. } => "minecraft:hopper",
             Self::BrewingStand { .. } => "minecraft:brewing_stand",
             Self::Beacon { .. } => "minecraft:beacon",
@@ -133,10 +141,15 @@ impl BlockEntity {
             Self::Furnace {
                 burn_time,
                 cook_time,
+                lit_total_time,
+                cooking_total_time,
                 items,
+                ..
             } => {
-                tag.insert("lit_time_remaining", NbtTag::Short(*burn_time));
-                tag.insert("cooking_time_spent", NbtTag::Short(*cook_time));
+                tag.insert("lit_time_remaining", NbtTag::Int(*burn_time));
+                tag.insert("lit_total_time", NbtTag::Int(*lit_total_time));
+                tag.insert("cooking_time_spent", NbtTag::Int(*cook_time));
+                tag.insert("cooking_total_time", NbtTag::Int(*cooking_total_time));
                 let list = items
                     .iter()
                     .enumerate()
@@ -217,9 +230,21 @@ impl BlockEntity {
                     back_lines,
                 }
             }
-            "minecraft:furnace" => {
-                let burn_time = tag.get_short("lit_time_remaining").unwrap_or(0);
-                let cook_time = tag.get_short("cooking_time_spent").unwrap_or(0);
+            "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
+                let furnace_id: &'static str = match id {
+                    "minecraft:blast_furnace" => "minecraft:blast_furnace",
+                    "minecraft:smoker" => "minecraft:smoker",
+                    _ => "minecraft:furnace",
+                };
+                let read_tick = |key: &str| {
+                    tag.get_int(key)
+                        .or_else(|| tag.get_short(key).map(i32::from))
+                        .unwrap_or(0)
+                };
+                let burn_time = read_tick("lit_time_remaining");
+                let lit_total_time = read_tick("lit_total_time");
+                let cook_time = read_tick("cooking_time_spent");
+                let cooking_total_time = read_tick("cooking_total_time");
                 let mut items = [ItemStack::empty(), ItemStack::empty(), ItemStack::empty()];
                 if let Some(list) = tag.get_list("Items") {
                     for entry in list {
@@ -232,8 +257,11 @@ impl BlockEntity {
                     }
                 }
                 Self::Furnace {
+                    id: furnace_id,
                     burn_time,
                     cook_time,
+                    lit_total_time,
+                    cooking_total_time,
                     items,
                 }
             }
@@ -378,8 +406,11 @@ mod tests {
         assert_eq!(BlockEntity::from_nbt(&decoded_disk), Some((pos, sign)));
 
         let furnace = BlockEntity::Furnace {
+            id: "minecraft:furnace",
             burn_time: 200,
             cook_time: 45,
+            lit_total_time: 1600,
+            cooking_total_time: 200,
             items: [
                 ItemStack::from_name("minecraft:raw_iron", 8).unwrap(),
                 ItemStack::from_name("minecraft:coal", 4).unwrap(),
@@ -390,5 +421,76 @@ mod tests {
             BlockEntity::from_nbt(&furnace.to_nbt(pos)),
             Some((pos, furnace))
         );
+    }
+
+    #[test]
+    fn furnace_nbt_uses_int_totals_and_preserves_block_entity_id() {
+        let pos = BlockPos::new(1, 2, 3);
+        for id in [
+            "minecraft:furnace",
+            "minecraft:blast_furnace",
+            "minecraft:smoker",
+        ] {
+            let furnace = BlockEntity::Furnace {
+                id,
+                burn_time: 1599,
+                cook_time: 37,
+                lit_total_time: 1600,
+                cooking_total_time: 100,
+                items: [
+                    ItemStack::from_name("minecraft:raw_iron", 2).unwrap(),
+                    ItemStack::empty(),
+                    ItemStack::empty(),
+                ],
+            };
+            let nbt = furnace.to_nbt(pos);
+            assert_eq!(nbt.get_string("id"), Some(id));
+            assert!(matches!(
+                nbt.get("lit_time_remaining"),
+                Some(NbtTag::Int(1599))
+            ));
+            assert!(matches!(nbt.get("lit_total_time"), Some(NbtTag::Int(1600))));
+            assert!(matches!(
+                nbt.get("cooking_time_spent"),
+                Some(NbtTag::Int(37))
+            ));
+            assert!(matches!(
+                nbt.get("cooking_total_time"),
+                Some(NbtTag::Int(100))
+            ));
+            assert_eq!(BlockEntity::from_nbt(&nbt), Some((pos, furnace)));
+        }
+    }
+
+    #[test]
+    fn furnace_nbt_reads_legacy_short_times() {
+        let pos = BlockPos::new(4, 5, 6);
+        let mut nbt = NbtCompound::new();
+        nbt.insert("id", NbtTag::String("minecraft:furnace".to_owned()));
+        nbt.insert("x", NbtTag::Int(pos.x));
+        nbt.insert("y", NbtTag::Int(pos.y));
+        nbt.insert("z", NbtTag::Int(pos.z));
+        nbt.insert("lit_time_remaining", NbtTag::Short(1200));
+        nbt.insert("cooking_time_spent", NbtTag::Short(80));
+        let Some((
+            decoded_pos,
+            BlockEntity::Furnace {
+                id,
+                burn_time,
+                cook_time,
+                lit_total_time,
+                cooking_total_time,
+                ..
+            },
+        )) = BlockEntity::from_nbt(&nbt)
+        else {
+            panic!("legacy furnace NBT must decode");
+        };
+        assert_eq!(decoded_pos, pos);
+        assert_eq!(id, "minecraft:furnace");
+        assert_eq!(burn_time, 1200);
+        assert_eq!(cook_time, 80);
+        assert_eq!(lit_total_time, 0);
+        assert_eq!(cooking_total_time, 0);
     }
 }

@@ -1003,6 +1003,67 @@ pub fn click_menu_slots(
     )
 }
 
+/// Furnace-specific quick-move (`AbstractFurnaceMenu::quickMoveStack`) preserving generic slot
+/// click state machine for everything else.
+pub fn click_furnace_menu_slots<F>(
+    slots: &mut [ItemStack],
+    offhand: Option<&mut ItemStack>,
+    carried: &mut ItemStack,
+    drag: &mut DragState,
+    slot_idx: i32,
+    button: u8,
+    mode: u8,
+    creative: bool,
+    policies: &[SlotPolicy],
+    is_smeltable: F,
+) -> ClickOutcome
+where
+    F: Fn(&ItemStack) -> bool,
+{
+    apply_container_click(
+        slots,
+        offhand,
+        carried,
+        drag,
+        slot_idx,
+        button,
+        mode,
+        creative,
+        30,
+        None,
+        policies,
+        |slots, policies, idx, changed| {
+            let mut rem = std::mem::take(&mut slots[idx]);
+            if rem.is_empty() {
+                return;
+            }
+            let moved = if idx == 2 {
+                move_item_stack_to(slots, policies, &mut rem, 3, 39, true, changed)
+            } else if idx == 0 || idx == 1 {
+                move_item_stack_to(slots, policies, &mut rem, 3, 39, false, changed)
+            } else if is_smeltable(&rem) {
+                move_item_stack_to(slots, policies, &mut rem, 0, 1, false, changed)
+            } else if is_fuel(&rem) {
+                move_item_stack_to(slots, policies, &mut rem, 1, 2, false, changed)
+            } else if (3..30).contains(&idx) {
+                move_item_stack_to(slots, policies, &mut rem, 30, 39, false, changed)
+            } else if (30..39).contains(&idx) {
+                move_item_stack_to(slots, policies, &mut rem, 3, 30, false, changed)
+            } else {
+                false
+            };
+            if moved && !changed.contains(&idx) {
+                changed.push(idx);
+            }
+            slots[idx] = rem;
+        },
+    )
+}
+
+fn is_fuel(stack: &ItemStack) -> bool {
+    !stack.is_empty() && GameplayTables::global().item_fuel_ticks(stack.item_id) > 0
+}
+
 /// Consumes one item from every non-empty crafting grid slot.
 pub fn consume_crafting_grid(grid: &mut [ItemStack]) {
     let regs = GameRegistries::global();
@@ -1165,5 +1226,118 @@ mod tests {
         assert!(outcome.offhand_changed);
         assert_eq!(offhand.count, 16);
         assert_eq!(slots[44].count, 1);
+    }
+    #[test]
+    fn furnace_quick_move_routes_smeltable_and_fuel_like_paper() {
+        let menu = OpenMenu::new(
+            1,
+            OpenMenuKind::Furnace {
+                pos: BlockPos::new(0, 0, 0),
+                menu_type_id: 14,
+                recipe_kind: "minecraft:smelting",
+            },
+        );
+        let policies = menu.slot_policies();
+        let mut slots = vec![ItemStack::empty(); menu.slot_count()];
+        let mut carried = ItemStack::empty();
+        let mut drag = DragState::default();
+        let smeltable =
+            |stack: &ItemStack| item_name(stack).as_deref() == Some("minecraft:raw_iron");
+
+        // Player main inventory coal -> fuel slot 1, never input slot 0.
+        slots[3] = ItemStack::from_name("minecraft:coal", 8).unwrap();
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried,
+            &mut drag,
+            3,
+            0,
+            click_type::QUICK_MOVE,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert!(slots[0].is_empty());
+        assert_eq!(slots[1].count, 8);
+
+        // Player main inventory raw iron -> input slot 0.
+        slots[4] = ItemStack::from_name("minecraft:raw_iron", 5).unwrap();
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried,
+            &mut drag,
+            4,
+            0,
+            click_type::QUICK_MOVE,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert_eq!(slots[0].count, 5);
+        assert!(slots[4].is_empty());
+
+        // Container slots 0 and 1 shift-click back into player inventory.
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried,
+            &mut drag,
+            0,
+            0,
+            click_type::QUICK_MOVE,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert!(slots[0].is_empty());
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried,
+            &mut drag,
+            1,
+            0,
+            click_type::QUICK_MOVE,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert!(slots[1].is_empty());
+        assert!(slots[3..39].iter().any(|s| !s.is_empty()));
+
+        // Output slot shift-click also moves into player inventory.
+        slots[2] = ItemStack::from_name("minecraft:iron_ingot", 3).unwrap();
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried,
+            &mut drag,
+            2,
+            0,
+            click_type::QUICK_MOVE,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert!(slots[2].is_empty());
+
+        // Manual placement rules unchanged: fuel may still be placed directly in input slot 0.
+        let mut carried_manual = ItemStack::from_name("minecraft:coal", 1).unwrap();
+        let _ = click_furnace_menu_slots(
+            &mut slots,
+            None,
+            &mut carried_manual,
+            &mut drag,
+            0,
+            0,
+            click_type::PICKUP,
+            false,
+            &policies,
+            smeltable,
+        );
+        assert_eq!(slots[0].count, 1);
+        assert!(carried_manual.is_empty());
     }
 }
