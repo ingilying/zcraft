@@ -1,6 +1,6 @@
 //! Shared contact and fall rules for server and client-driven movement.
 use super::calculate_fall_damage;
-use crate::core::{Aabb, BlockPos, BlockStateTable, GameRegistries};
+use crate::core::{Aabb, BlockPos, BlockStateTable, Direction, GameRegistries};
 use std::sync::OnceLock;
 
 pub(crate) fn ground_friction(state: u32) -> f64 {
@@ -132,13 +132,11 @@ pub(crate) fn eyes_in_water(
         return false;
     };
     let next = above();
+    // FluidState.getHeightForCamera: a source below a full bottom face is 1.0.
     if cell.level == 0
-        && crate::world::BlockCollisionTable::global()
-            .boxes(next)
-            .iter()
-            .any(|b| b[0] == 0. && b[1] == 0. && b[2] == 0. && b[3] == 1. && b[5] == 1.)
+        && crate::world::BlockCollisionTable::global().has_full_face(next, Direction::Down)
     {
-        return true;
+        return eye_y >= f64::from(pos.y) && eye_y <= f64::from(pos.y) + 1.;
     }
     eye_y <= fluid_surface(cell, pos, next)
 }

@@ -1,0 +1,17 @@
+{
+  "snapshots": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62],
+  "channels": [
+    {"name":"refill","dimension":"overworld","from":[2,162,2],"to":[4,162,2],"fluid":"water","sources":[0,2]},
+    {"name":"drain","dimension":"overworld","from":[2,162,4],"to":[5,162,4],"fluid":"water","sources":[0]},
+    {"name":"falls","dimension":"overworld","from":[2,160,6],"to":[2,163,6],"fluid":"water","sources":[3]},
+    {"name":"outlet","dimension":"overworld","from":[3,160,6],"to":[4,160,6],"fluid":"water","sources":[]},
+    {"name":"slow","dimension":"overworld","from":[2,162,8],"to":[4,162,8],"fluid":"lava","sources":[0]},
+    {"name":"fast","dimension":"the_nether","from":[2,162,8],"to":[4,162,8],"fluid":"lava","sources":[0]},
+    {"name":"replace","dimension":"overworld","from":[2,162,10],"to":[3,162,10],"fluid":"water","sources":[0]}
+  ],
+  "edits": [
+    {"after":2,"channel":"replace","index":0,"block":"lava"},
+    {"after":16,"channel":"drain","index":0,"block":"air"},
+    {"after":26,"channel":"falls","index":3,"block":"air"}
+  ]
+}

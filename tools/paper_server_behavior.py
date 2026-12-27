@@ -316,6 +316,75 @@ def check_border_slide(console):
         raise RuntimeError(f"Unexpected world border slide: {x}, {z}")
 
 
+def check_fluid_faces(console):
+    # A three-source junction, a sealed slab and two equal paths around a wall.
+    console.command("fill 1 169 1 12 171 7 stone",
+                    "setblock 4 170 4 air", "setblock 5 171 4 air",
+                    "setblock 4 171 4 water", "setblock 3 171 4 water",
+                    "setblock 4 171 3 water", "setblock 4 171 5 water",
+                    "setblock 10 170 4 air",
+                    "setblock 10 171 4 oak_slab[type=bottom,waterlogged=true]",
+                    "fill 1 180 1 13 180 13 stone", "setblock 9 180 7 air",
+                    "setblock 8 181 7 stone", "setblock 7 181 7 water")
+    console.step(5)
+    for xyz, expected in [("5 171 4", 1), ("4 170 4", 8), ("10 170 4", None),
+                          ("7 181 6", 1), ("7 181 8", 1), ("6 181 7", None)]:
+        actual = console.water_level(xyz)
+        if actual != expected:
+            raise RuntimeError(f"Fluid at {xyz}: expected {expected}, got {actual}")
+
+
+def fluid_scene(console, case):
+    console.read_until(lambda line: 'For help, type "help"' in line and "Done (" in line, 180)
+    console.command("tick freeze")
+    channels = {c["name"]: c for c in case["channels"]}
+    cells = {}
+    for name, channel in channels.items():
+        start, end = channel["from"], channel["to"]
+        cells[name] = [pos([x, y, z]) for x in range(start[0], end[0]+1)
+                       for y in range(start[1], end[1]+1) for z in range(start[2], end[2]+1)]
+    def run(name, command):
+        return f'execute in minecraft:{channels[name]["dimension"]} run {command}'
+    for dim in sorted({c["dimension"] for c in channels.values()}):
+        prefix = f"execute in minecraft:{dim}"
+        console.command(f"{prefix} run forceload add 0 0")
+        for _ in range(100):
+            if "[Server] READY" in console.command(f"{prefix} if loaded 2 162 2 run say READY"):
+                break
+        else:
+            raise RuntimeError(f"Missing fluid fixture chunk in {dim}")
+        console.command(f"{prefix} run fill 1 159 1 6 164 11 stone")
+    console.command(*(run(n, f'fill {pos(c["from"])} {pos(c["to"])} air') for n, c in channels.items()))
+    console.command(*(run(n, f'setblock {cells[n][i]} {c["fluid"]}') for n, c in channels.items()
+                      for i in c["sources"]))
+    previous = 0
+    snapshots = []
+    for tick in case["snapshots"]:
+        if tick > previous:
+            console.step(tick-previous)
+        commands = []
+        for name, channel in channels.items():
+            for i, xyz in enumerate(cells[name]):
+                for level in [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]:
+                    state = "air" if level < 0 else f'{channel["fluid"]}[level={level}]'
+                    commands.append(run(name, f"execute if block {xyz} {state} run say FLUID_{name}_{i}_{level}"))
+        output = console.command(*commands)
+        values = {(n, int(i)): int(v) for n, i, v in re.findall(r"\[Server\] FLUID_(\w+)_(\d+)_(-?\d+)", output)}
+        if len(values) != sum(map(len, cells.values())):
+            raise RuntimeError(f"Missing fluid cells at {tick}: {values}, {output[-500:]}")
+        snapshots.append(dict(tick=tick, levels={n: [values[n, i] for i in range(len(row))]
+                                                  for n, row in cells.items()}))
+        for edit in case["edits"]:
+            if tick == edit["after"]:
+                n, block = edit["channel"], edit["block"]
+                console.command(run(n, f'setblock {cells[n][edit["index"]]} {block}'))
+                if block != "air":
+                    channels[n]["fluid"] = block
+        previous = tick
+    check_fluid_faces(console)
+    return snapshots
+
+
 def physics_scene(console, case):
     console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
     console.command("tick freeze", "forceload add -16 0 16 16", "forceload add 1024 0")
@@ -435,7 +504,8 @@ def main():
             (Path(temp) / "spigot.yml").write_text(
                 "world-settings:\n  default:\n    entity-activation-range:\n      misc: 0\n", encoding="utf-8")
         with paper_server(jar, Path(temp), "server-port=0\n") as console:
-            snapshots = physics_scene(console, case) if "items" in case else scene(console, case)
+            driver = fluid_scene if "channels" in case else physics_scene if "items" in case else scene
+            snapshots = driver(console, case)
         print(json.dumps(snapshots))
 
 

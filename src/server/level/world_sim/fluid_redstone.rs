@@ -33,46 +33,54 @@ enum PathCell {
 fn spread_directions(
     origin: BlockPos,
     slow_lava: bool,
-    mut classify: impl FnMut(BlockPos) -> PathCell,
+    mut classify: impl FnMut(BlockPos, BlockPos, Direction) -> PathCell,
 ) -> smallvec::SmallVec<[Direction; 4]> {
     let limit = if slow_lava { 2 } else { 4 };
     // One initial step plus at most four further steps in each direction.
     let index = |p: BlockPos| ((p.x - origin.x + 5) * 11 + (p.z - origin.z + 5)) as usize;
-    let mut cells = [None; 121];
-    cells[index(origin)] = Some(PathCell::Wall);
     let mut best = u8::MAX;
     let mut winners = smallvec::SmallVec::new();
     for dir in SIDES {
         let first = origin.relative(dir);
+        let first_cell = classify(origin, first, dir);
+        if first_cell == PathCell::Wall {
+            continue;
+        }
         let mut seen = [false; 121];
+        seen[index(origin)] = true;
+        seen[index(first)] = true;
         let mut queue = smallvec::SmallVec::<[(BlockPos, u8); 48]>::new();
         queue.push((first, 0));
-        seen[index(first)] = true;
-        let mut distance = u8::MAX;
+        let mut distance = if first_cell == PathCell::Drop {
+            0
+        } else {
+            u8::MAX
+        };
         let mut cursor = 0;
-        while cursor < queue.len() {
+        'search: while cursor < queue.len() {
             let (pos, cost) = queue[cursor];
             cursor += 1;
-            match *cells[index(pos)].get_or_insert_with(|| classify(pos)) {
-                PathCell::Drop => {
-                    distance = cost;
-                    break;
-                }
-                PathCell::Wall => continue,
-                PathCell::Floor => {}
-            }
-            if cost >= limit || cost >= best {
+            if cost >= limit || cost >= best || cost >= distance {
                 continue;
             }
             for next in SIDES {
                 let p = pos.relative(next);
-                if !std::mem::replace(&mut seen[index(p)], true) {
-                    queue.push((p, cost + 1));
+                if seen[index(p)] {
+                    continue;
+                }
+                // A blocked face does not rule out entry from a different side.
+                match classify(pos, p, next) {
+                    PathCell::Wall => continue,
+                    PathCell::Drop => {
+                        distance = cost + 1;
+                        break 'search;
+                    }
+                    PathCell::Floor => {
+                        seen[index(p)] = true;
+                        queue.push((p, cost + 1));
+                    }
                 }
             }
-        }
-        if cells[index(first)] == Some(PathCell::Wall) {
-            continue;
         }
         if distance < best {
             winners.clear();
@@ -198,7 +206,7 @@ impl ServerLevel {
                 match tick.kind {
                     TickKind::Redstone => self.process_redstone_tick(&dim, tick.pos).await,
                     TickKind::Block => self.process_block_tick(&dim, tick.pos).await,
-                    TickKind::Fluid => self.process_fluid_tick(&dim, tick.pos).await,
+                    TickKind::Water | TickKind::Lava | TickKind::Fluid => {}
                 }
             }
         }
@@ -222,7 +230,18 @@ impl ServerLevel {
             self.profile
                 .count(crate::server::level::TickPhase::ScheduledBlocks, due.len());
             for tick in due {
-                self.process_fluid_tick(&dim, tick.pos).await;
+                let state = self.get_world_block_sync(&dim, tick.pos);
+                let matches = match tick.kind {
+                    TickKind::Water => water_state(state),
+                    TickKind::Lava => {
+                        GameRegistries::global().block_name_static_from_state(state)
+                            == Some("minecraft:lava")
+                    }
+                    _ => true,
+                };
+                if matches {
+                    self.process_fluid_tick(&dim, tick.pos).await;
+                }
             }
         }
     }
@@ -232,7 +251,7 @@ impl ServerLevel {
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
-        let is_water = matches!(name.as_str(), "minecraft:water" | "minecraft:bubble_column");
+        let is_water = water_state(state);
         let is_lava = name == "minecraft:lava";
         if !is_water && !is_lava {
             return;
@@ -268,7 +287,12 @@ impl ServerLevel {
         // 1. Non-source fluid: verify upstream support and drain/recalculate if disconnected.
         if level > 0 {
             let above_state = self.get_world_block_sync(dim, pos.relative(Direction::Up));
-            let above_same = same_fluid(above_state);
+            let above_same = same_fluid(above_state)
+                && !crate::world::BlockCollisionTable::global().merged_face_occludes(
+                    state,
+                    above_state,
+                    Direction::Up,
+                );
 
             let expected_level: Option<u32> = if is_water && self.can_form_water_source(dim, pos) {
                 Some(0)
@@ -283,7 +307,10 @@ impl ServerLevel {
                     Direction::East,
                 ] {
                     let ns = self.get_world_block_sync(dim, pos.relative(dir));
-                    if same_fluid(ns) {
+                    if same_fluid(ns)
+                        && !crate::world::BlockCollisionTable::global()
+                            .merged_face_occludes(state, ns, dir)
+                    {
                         let nlevel = fluid_level_of(ns);
                         let eff = if nlevel >= 8 { 0 } else { nlevel };
                         min_nb = Some(min_nb.map_or(eff, |m| m.min(eff)));
@@ -311,7 +338,7 @@ impl ServerLevel {
             }
         }
 
-        // 2. Flow downward as falling fluid (`level = 8`, never duplicating a source!).
+        // 2. Downward spread uses getNewLiquid, including valid two-source refill.
         let below_pos = pos.relative(Direction::Down);
         let below_state = self.get_world_block_sync(dim, below_pos);
         let below_name = GameRegistries::global().block_name_from_state(below_state);
@@ -321,15 +348,41 @@ impl ServerLevel {
                 Some("minecraft:water" | "minecraft:bubble_column" | "minecraft:lava")
             )
         };
-        if is_air_block(below_state) || is_washable_block(below_state) {
-            if !is_air_block(below_state) {
+        let open_below = !crate::world::BlockCollisionTable::global().merged_face_occludes(
+            state,
+            below_state,
+            Direction::Down,
+        );
+        let forms_source = open_below && is_water && self.can_form_water_source(dim, below_pos);
+        let logged = if forms_source && waterloggable(below_state) {
+            waterlogged_state(below_state)
+        } else {
+            None
+        };
+        if open_below
+            && (is_air_block(below_state) || is_washable_block(below_state) || logged.is_some())
+        {
+            if !is_air_block(below_state) && logged.is_none() {
                 self.drop_washed_block(dim, below_pos, below_state);
             }
-            self.set_world_block_in(dim, below_pos, state_with_level(8))
-                .await;
-            return;
+            let below =
+                logged.unwrap_or_else(|| state_with_level(if forms_source { 0 } else { 8 }));
+            self.set_world_block_in(dim, below_pos, below).await;
+            // FlowingFluid.spread allows a horizontal outlet in the same tick
+            // after a successful downward spread surrounded by three sources.
+            let sources = SIDES
+                .into_iter()
+                .filter(|&dir| {
+                    let neighbor = self.get_world_block_sync(dim, pos.relative(dir));
+                    same_fluid(neighbor) && fluid_level_of(neighbor) == 0
+                })
+                .count();
+            if sources < 3 {
+                return;
+            }
         }
-        if is_fluid_block(&below_name)
+        if open_below
+            && is_fluid_block(&below_name)
             && !(is_water && water_state(below_state))
             && !(is_lava && below_name.as_deref() == Some("minecraft:lava"))
         {
@@ -348,7 +401,11 @@ impl ServerLevel {
         // Only stop horizontal spread when flowing into non-source falling/flowing same fluid.
         // If the block below is a same-fluid source (`level == 0`, e.g. a 2+ block deep pool/lake),
         // continue into horizontal spread so surface sources refill adjacent gaps (2x2 infinite water).
-        if is_fluid_block(&below_name) && fluid_level_of(below_state) != 0 {
+        if open_below
+            && level > 0
+            && is_fluid_block(&below_name)
+            && fluid_level_of(below_state) != 0
+        {
             return;
         }
 
@@ -360,19 +417,36 @@ impl ServerLevel {
         let next_level = eff_level + drop_off;
         let chunks = self.chunks_for_dimension(dim);
         let mut cache = super::ChunkReadCache::new(&chunks);
-        let directions = spread_directions(pos, drop_off == 2, |p| {
+        let directions = spread_directions(pos, drop_off == 2, |from, p, dir| {
             if !cache.is_loaded(p.chunk_pos()) {
                 return PathCell::Wall;
             }
-            let state = cache.get_block(p);
-            let can_enter = is_air_block(state)
-                || is_washable_block(state)
-                || (same_fluid(state) && fluid_level_of(state) > 0);
-            if !can_enter {
+            let from_state = if from == pos {
+                state
+            } else {
+                cache.get_block(from)
+            };
+            let state_at = cache.get_block(p);
+            let waterlog =
+                is_water && waterloggable(state_at) && self.can_form_water_source(dim, p);
+            let can_enter = is_air_block(state_at)
+                || is_washable_block(state_at)
+                || (same_fluid(state_at) && fluid_level_of(state_at) > 0)
+                || waterlog;
+            if !can_enter
+                || crate::world::BlockCollisionTable::global()
+                    .merged_face_occludes(from_state, state_at, dir)
+            {
                 return PathCell::Wall;
             }
             let below = cache.get_block(p.relative(Direction::Down));
-            if is_air_block(below) || is_washable_block(below) || same_fluid(below) {
+            if (is_air_block(below) || is_washable_block(below) || same_fluid(below))
+                && !crate::world::BlockCollisionTable::global().merged_face_occludes(
+                    state_at,
+                    below,
+                    Direction::Down,
+                )
+            {
                 PathCell::Drop
             } else {
                 PathCell::Floor
@@ -382,7 +456,13 @@ impl ServerLevel {
             let next_pos = pos.relative(dir);
             let next_state = self.get_world_block_sync(dim, next_pos);
             let next_name = GameRegistries::global().block_name_from_state(next_state);
-            if is_air_block(next_state) || is_washable_block(next_state) {
+            if is_water
+                && waterloggable(next_state)
+                && self.can_form_water_source(dim, next_pos)
+                && let Some(logged) = waterlogged_state(next_state)
+            {
+                self.set_world_block_in(dim, next_pos, logged).await;
+            } else if is_air_block(next_state) || is_washable_block(next_state) {
                 if !is_air_block(next_state) {
                     self.drop_washed_block(dim, next_pos, next_state);
                 }
@@ -415,6 +495,7 @@ impl ServerLevel {
         if !below_supports {
             return false;
         }
+        let target = self.get_world_block_sync(dim, pos);
         let mut sources = 0u32;
         for dir in [
             Direction::North,
@@ -423,7 +504,11 @@ impl ServerLevel {
             Direction::East,
         ] {
             let ns = self.get_world_block_sync(dim, pos.relative(dir));
-            if water_state(ns) && fluid_level_of(ns) == 0 {
+            if water_state(ns)
+                && fluid_level_of(ns) == 0
+                && !crate::world::BlockCollisionTable::global()
+                    .merged_face_occludes(target, ns, dir)
+            {
                 sources += 1;
                 if sources >= 2 {
                     return true;
@@ -1045,35 +1130,34 @@ fn fluid_level_of(state: u32) -> u32 {
 }
 
 fn is_washable_block(state_id: u32) -> bool {
+    if state_id == 0 || is_air_block(state_id) || fluid_cell(state_id).is_some() {
+        return false;
+    }
+    let Some(name) = GameRegistries::global().block_name_static_from_state(state_id) else {
+        return false;
+    };
+    crate::core::TagRegistry::global().has_block_tag("minecraft:washed_away_by_fluids", name)
+}
+
+/// SimpleWaterloggedBlock.canPlaceLiquid: not already waterlogged and not a double slab.
+fn waterloggable(state_id: u32) -> bool {
     if state_id == 0 {
         return false;
     }
-    let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
-        return false;
-    };
-    matches!(
-        name.as_str(),
-        "minecraft:torch"
-            | "minecraft:wall_torch"
-            | "minecraft:soul_torch"
-            | "minecraft:redstone_torch"
-            | "minecraft:redstone_wire"
-            | "minecraft:lever"
-            | "minecraft:short_grass"
-            | "minecraft:tall_grass"
-            | "minecraft:fern"
-            | "minecraft:dead_bush"
-            | "minecraft:wheat"
-            | "minecraft:carrots"
-            | "minecraft:potatoes"
-            | "minecraft:beetroots"
-            | "minecraft:brown_mushroom"
-            | "minecraft:red_mushroom"
-            | "minecraft:snow"
-    ) || name.ends_with("_button")
-        || name.ends_with("_sapling")
-        || name.ends_with("_carpet")
-        || name.contains("flower")
+    let props = crate::core::BlockStateTable::global().properties(state_id);
+    props
+        .iter()
+        .any(|(key, value)| key == "waterlogged" && value == "false")
+        && !props
+            .iter()
+            .any(|(key, value)| key == "type" && value == "double")
+}
+
+fn waterlogged_state(state_id: u32) -> Option<u32> {
+    let name = GameRegistries::global().block_name_from_state(state_id)?;
+    let mut props = crate::core::BlockStateTable::global().properties(state_id);
+    super::interactions::set_prop(&mut props, "waterlogged", "true".to_owned());
+    crate::core::BlockStateTable::global().state_id(&name, &props)
 }
 
 #[cfg(test)]
@@ -1084,10 +1168,12 @@ mod slope_tests {
     fn spread_prefers_shortest_route_and_preserves_ties() {
         let center = BlockPos::new(-16, 64, 15);
         let route = |slow| {
-            spread_directions(center, slow, |p| match (p.x - center.x, p.z - center.z) {
-                (1, 0) => PathCell::Wall,
-                (2, 0) => PathCell::Drop,
-                _ => PathCell::Floor,
+            spread_directions(center, slow, |_, p, _| {
+                match (p.x - center.x, p.z - center.z) {
+                    (1, 0) => PathCell::Wall,
+                    (2, 0) => PathCell::Drop,
+                    _ => PathCell::Floor,
+                }
             })
         };
         // Both detours around the wall need three steps after the first.
@@ -1100,9 +1186,9 @@ mod slope_tests {
             &[Direction::North, Direction::South, Direction::West]
         );
         assert_eq!(
-            spread_directions(center, false, |_| PathCell::Floor).as_slice(),
+            spread_directions(center, false, |_, _, _| PathCell::Floor).as_slice(),
             &SIDES
         );
-        assert!(spread_directions(center, false, |_| PathCell::Wall).is_empty());
+        assert!(spread_directions(center, false, |_, _, _| PathCell::Wall).is_empty());
     }
 }

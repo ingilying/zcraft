@@ -11,7 +11,12 @@ pub const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
 /// Classification of a scheduled block tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TickKind {
+    /// Untyped legacy fluid tick; matches either liquid.
     Fluid,
+    /// Water (including bubble columns and waterlogged sources).
+    Water,
+    /// Lava.
+    Lava,
     Redstone,
     Block,
 }

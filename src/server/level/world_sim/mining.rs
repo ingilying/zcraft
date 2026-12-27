@@ -486,7 +486,18 @@ impl ServerLevel {
                 companion_break = Some(pos.offset(dx, 0, dz));
             }
         }
-        self.set_world_block_in(dim, pos, 0).await;
+        // Level.removeBlock keeps the broken block's fluid state as the legacy liquid block.
+        let post_break = crate::entity::physics::fluid_cell(previous_block).map(|cell| {
+            let name = match cell.kind {
+                crate::entity::physics::Liquid::Water => "minecraft:water",
+                crate::entity::physics::Liquid::Lava => "minecraft:lava",
+            };
+            crate::core::BlockStateTable::global()
+                .state_id_from_str_pairs(name, &[("level", &cell.level.min(15).to_string())])
+                .unwrap_or(0)
+        });
+        self.set_world_block_in(dim, pos, post_break.unwrap_or(0))
+            .await;
         if let Some((other_pos, single_state)) = chest_partner_reset {
             self.set_world_block_in(dim, other_pos, single_state).await;
         }

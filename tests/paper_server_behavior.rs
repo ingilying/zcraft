@@ -340,3 +340,272 @@ mod physics {
         }
     }
 }
+
+mod fluids {
+    use super::*;
+    use std::collections::BTreeMap;
+    use zcraft::core::BlockStateTable;
+    use zcraft::server::level::DimensionWorld;
+    use zcraft::world::{DIM_THE_NETHER, DimensionTypeDef};
+
+    #[derive(Deserialize)]
+    struct Case {
+        snapshots: Vec<u64>,
+        channels: Vec<Channel>,
+        edits: Vec<Edit>,
+    }
+
+    #[derive(Deserialize)]
+    struct Channel {
+        name: String,
+        dimension: String,
+        from: Position,
+        to: Position,
+        fluid: String,
+        sources: Vec<usize>,
+    }
+
+    #[derive(Deserialize)]
+    struct Edit {
+        after: u64,
+        channel: String,
+        index: usize,
+        block: String,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct Snapshot {
+        tick: u64,
+        levels: BTreeMap<String, Vec<i32>>,
+    }
+
+    fn dimension_id(dimension: &str) -> &'static str {
+        match dimension {
+            "the_nether" => DIM_THE_NETHER,
+            "overworld" => zcraft::world::DIM_OVERWORLD,
+            other => panic!("unknown fixture dimension {other}"),
+        }
+    }
+
+    fn state(name: &str) -> u32 {
+        GameRegistries::global()
+            .block_state_id(&format!("minecraft:{name}"))
+            .unwrap_or_else(|| panic!("missing block {name}"))
+    }
+
+    async fn read_levels(
+        level: &mut ServerLevel,
+        cell_map: &BTreeMap<String, (String, Vec<BlockPos>)>,
+        fluids: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, Vec<i32>> {
+        let mut levels = BTreeMap::new();
+        for (name, (dimension, cells)) in cell_map {
+            let dim = dimension_id(dimension);
+            let fluid = &fluids[name];
+            let mut row = Vec::with_capacity(cells.len());
+            for &pos in cells {
+                let block = level.get_world_block_in(dim, pos).await;
+                let value = if block == 0 {
+                    -1
+                } else {
+                    let name = GameRegistries::global()
+                        .block_name_from_state(block)
+                        .unwrap();
+                    assert_eq!(name, format!("minecraft:{fluid}"), "at {pos:?}");
+                    BlockStateTable::global()
+                        .properties(block)
+                        .into_iter()
+                        .find(|(key, _)| key == "level")
+                        .map(|(_, value)| value.parse::<i32>().unwrap())
+                        .unwrap_or(0)
+                };
+                row.push(value);
+            }
+            levels.insert(name.clone(), row);
+        }
+        levels
+    }
+
+    async fn check_fluid_faces(level: &mut ServerLevel) {
+        fill(level, [[1, 169, 1], [12, 171, 7]], state("stone")).await;
+        for pos in [[4, 170, 4], [5, 171, 4], [10, 170, 4]] {
+            level.set_world_block(block_pos(pos), 0).await;
+        }
+        for pos in [[4, 171, 4], [3, 171, 4], [4, 171, 3], [4, 171, 5]] {
+            level.set_world_block(block_pos(pos), state("water")).await;
+        }
+        let slab = BlockStateTable::global()
+            .state_id_from_str_pairs(
+                "minecraft:oak_slab",
+                &[("type", "bottom"), ("waterlogged", "true")],
+            )
+            .unwrap();
+        level.set_world_block(BlockPos::new(10, 171, 4), slab).await;
+        fill(level, [[1, 180, 1], [13, 180, 13]], state("stone")).await;
+        level.set_world_block(BlockPos::new(9, 180, 7), 0).await;
+        level
+            .set_world_block(BlockPos::new(8, 181, 7), state("stone"))
+            .await;
+        level
+            .set_world_block(BlockPos::new(7, 181, 7), state("water"))
+            .await;
+        for _ in 0..5 {
+            level.tick().await;
+        }
+        for (pos, expected) in [
+            ([5, 171, 4], Some("1")),
+            ([4, 170, 4], Some("8")),
+            ([10, 170, 4], None),
+            ([7, 181, 6], Some("1")),
+            ([7, 181, 8], Some("1")),
+            ([6, 181, 7], None),
+        ] {
+            let id = expected.map_or(0, |n| {
+                BlockStateTable::global()
+                    .state_id_from_str_pairs("minecraft:water", &[("level", n)])
+                    .unwrap()
+            });
+            assert_eq!(
+                level.get_world_block(block_pos(pos)).await,
+                id,
+                "at {pos:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fluid_channel_schedules_match_paper() {
+        let case: Case =
+            serde_json::from_str(include_str!("fixtures/physics/fluids.json")).unwrap();
+        let reference: Vec<Snapshot> =
+            serde_json::from_str(include_str!("fixtures/physics/fluids_paper.json")).unwrap();
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (shutdown, _) = watch::channel(false);
+        let (mut level, _) = ServerLevel::new(
+            Arc::clone(&chunks),
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100)),
+            shutdown,
+        );
+        let nether_spawn = zcraft::core::Vec3::new(0.5, 64.0, 0.5);
+        level.register_dimension(DimensionWorld {
+            id: DIM_THE_NETHER.into(),
+            dimension_type: DimensionTypeDef::nether_default(),
+            dimension_type_id: 3,
+            sea_level: 32,
+            is_flat: true,
+            spawn_pos: nether_spawn,
+            chunks: Arc::new(ChunkManager::in_memory(Arc::new(
+                SuperflatGenerator::default(),
+            ))),
+            entity_activation: Default::default(),
+            chunk_unload_delay_secs: 60,
+            runtime: Default::default(),
+        });
+        let mut fluids: BTreeMap<String, String> = BTreeMap::new();
+        let stone = state("stone");
+        let mut filled = std::collections::BTreeSet::new();
+        for channel in &case.channels {
+            let dim = dimension_id(&channel.dimension);
+            if filled.insert(dim) {
+                for y in 159..=164 {
+                    for x in 1..=6 {
+                        for z in 1..=11 {
+                            level
+                                .set_world_block_in(dim, BlockPos::new(x, y, z), stone)
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+        for channel in &case.channels {
+            let dim = dimension_id(&channel.dimension);
+            let air = 0;
+            for y in channel.from[1]..=channel.to[1] {
+                for x in channel.from[0]..=channel.to[0] {
+                    for z in channel.from[2]..=channel.to[2] {
+                        level
+                            .set_world_block_in(dim, BlockPos::new(x, y, z), air)
+                            .await;
+                    }
+                }
+            }
+            let fluid = state(&channel.fluid);
+            let mut index = 0;
+            for x in channel.from[0]..=channel.to[0] {
+                for y in channel.from[1]..=channel.to[1] {
+                    for z in channel.from[2]..=channel.to[2] {
+                        if channel.sources.contains(&index) {
+                            level
+                                .set_world_block_in(dim, BlockPos::new(x, y, z), fluid)
+                                .await;
+                        }
+                        index += 1;
+                    }
+                }
+            }
+            fluids.insert(channel.name.clone(), channel.fluid.clone());
+        }
+        let cell_map: BTreeMap<String, (String, Vec<BlockPos>)> = case
+            .channels
+            .iter()
+            .map(|c| {
+                let cells = (c.from[0]..=c.to[0])
+                    .flat_map(|x| {
+                        (c.from[1]..=c.to[1]).flat_map(move |y| {
+                            (c.from[2]..=c.to[2]).map(move |z| BlockPos::new(x, y, z))
+                        })
+                    })
+                    .collect();
+                (c.name.clone(), (c.dimension.clone(), cells))
+            })
+            .collect();
+        let snapshot = |levels: &BTreeMap<String, Vec<i32>>, tick: u64| Snapshot {
+            tick,
+            levels: levels.clone(),
+        };
+        let mut actual = Vec::new();
+        let mut previous = 0;
+        for &tick in &case.snapshots {
+            for _ in previous..tick {
+                level.tick().await;
+            }
+            let levels = read_levels(&mut level, &cell_map, &fluids).await;
+            actual.push(snapshot(&levels, tick));
+            for edit in case.edits.iter().filter(|e| e.after == tick) {
+                let (dimension, cells) = &cell_map[&edit.channel];
+                let dim = dimension_id(dimension);
+                let block = if edit.block == "air" {
+                    0
+                } else {
+                    state(&edit.block)
+                };
+                level
+                    .set_world_block_in(dim, cells[edit.index], block)
+                    .await;
+                if edit.block != "air" {
+                    fluids.insert(edit.channel.clone(), edit.block.clone());
+                }
+            }
+            previous = tick;
+        }
+        check_fluid_faces(&mut level).await;
+        assert_eq!(actual.len(), reference.len());
+        for (a, b) in actual.iter().zip(&reference) {
+            assert_eq!(a, b, "fluid states at tick {}", b.tick);
+        }
+        if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
+            let live: Vec<Snapshot> =
+                paper_snapshots(Path::new(&jar), "tests/fixtures/physics/fluids.json");
+            assert_eq!(live, reference);
+        } else {
+            assert!(
+                std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),
+                "Missing ZCRAFT_PAPER_SERVER_JAR"
+            );
+        }
+    }
+}

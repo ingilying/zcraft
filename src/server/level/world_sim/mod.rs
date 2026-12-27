@@ -393,9 +393,8 @@ impl ServerLevel {
         previous_block: u32,
         block_state_id: u32,
     ) {
-        let delay = self.fluid_delay_in(dim, block_state_id);
-        if let Some(delay) = delay {
-            self.schedule_dim_tick(dim, pos, TickKind::Fluid, delay, TickPriority::Normal);
+        if let Some((delay, kind)) = self.fluid_tick_in(dim, block_state_id) {
+            self.schedule_dim_tick(dim, pos, kind, delay, TickPriority::Normal);
         }
         let regs = GameRegistries::global();
         let new_name = regs.block_name_static_from_state(block_state_id);
@@ -412,8 +411,8 @@ impl ServerLevel {
             if coolant && regs.block_name_static_from_state(nb_id) == Some("minecraft:lava") {
                 self.schedule_dim_tick(dim, nb, TickKind::Block, 1, TickPriority::Normal);
             }
-            if let Some(nb_delay) = self.fluid_delay_in(dim, nb_id) {
-                self.schedule_dim_tick(dim, nb, TickKind::Fluid, nb_delay, TickPriority::Normal);
+            if let Some((nb_delay, kind)) = self.fluid_tick_in(dim, nb_id) {
+                self.schedule_dim_tick(dim, nb, kind, nb_delay, TickPriority::Normal);
             }
         }
 
@@ -489,15 +488,20 @@ impl ServerLevel {
         }
     }
 
-    fn fluid_delay_in(&self, dim: &str, state_id: u32) -> Option<u64> {
+    fn fluid_tick_in(&self, dim: &str, state_id: u32) -> Option<(u64, TickKind)> {
+        if crate::entity::physics::is_water(state_id) {
+            return Some((crate::world::WATER_TICK_DELAY, TickKind::Water));
+        }
         let name = GameRegistries::global().block_name_from_state(state_id)?;
         match name.as_str() {
-            "minecraft:water" | "minecraft:bubble_column" => Some(crate::world::WATER_TICK_DELAY),
-            "minecraft:lava" => Some(if dim == "minecraft:the_nether" {
-                10
-            } else {
-                crate::world::LAVA_TICK_DELAY
-            }),
+            "minecraft:lava" => Some((
+                if dim == "minecraft:the_nether" {
+                    10
+                } else {
+                    crate::world::LAVA_TICK_DELAY
+                },
+                TickKind::Lava,
+            )),
             _ => None,
         }
     }

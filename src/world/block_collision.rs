@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::core::{Aabb, BlockPos, Vec3};
+use crate::core::{Aabb, BlockPos, Direction, Vec3};
 
 #[derive(Deserialize)]
 pub struct BlockCollisionTable {
@@ -35,6 +35,56 @@ impl BlockCollisionTable {
             .any(|b| body.intersects(&Self::world_box(*b, block)))
     }
 
+    /// Whether the block collision shape covers the complete face in `direction`.
+    pub fn has_full_face(&self, state: u32, direction: Direction) -> bool {
+        let mut rects = Vec::new();
+        self.collect_face_rects(state, direction, &mut rects);
+        rect_union_covers_unit_square(&rects)
+    }
+
+    /// Port of Paper `Shapes.mergedFaceOccludes` for two block collision shapes:
+    /// do the faces touching the shared boundary cover the whole unit square?
+    pub fn merged_face_occludes(
+        &self,
+        from_state: u32,
+        to_state: u32,
+        direction: Direction,
+    ) -> bool {
+        let mut rects = Vec::new();
+        self.collect_face_rects(from_state, direction, &mut rects);
+        self.collect_face_rects(to_state, direction.opposite(), &mut rects);
+        rect_union_covers_unit_square(&rects)
+    }
+
+    fn collect_face_rects(&self, state: u32, direction: Direction, out: &mut Vec<[f64; 6]>) {
+        let (axis, positive) = match direction {
+            Direction::East => (0, true),
+            Direction::West => (0, false),
+            Direction::Up => (1, true),
+            Direction::Down => (1, false),
+            Direction::South => (2, true),
+            Direction::North => (2, false),
+        };
+        let boundary = if positive { 1. } else { 0. };
+        for b in self.boxes(state) {
+            let (near, far) = if positive {
+                (b[axis + 3], b[axis])
+            } else {
+                (b[axis], b[axis + 3])
+            };
+            if near == far || (near - boundary).abs() > 1e-7 {
+                continue;
+            }
+            let (u_axis, v_axis) = match axis {
+                0 => (1, 2),
+                1 => (0, 2),
+                _ => (0, 1),
+            };
+            // Flatten the slice onto the boundary plane: [u0, v0, u1, v1].
+            out.push([b[u_axis], b[v_axis], b[u_axis + 3], b[v_axis + 3], 0., 0.]);
+        }
+    }
+
     pub fn ray_intersects(&self, state: u32, block: BlockPos, from: Vec3, to: Vec3) -> bool {
         self.boxes(state)
             .iter()
@@ -51,6 +101,43 @@ impl BlockCollisionTable {
             f64::from(block.z) + b[5],
         )
     }
+}
+
+fn rect_union_covers_unit_square(rects: &[[f64; 6]]) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let mut xs: Vec<f64> = vec![0., 1.];
+    let mut ys: Vec<f64> = vec![0., 1.];
+    for r in rects {
+        for v in [r[0], r[2]] {
+            if v > 0. && v < 1. {
+                xs.push(v);
+            }
+        }
+        for v in [r[1], r[3]] {
+            if v > 0. && v < 1. {
+                ys.push(v);
+            }
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    ys.sort_by(f64::total_cmp);
+    xs.dedup();
+    ys.dedup();
+    for wx in xs.windows(2) {
+        let cx = (wx[0] + wx[1]) / 2.;
+        for wy in ys.windows(2) {
+            let cy = (wy[0] + wy[1]) / 2.;
+            if !rects
+                .iter()
+                .any(|r| cx > r[0] && cx < r[2] && cy > r[1] && cy < r[3])
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn ray_hits_box(from: Vec3, to: Vec3, bounds: Aabb) -> bool {
@@ -102,6 +189,30 @@ mod tests {
         assert!(!table.intersects(slab, origin, &Aabb::new(0.4, 0.6, 0.4, 0.6, 0.9, 0.6)));
         assert!(table.intersects(fence, origin, &Aabb::new(0.4, 0.5, 0.4, 0.6, 1.4, 0.6)));
         assert!(!table.intersects(fence, origin, &Aabb::new(0.8, 0.5, 0.8, 0.9, 1.4, 0.9)));
+    }
+
+    #[test]
+    fn fluid_face_occlusion_matches_full_blocks_only() {
+        let table = BlockCollisionTable::global();
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let leaves = regs.block_state_id("minecraft:oak_leaves").unwrap();
+        let slab = regs.block_state_id("minecraft:stone_slab").unwrap();
+        let trapdoor = crate::core::BlockStateTable::global()
+            .state_id(
+                "minecraft:oak_trapdoor",
+                &[
+                    ("facing".into(), "north".into()),
+                    ("open".into(), "true".into()),
+                    ("waterlogged".into(), "false".into()),
+                ],
+            )
+            .unwrap();
+        assert!(table.merged_face_occludes(0, stone, Direction::East));
+        assert!(table.merged_face_occludes(0, leaves, Direction::East));
+        assert!(table.has_full_face(leaves, Direction::Down));
+        assert!(!table.merged_face_occludes(0, slab, Direction::East));
+        assert!(!table.merged_face_occludes(0, trapdoor, Direction::East));
     }
 
     #[test]
