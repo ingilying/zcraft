@@ -443,6 +443,35 @@ pub fn encode_select_known_packs(packs: &[KnownPack]) -> Vec<u8> {
     w.into_bytes().to_vec()
 }
 
+/// Decodes `ServerboundSelectKnownPacksPacket` (`KnownPack.STREAM_CODEC.listOf(64)`).
+pub fn decode_select_known_packs(body: &[u8]) -> Result<Vec<KnownPack>> {
+    let mut r = PacketReader::new(body);
+    let count = r.read_varint()?;
+    if !(0..=64).contains(&count) {
+        return Err(ProtocolError::InvalidData(format!(
+            "invalid select_known_packs count {count}"
+        )));
+    }
+    let mut packs = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let namespace = r.read_string(32767)?;
+        let id = r.read_string(32767)?;
+        let version = r.read_string(32767)?;
+        packs.push(KnownPack {
+            namespace,
+            id,
+            version,
+        });
+    }
+    if r.remaining() != 0 {
+        return Err(ProtocolError::InvalidData(format!(
+            "trailing {} bytes in select_known_packs packet",
+            r.remaining()
+        )));
+    }
+    Ok(packs)
+}
+
 pub fn encode_brand_payload(brand: &str) -> Result<Vec<u8>> {
     let mut w = PacketWriter::new();
     w.write_identifier(&Identifier::parse("minecraft:brand")?);
@@ -3576,5 +3605,26 @@ mod move_entity_tests {
                 "reverse lookup mismatch for {state}.{direction} id {expected_id}"
             );
         }
+    }
+
+    #[test]
+    fn select_known_packs_roundtrip_and_validation() {
+        let packs = [
+            KnownPack {
+                namespace: "minecraft".to_owned(),
+                id: "core".to_owned(),
+                version: "26.3".to_owned(),
+            },
+            KnownPack {
+                namespace: "zcraft".to_owned(),
+                id: "extra".to_owned(),
+                version: "1".to_owned(),
+            },
+        ];
+        let encoded = encode_select_known_packs(&packs);
+        assert_eq!(decode_select_known_packs(&encoded).unwrap(), packs);
+
+        let empty = encode_select_known_packs(&[]);
+        assert!(decode_select_known_packs(&empty).unwrap().is_empty());
     }
 }

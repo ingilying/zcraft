@@ -31,12 +31,13 @@ use crate::protocol::packets::{
     StatusPlayers, StatusVersion, decode_accept_teleportation, decode_attack, decode_chat_command,
     decode_chat_message, decode_client_command, decode_client_information, decode_container_close,
     decode_keep_alive, decode_move_vehicle, decode_paddle_boat, decode_ping_request,
-    decode_player_abilities, decode_punch, decode_rename_item, decode_select_trade,
-    decode_set_beacon, decode_set_carried_item, encode_brand_payload, encode_chunk_batch_finished,
-    encode_disconnect, encode_game_event, encode_keep_alive, encode_login_compression,
-    encode_login_disconnect, encode_pong_response, encode_registry_data, encode_select_known_packs,
-    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
-    encode_update_enabled_features, encode_update_tags, ids, obfuscate_seed,
+    decode_player_abilities, decode_punch, decode_rename_item, decode_select_known_packs,
+    decode_select_trade, decode_set_beacon, decode_set_carried_item, encode_brand_payload,
+    encode_chunk_batch_finished, encode_disconnect, encode_game_event, encode_keep_alive,
+    encode_login_compression, encode_login_disconnect, encode_pong_response, encode_registry_data,
+    encode_select_known_packs, encode_set_chunk_cache_center, encode_set_default_spawn_position,
+    encode_status_response, encode_update_enabled_features, encode_update_tags, ids,
+    obfuscate_seed,
 };
 use crate::protocol::{
     PacketFramer, PacketReader, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -439,6 +440,25 @@ async fn authenticate_online_mode(
     }
 }
 
+fn registry_entries_for_client(
+    synced: &crate::core::SynchronizedRegistry,
+    known_pack_accepted: bool,
+) -> Vec<(Identifier, Option<crate::nbt::NbtTag>)> {
+    synced
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| {
+            let data = if known_pack_accepted {
+                None
+            } else {
+                synced.entry_nbt.get(idx).cloned().flatten()
+            };
+            (id.clone(), data)
+        })
+        .collect()
+}
+
 async fn handle_configuration(
     stream: &mut TcpStream,
     framer: &mut PacketFramer,
@@ -479,15 +499,18 @@ async fn handle_configuration(
             }
             ids::CONFIG_SB_CUSTOM_PAYLOAD | ids::CONFIG_SB_KEEP_ALIVE => {}
             ids::CONFIG_SB_SELECT_KNOWN_PACKS => {
-                // Send all synchronized datapack registries (loaded from runtime Mojang datapack
-                // when present, with empty NBT payload since `minecraft:core:26.3` is negotiated).
+                let selected = decode_select_known_packs(&cfg_body).unwrap_or_else(|e| {
+                    warn!(%peer, error = %e, "invalid select_known_packs payload; sending full registry data");
+                    Vec::new()
+                });
+                let known_pack_accepted = selected.iter().any(|pack| {
+                    pack.namespace == "minecraft" && pack.id == "core" && pack.version == MC_VERSION
+                });
+                // Only omit element payloads when the client acknowledged the matching known
+                // pack; otherwise send the retained datapack NBT so clients always receive
+                // environment attributes such as `minecraft:audio/ambient_sounds`.
                 for synced in &shared.synchronized_data.registries {
-                    let entries: Vec<(Identifier, Option<_>)> = synced
-                        .entries
-                        .iter()
-                        .cloned()
-                        .map(|id| (id, None))
-                        .collect();
+                    let entries = registry_entries_for_client(synced, known_pack_accepted);
                     let body = encode_registry_data(&synced.registry, &entries)?;
                     write_with_timeout(framer.write_packet(
                         stream,
@@ -1225,6 +1248,76 @@ mod tests {
         assert!(check_position_order(&mut received, ids::PLAY_SB_MOVE_PLAYER_POS_ROT).is_err());
         check_position_order(&mut received, ids::PLAY_SB_CLIENT_TICK_END).unwrap();
         check_position_order(&mut received, ids::PLAY_SB_MOVE_PLAYER_POS_ROT).unwrap();
+    }
+
+    #[test]
+    fn registry_data_keeps_cave_ambient_sound_attributes_without_known_pack() {
+        use crate::nbt::NbtTag;
+
+        let data_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/vanilla/26.3/data");
+        let synced = RuntimeSynchronizedData::load_from_datapack(&data_dir);
+        let dim_type = synced
+            .registries
+            .iter()
+            .find(|r| r.registry.to_string() == "minecraft:dimension_type")
+            .expect("dimension_type registry");
+        let overworld_idx = dim_type
+            .entries
+            .iter()
+            .position(|id| id.to_string() == "minecraft:overworld")
+            .expect("overworld dimension_type");
+
+        let decode_overworld = |accepted: bool| -> Option<NbtTag> {
+            let entries = registry_entries_for_client(dim_type, accepted);
+            let body = encode_registry_data(&dim_type.registry, &entries).unwrap();
+            let mut r = PacketReader::new(&body);
+            assert_eq!(
+                r.read_identifier().unwrap().to_string(),
+                "minecraft:dimension_type"
+            );
+            let count = r.read_varint().unwrap() as usize;
+            assert_eq!(count, dim_type.entries.len());
+            let mut overworld_data = None;
+            let mut saw_overworld = false;
+            for idx in 0..count {
+                let id = r.read_identifier().unwrap();
+                let has_data = r.read_bool().unwrap();
+                let data = if has_data {
+                    r.read_network_nbt().unwrap()
+                } else {
+                    None
+                };
+                if accepted {
+                    assert!(!has_data, "accepted known pack must omit all payloads");
+                } else {
+                    assert!(has_data, "unacknowledged known pack must send entry NBT");
+                }
+                if idx == overworld_idx {
+                    assert_eq!(id.to_string(), "minecraft:overworld");
+                    saw_overworld = true;
+                    overworld_data = data;
+                }
+            }
+            assert!(saw_overworld);
+            assert_eq!(r.remaining(), 0);
+            overworld_data
+        };
+
+        assert!(decode_overworld(true).is_none());
+        let Some(NbtTag::Compound(root)) = decode_overworld(false) else {
+            panic!("missing overworld NBT payload without known pack");
+        };
+        let attributes = root
+            .get_compound("attributes")
+            .expect("attributes compound");
+        let ambient = attributes
+            .get_compound("minecraft:audio/ambient_sounds")
+            .expect("audio/ambient_sounds attribute");
+        let mood = ambient.get_compound("mood").expect("cave mood sound");
+        assert_eq!(mood.get_string("sound"), Some("minecraft:ambient.cave"));
+        assert_eq!(mood.get_int("block_search_extent"), Some(8));
+        assert_eq!(mood.get_int("tick_delay"), Some(6000));
     }
 
     #[tokio::test]

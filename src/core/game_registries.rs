@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use super::identifier::Identifier;
 use super::registry::Registry;
+use crate::nbt::{NbtCompound, NbtTag};
 
 /// Build-time generated registry tables (see `build.rs`).
 mod generated {
@@ -19,6 +20,10 @@ mod generated {
 pub struct SynchronizedRegistry {
     pub registry: Identifier,
     pub entries: Vec<Identifier>,
+    /// Encoded element payloads (network NBT) parallel to `entries`, when loaded from a
+    /// runtime datapack. `None` means the element is not available and must be omitted if the
+    /// client did not acknowledge the matching known pack.
+    pub entry_nbt: Vec<Option<NbtTag>>,
 }
 
 /// A single tag (`#namespace:path` -> entry integer IDs) for `ClientboundUpdateTagsPacket`.
@@ -100,12 +105,17 @@ impl GameRegistries {
 
         let synchronized_registries = generated::SYNCHRONIZED_REGISTRIES
             .iter()
-            .map(|(registry, entries)| SynchronizedRegistry {
-                registry: Identifier::parse(registry).expect("valid registry identifier"),
-                entries: entries
+            .map(|(registry, entries)| {
+                let entries: Vec<Identifier> = entries
                     .iter()
                     .map(|e| Identifier::parse(e).expect("valid entry identifier"))
-                    .collect(),
+                    .collect();
+                let entry_nbt = vec![None; entries.len()];
+                SynchronizedRegistry {
+                    registry: Identifier::parse(registry).expect("valid registry identifier"),
+                    entries,
+                    entry_nbt,
+                }
             })
             .collect();
 
@@ -324,33 +334,39 @@ impl RuntimeSynchronizedData {
             if !dir.is_dir() {
                 continue;
             }
-            let mut names = Vec::new();
-            collect_json_identifiers(&dir, &dir, &mut names);
-            names.sort();
-            if names.is_empty() {
+            let mut files = Vec::new();
+            collect_json_files(&dir, &dir, &mut files);
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            if files.is_empty() {
                 continue;
             }
             // Pin deterministic index 0 entries matching `GameRegistries`
             if reg_path == "dimension_type"
-                && let Some(pos) = names.iter().position(|n| n == "minecraft:overworld")
+                && let Some(pos) = files.iter().position(|(n, _)| n == "minecraft:overworld")
             {
-                let v = names.remove(pos);
-                names.insert(0, v);
+                let v = files.remove(pos);
+                files.insert(0, v);
             }
             if reg_path == "worldgen/biome"
-                && let Some(pos) = names.iter().position(|n| n == "minecraft:plains")
+                && let Some(pos) = files.iter().position(|(n, _)| n == "minecraft:plains")
             {
-                let v = names.remove(pos);
-                names.insert(0, v);
+                let v = files.remove(pos);
+                files.insert(0, v);
             }
 
             let reg_id_str = format!("minecraft:{reg_path}");
-            let mut id_map = HashMap::with_capacity(names.len());
-            let mut entries = Vec::with_capacity(names.len());
-            for (idx, name) in names.into_iter().enumerate() {
+            let mut id_map = HashMap::with_capacity(files.len());
+            let mut entries = Vec::with_capacity(files.len());
+            let mut entry_nbt = Vec::with_capacity(files.len());
+            for (idx, (name, path)) in files.into_iter().enumerate() {
                 if let Ok(ident) = Identifier::parse(&name) {
                     id_map.insert(name, idx as i32);
                     entries.push(ident);
+                    let nbt = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                        .and_then(|json| json_to_nbt(&json));
+                    entry_nbt.push(nbt);
                 }
             }
             if let Ok(reg_ident) = Identifier::parse(&reg_id_str) {
@@ -358,6 +374,7 @@ impl RuntimeSynchronizedData {
                 registries.push(SynchronizedRegistry {
                     registry: reg_ident,
                     entries,
+                    entry_nbt,
                 });
             }
         }
@@ -434,14 +451,14 @@ impl RuntimeSynchronizedData {
     }
 }
 
-fn collect_json_identifiers(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn collect_json_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_json_identifiers(root, &path, out);
+            collect_json_files(root, &path, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("json")
             && let Ok(rel) = path.strip_prefix(root)
         {
@@ -451,8 +468,106 @@ fn collect_json_identifiers(root: &Path, dir: &Path, out: &mut Vec<String>) {
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            out.push(format!("minecraft:{rel_posix}"));
+            out.push((format!("minecraft:{rel_posix}"), path));
         }
+    }
+}
+
+/// Converts a datapack JSON value into the network NBT form produced by `NbtOps`/codec
+/// encoding. Numeric JSON values become `Int`/`Long`/`Double`; heterogeneous numeric arrays
+/// are widened so the NBT list remains homogeneous.
+fn json_to_nbt(value: &serde_json::Value) -> Option<NbtTag> {
+    use serde_json::Value;
+    match value {
+        Value::Null => None,
+        Value::Bool(b) => Some(NbtTag::Byte(i8::from(*b))),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if let Ok(i) = i32::try_from(i) {
+                    Some(NbtTag::Int(i))
+                } else {
+                    Some(NbtTag::Long(i))
+                }
+            } else if let Some(u) = n.as_u64() {
+                if let Ok(i) = i64::try_from(u) {
+                    Some(NbtTag::Long(i))
+                } else {
+                    Some(NbtTag::Double(u as f64))
+                }
+            } else {
+                n.as_f64().map(NbtTag::Double)
+            }
+        }
+        Value::String(s) => Some(NbtTag::String(s.clone())),
+        Value::Array(items) => {
+            let mut out: Vec<NbtTag> = items.iter().filter_map(json_to_nbt).collect();
+            normalize_numeric_list(&mut out);
+            Some(NbtTag::List(out))
+        }
+        Value::Object(map) => {
+            let mut compound = NbtCompound::new();
+            for (key, val) in map {
+                if let Some(tag) = json_to_nbt(val) {
+                    compound.insert(key.clone(), tag);
+                }
+            }
+            Some(NbtTag::Compound(compound))
+        }
+    }
+}
+
+fn normalize_numeric_list(items: &mut [NbtTag]) {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum NumKind {
+        Byte,
+        Short,
+        Int,
+        Long,
+        Float,
+        Double,
+    }
+    let kind = |tag: &NbtTag| match tag {
+        NbtTag::Byte(_) => Some(NumKind::Byte),
+        NbtTag::Short(_) => Some(NumKind::Short),
+        NbtTag::Int(_) => Some(NumKind::Int),
+        NbtTag::Long(_) => Some(NumKind::Long),
+        NbtTag::Float(_) => Some(NumKind::Float),
+        NbtTag::Double(_) => Some(NumKind::Double),
+        _ => None,
+    };
+    let mut widest = None;
+    for tag in items.iter() {
+        let Some(k) = kind(tag) else {
+            return;
+        };
+        widest = Some(widest.map_or(k, |w: NumKind| w.max(k)));
+    }
+    let Some(widest) = widest else {
+        return;
+    };
+    let as_f64 = |tag: &NbtTag| match tag {
+        NbtTag::Byte(v) => f64::from(*v),
+        NbtTag::Short(v) => f64::from(*v),
+        NbtTag::Int(v) => f64::from(*v),
+        NbtTag::Long(v) => *v as f64,
+        NbtTag::Float(v) => f64::from(*v),
+        NbtTag::Double(v) => *v,
+        _ => 0.0,
+    };
+    for tag in items.iter_mut() {
+        let current = kind(tag).unwrap();
+        if current == widest {
+            continue;
+        }
+        let v = as_f64(tag);
+        *tag = match widest {
+            NumKind::Byte => NbtTag::Byte(v as i8),
+            NumKind::Short => NbtTag::Short(v as i16),
+            NumKind::Int => NbtTag::Int(v as i32),
+            NumKind::Long => NbtTag::Long(v as i64),
+            NumKind::Float => NbtTag::Float(v as f32),
+            NumKind::Double => NbtTag::Double(v),
+        };
     }
 }
 
@@ -726,5 +841,43 @@ mod tests {
                 .iter()
                 .any(|t| t.id.to_string() == "minecraft:lava" && t.entries == vec![3, 4])
         );
+    }
+
+    #[test]
+    fn datapack_synchronized_entries_retain_network_nbt() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/vanilla/26.3/data");
+        let synced = RuntimeSynchronizedData::load_from_datapack(&data_dir);
+        let dim = synced
+            .registries
+            .iter()
+            .find(|r| r.registry.to_string() == "minecraft:dimension_type")
+            .expect("dimension_type");
+        assert_eq!(dim.entry_nbt.len(), dim.entries.len());
+        let idx = dim
+            .entries
+            .iter()
+            .position(|e| e.to_string() == "minecraft:overworld")
+            .unwrap();
+        let Some(NbtTag::Compound(root)) = &dim.entry_nbt[idx] else {
+            panic!("expected overworld NBT compound");
+        };
+        assert!(root.get_compound("attributes").is_some());
+        let biome = synced
+            .registries
+            .iter()
+            .find(|r| r.registry.to_string() == "minecraft:worldgen/biome")
+            .expect("biome");
+        assert!(biome.entry_nbt.iter().all(|n| n.is_some()));
+        for reg in &synced.registries {
+            assert_eq!(reg.entry_nbt.len(), reg.entries.len());
+            let entries: Vec<_> = reg
+                .entries
+                .iter()
+                .zip(&reg.entry_nbt)
+                .map(|(id, nbt)| (id.clone(), nbt.clone()))
+                .collect();
+            crate::protocol::packets::encode_registry_data(&reg.registry, &entries)
+                .unwrap_or_else(|e| panic!("encode {} failed: {e}", reg.registry));
+        }
     }
 }
