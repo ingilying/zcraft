@@ -922,7 +922,7 @@ async fn run_vanilla_client_session(
                     .collect::<Vec<_>>()
             };
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 6);
+            assert_eq!(actual.len(), 7);
             assert_eq!(actual, trace(&String::from_utf8_lossy(&reference.stdout)));
         } else {
             assert!(

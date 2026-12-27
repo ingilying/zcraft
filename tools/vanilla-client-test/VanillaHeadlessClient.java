@@ -801,6 +801,8 @@ public final class VanillaHeadlessClient {
         CompletableFuture<ClientboundPlayerAbilitiesPacket> abilitiesFut = new CompletableFuture<>();
         CompletableFuture<ClientboundRespawnPacket> respawnFut = new CompletableFuture<>();
         CompletableFuture<ClientboundPlayerPositionPacket> portalArrival = new CompletableFuture<>();
+        var remotePosition = new CompletableFuture<Void>();
+        var remoteChunk = new CompletableFuture<Boolean>();
         boolean paperMovement = scenario.equals("paper_movement");
         boolean movementParity = paperMovement || scenario.equals("movement_parity");
         var vehicleCorrections = new java.util.concurrent.LinkedBlockingQueue<net.minecraft.world.phys.Vec3>();
@@ -883,6 +885,7 @@ public final class VanillaHeadlessClient {
                             var pos = move.position();
                             conn.send(new net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket(
                                 p.id(), pos.x, pos.y, pos.z, move.yRot(), move.xRot()));
+                            if (paperMovement && pos.distanceToSqr(4104.5, 80, 8.5) < 1.e-10) remotePosition.complete(null);
                             if (movementParity) corrections.add(p);
                             if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
                         }
@@ -891,7 +894,10 @@ public final class VanillaHeadlessClient {
                         }
                         else if (pkt instanceof ClientboundGameEventPacket p) gameEventFut.complete(p);
                         else if (pkt instanceof ClientboundSetChunkCacheCenterPacket p) chunkCenterFut.complete(p);
-                        else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) receivedChunks.add(p);
+                        else if (pkt instanceof ClientboundLevelChunkWithLightPacket p) {
+                            if (paperMovement && p.x() == 256 && p.z() == 0) remoteChunk.complete(remotePosition.isDone());
+                            receivedChunks.add(p);
+                        }
                         else if (pkt instanceof ClientboundChunkBatchFinishedPacket p) {
                             if (portalParity || movementParity) conn.send(new net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket(10.0F));
                             activeBatchFinishedRef.get().complete(p);
@@ -1135,6 +1141,11 @@ public final class VanillaHeadlessClient {
                 conn.send(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
                 // Keep the initial teleport acknowledgement out of the first movement budget.
                 Thread.sleep(250);
+                // Slow world initialization can send a second spawn sync before any input.
+                while (!corrections.isEmpty()) {
+                    var sync = corrections.remove().change().position();
+                    if (sync.distanceToSqr(spawn) > 1.e-10) throw new AssertionError("Unexpected spawn sync " + sync);
+                }
                 conn.send(new ServerboundMovePlayerPacket.Pos(spawn.x + 10, spawn.y, spawn.z, true, false));
                 conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
                 for (int distance : new int[]{11, 127, 128, 129}) {
@@ -1148,6 +1159,21 @@ public final class VanillaHeadlessClient {
                         throw new AssertionError("Unexpected rollback for " + distance + ": " + spawn + " -> " + pos);
                     }
                     System.out.println("MOVEMENT dx=" + distance + " rollback=" + (pos.x - spawn.x));
+                }
+                // Send several complete client ticks back-to-back. The last
+                // jump exceeds the budget even if a server tick splits the burst.
+                Thread.sleep(200);
+                for (double x : new double[]{19.5, 28.5, 37.5, 97.5}) {
+                    sendPosition(conn, x, -48, 0.5);
+                }
+                var burst = corrections.poll(5, TimeUnit.SECONDS);
+                if (burst == null || burst.change().position().distanceToSqr(37.5, -48, 0.5) > 1.e-10) {
+                    throw new AssertionError("Unexpected burst rollback " + burst);
+                }
+                System.out.println("MOVEMENT dx=burst rollback=" + burst.change().position().x);
+                Thread.sleep(200);
+                for (double x : new double[]{28.5, 19.5, 10.5}) {
+                    sendPosition(conn, x, -48, 0.5);
                 }
                 // Walk up a slab and down again. A one-millionth of a block
                 // of edge noise is tolerated, a real overlap must be corrected.
@@ -1239,6 +1265,12 @@ public final class VanillaHeadlessClient {
                     if (checked == null || checked.change().position().distanceToSqr(25.5, -42, 0.5) > 1.e-10) {
                         throw new AssertionError("Unexpected movement rule rollback " + checked);
                     }
+                    awaitFixture("REMOTE");
+                    remotePosition.get(10, TimeUnit.SECONDS);
+                    if (!remoteChunk.get(15, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Destination chunk arrived before remote teleport");
+                    }
+                    System.out.println("REMOTE position before chunk 256,0");
                 }
                 conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
                 return;

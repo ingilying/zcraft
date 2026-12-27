@@ -298,8 +298,13 @@ def main():
                             ("SPECTATOR", ["gamemode spectator VanillaBot", "tp VanillaBot 0.5 -42 0.5"]),
                             ("UNCHECKED", ["gamerule minecraft:player_movement_check false"]),
                             ("CHECKED", ["gamerule minecraft:player_movement_check true"]),
+                            ("REMOTE", ["gamemode creative VanillaBot", "tp VanillaBot 4104 80 8"]),
                         ]:
                             probe.read_until(lambda line: f"FIXTURE {stage}" in line, 60)
+                            if stage == "REMOTE":
+                                ready = console.command("execute unless loaded 4104 80 8 run say REMOTE_COLD")
+                                if "[Server] REMOTE_COLD" not in ready:
+                                    raise RuntimeError("Expected unloaded teleport target: " + ready)
                             console.command(*commands)
                             client.stdin.write("1")
                             client.stdin.flush()
