@@ -818,6 +818,7 @@ public final class VanillaHeadlessClient {
         List<ClientboundLevelChunkWithLightPacket> receivedChunks = Collections.synchronizedList(new ArrayList<>());
         AtomicReference<RegistryAccess.Frozen> frozenRegistriesRef = new AtomicReference<>();
         AtomicInteger totalPlayPackets = new AtomicInteger();
+        AtomicInteger horizontalImpulses = new AtomicInteger();
 
         net.minecraft.server.packs.PackResources fakePack = (net.minecraft.server.packs.PackResources) Proxy.newProxyInstance(
             net.minecraft.server.packs.PackResources.class.getClassLoader(),
@@ -888,6 +889,11 @@ public final class VanillaHeadlessClient {
                             if (paperMovement && pos.distanceToSqr(4104.5, 80, 8.5) < 1.e-10) remotePosition.complete(null);
                             if (movementParity) corrections.add(p);
                             if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
+                        }
+                        else if (movementParity && pkt instanceof net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket p
+                                && playLoginFut.isDone() && p.id() == playLoginFut.join().playerId()
+                                && p.movement().horizontalDistanceSqr() > 1.e-10) {
+                            horizontalImpulses.incrementAndGet();
                         }
                         else if (paperMovement && pkt instanceof net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket p) {
                             vehicleCorrections.add(p.movingTo().position());
@@ -1204,6 +1210,27 @@ public final class VanillaHeadlessClient {
                 System.out.println("MOVEMENT dx=sneak rollback=" + ledge.change().position().x);
                 conn.send(new ServerboundPlayerInputPacket(new net.minecraft.world.entity.player.Input(
                     false, false, false, false, false, false, false)));
+                // Enter the channel from above, report one predicted current increment,
+                // then force a rollback to read back the last accepted server position.
+                Thread.sleep(200);
+                sendPosition(conn, 14.5, -44, 2.5);
+                Thread.sleep(200);
+                sendPosition(conn, 11.5, -44, 6.5);
+                Thread.sleep(200);
+                horizontalImpulses.set(0);
+                sendPosition(conn, 11.5, -46, 6.5);
+                Thread.sleep(200);
+                sendPosition(conn, 11.514, -46, 6.5);
+                Thread.sleep(350);
+                sendPosition(conn, 41.514, -46, 6.5);
+                var current = corrections.poll(5, TimeUnit.SECONDS);
+                if (current == null || current.change().position().distanceToSqr(11.514, -46, 6.5) > 1.e-10
+                        || horizontalImpulses.get() != 0) {
+                    throw new AssertionError("Unexpected current correction " + current + " impulses " + horizontalImpulses);
+                }
+                System.out.println("MOVEMENT dx=current rollback=" + current.change().position().x);
+                Thread.sleep(200);
+                sendPosition(conn, 11.514, -44, 6.5);
                 if (paperMovement) awaitFixture("ELYTRA");
                 Thread.sleep(200);
                 sendPosition(conn, 10.5, -42, 2.700001);

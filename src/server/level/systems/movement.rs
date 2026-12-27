@@ -69,6 +69,7 @@ fn current(
     unit(flow)
 }
 
+#[cfg(test)]
 fn apply_currents(body: Aabb, vel: &mut Vec3, nether: bool, get: impl FnMut(BlockPos) -> u32) {
     apply_flow(body, vel, nether, true, get);
 }
@@ -84,7 +85,8 @@ pub(in crate::server::level) fn apply_flow(
 ) {
     let mut water = Vec3::ZERO;
     let mut lava = Vec3::ZERO;
-    let mut bubble = None;
+    let mut water_height = 0.0_f64;
+    let mut lava_height = 0.0_f64;
     for pos in fluid_positions(body) {
         let Some(cell) = fluid_cell(get(pos)) else {
             continue;
@@ -94,19 +96,14 @@ pub(in crate::server::level) fn apply_flow(
         if depth < 0.001 {
             continue;
         }
-        if include_columns && let Some(down) = cell.bubble_down {
-            let open = fluid_cell(above).is_none()
-                && BlockCollisionTable::global().boxes(above).is_empty();
-            if bubble.is_none() || open {
-                bubble = Some((down, open));
-            }
-        }
         let v = current(pos, cell, &mut get);
-        let total = match cell.kind {
-            Liquid::Water => &mut water,
-            Liquid::Lava => &mut lava,
+        let (total, height) = match cell.kind {
+            Liquid::Water => (&mut water, &mut water_height),
+            Liquid::Lava => (&mut lava, &mut lava_height),
         };
-        let weight = if depth < 0.4 { depth } else { 1. };
+        // EntityFluidInteraction keeps the running maximum fluid height per type.
+        *height = height.max(depth);
+        let weight = if *height < 0.4 { *height } else { 1. };
         total.x += v.x * weight;
         total.y += v.y * weight;
         total.z += v.z * weight;
@@ -128,7 +125,36 @@ pub(in crate::server::level) fn apply_flow(
         vel.y += impulse.y * scale;
         vel.z += impulse.z * scale;
     }
-    // Apply at most one column impulse per tick, even for tall entities.
+    if include_columns {
+        apply_bubble_column(body, vel, get);
+    }
+}
+
+/// BubbleColumnBlock.entityInside, applied after movement by block effects.
+/// At most one column impulse per tick, even for tall entities.
+pub(in crate::server::level) fn apply_bubble_column(
+    body: Aabb,
+    vel: &mut Vec3,
+    mut get: impl FnMut(BlockPos) -> u32,
+) {
+    let mut bubble = None;
+    for pos in fluid_positions(body) {
+        let Some(cell) = fluid_cell(get(pos)) else {
+            continue;
+        };
+        let above = get(pos.offset(0, 1, 0));
+        let depth = fluid_surface(cell, pos, above) - body.min_y;
+        if depth < 0.001 {
+            continue;
+        }
+        if let Some(down) = cell.bubble_down {
+            let open = fluid_cell(above).is_none()
+                && BlockCollisionTable::global().boxes(above).is_empty();
+            if bubble.is_none() || open {
+                bubble = Some((down, open));
+            }
+        }
+    }
     if let Some((down, open)) = bubble {
         vel.y = match (down, open) {
             (true, true) => (vel.y - 0.03).max(-0.9),
@@ -139,32 +165,54 @@ pub(in crate::server::level) fn apply_flow(
     }
 }
 
+fn mob_is_pushed_by_fluid(kind: crate::entity::MobKind) -> bool {
+    !matches!(
+        kind.entity_type_name(),
+        "minecraft:axolotl"
+            | "minecraft:frog"
+            | "minecraft:turtle"
+            | "minecraft:dolphin"
+            | "minecraft:squid"
+            | "minecraft:glow_squid"
+            | "minecraft:cod"
+            | "minecraft:salmon"
+            | "minecraft:pufferfish"
+            | "minecraft:tropical_fish"
+            | "minecraft:nautilus"
+            | "minecraft:tadpole"
+    )
+}
+
 pub(in crate::server::level) fn push_by_fluids(
     entities: &mut EntityStore,
     mut chunk_cache: DimChunkCache<'_>,
 ) -> usize {
     let mut count = 0;
-    for (ident, tf, col, vel, act) in entities.query_mut::<(
+    for (ident, tf, col, vel, act, mob) in entities.query_mut::<(
         &EntityIdentity,
         &Transform,
         &Collider,
         &mut Velocity,
         &ActivationState,
+        Option<&crate::entity::MobCore>,
     )>() {
         if !act.active
             || !matches!(
                 ident.kind,
-                EntityKind::Item | EntityKind::Mob | EntityKind::Projectile
+                EntityKind::Item | EntityKind::Mob | EntityKind::Vehicle
             )
+            || (ident.kind == EntityKind::Mob
+                && mob.is_some_and(|m| !mob_is_pushed_by_fluid(m.mob_kind)))
         {
             continue;
         }
         count += 1;
         let cache = chunk_cache.for_dim(&ident.dimension);
-        apply_currents(
+        apply_flow(
             col.bounding_box(tf.position),
             &mut vel.0,
             ident.dimension == DIM_THE_NETHER,
+            false,
             |p| cache.get_block(p),
         );
     }
@@ -245,6 +293,38 @@ mod tests {
             _ => 0,
         });
         assert_eq!(v.y, -0.014);
+    }
+
+    #[test]
+    fn opposing_flows_cancel_and_shallow_depth_scales_the_impulse() {
+        let water = state("minecraft:water", "level", "0");
+        let east_low = state("minecraft:water", "level", "2");
+        let west_low = east_low;
+        let body = Aabb::new(0.2, 0., 0.2, 0.8, 0.5, 0.8);
+        let mut v = Vec3::ZERO;
+        apply_currents(body, &mut v, false, |p| match (p.x, p.y, p.z) {
+            (0, 0, 0) => water,
+            (-1, 0, 0) => west_low,
+            (1, 0, 0) => west_low,
+            _ => 0,
+        });
+        assert_eq!(v, Vec3::ZERO);
+        let mut v = Vec3::ZERO;
+        apply_currents(body, &mut v, false, |p| match (p.x, p.y, p.z) {
+            (0, 0, 0) => water,
+            (1, 0, 0) => east_low,
+            _ => 0,
+        });
+        assert!((v.x - 0.014).abs() < 1e-9);
+        // A single shallow column still normalises to the full water impulse.
+        let shallow = Aabb::new(0.2, 0.68888889, 0.2, 0.8, 1.1, 0.8);
+        let mut v = Vec3::ZERO;
+        apply_currents(shallow, &mut v, false, |p| match (p.x, p.y, p.z) {
+            (0, 0, 0) => water,
+            (1, 0, 0) => east_low,
+            _ => 0,
+        });
+        assert!((v.x - 0.014).abs() < 1e-9);
     }
 
     #[test]

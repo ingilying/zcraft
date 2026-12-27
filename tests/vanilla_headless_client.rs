@@ -485,6 +485,33 @@ async fn movement_parity() {
             GameRegistries::global().block_state_id(name).unwrap(),
         );
     }
+    // Pre-seed the stable levels because loading a chunk does not schedule new sources.
+    {
+        let chunk = chunks
+            .get_or_load_chunk(BlockPos::new(10, -46, 6).chunk_pos())
+            .await
+            .unwrap();
+        let mut chunk = chunk.write().unwrap();
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        for x in 9..=15 {
+            for z in 5..=7 {
+                chunk.set_block(x, -47, z, stone);
+                let state = if z == 6 && (10..=14).contains(&x) {
+                    zcraft::core::BlockStateTable::global()
+                        .state_id_from_str_pairs(
+                            "minecraft:water",
+                            &[("level", &(x - 10).to_string())],
+                        )
+                        .unwrap()
+                } else {
+                    stone
+                };
+                chunk.set_block(x, -46, z, state);
+            }
+        }
+    }
     chunks.save_dirty_chunks().await.unwrap();
     drop(chunks);
     let cfg = ServerConfig {
@@ -932,7 +959,7 @@ async fn run_vanilla_client_session(
                 .expect("Paper unload sample");
             eprintln!("{unload}");
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 8);
+            assert_eq!(actual.len(), 9);
             assert_eq!(actual, trace(&paper_log));
         } else {
             assert!(

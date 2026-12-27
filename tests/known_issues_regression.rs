@@ -546,40 +546,54 @@ async fn arrows_sweep_shapes_and_choose_the_first_impact() {
 }
 
 #[tokio::test]
-async fn arrow_applies_air_drag_after_flight_and_water_drag_before() {
+async fn arrow_moves_before_inertia_and_gravity_and_tracks_water_next_tick() {
     use zcraft::entity::ProjectileKind;
     let (mut level, _handle) = make_level();
     let origin = Vec3::new(4.5, -47.5, 4.5);
-    for (state, travel, next) in [
-        (0, 1., 0.99),
-        (
-            GameRegistries::global()
-                .block_state_id("minecraft:water")
-                .unwrap(),
-            0.6,
-            0.6,
-        ),
-    ] {
-        level.set_world_block(origin.block_pos(), state).await;
-        let arrow = level
-            .spawn_projectile_in(
-                zcraft::world::DIM_OVERWORLD,
-                1,
-                ProjectileKind::Arrow,
-                origin,
-                Vec3::new(1., 0., 0.),
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for dx in [0, 1] {
+        level
+            .set_world_block(
+                BlockPos::new(
+                    origin.block_pos().x + dx,
+                    origin.block_pos().y,
+                    origin.block_pos().z,
+                ),
+                water,
             )
-            .unwrap();
-        level.tick_projectiles().await;
-        assert_eq!(
-            level.entity_position(arrow),
-            Some(Vec3::new(origin.x + travel, origin.y, origin.z))
-        );
-        assert_eq!(
-            level.entity_velocity(arrow),
-            Some(Vec3::new(next, -0.05, 0.))
-        );
+            .await;
     }
+    let arrow = level
+        .spawn_projectile_in(
+            zcraft::world::DIM_OVERWORLD,
+            1,
+            ProjectileKind::Arrow,
+            origin,
+            Vec3::new(1., 0., 0.),
+        )
+        .unwrap();
+    // The first baseTick has not recorded water yet, matching Paper.
+    level.tick_projectiles().await;
+    assert_eq!(
+        level.entity_position(arrow),
+        Some(Vec3::new(origin.x + 1., origin.y, origin.z))
+    );
+    assert_eq!(
+        level.entity_velocity(arrow),
+        Some(Vec3::new(0.99, -0.05, 0.))
+    );
+    // Second tick: movement is the old velocity; water inertia applies before gravity.
+    level.tick_projectiles().await;
+    assert_eq!(
+        level.entity_position(arrow),
+        Some(Vec3::new(origin.x + 1.99, origin.y - 0.05, origin.z))
+    );
+    assert_eq!(
+        level.entity_velocity(arrow),
+        Some(Vec3::new(0.99 * 0.6, -0.05 * 0.6 - 0.05, 0.))
+    );
 }
 
 #[tokio::test]

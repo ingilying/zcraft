@@ -451,7 +451,9 @@ def main():
                     raise RuntimeError("Missing movement fixture chunk")
                 console.command("fill 0 -49 0 15 -49 5 stone",
                                 "setblock 10 -48 1 stone_slab[type=bottom]",
-                                "setblock 10 -48 3 stone", "setblock 14 -47 2 stone")
+                                "setblock 10 -48 3 stone", "setblock 14 -47 2 stone",
+                                "fill 9 -47 5 15 -46 7 stone", "fill 10 -46 6 14 -46 6 air",
+                                "setblock 10 -46 6 water")
                 with subprocess.Popen(
                     [java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1", str(port),
                      "VanillaBot", data_dir, "minecraft:stone", "paper_movement"],

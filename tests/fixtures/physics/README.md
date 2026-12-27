@@ -46,3 +46,17 @@ python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures
 ```
 
 Compare repeated runs and review the first differing tick before updating paper.json.
+
+The fluid scene in `fluids.json` records seven water and lava channels on each tick
+from 0 through 62 in the Overworld and Nether, covering source refill, source removal, a waterfall and its
+outlet, slow Overworld lava, fast Nether lava, and water replaced by lava. The captured
+Paper sequence is `fluids_paper.json`. The live and offline tests also compare
+a three-source outlet, a sealed waterlogged slab and equal shortest paths around
+a wall after five ticks. Run `cargo test --test paper_server_behavior fluids`.
+Partial-block face occlusion, waterlogging and
+entity flow forces are covered by `tests/physics_fluid_p3.rs`. Fixed-water item, arrow,
+snowball and boat traces there match Paper 26.3 to 1e-5. Capture the reference with
+
+```sh
+python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures/physics/fluids.json
+```

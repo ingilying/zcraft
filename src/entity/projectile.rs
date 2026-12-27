@@ -45,9 +45,9 @@ impl ProjectileKind {
                     0.99
                 };
                 let mut next = scale(drag);
-                let displacement = if water { next } else { velocity };
                 next.y -= self.gravity();
-                (displacement, next)
+                // AbstractArrow captures movement before water/air inertia and gravity.
+                (velocity, next)
             }
             Self::LargeFireball | Self::SmallFireball => {
                 let speed = velocity.length_squared().sqrt();

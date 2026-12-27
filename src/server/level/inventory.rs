@@ -502,6 +502,11 @@ impl ServerLevel {
                 }
                 .inside(&mut vel, |p| cache.get_block(p))
                 .stuck;
+                super::systems::movement::apply_bubble_column(
+                    col.bounding_box(new_pos),
+                    &mut vel,
+                    |p| cache.get_block(p),
+                );
                 let horiz_drag = if res.on_ground {
                     VERTICAL_DRAG
                         * ground_friction(cache.get_block(

@@ -1,0 +1,399 @@
+//! P3 fixed fluid field and wet entity checks against Paper 26.3.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicI32;
+
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use zcraft::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
+use zcraft::entity::{GameMode, ItemStack, MobKind, ProjectileKind, VehicleKind};
+use zcraft::server::level::{
+    LevelAction, LevelHandle, OutboundReceiver, ServerLevel, outbound_channel,
+};
+use zcraft::server::tick::TickMetrics;
+use zcraft::world::{ChunkManager, DIM_OVERWORLD, SuperflatGenerator};
+
+fn make_level() -> (ServerLevel, LevelHandle) {
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let (shutdown_tx, _) = watch::channel(false);
+    ServerLevel::new(
+        chunks,
+        Arc::new(TickMetrics::default()),
+        Arc::new(AtomicI32::new(100)),
+        shutdown_tx,
+    )
+}
+
+fn join(handle: &LevelHandle, entity_id: i32, name: &str) -> OutboundReceiver {
+    let (tx, rx) = outbound_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id,
+        uuid: Uuid::new_v4(),
+        name: name.to_owned(),
+        properties: Vec::new(),
+        view_distance: 4,
+        tx,
+    });
+    rx
+}
+
+fn block(name: &str) -> u32 {
+    GameRegistries::global()
+        .block_state_id(name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+fn prop(state: u32, key: &str) -> Option<String> {
+    BlockStateTable::global()
+        .properties(state)
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+}
+
+async fn set(level: &mut ServerLevel, x: i32, y: i32, z: i32, state: u32) {
+    level.set_world_block(BlockPos::new(x, y, z), state).await;
+}
+
+async fn get(level: &mut ServerLevel, x: i32, y: i32, z: i32) -> u32 {
+    level.get_world_block(BlockPos::new(x, y, z)).await
+}
+
+fn assert_vec(actual: Vec3, expected: [f64; 3], what: &str) {
+    let error = (actual.x - expected[0])
+        .abs()
+        .max((actual.y - expected[1]).abs())
+        .max((actual.z - expected[2]).abs());
+    assert!(
+        error < 1e-5,
+        "{what}: actual={actual:?} expected={expected:?} error={error}"
+    );
+}
+
+/// Confined 1-wide channel from x=1 (source) to x=6 with a stone floor at y=80.
+async fn lane(level: &mut ServerLevel, z: i32, target: Option<u32>) -> (i32, i32) {
+    let stone = block("minecraft:stone");
+    for x in 0..=7 {
+        set(level, x, 80, z, stone).await;
+        for y in 81..=82 {
+            set(level, x, y, z - 1, stone).await;
+            set(level, x, y, z + 1, stone).await;
+            set(level, x, y, z, 0).await;
+        }
+    }
+    for y in 81..=82 {
+        set(level, 0, y, z, stone).await;
+        set(level, 7, y, z, stone).await;
+    }
+    set(level, 1, 81, z, block("minecraft:water")).await;
+    let (tx, ty) = if let Some(state) = target {
+        set(level, 2, 81, z, state).await;
+        (2, z)
+    } else {
+        (1, z)
+    };
+    (tx, ty)
+}
+
+#[tokio::test]
+async fn waterloggable_blocks_use_paper_face_occlusion() {
+    let (mut level, handle) = make_level();
+    let _ = join(&handle, 1, "Observer");
+    level.tick().await;
+    let slab = BlockStateTable::global()
+        .state_id(
+            "minecraft:oak_slab",
+            &[
+                ("type".into(), "bottom".into()),
+                ("waterlogged".into(), "false".into()),
+            ],
+        )
+        .unwrap();
+    let double_slab = BlockStateTable::global()
+        .state_id(
+            "minecraft:stone_slab",
+            &[
+                ("type".into(), "double".into()),
+                ("waterlogged".into(), "false".into()),
+            ],
+        )
+        .unwrap();
+    let trapdoor = |open: &str| {
+        BlockStateTable::global()
+            .state_id(
+                "minecraft:oak_trapdoor",
+                &[
+                    ("facing".into(), "north".into()),
+                    ("half".into(), "bottom".into()),
+                    ("open".into(), open.into()),
+                    ("waterlogged".into(), "false".into()),
+                ],
+            )
+            .unwrap()
+    };
+    let (_, slab_z) = lane(&mut level, 3, Some(slab)).await;
+    let (_, closed_z) = lane(&mut level, 9, Some(trapdoor("false"))).await;
+    let (_, open_z) = lane(&mut level, 15, Some(trapdoor("true"))).await;
+    let (_, double_z) = lane(&mut level, 21, Some(double_slab)).await;
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    // Flowing water cannot enter SimpleWaterloggedBlock; only source water can.
+    for z in [slab_z, closed_z, open_z, double_z] {
+        assert_eq!(
+            prop(get(&mut level, 2, 81, z).await, "waterlogged").as_deref(),
+            Some("false"),
+            "z={z}"
+        );
+        assert_eq!(get(&mut level, 3, 81, z).await, 0, "z={z}");
+    }
+
+    // Two source neighbours turn the middle cell into source water, which may waterlog.
+    let slab_z = 27;
+    let stone = block("minecraft:stone");
+    for x in 0..=7 {
+        set(&mut level, x, 80, slab_z, stone).await;
+        set(&mut level, x, 80, slab_z - 1, stone).await;
+        set(&mut level, x, 80, slab_z + 1, stone).await;
+        for y in 81..=82 {
+            set(&mut level, x, y, slab_z - 1, stone).await;
+            set(&mut level, x, y, slab_z + 1, stone).await;
+            set(&mut level, x, y, slab_z, 0).await;
+        }
+    }
+    for y in 81..=82 {
+        set(&mut level, 0, y, slab_z, stone).await;
+        set(&mut level, 7, y, slab_z, stone).await;
+    }
+    set(&mut level, 1, 81, slab_z, block("minecraft:water")).await;
+    set(&mut level, 2, 81, slab_z, slab).await;
+    set(&mut level, 3, 81, slab_z, block("minecraft:water")).await;
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(
+        prop(get(&mut level, 2, 81, slab_z).await, "waterlogged").as_deref(),
+        Some("true")
+    );
+}
+
+/// Stone channel at y=81: source at x=10, stable levels 0,1,2,... to the east.
+async fn flow_arena() -> (ServerLevel, LevelHandle) {
+    let (mut level, handle) = make_level();
+    let _ = join(&handle, 1, "Observer");
+    level.tick().await;
+    let stone = block("minecraft:stone");
+    for x in 9..=18 {
+        for z in 1..=5 {
+            set(&mut level, x, 80, z, stone).await;
+            for y in 81..=82 {
+                let wall = !(3..=3).contains(&z) || x == 9 || x == 17 || x >= 18;
+                let state = if wall { stone } else { 0 };
+                set(&mut level, x, y, z, state).await;
+            }
+        }
+    }
+    // The 3..=3 row above is the clearing; walls occupy z=1..2 and z=4..5.
+    for x in 10..=16 {
+        for y in 81..=82 {
+            set(&mut level, x, y, 3, 0).await;
+            set(&mut level, x, 80, 3, stone).await;
+        }
+    }
+    for y in 81..=82 {
+        set(&mut level, 9, y, 3, stone).await;
+        set(&mut level, 17, y, 3, stone).await;
+    }
+    for x in 9..=18 {
+        for z in 6..=8 {
+            set(&mut level, x, 80, z, stone).await;
+        }
+    }
+    set(&mut level, 10, 81, 3, block("minecraft:water")).await;
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    level.set_entity_transform(1, Vec3::new(12.5, 81.0, 7.5), None, None, true);
+    assert_eq!(
+        prop(get(&mut level, 11, 81, 3).await, "level").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        prop(get(&mut level, 12, 81, 3).await, "level").as_deref(),
+        Some("2")
+    );
+    level
+        .dimensions
+        .get_mut(DIM_OVERWORLD)
+        .unwrap()
+        .entity_activation
+        .items = 2048;
+    (level, handle)
+}
+
+#[tokio::test]
+async fn item_arrow_snowball_and_boat_accumulate_flow_like_paper() {
+    let (mut level, _handle) = flow_arena().await;
+
+    // ItemEntity: baseTick current, water drag, air drag, then refresh at new pos.
+    let item = level
+        .spawn_item_entity(
+            ItemStack::from_name("minecraft:stone", 1).unwrap(),
+            Vec3::new(11.5, 81.2, 3.5),
+            32767,
+        )
+        .unwrap();
+    level.set_entity_velocity(item, Vec3::ZERO);
+    level.tick().await;
+    let tf = level.entity_transform(item).unwrap();
+    let vel = level.entity_velocity(item).unwrap();
+    assert_vec(
+        tf.position,
+        [11.513860000133514, 81.20050000002375, 3.5],
+        "item t1 pos",
+    );
+    assert_vec(
+        vel,
+        [0.02758280039520264, 0.0004900000328104948, 0.0],
+        "item t1 vel",
+    );
+    level.tick().await;
+    let tf = level.entity_transform(item).unwrap();
+    let vel = level.entity_velocity(item).unwrap();
+    assert_vec(
+        tf.position,
+        [11.555026972921329, 81.20149000008031, 3.5],
+        "item t2 pos",
+    );
+    assert_vec(
+        vel,
+        [0.05434363411725649, 0.0009702000743107886, 0.0],
+        "item t2 vel",
+    );
+    level.entities.queue_despawn(item);
+    level.entities.flush_commands();
+
+    // Arrow: displacement uses the velocity captured before inertia; current applies last.
+    let arrow = level
+        .spawn_projectile_in(
+            DIM_OVERWORLD,
+            0,
+            ProjectileKind::Arrow,
+            Vec3::new(11.5, 81.2, 3.5),
+            Vec3::ZERO,
+        )
+        .unwrap();
+    level.tick().await;
+    let tf = level.entity_transform(arrow).unwrap();
+    let vel = level.entity_velocity(arrow).unwrap();
+    assert_vec(tf.position, [11.5, 81.2, 3.5], "arrow t1 pos");
+    assert_vec(vel, [0.014, -0.05, 0.0], "arrow t1 vel");
+    level.tick().await;
+    let tf = level.entity_transform(arrow).unwrap();
+    let vel = level.entity_velocity(arrow).unwrap();
+    assert_vec(tf.position, [11.514, 81.15, 3.5], "arrow t2 pos");
+    assert_vec(vel, [0.0224, -0.08, 0.0], "arrow t2 vel");
+    level.entities.queue_despawn(arrow);
+    level.entities.flush_commands();
+
+    // Thrown projectile: gravity then water inertia before moving; current applies last.
+    let snow = level
+        .spawn_projectile_in(
+            DIM_OVERWORLD,
+            0,
+            ProjectileKind::Snowball,
+            Vec3::new(11.5, 81.2, 3.5),
+            Vec3::ZERO,
+        )
+        .unwrap();
+    level.tick().await;
+    let tf = level.entity_transform(snow).unwrap();
+    let vel = level.entity_velocity(snow).unwrap();
+    assert_vec(tf.position, [11.5, 81.1703, 3.5], "snowball t1 pos");
+    assert_vec(vel, [0.014, -0.0297, 0.0], "snowball t1 vel");
+    level.tick().await;
+    let tf = level.entity_transform(snow).unwrap();
+    let vel = level.entity_velocity(snow).unwrap();
+    assert_vec(tf.position, [11.5112, 81.12254, 3.5], "snowball t2 pos");
+    assert_vec(vel, [0.0252, -0.04776, 0.0], "snowball t2 vel");
+    level.entities.queue_despawn(snow);
+    level.entities.flush_commands();
+
+    // Boat: current before floatBoat, submerged flowing drag 0.9 and -0.0007 per tick.
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, Vec3::new(11.5, 81.2, 3.5));
+    level.set_entity_velocity(boat, Vec3::ZERO);
+    level.tick().await;
+    let tf = level.entity_transform(boat).unwrap();
+    let vel = level.entity_velocity(boat).unwrap();
+    assert_vec(tf.position, [11.5126, 81.1993, 3.5], "boat t1 pos");
+    assert_vec(vel, [0.0126, -0.0007, 0.0], "boat t1 vel");
+    level.tick().await;
+    let tf = level.entity_transform(boat).unwrap();
+    let vel = level.entity_velocity(boat).unwrap();
+    assert_vec(tf.position, [11.53654, 81.1979, 3.5], "boat t2 pos");
+    assert_vec(vel, [0.02394, -0.0014, 0.0], "boat t2 vel");
+}
+
+#[tokio::test]
+async fn aquatic_mobs_and_players_are_not_pushed_by_server_currents() {
+    let (mut level, _handle) = flow_arena().await;
+    let squid = level
+        .spawn_mob(MobKind::GlowSquid, Vec3::new(11.5, 81.2, 3.5))
+        .unwrap();
+    level.set_entity_velocity(squid, Vec3::ZERO);
+    level.tick().await;
+    assert_eq!(level.entity_velocity(squid).unwrap().x, 0.0);
+
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(11.5, 81.2, 3.5))
+        .unwrap();
+    level.set_entity_velocity(pig, Vec3::ZERO);
+    let in_flow = Vec3::new(11.5, 81.2, 3.5);
+    level.set_entity_transform(1, in_flow, None, None, false);
+    assert!(level.set_entity_velocity(1, Vec3::ZERO));
+    let before = level.entity_velocity(1).unwrap();
+    level.tick().await;
+    assert!(level.entity_velocity(pig).unwrap().x > 0.0);
+    // Player 1 has not sent movement; server current must not integrate it.
+    assert_eq!(level.entity_velocity(1).unwrap(), before);
+    assert_eq!(level.entity_transform(1).unwrap().position, in_flow);
+}
+
+#[tokio::test]
+async fn breaking_waterlogged_blocks_leaves_the_water_source() {
+    let (mut level, handle) = make_level();
+    let _ = join(&handle, 1, "Breaker");
+    level.tick().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let slab = BlockStateTable::global()
+        .state_id(
+            "minecraft:oak_slab",
+            &[
+                ("type".into(), "bottom".into()),
+                ("waterlogged".into(), "true".into()),
+            ],
+        )
+        .unwrap();
+    let pos = BlockPos::new(5, -48, 5);
+    set(&mut level, pos.x, pos.y, pos.z, slab).await;
+    handle.send(LevelAction::PlayerBreakBlock {
+        entity_id: 1,
+        action: zcraft::protocol::packets::ServerboundPlayerAction::START_DESTROY_BLOCK,
+        pos,
+        sequence: 1,
+    });
+    level.tick().await;
+    let state = level.get_world_block(pos).await;
+    assert_eq!(
+        GameRegistries::global()
+            .block_name_from_state(state)
+            .as_deref(),
+        Some("minecraft:water")
+    );
+    assert_eq!(prop(state, "level").as_deref(), Some("0"));
+}

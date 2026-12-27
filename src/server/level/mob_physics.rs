@@ -382,6 +382,12 @@ fn step_mob(
         }
     }
 
+    super::systems::movement::apply_bubble_column(
+        collider.bounding_box(new_pos),
+        &mut velocity.0,
+        |p| cache.get_block(p),
+    );
+
     if new_pos != old_pos || tf.on_ground != on_ground {
         tf.position = new_pos;
         tf.on_ground = on_ground;

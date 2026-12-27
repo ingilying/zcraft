@@ -275,7 +275,7 @@ impl ServerLevel {
         // hundreds of arrows are airborne while keeping exact `hecs` iteration tie-breaking.
         let mut living_grid = None;
         for id in ids {
-            let Some((data, dim, old_pos, old_vel, body)) = self
+            let Some((data, dim, old_pos, old_vel, body, collider)) = self
                 .entities
                 .query_one::<(
                     &EntityIdentity,
@@ -293,6 +293,7 @@ impl ServerLevel {
                         tf.position,
                         vel.0,
                         col.bounding_box(tf.position),
+                        *col,
                     )
                 })
             else {
@@ -303,7 +304,9 @@ impl ServerLevel {
                 continue;
             }
             let cache = chunk_cache.for_dim(&dim);
-            let water = body_fluid(body, |p| cache.get_block(p)).water();
+            // Projectiles update their fluid interaction at the end of tick; the
+            // first tick has not recorded water yet (`age == 0`).
+            let water = data.age > 0 && body_fluid(body, |p| cache.get_block(p)).water();
             let (motion, new_vel) = data.kind.flight(old_vel, water);
             let point = |t: f64| {
                 Vec3::new(
@@ -399,6 +402,15 @@ impl ServerLevel {
                 continue;
             }
 
+            let mut new_vel = new_vel;
+            // Projectile.tick calls Entity.tick (baseTick/fluid interaction) after moving.
+            super::systems::movement::apply_flow(
+                collider.bounding_box(new_pos),
+                &mut new_vel,
+                dim == crate::world::DIM_THE_NETHER,
+                true,
+                |p| cache.get_block(p),
+            );
             if let Some((tf, velocity, p)) =
                 self.entities
                     .query_one_mut::<(&mut Transform, &mut Velocity, &mut ProjectileData)>(id)
