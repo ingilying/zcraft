@@ -1133,7 +1133,17 @@ async fn movement_speed_accounts_for_gliding_velocity_and_tick_origin() {
         level.tick().await;
         level.set_entity_transform(1, Vec3::new(0., 80., 0.), None, None, false);
         level.set_entity_velocity(1, Vec3::new(velocity, 0., 0.));
-        level.with_player_mut(1, |p| p.fall_flying = gliding);
+        if gliding {
+            level.with_player_mut(1, |p| {
+                p.inventory
+                    .set(6, ItemStack::from_name("minecraft:elytra", 1).unwrap())
+            });
+            h.send(LevelAction::PlayerCommandState {
+                entity_id: 1,
+                action: 6,
+                data: 0,
+            });
+        }
         for &x in &steps {
             h.send(LevelAction::PlayerMove {
                 entity_id: 1,
@@ -1333,4 +1343,76 @@ async fn boat_corrects_only_the_second_move_to_last_accepted_position() {
         assert_eq!(level.entity_position(boat), Some(accepted));
         assert_eq!(level.entity_position(1), Some(accepted));
     }
+}
+
+#[tokio::test]
+async fn gliding_checks_start_and_continuation_separately() {
+    use zcraft::{
+        entity::{ActiveEffect, VehicleKind},
+        world::DIM_OVERWORLD,
+    };
+    let (mut level, h) = make_level();
+    let (_, _rx) = join_player(&h, 1, "Glider");
+    level.tick().await;
+    let pos = Vec3::new(8.5, -47.9, 8.5);
+    level.set_entity_transform(1, pos, None, None, false);
+    let chunk = level
+        .chunks
+        .get_or_load_chunk(pos.block_pos().chunk_pos())
+        .await
+        .unwrap();
+    let set_block = |name| {
+        let state = GameRegistries::global().block_state_id(name).unwrap();
+        chunk.write().unwrap().set_block(8, -48, 8, state);
+    };
+    let equip = |level: &mut ServerLevel| {
+        level.with_player_mut(1, |p| {
+            p.inventory
+                .set(6, ItemStack::from_name("minecraft:elytra", 1).unwrap())
+        });
+    };
+    let start = || {
+        h.send(LevelAction::PlayerCommandState {
+            entity_id: 1,
+            action: 6,
+            data: 0,
+        })
+    };
+    let gliding = |level: &ServerLevel| level.with_player(1, |p| p.fall_flying).unwrap();
+    equip(&mut level);
+    for liquid in ["minecraft:water", "minecraft:lava"] {
+        set_block(liquid);
+        start();
+        level.tick().await;
+        assert!(!gliding(&level), "{liquid}");
+    }
+    set_block("minecraft:air");
+    start();
+    level.tick().await;
+    assert!(gliding(&level));
+    start();
+    level.tick().await;
+    assert!(!gliding(&level), "repeated start");
+    start();
+    level.tick().await;
+    assert!(gliding(&level));
+    level.with_player_mut(1, |p| p.inventory.set(6, ItemStack::empty()));
+    level.tick().await;
+    assert!(!gliding(&level), "unequipped");
+    equip(&mut level);
+    start();
+    level.tick().await;
+    assert!(gliding(&level));
+    level.with_player_mut(1, |p| {
+        p.effects
+            .push(ActiveEffect::from_name("minecraft:levitation", 40, 0).unwrap())
+    });
+    level.tick().await;
+    assert!(!gliding(&level), "levitation");
+    level.with_player_mut(1, |p| p.effects.clear());
+    let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, pos);
+    assert!(level.mount_vehicle(1, boat));
+    start();
+    level.tick().await;
+    assert!(!gliding(&level), "passenger");
 }

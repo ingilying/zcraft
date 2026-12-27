@@ -51,7 +51,7 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
 
         // Elytra gliding physics & durability tick
         if player.fall_flying {
-            if on_ground || player.flying {
+            if !player.can_glide(on_ground) {
                 player.fall_flying = false;
                 player.fall_flying_ticks = 0;
                 out.pose_updates.push(id);

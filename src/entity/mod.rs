@@ -257,6 +257,32 @@ pub struct PlayerData {
 }
 
 impl PlayerData {
+    pub(crate) fn has_usable_elytra(&self) -> bool {
+        let chest = self.inventory.get(6);
+        if chest.is_empty()
+            || !crate::core::GameRegistries::global()
+                .items
+                .get_key_by_id(chest.item_id)
+                .is_some_and(|key| key.namespace() == "minecraft" && key.path() == "elytra")
+        {
+            return false;
+        }
+        let max_damage = chest
+            .components()
+            .max_damage
+            .or_else(|| chest.max_damage())
+            .unwrap_or(432);
+        chest.components().damage.unwrap_or(0) < max_damage.saturating_sub(1)
+    }
+
+    pub(crate) fn can_glide(&self, on_ground: bool) -> bool {
+        !on_ground
+            && !self.flying
+            && self.riding_vehicle_id.is_none()
+            && !has_effect(&self.effects, "minecraft:levitation")
+            && self.has_usable_elytra()
+    }
+
     pub fn pose(&self) -> u8 {
         use crate::protocol::entity_data::*;
         if self.sleeping_pos.is_some() {

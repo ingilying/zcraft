@@ -232,14 +232,16 @@ impl ServerLevel {
         &mut self,
         entity_id: EntityId,
         action: i32,
-        data: i32,
+        _data: i32,
     ) {
         let mut wake_up = false;
         {
-            let Some((tf, player)) = self
-                .entities
-                .query_one_mut::<(&Transform, &mut PlayerState)>(entity_id)
-            else {
+            let Some((tf, player, collider, identity)) = self.entities.query_one_mut::<(
+                &Transform,
+                &mut PlayerState,
+                &crate::entity::Collider,
+                &EntityIdentity,
+            )>(entity_id) else {
                 return;
             };
             let on_ground = tf.on_ground;
@@ -254,28 +256,19 @@ impl ServerLevel {
                 1 => player.sprinting = true,
                 2 => player.sprinting = false,
                 6 => {
-                    // START_FALL_FLYING: validate elytra in chest slot (6) with durability > 1.
-                    let _ = data;
-                    if !on_ground && !player.flying {
-                        let chest = player.inventory.get(6);
-                        let is_elytra = !chest.is_empty()
-                            && crate::core::GameRegistries::global()
-                                .items
-                                .get_key_by_id(chest.item_id)
-                                .is_some_and(|k| k.to_string() == "minecraft:elytra");
-                        if is_elytra {
-                            let max_dmg = chest
-                                .components()
-                                .max_damage
-                                .or_else(|| chest.max_damage())
-                                .unwrap_or(432);
-                            let cur_dmg = chest.components().damage.unwrap_or(0);
-                            if cur_dmg < max_dmg - 1 {
-                                player.fall_flying = true;
-                                player.fall_flying_ticks = 0;
-                            }
-                        }
-                    }
+                    use crate::entity::physics::{Fluid, body_fluid};
+                    // Paper checks liquid only on start. A rejected request stops gliding.
+                    player.fall_flying = !player.fall_flying && player.can_glide(on_ground) && {
+                        let mut caches =
+                            super::world_sim::DimChunkCache::new(&self.dimensions, &self.chunks);
+                        let cache = caches.for_dim(&identity.dimension);
+                        matches!(
+                            body_fluid(collider.bounding_box(tf.position), |pos| cache
+                                .get_block(pos)),
+                            Fluid::Dry
+                        )
+                    };
+                    player.fall_flying_ticks = 0;
                 }
                 _ => {}
             }
@@ -951,20 +944,9 @@ impl ServerLevel {
         }
         for id in elytra_damage_ids {
             self.damage_inventory_slot(id, Some(6), 1);
-            let broken_or_low = self
-                .with_player(id, |p| {
-                    let chest = p.inventory.get(6);
-                    if chest.is_empty() {
-                        return true;
-                    }
-                    let max_dmg = chest
-                        .components()
-                        .max_damage
-                        .or_else(|| chest.max_damage())
-                        .unwrap_or(432);
-                    chest.components().damage.unwrap_or(0) >= max_dmg - 1
-                })
-                .unwrap_or(true);
+            let broken_or_low = !self
+                .with_player(id, |p| p.has_usable_elytra())
+                .unwrap_or(false);
             if broken_or_low {
                 if let Some(p) = self.entities.player_mut(id) {
                     p.fall_flying = false;
