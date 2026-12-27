@@ -1202,3 +1202,100 @@ async fn movement_distinguishes_edge_noise_existing_overlap_and_new_shapes() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn unloaded_chunk_policy_checks_margin_without_loading_or_blocking_tp() {
+    use zcraft::{core::ChunkPos, world::DIM_OVERWORLD};
+    // Use a remote chunk outside the join loader's view, including negative coordinates.
+    for (origin, sign) in [(100, 1.), (-101, -1.)] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Scout");
+        level.tick().await;
+        level.ops.insert("scout".into());
+        let here = ChunkPos::new(origin, 0);
+        let next = ChunkPos::new(origin + sign as i32, 0);
+        level.chunks.get_or_load_chunk(here).await.unwrap();
+        level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .prevent_moving_into_unloaded_chunks = true;
+        let x = f64::from(origin * 16) + 8.;
+        let start = Vec3::new(x, 80., 8.);
+        level.set_entity_transform(1, start, None, None, false);
+        let go = |position| {
+            h.send(LevelAction::PlayerMove {
+                entity_id: 1,
+                position,
+                yaw: None,
+                pitch: None,
+                on_ground: false,
+            })
+        };
+        // Feet remain within the loaded chunk, but the expanded box reaches its neighbour.
+        let target = Vec3::new(x + sign * 4.7, 80., 8.);
+        go(target);
+        level.tick().await;
+        assert_eq!(level.entity_position(1), Some(start));
+        assert!(level.chunks.get_loaded_sync(next).is_none());
+        let teleport_id = level
+            .with_player(1, |p| p.pending_teleport_id)
+            .flatten()
+            .unwrap();
+        h.send(LevelAction::PlayerAcceptTeleport {
+            entity_id: 1,
+            teleport_id,
+        });
+        level.chunks.get_or_load_chunk(next).await.unwrap();
+        go(target);
+        level.tick().await;
+        assert_eq!(level.entity_position(1), Some(target));
+        execute_command(&mut level, 1, "tp 5000 90 8").await;
+        assert_eq!(level.entity_position(1), Some(Vec3::new(5000., 90., 8.)));
+    }
+}
+
+#[tokio::test]
+async fn unloaded_chunk_policy_checks_both_vehicle_and_passenger() {
+    use zcraft::{core::ChunkPos, entity::VehicleKind, world::DIM_OVERWORLD};
+    for rider_at_edge in [true, false] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Rider");
+        level.tick().await;
+        level
+            .chunks
+            .get_or_load_chunk(ChunkPos::new(100, 0))
+            .await
+            .unwrap();
+        level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .prevent_moving_into_unloaded_chunks = true;
+        let start = Vec3::new(1608., 80., 8.);
+        let boat = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, start);
+        assert!(level.mount_vehicle(1, boat));
+        if rider_at_edge {
+            level.set_entity_transform(1, Vec3::new(1613., 80., 8.), None, None, false);
+        }
+        // At x=1612.5 only the hull margin reaches chunk 101.
+        let x = if rider_at_edge { 1609. } else { 1612.5 };
+        h.send(LevelAction::PlayerMoveVehicle {
+            entity_id: 1,
+            position: Vec3::new(x, 80., 8.),
+            yaw: 0.,
+            pitch: 0.,
+            on_ground: false,
+        });
+        level.tick().await;
+        assert_eq!(level.entity_position(boat).unwrap().x, start.x);
+        assert!(
+            level
+                .chunks
+                .get_loaded_sync(ChunkPos::new(101, 0))
+                .is_none()
+        );
+    }
+}

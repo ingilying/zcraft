@@ -12,7 +12,7 @@ use crate::protocol::packets::{encode_move_vehicle, encode_set_passengers, ids};
 
 use super::{
     OutboundPacket, ServerLevel,
-    player_movement::{clear_path, valid_motion},
+    player_movement::{clear_path, move_chunks_loaded, valid_motion},
     world_sim::DimChunkCache,
 };
 use crate::entity::physics::{
@@ -251,7 +251,21 @@ impl ServerLevel {
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);
         let step = if kind == VehicleKind::Horse { 1. } else { 0. };
+        let check_chunks = self
+            .dimensions
+            .get(&dim)
+            .is_some_and(|d| d.runtime.prevent_moving_into_unloaded_chunks);
         if !valid
+            || (check_chunks
+                && (!move_chunks_loaded(cache, collider, from.position, position)
+                    || !self
+                        .entities
+                        .collider(entity_id)
+                        .zip(self.entities.position(entity_id))
+                        .is_some_and(|(rider, pos)| {
+                            valid_motion(pos, position, None, None)
+                                && move_chunks_loaded(cache, rider, pos, position)
+                        })))
             || !clear_path(
                 cache,
                 collider,

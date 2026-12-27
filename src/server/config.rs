@@ -147,6 +147,7 @@ pub struct WorldDefaultsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
     pub chunk_unload_delay_secs: u64,
+    pub prevent_moving_into_unloaded_chunks: bool,
     pub anti_xray: AntiXrayConfig,
     pub entity_activation_range: EntityActivationConfig,
     pub max_path_searches_per_tick: usize,
@@ -161,6 +162,7 @@ impl Default for WorldDefaultsConfig {
             generator: GeneratorKind::Noise,
             seed: None,
             chunk_unload_delay_secs: 60,
+            prevent_moving_into_unloaded_chunks: false,
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
             max_path_searches_per_tick: AiBudget::default().max_path_searches,
@@ -178,6 +180,7 @@ pub struct WorldOverrideConfig {
     pub generator: Option<GeneratorKind>,
     pub seed: Option<i64>,
     pub chunk_unload_delay_secs: Option<u64>,
+    pub prevent_moving_into_unloaded_chunks: Option<bool>,
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
     pub max_path_searches_per_tick: Option<usize>,
@@ -199,6 +202,9 @@ impl WorldDefaultsConfig {
             simulation_distance: ov.simulation_distance.unwrap_or(self.simulation_distance),
             generator: ov.generator.unwrap_or(self.generator),
             seed: ov.seed.or(self.seed),
+            prevent_moving_into_unloaded_chunks: ov
+                .prevent_moving_into_unloaded_chunks
+                .unwrap_or(self.prevent_moving_into_unloaded_chunks),
             chunk_unload_delay_secs: ov
                 .chunk_unload_delay_secs
                 .unwrap_or(self.chunk_unload_delay_secs),
@@ -419,6 +425,7 @@ view_distance = 8
 simulation_distance = 6
 generator = "noise"
 seed = 123456789
+prevent_moving_into_unloaded_chunks = true
 max_path_searches_per_tick = 7
 max_stroll_starts_per_tick = 80
 
@@ -429,6 +436,7 @@ max_y = 48
 
 [worlds."minecraft:the_nether"]
 view_distance = 5
+prevent_moving_into_unloaded_chunks = false
 max_stroll_starts_per_tick = 0
 generator = "void"
 
@@ -452,6 +460,9 @@ max_y = 32
 
         let nether = cfg.resolve_world("minecraft:the_nether");
         assert_eq!(nether.view_distance, 5);
+        assert!(overworld.prevent_moving_into_unloaded_chunks);
+        assert!(!nether.prevent_moving_into_unloaded_chunks);
+        assert!(!WorldDefaultsConfig::default().prevent_moving_into_unloaded_chunks);
         assert_eq!(
             overworld.ai_budget(),
             AiBudget {

@@ -442,7 +442,11 @@ impl ZCraftServer {
             chunks: Arc::clone(&chunks),
             entity_activation: overworld_config.entity_activation_range,
             chunk_unload_delay_secs: overworld_config.chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
+            runtime: DimensionRuntime {
+                prevent_moving_into_unloaded_chunks: overworld_config
+                    .prevent_moving_into_unloaded_chunks,
+                ..Default::default()
+            },
         };
         let nether_config = config.resolve_world(DIM_THE_NETHER);
         let nether_world = DimensionWorld {
@@ -455,7 +459,11 @@ impl ZCraftServer {
             chunks: Arc::clone(&nether_chunks),
             entity_activation: nether_config.entity_activation_range,
             chunk_unload_delay_secs: nether_config.chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
+            runtime: DimensionRuntime {
+                prevent_moving_into_unloaded_chunks: nether_config
+                    .prevent_moving_into_unloaded_chunks,
+                ..Default::default()
+            },
         };
         let end_config = config.resolve_world(DIM_THE_END);
         let end_world = DimensionWorld {
@@ -468,7 +476,10 @@ impl ZCraftServer {
             chunks: Arc::clone(&end_chunks),
             entity_activation: end_config.entity_activation_range,
             chunk_unload_delay_secs: end_config.chunk_unload_delay_secs,
-            runtime: DimensionRuntime::default(),
+            runtime: DimensionRuntime {
+                prevent_moving_into_unloaded_chunks: end_config.prevent_moving_into_unloaded_chunks,
+                ..Default::default()
+            },
         };
 
         let (mut overworld_actor, overworld_handle) = DimensionActor::new(

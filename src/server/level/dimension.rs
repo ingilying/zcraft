@@ -90,6 +90,8 @@ impl BlockEventQueue {
 /// Mutable per-dimension simulation state owned directly by a `DimensionWorld`.
 #[derive(Debug, Default)]
 pub struct DimensionRuntime {
+    /// Paper chunks.prevent-moving-into-unloaded-chunks, off by default.
+    pub prevent_moving_into_unloaded_chunks: bool,
     /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).
     pub block_ticks: LevelTicks,
     /// Scheduled fluid ticks for this dimension (vanilla `fluidTicks`, cap 65536/tick).

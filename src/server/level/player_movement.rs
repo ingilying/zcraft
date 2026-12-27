@@ -1,6 +1,6 @@
 //! Validate client motion while leaving teleports and server-authored moves independent.
 use super::{ServerLevel, world_sim::DimChunkCache};
-use crate::core::Vec3;
+use crate::core::{ChunkPos, Vec3};
 use crate::entity::physics::{body_fluid, has_new_block_collision, resolve_block_movement};
 use crate::entity::{Collider, EntityId, GameMode};
 
@@ -127,6 +127,16 @@ impl ServerLevel {
         let dim = self.entities.dimension(id)?;
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);
+        if (from.x != to.x || from.z != to.z)
+            && self.tick_rate.runs_normally()
+            && self
+                .dimensions
+                .get(&dim)
+                .is_some_and(|d| d.runtime.prevent_moving_into_unloaded_chunks)
+            && !move_chunks_loaded(cache, collider, from, to)
+        {
+            return None;
+        }
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
         if !bypass
             && !clear_path(
@@ -160,6 +170,22 @@ impl ServerLevel {
             reset_fall: bypass || player.flying || player.fall_flying || water,
         })
     }
+}
+
+/// Paper ServerLevel.areChunksLoadedForMove checks the swept box plus three
+/// blocks on each horizontal side. Only consult the loaded-chunk cache.
+pub(super) fn move_chunks_loaded(
+    cache: &mut super::world_sim::ChunkReadCache<'_>,
+    collider: Collider,
+    from: Vec3,
+    to: Vec3,
+) -> bool {
+    let range = |a: f64, b: f64| {
+        let min = (a.min(b) - collider.half_width - 1e-7).floor() as i32 - 3;
+        let max = (a.max(b) + collider.half_width + 1e-7).floor() as i32 + 3;
+        (min >> 4)..=(max >> 4)
+    };
+    range(from.x, to.x).all(|x| range(from.z, to.z).all(|z| cache.is_loaded(ChunkPos::new(x, z))))
 }
 
 pub(super) fn clear_path(

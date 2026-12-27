@@ -60,6 +60,7 @@ Applies to every dimension unless overridden under `[worlds."<dimension>"]`.
 | `simulation_distance` | integer (chunks) | `6` | Simulation distance advertised to clients in the Login packet. |
 | `generator` | string | `"noise"` | `"noise"` (vanilla overworld/nether/end), `"superflat"`, or `"void"`. |
 | `seed` | integer (optional) | unset | World seed. When omitted, a random seed is generated for new worlds and stored in `level.dat`. |
+| `prevent_moving_into_unloaded_chunks` | boolean | `false` | Reject horizontal player moves and vehicle moves when the swept box plus a three-block margin reaches unloaded chunks. Also checks the rider. Server teleports bypass this check. |
 | `chunk_unload_delay_secs` | integer (seconds) | `60` | Grace period before an unused chunk is unloaded. |
 | `max_path_searches_per_tick` | nonnegative integer | `24` | Maximum A* searches started per simulation tick in each dimension actor. |
 | `max_stroll_starts_per_tick` | nonnegative integer | `160` | Maximum new random stroll destinations chosen per simulation tick in each dimension actor. |
@@ -102,7 +103,7 @@ Sparse overrides keyed by canonical dimension id:
 `"minecraft:overworld"`, `"minecraft:the_nether"`, `"minecraft:the_end"`.
 
 Any key may be omitted; omitted keys inherit from `[world_defaults]`. Supported keys:
-`view_distance`, `simulation_distance`, `generator`, `seed`, `chunk_unload_delay_secs`,
+`view_distance`, `simulation_distance`, `generator`, `seed`, `chunk_unload_delay_secs`, `prevent_moving_into_unloaded_chunks`,
 `max_path_searches_per_tick`, `max_stroll_starts_per_tick`, `anti_xray`, `entity_activation_range`.
 
 ```toml
@@ -143,6 +144,7 @@ simulation_distance = 6
 generator = "noise"
 seed = 123456789
 chunk_unload_delay_secs = 60
+prevent_moving_into_unloaded_chunks = false
 max_path_searches_per_tick = 24
 max_stroll_starts_per_tick = 160
 
