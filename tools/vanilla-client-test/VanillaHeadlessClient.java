@@ -1190,6 +1190,20 @@ public final class VanillaHeadlessClient {
                     throw new AssertionError("Unexpected edge rollback " + edge);
                 }
                 System.out.println("MOVEMENT dx=edge rollback=" + edge.change().position().z);
+                Thread.sleep(200);
+                conn.send(new ServerboundMovePlayerPacket.Pos(14.5, -46, 2.5, true, false));
+                conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                Thread.sleep(200);
+                conn.send(new ServerboundPlayerInputPacket(new net.minecraft.world.entity.player.Input(
+                    false, false, false, false, false, true, false)));
+                sendPosition(conn, 15.8, -46, 2.5);
+                var ledge = corrections.poll(5, TimeUnit.SECONDS);
+                if (ledge == null || ledge.change().position().distanceToSqr(14.5, -46, 2.5) > 1.e-10) {
+                    throw new AssertionError("Unexpected sneak rollback " + ledge);
+                }
+                System.out.println("MOVEMENT dx=sneak rollback=" + ledge.change().position().x);
+                conn.send(new ServerboundPlayerInputPacket(new net.minecraft.world.entity.player.Input(
+                    false, false, false, false, false, false, false)));
                 if (paperMovement) awaitFixture("ELYTRA");
                 Thread.sleep(200);
                 sendPosition(conn, 10.5, -42, 2.700001);

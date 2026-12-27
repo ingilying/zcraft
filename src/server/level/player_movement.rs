@@ -247,6 +247,7 @@ pub(super) fn clear_path(
     let start = collider.bounding_box(from);
     let end = collider.bounding_box(to);
     let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    let delta = context.edge_motion(start, delta, step_height, grounded, |p| cache.get_block(p));
     // Keep a normal packet in one axis-ordered sweep. Bound candidate volume
     // for long diagonals, carrying the resolved position into the next sweep.
     let parts = (delta.length_squared().sqrt() / 10.).ceil().max(1.) as i32;

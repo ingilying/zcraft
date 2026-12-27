@@ -471,12 +471,16 @@ async fn movement_parity() {
         std::sync::Arc::new(SuperflatGenerator::default()),
     )
     .unwrap();
-    for (z, name) in [(1, "minecraft:stone_slab"), (3, "minecraft:stone")] {
-        let pos = BlockPos::new(10, -48, z);
+    for (x, y, z, name) in [
+        (10, -48, 1, "minecraft:stone_slab"),
+        (10, -48, 3, "minecraft:stone"),
+        (14, -47, 2, "minecraft:stone"),
+    ] {
+        let pos = BlockPos::new(x, y, z);
         let chunk = chunks.get_or_load_chunk(pos.chunk_pos()).await.unwrap();
         chunk.write().unwrap().set_block(
-            10,
-            -48,
+            x as usize,
+            y,
             z as usize,
             GameRegistries::global().block_state_id(name).unwrap(),
         );
@@ -928,7 +932,7 @@ async fn run_vanilla_client_session(
                 .expect("Paper unload sample");
             eprintln!("{unload}");
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 7);
+            assert_eq!(actual.len(), 8);
             assert_eq!(actual, trace(&paper_log));
         } else {
             assert!(

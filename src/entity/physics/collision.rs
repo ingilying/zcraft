@@ -37,6 +37,7 @@ pub fn resolve_aabb_movement(
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CollisionContext {
     descending: bool,
+    stay_on_edge: bool,
     boots: Option<u32>,
     mob: Option<MobKind>,
     fall_distance: f64,
@@ -54,6 +55,7 @@ impl CollisionContext {
         let feet = player.inventory.get(8);
         Self {
             descending: player.sneaking,
+            stay_on_edge: player.sneaking && !player.flying,
             boots: (!feet.is_empty()).then_some(feet.item_id),
             fall_distance,
             ..Self::default()
@@ -151,6 +153,60 @@ impl CollisionContext {
             }
         }
         false
+    }
+
+    /// Player.maybeBackOffFromEdge tests the footprint below the feet, first
+    /// along each axis and then diagonally. Only client motion uses this check.
+    pub(crate) fn edge_motion(
+        self,
+        body: Aabb,
+        mut delta: Vec3,
+        step: f64,
+        grounded: bool,
+        mut state: impl FnMut(BlockPos) -> u32,
+    ) -> Vec3 {
+        if !self.stay_on_edge || delta.y > 0. || (delta.x == 0. && delta.z == 0.) {
+            return delta;
+        }
+        let shapes = self.shapes(body.min_y);
+        let mut supported = |x: f64, z: f64, depth: f64| {
+            let probe = Aabb::new(
+                body.min_x + x + EPS,
+                body.min_y - depth - EPS,
+                body.min_z + z + EPS,
+                body.max_x + x - EPS,
+                body.min_y,
+                body.max_z + z - EPS,
+            );
+            candidate_blocks(probe).any(|pos| {
+                shapes(pos, state(pos))
+                    .iter()
+                    .any(|shape| probe.intersects(&BlockCollisionTable::world_box(*shape, pos)))
+            })
+        };
+        if !grounded
+            && (self.fall_distance >= step || !supported(0., 0., step - self.fall_distance))
+        {
+            return delta;
+        }
+        let shrink = |v: f64| {
+            if v.abs() <= 0.05 {
+                0.
+            } else {
+                v - 0.05_f64.copysign(v)
+            }
+        };
+        while delta.x != 0. && !supported(delta.x, 0., step) {
+            delta.x = shrink(delta.x);
+        }
+        while delta.z != 0. && !supported(0., delta.z, step) {
+            delta.z = shrink(delta.z);
+        }
+        while delta.x != 0. && delta.z != 0. && !supported(delta.x, delta.z, step) {
+            delta.x = shrink(delta.x);
+            delta.z = shrink(delta.z);
+        }
+        delta
     }
 
     pub(crate) fn resolve(
@@ -431,6 +487,77 @@ mod tests {
             let hit = vertical(impact, snow, 1.5, -1.);
             assert!(hit.on_ground && hit.vertical_collision);
             assert_eq!(hit.delta.y, f64::from(0.9_f32) - 1.5);
+        }
+    }
+
+    #[test]
+    fn sneaking_checks_both_axes_and_the_corner_without_trapping_jumps() {
+        let body = Aabb::new(15.2, 1., -0.8, 15.8, 2.5, -0.2);
+        let ctx = CollisionContext {
+            stay_on_edge: true,
+            descending: true,
+            ..Default::default()
+        };
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        let floor = |p: BlockPos| match (p.x, p.y, p.z) {
+            (15, 0, -1 | 0) | (16, 0, -1) => stone,
+            _ => 0,
+        };
+        let diagonal = Vec3::new(1., 0., 1.);
+        for delta in [
+            Vec3::new(1., 0., 0.),
+            Vec3::new(0., 0., 1.),
+            Vec3::new(1., 0.1, 1.),
+        ] {
+            assert_eq!(ctx.edge_motion(body, delta, 0.6, true, floor), delta);
+        }
+        let adjusted = ctx.edge_motion(body, diagonal, 0.6, true, floor);
+        assert!((adjusted.x - 0.75).abs() < EPS && (adjusted.z - 0.75).abs() < EPS);
+        let airborne = offset_aabb(body, 0., 0.2, 0.);
+        assert_eq!(
+            ctx.edge_motion(airborne, diagonal, 0.6, false, floor),
+            adjusted
+        );
+        let falling = CollisionContext {
+            fall_distance: 0.5,
+            ..ctx
+        };
+        assert_eq!(
+            falling.edge_motion(airborne, diagonal, 0.6, false, floor),
+            diagonal
+        );
+        let flying = CollisionContext {
+            stay_on_edge: false,
+            ..ctx
+        };
+        assert_eq!(
+            flying.edge_motion(body, diagonal, 0.6, true, floor),
+            diagonal
+        );
+    }
+
+    #[test]
+    fn sneaking_keeps_half_steps_but_backs_away_from_a_full_drop() {
+        let body = Aabb::new(0.2, 1., 0.2, 0.8, 2.5, 0.8);
+        let ctx = CollisionContext {
+            stay_on_edge: true,
+            descending: true,
+            ..Default::default()
+        };
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let slab = regs.block_state_id("minecraft:stone_slab").unwrap();
+        let delta = Vec3::new(1., -0.1, 0.);
+        for (next, expected) in [(slab, 1.), (0, 0.75)] {
+            let adjusted = ctx.edge_motion(body, delta, 0.6, true, |p| match (p.x, p.y, p.z) {
+                (0, 0, 0) | (1, -1, 0) => stone,
+                (1, 0, 0) => next,
+                _ => 0,
+            });
+            assert!((adjusted.x - expected).abs() < EPS);
+            assert_eq!(adjusted.y, delta.y);
         }
     }
 
