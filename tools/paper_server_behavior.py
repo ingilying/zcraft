@@ -80,16 +80,19 @@ class Console:
         return sum(map(int, counts))
 
     def water_level(self, position):
-        output = self.command(
-            f"execute if block {position} minecraft:air run say ZCRAFT_WATER_AIR",
-            *(f"execute if block {position} minecraft:water[level={level}] "
-              f"run say ZCRAFT_WATER_{level}" for level in range(16)),
-        )
-        match = re.search(r"\[Server\] ZCRAFT_WATER_(AIR|\d+)\b", output)
-        if not match:
-            raise RuntimeError(f"Expected water or air at {position}: {output}")
-        value = match.group(1)
-        return None if value == "AIR" else int(value)
+        # Do not accept delayed output from a previous position or tick.
+        marker = f"ZCRAFT_WATER_{len(self.log)}_"
+        for _ in range(3):
+            output = self.command(
+                f"execute if block {position} minecraft:air run say {marker}AIR",
+                *(f"execute if block {position} minecraft:water[level={level}] "
+                  f"run say {marker}{level}" for level in range(16)),
+            )
+            match = re.search(rf"\[Server\] {marker}(AIR|\d+)\b", output)
+            if match:
+                value = match.group(1)
+                return None if value == "AIR" else int(value)
+        raise RuntimeError(f"Expected water or air at {position}: {output}")
 
 
 def check_player_chunk_unload(console):
@@ -362,16 +365,28 @@ def fluid_scene(console, case):
     for tick in case["snapshots"]:
         if tick > previous:
             console.step(tick-previous)
-        commands = []
-        for name, channel in channels.items():
-            for i, xyz in enumerate(cells[name]):
-                for level in [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8]:
-                    state = "air" if level < 0 else f'{channel["fluid"]}[level={level}]'
-                    commands.append(run(name, f"execute if block {xyz} {state} run say FLUID_{name}_{i}_{level}"))
-        output = console.command(*commands)
-        values = {(n, int(i)): int(v) for n, i, v in re.findall(r"\[Server\] FLUID_(\w+)_(\d+)_(-?\d+)", output)}
-        if len(values) != sum(map(len, cells.values())):
-            raise RuntimeError(f"Missing fluid cells at {tick}: {values}, {output[-500:]}")
+        # Paper can flush console messages out of order under load. Only retry
+        # missing cells while the clock is frozen, never a differing level.
+        pending = {(n, i): xyz for n, row in cells.items() for i, xyz in enumerate(row)}
+        values = {}
+        for _ in range(3):
+            commands = []
+            for (name, i), xyz in pending.items():
+                for level in range(-1, 9):
+                    state = "air" if level < 0 else f'{channels[name]["fluid"]}[level={level}]'
+                    marker = f"FLUID_{tick}_{name}_{i}_{level}"
+                    commands.append(run(name, f"execute if block {xyz} {state} run say {marker}"))
+            output = console.command(*commands)
+            pattern = rf"\[Server\] FLUID_{tick}_(\w+)_(\d+)_(-?\d+)"
+            for name, index, value in re.findall(pattern, output):
+                key = name, int(index)
+                if values.setdefault(key, int(value)) != int(value):
+                    raise RuntimeError(f"Conflicting readings at tick {tick} for {key}")
+                pending.pop(key, None)
+            if not pending:
+                break
+        if pending:
+            raise RuntimeError(f"Missing fluid cells at {tick}: {pending}, {output[-500:]}")
         snapshots.append(dict(tick=tick, levels={n: [values[n, i] for i in range(len(row))]
                                                   for n, row in cells.items()}))
         for edit in case["edits"]:

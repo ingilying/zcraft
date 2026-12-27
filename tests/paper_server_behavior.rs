@@ -138,6 +138,9 @@ async fn zcraft_snapshots(scenario: &Scenario) -> Vec<Snapshot> {
 }
 
 fn paper_snapshots<T: serde::de::DeserializeOwned>(jar: &Path, fixture: &str) -> Vec<T> {
+    // Each reference run boots an entire server. Bound heap and startup contention in CI.
+    static SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _server = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("python3")
         .arg(root.join("tools/paper_server_behavior.py"))
