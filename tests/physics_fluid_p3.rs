@@ -347,19 +347,45 @@ async fn aquatic_mobs_and_players_are_not_pushed_by_server_currents() {
     level.tick().await;
     assert_eq!(level.entity_velocity(squid).unwrap().x, 0.0);
 
+    assert!(level.remove_entity(squid));
+
     let pig = level
         .spawn_mob(MobKind::Pig, Vec3::new(11.5, 81.2, 3.5))
         .unwrap();
     level.set_entity_velocity(pig, Vec3::ZERO);
+    level.tick().await;
+    assert!(level.entity_velocity(pig).unwrap().x > 0.0);
+    assert!(level.remove_entity(pig));
+
+    // Isolate the current from the contact impulse tested below.
     let in_flow = Vec3::new(11.5, 81.2, 3.5);
     level.set_entity_transform(1, in_flow, None, None, false);
     assert!(level.set_entity_velocity(1, Vec3::ZERO));
     let before = level.entity_velocity(1).unwrap();
     level.tick().await;
-    assert!(level.entity_velocity(pig).unwrap().x > 0.0);
     // Player 1 has not sent movement; server current must not integrate it.
     assert_eq!(level.entity_velocity(1).unwrap(), before);
     assert_eq!(level.entity_transform(1).unwrap().position, in_flow);
+}
+
+#[tokio::test]
+async fn current_driven_mob_pushes_player_without_integrating_player_position() {
+    let (mut level, _handle) = flow_arena().await;
+    let start = Vec3::new(11.5, 81.2, 3.5);
+    level.set_entity_transform(1, start, None, None, false);
+    level.set_entity_velocity(1, Vec3::ZERO);
+    let pig = level.spawn_mob(MobKind::Pig, start).unwrap();
+    level.set_entity_velocity(pig, Vec3::ZERO);
+    level.tick().await;
+    // Initially coincident centers. Only the pig's post-travel push contributes.
+    let dx = level.entity_position(pig).unwrap().x - start.x;
+    assert!((dx - 0.014).abs() < 1e-7);
+    assert_vec(
+        level.entity_velocity(1).unwrap(),
+        [-dx.sqrt() * f64::from(0.05_f32), 0., 0.],
+        "current-induced contact",
+    );
+    assert_eq!(level.entity_position(1), Some(start));
 }
 
 #[tokio::test]
