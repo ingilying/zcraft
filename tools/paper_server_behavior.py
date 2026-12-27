@@ -292,6 +292,12 @@ def main():
                             ("ELYTRA", ["item replace entity VanillaBot armor.chest with minecraft:elytra"]),
                             ("BOAT", ["summon minecraft:oak_boat 27.5 -42 2.5 {NoGravity:1b}",
                                       "ride VanillaBot mount @e[type=minecraft:oak_boat,limit=1]"]),
+                            ("CREATIVE", ["ride VanillaBot dismount", "gamemode creative VanillaBot",
+                                          "fill 5 -42 0 5 -40 0 minecraft:stone",
+                                          "tp VanillaBot 0.5 -42 0.5"]),
+                            ("SPECTATOR", ["gamemode spectator VanillaBot", "tp VanillaBot 0.5 -42 0.5"]),
+                            ("UNCHECKED", ["gamerule minecraft:player_movement_check false"]),
+                            ("CHECKED", ["gamerule minecraft:player_movement_check true"]),
                         ]:
                             probe.read_until(lambda line: f"FIXTURE {stage}" in line, 60)
                             console.command(*commands)

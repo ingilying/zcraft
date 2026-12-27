@@ -1206,6 +1206,39 @@ public final class VanillaHeadlessClient {
                         throw new AssertionError("Unexpected boat rollback " + boat);
                     }
                     System.out.println("BOAT rollback=" + boat.x);
+                    for (String mode : new String[]{"CREATIVE", "SPECTATOR"}) {
+                        awaitFixture(mode);
+                        Thread.sleep(300);
+                        var initial = corrections.peek();
+                        while (!corrections.isEmpty()) initial = corrections.remove();
+                        if (initial == null || initial.change().position().distanceToSqr(0.5, -42, 0.5) > 1.e-10) {
+                            throw new AssertionError("Missing mode teleport " + mode + " " + initial);
+                        }
+                        if (mode.equals("CREATIVE")) {
+                            var abilities = new net.minecraft.world.entity.player.Abilities();
+                            abilities.flying = true;
+                            conn.send(new net.minecraft.network.protocol.game.ServerboundPlayerAbilitiesPacket(abilities));
+                        }
+                        // Creative crosses the wall to a clear box. Spectator lands inside it.
+                        double accepted = mode.equals("CREATIVE") ? 10.5 : 5.5;
+                        sendPosition(conn, accepted, -42, 0.5);
+                        Thread.sleep(200);
+                        sendPosition(conn, accepted + 11, -42, 0.5);
+                        var rejected = corrections.poll(5, TimeUnit.SECONDS);
+                        if (rejected == null || rejected.change().position().distanceToSqr(accepted, -42, 0.5) > 1.e-10) {
+                            throw new AssertionError("Unexpected " + mode + " rollback " + rejected);
+                        }
+                        System.out.println("MODE " + mode + " rollback=" + accepted);
+                    }
+                    awaitFixture("UNCHECKED");
+                    sendPosition(conn, 25.5, -42, 0.5);
+                    Thread.sleep(200);
+                    awaitFixture("CHECKED");
+                    sendPosition(conn, 45.5, -42, 0.5);
+                    var checked = corrections.poll(5, TimeUnit.SECONDS);
+                    if (checked == null || checked.change().position().distanceToSqr(25.5, -42, 0.5) > 1.e-10) {
+                        throw new AssertionError("Unexpected movement rule rollback " + checked);
+                    }
                 }
                 conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
                 return;

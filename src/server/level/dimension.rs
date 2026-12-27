@@ -92,6 +92,9 @@ impl BlockEventQueue {
 pub struct DimensionRuntime {
     /// Paper chunks.prevent-moving-into-unloaded-chunks, off by default.
     pub prevent_moving_into_unloaded_chunks: bool,
+    /// Both Paper movement checks are enabled by default.
+    pub disable_player_movement_check: bool,
+    pub disable_elytra_movement_check: bool,
     /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).
     pub block_ticks: LevelTicks,
     /// Scheduled fluid ticks for this dimension (vanilla `fluidTicks`, cap 65536/tick).

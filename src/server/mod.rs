@@ -443,6 +443,8 @@ impl ZCraftServer {
             entity_activation: overworld_config.entity_activation_range,
             chunk_unload_delay_secs: overworld_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime {
+                disable_player_movement_check: !overworld_config.player_movement_check,
+                disable_elytra_movement_check: !overworld_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: overworld_config
                     .prevent_moving_into_unloaded_chunks,
                 ..Default::default()
@@ -460,6 +462,8 @@ impl ZCraftServer {
             entity_activation: nether_config.entity_activation_range,
             chunk_unload_delay_secs: nether_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime {
+                disable_player_movement_check: !nether_config.player_movement_check,
+                disable_elytra_movement_check: !nether_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: nether_config
                     .prevent_moving_into_unloaded_chunks,
                 ..Default::default()
@@ -477,6 +481,8 @@ impl ZCraftServer {
             entity_activation: end_config.entity_activation_range,
             chunk_unload_delay_secs: end_config.chunk_unload_delay_secs,
             runtime: DimensionRuntime {
+                disable_player_movement_check: !end_config.player_movement_check,
+                disable_elytra_movement_check: !end_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: end_config.prevent_moving_into_unloaded_chunks,
                 ..Default::default()
             },

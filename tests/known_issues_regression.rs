@@ -1416,3 +1416,102 @@ async fn gliding_checks_start_and_continuation_separately() {
     level.tick().await;
     assert!(!gliding(&level), "passenger");
 }
+
+#[tokio::test]
+async fn flying_modes_distinguish_destination_collisions_from_speed_checks() {
+    use GameMode::*;
+    for (mode, target, expected) in [
+        (Survival, 10.5, 0.5),
+        (Adventure, 10.5, 0.5),
+        (Creative, 5.5, 0.5),
+        (Creative, 10.5, 10.5),
+        (Spectator, 5.5, 5.5),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Modes");
+        level.tick().await;
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        for y in -42..=-40 {
+            level.set_world_block(BlockPos::new(5, y, 0), stone).await;
+        }
+        level.with_player_mut(1, |p| {
+            p.game_mode = mode;
+            p.flying = matches!(mode, Creative | Spectator);
+        });
+        level.set_entity_transform(1, Vec3::new(0.5, -42., 0.5), None, None, false);
+        let go = |x| {
+            h.send(LevelAction::PlayerMove {
+                entity_id: 1,
+                position: Vec3::new(x, -42., 0.5),
+                yaw: None,
+                pitch: None,
+                on_ground: false,
+            })
+        };
+        go(target);
+        level.tick().await;
+        assert_eq!(level.entity_position(1).unwrap().x, expected, "{mode:?}");
+        if expected == target {
+            go(target + 11.);
+            level.tick().await;
+            assert_eq!(level.entity_position(1).unwrap().x, expected, "{mode:?}");
+        }
+        assert!(
+            level
+                .with_player(1, |p| p.pending_teleport_id)
+                .flatten()
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn movement_rules_only_exempt_the_relevant_speed_checks() {
+    use zcraft::world::DIM_OVERWORLD;
+    for (disable_player, disable_elytra, gliding, dx, accepted) in [
+        (false, true, false, 20., false),
+        (false, true, true, 20., true),
+        (true, false, true, 20., true),
+        (true, false, false, 20., true),
+        (true, true, false, 129., false),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Rules");
+        level.tick().await;
+        let runtime = &mut level.dimensions.get_mut(DIM_OVERWORLD).unwrap().runtime;
+        runtime.disable_player_movement_check = disable_player;
+        runtime.disable_elytra_movement_check = disable_elytra;
+        level.set_entity_transform(1, Vec3::new(5.5, -42., 0.5), None, None, false);
+        level.with_player_mut(1, |p| {
+            p.game_mode = if gliding {
+                GameMode::Survival
+            } else {
+                GameMode::Spectator
+            };
+            p.flying = !gliding;
+            p.inventory
+                .set(6, ItemStack::from_name("minecraft:elytra", 1).unwrap());
+        });
+        if gliding {
+            h.send(LevelAction::PlayerCommandState {
+                entity_id: 1,
+                action: 6,
+                data: 0,
+            });
+        }
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(5.5 + dx, -42., 0.5),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.entity_position(1).unwrap().x,
+            if accepted { 5.5 + dx } else { 5.5 }
+        );
+    }
+}

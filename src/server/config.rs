@@ -147,6 +147,8 @@ pub struct WorldDefaultsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
     pub chunk_unload_delay_secs: u64,
+    pub elytra_movement_check: bool,
+    pub player_movement_check: bool,
     pub prevent_moving_into_unloaded_chunks: bool,
     pub anti_xray: AntiXrayConfig,
     pub entity_activation_range: EntityActivationConfig,
@@ -162,6 +164,8 @@ impl Default for WorldDefaultsConfig {
             generator: GeneratorKind::Noise,
             seed: None,
             chunk_unload_delay_secs: 60,
+            elytra_movement_check: true,
+            player_movement_check: true,
             prevent_moving_into_unloaded_chunks: false,
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
@@ -180,6 +184,8 @@ pub struct WorldOverrideConfig {
     pub generator: Option<GeneratorKind>,
     pub seed: Option<i64>,
     pub chunk_unload_delay_secs: Option<u64>,
+    pub elytra_movement_check: Option<bool>,
+    pub player_movement_check: Option<bool>,
     pub prevent_moving_into_unloaded_chunks: Option<bool>,
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
@@ -202,6 +208,12 @@ impl WorldDefaultsConfig {
             simulation_distance: ov.simulation_distance.unwrap_or(self.simulation_distance),
             generator: ov.generator.unwrap_or(self.generator),
             seed: ov.seed.or(self.seed),
+            elytra_movement_check: ov
+                .elytra_movement_check
+                .unwrap_or(self.elytra_movement_check),
+            player_movement_check: ov
+                .player_movement_check
+                .unwrap_or(self.player_movement_check),
             prevent_moving_into_unloaded_chunks: ov
                 .prevent_moving_into_unloaded_chunks
                 .unwrap_or(self.prevent_moving_into_unloaded_chunks),
@@ -425,6 +437,7 @@ view_distance = 8
 simulation_distance = 6
 generator = "noise"
 seed = 123456789
+player_movement_check = false
 prevent_moving_into_unloaded_chunks = true
 max_path_searches_per_tick = 7
 max_stroll_starts_per_tick = 80
@@ -436,6 +449,8 @@ max_y = 48
 
 [worlds."minecraft:the_nether"]
 view_distance = 5
+player_movement_check = true
+elytra_movement_check = false
 prevent_moving_into_unloaded_chunks = false
 max_stroll_starts_per_tick = 0
 generator = "void"
@@ -460,6 +475,9 @@ max_y = 32
 
         let nether = cfg.resolve_world("minecraft:the_nether");
         assert_eq!(nether.view_distance, 5);
+        assert!(!overworld.player_movement_check && overworld.elytra_movement_check);
+        assert!(nether.player_movement_check && !nether.elytra_movement_check);
+        assert!(WorldDefaultsConfig::default().player_movement_check);
         assert!(overworld.prevent_moving_into_unloaded_chunks);
         assert!(!nether.prevent_moving_into_unloaded_chunks);
         assert!(!WorldDefaultsConfig::default().prevent_moving_into_unloaded_chunks);

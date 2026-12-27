@@ -2,7 +2,7 @@
 use super::{ServerLevel, world_sim::DimChunkCache};
 use crate::core::{ChunkPos, Vec3};
 use crate::entity::physics::{body_fluid, has_new_block_collision, resolve_block_movement};
-use crate::entity::{Collider, EntityId, GameMode};
+use crate::entity::{Collider, EntityId, EntityIdentity, GameMode, PlayerState};
 
 pub(super) struct Contact {
     pub grounded: bool,
@@ -76,7 +76,10 @@ impl ServerLevel {
             return true;
         }
         let velocity = self.entity_velocity(subject).unwrap_or(Vec3::ZERO);
-        let Some(player) = self.entities.player_mut(id) else {
+        let Some((identity, player)) = self
+            .entities
+            .query_one_mut::<(&EntityIdentity, &mut PlayerState)>(id)
+        else {
             return false;
         };
         if player.pending_teleport_id.is_some() {
@@ -100,6 +103,16 @@ impl ServerLevel {
         let (distance, count) = window.account(self.current_tick, from, to, rotated, now);
         if !vehicle && player.sleeping_pos.is_some() {
             return distance <= 1.;
+        }
+        // These game rules govern only the player speed test, not vehicles,
+        // collision checks or the packet accounting above.
+        if !vehicle
+            && self.dimensions.get(&identity.dimension).is_some_and(|dim| {
+                dim.runtime.disable_player_movement_check
+                    || (player.fall_flying && dim.runtime.disable_elytra_movement_check)
+            })
+        {
+            return true;
         }
         // Default walking (0.1 * 10) and flying (0.05 * 20) both yield 1.
         let speed = if vehicle { 2. } else { 1. };
@@ -138,16 +151,25 @@ impl ServerLevel {
             return None;
         }
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
-        if !bypass
-            && !clear_path(
+        // Paper exempts creative players from moved-wrongly errors, but
+        // still rejects new collisions at the requested destination.
+        let blocked = match player.game_mode {
+            GameMode::Spectator => false,
+            GameMode::Creative => has_new_block_collision(
+                collider.bounding_box(from),
+                collider.bounding_box(to),
+                |p| cache.get_block(p),
+            ),
+            _ => !clear_path(
                 cache,
                 collider,
                 from,
                 to,
                 0.6,
                 self.entities.transform(id)?.on_ground,
-            )
-        {
+            ),
+        };
+        if blocked {
             return None;
         }
         let feet = to.block_pos();
