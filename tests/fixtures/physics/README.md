@@ -1,4 +1,4 @@
-# Paper 26.3 item traces
+# Paper 26.3 physics traces
 
 Captured with Java 25 and the local Paper 26.3 bundler (SHA-256
 `d71528a1aaa1206b8cf50687fc1fa006b9123aed731316841fe93c0df115561e`).
@@ -59,4 +59,17 @@ snowball and boat traces there match Paper 26.3 to 1e-5. Capture the reference w
 
 ```sh
 python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures/physics/fluids.json
+```
+
+## Living motion
+
+`living.json` seeds four armor stands with fixed initial velocities on stone or ice.
+`living_paper.json` contains 100 consecutive ticks for each stand. The jump and
+diagonal impulse start with velocity already applied. They isolate movement from AI
+and combat. Replay with `cargo test --lib living_motion_matches_paper` and compare
+the capture with `cargo test --test paper_server_behavior living_reference` in
+the dedicated Paper environment described above.
+
+```sh
+python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures/physics/living.json
 ```

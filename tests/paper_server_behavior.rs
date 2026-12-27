@@ -256,6 +256,22 @@ mod physics {
         assert!(!matches(original, &changed));
     }
 
+    #[test]
+    fn living_reference_matches_dedicated_server() {
+        // step_mob is private. Its offline replay lives in mob_physics::tests.
+        let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") else {
+            assert!(
+                std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),
+                "Missing ZCRAFT_PAPER_SERVER_JAR"
+            );
+            return;
+        };
+        let reference: Vec<Sample> =
+            serde_json::from_str(include_str!("fixtures/physics/living_paper.json")).unwrap();
+        let live = paper_snapshots::<Sample>(Path::new(&jar), "tests/fixtures/physics/living.json");
+        compare(&live, &reference);
+    }
+
     #[tokio::test]
     async fn item_trajectories() {
         let scene: Scene =

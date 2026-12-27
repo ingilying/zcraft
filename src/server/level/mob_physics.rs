@@ -117,14 +117,12 @@ fn step_mob(
     // per-state door shape is edge-aligned, so skip it for mobs that can open doors.
     let pass_open_wood_door = can_open_wooden_door(kind);
     let mut vel = velocity.0;
-    if !vel.x.is_finite() {
-        vel.x = 0.0;
-    }
-    if !vel.y.is_finite() {
-        vel.y = 0.0;
-    }
-    if !vel.z.is_finite() {
-        vel.z = 0.0;
+    // LivingEntity.aiStep zeroes small components independently for non-players,
+    // before AI input is applied. A diagonal impulse may lose just one axis.
+    for component in [&mut vel.x, &mut vel.y, &mut vel.z] {
+        if !component.is_finite() || component.abs() < 0.003 {
+            *component = 0.;
+        }
     }
 
     let fluid = body_fluid(collider.bounding_box(old_pos), |p| cache.get_block(p));
@@ -133,17 +131,17 @@ fn step_mob(
     // Follow Paper's `LivingEntity#aiStep` + `travel`: apply jump impulse and movement
     // acceleration BEFORE `Entity#move`, then apply gravity and friction/drag AFTER `move`
     // so jumps reach vanilla's ~1.252-block height and knockback moves at full initial speed.
-    let land_drag =
-        |cache: &mut OwnedChunkReadCache| {
-            if tf.on_ground {
-                HORIZONTAL_DRAG
-                    * ground_friction(cache.get_block(
-                        Vec3::new(old_pos.x, old_pos.y - 0.500001, old_pos.z).block_pos(),
-                    ))
-            } else {
-                HORIZONTAL_DRAG
-            }
+    let land_drag = |cache: &mut OwnedChunkReadCache| {
+        let block = if tf.on_ground {
+            ground_friction(
+                cache.get_block(Vec3::new(old_pos.x, old_pos.y - 0.500001, old_pos.z).block_pos()),
+            )
+        } else {
+            1.
         };
+        // travelInAir multiplies the two float coefficients before widening.
+        f64::from(block as f32 * HORIZONTAL_DRAG as f32)
+    };
     let post_mode = match nav {
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
             if let Fluid::Lava(depth) = fluid {
@@ -305,7 +303,7 @@ fn step_mob(
             };
             Vec3::new(
                 remaining.x * friction,
-                (post_vy - LIVING_GRAVITY) * VERTICAL_DRAG,
+                (post_vy - LIVING_GRAVITY) * f64::from(VERTICAL_DRAG as f32),
                 remaining.z * friction,
             )
         }
@@ -441,6 +439,93 @@ mod tests {
     use crate::entity::MobKind;
     use crate::world::{ChunkManager, SuperflatGenerator};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn living_motion_matches_paper_for_one_hundred_ticks() {
+        #[derive(serde::Deserialize)]
+        struct Scene {
+            ticks: usize,
+            stands: Vec<Stand>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Stand {
+            name: String,
+            floor: String,
+            start: [f64; 3],
+            velocity: [f64; 3],
+        }
+        #[derive(serde::Deserialize)]
+        struct Frame {
+            tick: usize,
+            name: String,
+            position: [f64; 3],
+            velocity: [f64; 3],
+            grounded: bool,
+        }
+        let scene: Scene =
+            serde_json::from_str(include_str!("../../../tests/fixtures/physics/living.json"))
+                .unwrap();
+        let frames: Vec<Frame> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/physics/living_paper.json"
+        ))
+        .unwrap();
+        assert_eq!(scene.ticks, 100);
+        assert_eq!(frames.len(), scene.ticks * scene.stands.len());
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let vec = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        for stand in scene.stands {
+            let start = vec(stand.start);
+            let handle = chunks
+                .get_or_load_chunk(start.block_pos().chunk_pos())
+                .await
+                .unwrap();
+            let floor = GameRegistries::global()
+                .block_state_id(&format!("minecraft:{}", stand.floor))
+                .unwrap();
+            for x in 1..=14 {
+                handle
+                    .write()
+                    .unwrap()
+                    .set_block(x, 80, start.z as usize, floor);
+            }
+            let mut cache = OwnedChunkReadCache::new(chunks.clone());
+            let mut tf = Transform::new(start, 0., 0., true);
+            let mut velocity = Velocity(vec(stand.velocity));
+            let mut stats = LivingStats::default();
+            let mut damage = vec![];
+            let mut trace = frames.iter().filter(|f| f.name == stand.name);
+            for tick in 1..=scene.ticks {
+                let frame = trace.next().unwrap();
+                assert_eq!(frame.tick, tick);
+                // Ground navigation with a stand-sized collider and no AI input.
+                step_mob(
+                    &mut cache,
+                    1,
+                    Collider::new(0.25, 1.975),
+                    &mut tf,
+                    &mut velocity,
+                    MobKind::Pig,
+                    MoveIntent::default(),
+                    Some(&mut stats),
+                    &mut damage,
+                );
+                for (field, actual, expected) in [
+                    ("position", tf.position, vec(frame.position)),
+                    ("velocity", velocity.0, vec(frame.velocity)),
+                ] {
+                    assert!(
+                        actual.distance_squared(expected) <= 1e-12,
+                        "{} tick {tick} {field}: {actual:?} vs {expected:?}",
+                        stand.name
+                    );
+                }
+                assert_eq!(tf.on_ground, frame.grounded, "{} tick {tick}", stand.name);
+                assert!(damage.is_empty());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn jump_and_knockback_are_integrated_before_gravity_and_drag() {

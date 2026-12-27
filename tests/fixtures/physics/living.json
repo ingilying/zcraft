@@ -1,0 +1,9 @@
+{
+  "ticks": 100,
+  "stands": [
+    {"name": "ice", "floor": "ice", "start": [2.5, 81.0, 2.5], "velocity": [0.4, -0.0784, 0.0]},
+    {"name": "stone", "floor": "stone", "start": [2.5, 81.0, 5.5], "velocity": [0.4, -0.0784, 0.0]},
+    {"name": "jump", "floor": "stone", "start": [2.5, 81.0, 8.5], "velocity": [0.0, 0.42, 0.0]},
+    {"name": "impulse", "floor": "stone", "start": [2.5, 81.0, 11.5], "velocity": [0.4, 0.35, 0.0]}
+  ]
+}

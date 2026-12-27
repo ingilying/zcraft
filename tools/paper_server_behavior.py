@@ -410,10 +410,16 @@ def physics_scene(console, case):
         else:
             raise RuntimeError(f"Missing physics chunk at {x}, {z}")
     commands = []
-    for xyz, block, props in case["blocks"]:
+    for stand in case.get("stands", []):
+        x, y, z = map(int, stand["start"])
+        motion = ",".join(f"{v}d" for v in stand["velocity"])
+        commands.append(f'fill {x-1} {y-1} {z} 14 {y-1} {z} {stand["floor"]}')
+        commands.append(f'summon armor_stand {pos(stand["start"])} '
+                        f'{{Tags:["{stand["name"]}"],Motion:[{motion}],OnGround:1b}}')
+    for xyz, block, props in case.get("blocks", []):
         state = ",".join(f"{k}={v}" for k, v in props.items())
         commands.append(f"setblock {pos(xyz)} minecraft:{block}" + (f"[{state}]" if state else ""))
-    for item in case["items"]:
+    for item in case.get("items", []):
         tag = item["name"]
         commands.append(f'summon minecraft:item {pos(item["start"])} '
                         f'{{Tags:["{tag}"],Item:{{id:"minecraft:stone",count:1}},Motion:[0d,0d,0d],PickupDelay:100s}}')
@@ -427,9 +433,13 @@ def physics_scene(console, case):
     samples = []
     for tick in range(1, case["ticks"] + 1):
         console.step(1)
-        for item in case["items"]:
+        probes = case.get("stands", case.get("items"))
+        output = console.command(*(f'data get entity @e[tag={p["name"]},limit=1]' for p in probes))
+        for item in probes:
             tag = item["name"]
-            raw = console.command(f"data get entity @e[tag={tag},limit=1]")
+            raw = next((line for line in output.splitlines()
+                        if f'"{tag}"' in line and "entity data:" in line), "")
+
             def vector(key):
                 match = re.search(r'\b' + key + r'"?:\s*\[([^\]]+)\]', raw)
                 if not match:
@@ -440,6 +450,8 @@ def physics_scene(console, case):
                 raise RuntimeError(f"Missing ground flag: {raw}")
             samples.append(dict(tick=tick, name=tag, position=vector("Pos"),
                                 velocity=vector("Motion"), grounded=ground[1] in ("1b", "true")))
+    if "stands" in case:
+        return samples
     check_powder_snow(console)
     check_step_clearance(console)
     check_living_contacts(console)
@@ -516,12 +528,13 @@ def main():
     jar, fixture = map(Path, sys.argv[1:])
     case = json.loads(fixture.read_text(encoding="utf-8"))
     with TemporaryDirectory(prefix="zcraft-paper-server-") as temp:
-        if "items" in case:
-            # Keep items ticking without a connected player.
+        moving_entities = "items" in case or "stands" in case
+        if moving_entities:
+            # Keep dropped items and armor stands ticking without a connected player.
             (Path(temp) / "spigot.yml").write_text(
                 "world-settings:\n  default:\n    entity-activation-range:\n      misc: 0\n", encoding="utf-8")
         with paper_server(jar, Path(temp), "server-port=0\n") as console:
-            driver = fluid_scene if "channels" in case else physics_scene if "items" in case else scene
+            driver = fluid_scene if "channels" in case else physics_scene if moving_entities else scene
             snapshots = driver(console, case)
         print(json.dumps(snapshots))
 
