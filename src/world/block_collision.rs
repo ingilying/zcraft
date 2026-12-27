@@ -4,12 +4,16 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+use super::noise::mth_get_seed;
 use crate::core::{Aabb, BlockPos, Direction, Vec3};
 
 #[derive(Deserialize)]
 pub struct BlockCollisionTable {
     shapes: Vec<Vec<[f64; 6]>>,
     state_shape: Vec<usize>,
+    /// `[mode, max_horizontal, max_vertical]`: mode 0 none, 1 XZ, 2 XYZ.
+    offsets: Vec<(u8, f64, f64)>,
+    state_offset: Vec<usize>,
 }
 
 impl BlockCollisionTable {
@@ -32,7 +36,44 @@ impl BlockCollisionTable {
     pub fn intersects(&self, state: u32, block: BlockPos, body: &Aabb) -> bool {
         self.boxes(state)
             .iter()
-            .any(|b| body.intersects(&Self::world_box(*b, block)))
+            .any(|b| body.intersects(&self.world_box_at(state, *b, block)))
+    }
+
+    /// Paper `BlockStateBase.getOffset(pos)` in world units.
+    pub fn offset(&self, state: u32, block: BlockPos) -> [f64; 3] {
+        let Some(&index) = self.state_offset.get(state as usize) else {
+            return [0.; 3];
+        };
+        let Some(&(mode, max_horizontal, max_vertical)) = self.offsets.get(index) else {
+            return [0.; 3];
+        };
+        if mode == 0 {
+            return [0.; 3];
+        }
+        let seed = mth_get_seed(block.x, 0, block.z);
+        // Paper: ((float)(seed & 15L) / 15.0F - 0.5) * 0.5, clamped to +/-max_h.
+        let x = (((seed & 15) as f32 / 15.0_f32) as f64 - 0.5) * 0.5;
+        let z = ((((seed >> 8) & 15) as f32 / 15.0_f32) as f64 - 0.5) * 0.5;
+        let x = x.clamp(-max_horizontal, max_horizontal);
+        let z = z.clamp(-max_horizontal, max_horizontal);
+        let y = if mode == 2 {
+            ((((seed >> 4) & 15) as f32 / 15.0_f32) as f64 - 1.0) * max_vertical
+        } else {
+            0.0
+        };
+        [x, y, z]
+    }
+
+    pub fn world_box_at(&self, state: u32, b: [f64; 6], block: BlockPos) -> Aabb {
+        let [ox, oy, oz] = self.offset(state, block);
+        Aabb::new(
+            f64::from(block.x) + b[0] + ox,
+            f64::from(block.y) + b[1] + oy,
+            f64::from(block.z) + b[2] + oz,
+            f64::from(block.x) + b[3] + ox,
+            f64::from(block.y) + b[4] + oy,
+            f64::from(block.z) + b[5] + oz,
+        )
     }
 
     /// Whether the block collision shape covers the complete face in `direction`.
@@ -88,18 +129,7 @@ impl BlockCollisionTable {
     pub fn ray_intersects(&self, state: u32, block: BlockPos, from: Vec3, to: Vec3) -> bool {
         self.boxes(state)
             .iter()
-            .any(|b| ray_hits_box(from, to, Self::world_box(*b, block)))
-    }
-
-    pub(crate) fn world_box(b: [f64; 6], block: BlockPos) -> Aabb {
-        Aabb::new(
-            f64::from(block.x) + b[0],
-            f64::from(block.y) + b[1],
-            f64::from(block.z) + b[2],
-            f64::from(block.x) + b[3],
-            f64::from(block.y) + b[4],
-            f64::from(block.z) + b[5],
-        )
+            .any(|b| ray_hits_box(from, to, self.world_box_at(state, *b, block)))
     }
 }
 
@@ -213,6 +243,46 @@ mod tests {
         assert!(table.has_full_face(leaves, Direction::Down));
         assert!(!table.merged_face_occludes(0, slab, Direction::East));
         assert!(!table.merged_face_occludes(0, trapdoor, Direction::East));
+    }
+
+    #[test]
+    fn pointed_dripstone_collision_offset_matches_paper_per_position() {
+        use crate::world::noise::mth_get_seed;
+        let table = BlockCollisionTable::global();
+        let regs = GameRegistries::global();
+        let tip_up = regs.block_state_id("minecraft:pointed_dripstone").unwrap();
+        // Paper SHAPE_TIP_UP = Block.column(6, 0, 11), unoffset base [-0.1875].. etc.
+        let base = table.boxes(tip_up);
+        assert_eq!(base.len(), 1);
+        assert!((base[0][0] - 0.3125).abs() < 1e-9);
+        assert!((base[0][3] - 0.6875).abs() < 1e-9);
+        assert!((base[0][4] - 0.6875).abs() < 1e-9);
+
+        let origin = table.offset(tip_up, BlockPos::ZERO);
+        assert!((origin[0] + 0.125).abs() < 1e-9);
+        assert!((origin[1]).abs() < 1e-9);
+        assert!((origin[2] + 0.125).abs() < 1e-9);
+
+        let pos = BlockPos::new(7, 0, -3);
+        let seed = mth_get_seed(7, 0, -3);
+        let expected_x =
+            ((((seed & 15) as f32 / 15.0_f32) as f64 - 0.5) * 0.5).clamp(-0.125, 0.125);
+        let expected_z =
+            (((((seed >> 8) & 15) as f32 / 15.0_f32) as f64 - 0.5) * 0.5).clamp(-0.125, 0.125);
+        let offset = table.offset(tip_up, pos);
+        assert!((offset[0] - expected_x).abs() < 1e-12);
+        assert!((offset[1]).abs() < 1e-12);
+        assert!((offset[2] - expected_z).abs() < 1e-12);
+
+        let origin_box = table.world_box_at(tip_up, base[0], BlockPos::ZERO);
+        let pos_box = table.world_box_at(tip_up, base[0], pos);
+        assert!((origin_box.min_x - 0.1875).abs() < 1e-9);
+        assert!((pos_box.min_x - (f64::from(pos.x) + base[0][0] + expected_x)).abs() < 1e-9);
+        assert!((origin_box.min_x - pos_box.min_x).abs() > 1e-6);
+
+        // XZ mode has no vertical offset even though getOffset at origin gives x/z only.
+        let max_h = 0.125;
+        assert!(offset[0] >= -max_h && offset[0] <= max_h);
     }
 
     #[test]

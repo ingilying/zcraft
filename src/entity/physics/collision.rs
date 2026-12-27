@@ -60,7 +60,11 @@ pub fn resolve_aabb_movement(
     mut is_solid: impl FnMut(BlockPos) -> bool,
 ) -> CollisionResult {
     resolve(body, delta, 0., false, |pos| {
-        if is_solid(pos) { &FULL_BLOCK } else { &[] }
+        if is_solid(pos) {
+            (0, &FULL_BLOCK)
+        } else {
+            (0, &[])
+        }
     })
 }
 
@@ -168,11 +172,13 @@ impl CollisionContext {
         mut state: impl FnMut(BlockPos) -> u32,
     ) -> bool {
         let shapes = self.shapes(body.min_y);
+        let table = BlockCollisionTable::global();
         crosses_border(body)
             || candidate_blocks(body).any(|p| {
-                shapes(p, state(p))
+                let s = state(p);
+                shapes(p, s)
                     .iter()
-                    .any(|shape| body.intersects(&BlockCollisionTable::world_box(*shape, p)))
+                    .any(|shape| body.intersects(&table.world_box_at(s, *shape, p)))
             })
     }
 
@@ -215,6 +221,7 @@ impl CollisionContext {
             return delta;
         }
         let shapes = self.shapes(body.min_y);
+        let table = BlockCollisionTable::global();
         let mut supported = |x: f64, z: f64, depth: f64| {
             let probe = Aabb::new(
                 body.min_x + x + EPS,
@@ -225,9 +232,10 @@ impl CollisionContext {
                 body.max_z + z - EPS,
             );
             candidate_blocks(probe).any(|pos| {
-                shapes(pos, state(pos))
+                let s = state(pos);
+                shapes(pos, s)
                     .iter()
-                    .any(|shape| probe.intersects(&BlockCollisionTable::world_box(*shape, pos)))
+                    .any(|shape| probe.intersects(&table.world_box_at(s, *shape, pos)))
             })
         };
         if !grounded
@@ -264,7 +272,10 @@ impl CollisionContext {
         mut state: impl FnMut(BlockPos) -> u32,
     ) -> CollisionResult {
         let shapes = self.shapes(body.min_y);
-        resolve(body, delta, step, grounded, |pos| shapes(pos, state(pos)))
+        resolve(body, delta, step, grounded, |pos| {
+            let s = state(pos);
+            (s, shapes(pos, s))
+        })
     }
 }
 
@@ -309,14 +320,16 @@ pub(crate) fn has_new_block_collision(
         )
     };
     let shapes = context.shapes(new.min_y);
+    let table = BlockCollisionTable::global();
     let old = inset(old);
     let new = inset(new);
     if crosses_border(new) && !crosses_border(old) {
         return true;
     }
     candidate_blocks(new).any(|pos| {
-        shapes(pos, state(pos)).iter().any(|shape| {
-            let bb = BlockCollisionTable::world_box(*shape, pos);
+        let s = state(pos);
+        shapes(pos, s).iter().any(|shape| {
+            let bb = table.world_box_at(s, *shape, pos);
             new.intersects(&bb) && !old.intersects(&bb)
         })
     })
@@ -327,8 +340,16 @@ pub(crate) fn has_new_block_collision(
 pub(crate) fn first_block_hit(
     from: Vec3,
     to: Vec3,
-    mut state: impl FnMut(BlockPos) -> u32,
+    state: impl FnMut(BlockPos) -> u32,
 ) -> Option<f64> {
+    first_block_contact(from, to, state).map(|(t, _)| t)
+}
+
+pub(crate) fn first_block_contact(
+    from: Vec3,
+    to: Vec3,
+    mut state: impl FnMut(BlockPos) -> u32,
+) -> Option<(f64, Vec3)> {
     let table = BlockCollisionTable::global();
     let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     let parts = (delta.length_squared().sqrt() / 3.).ceil().max(1.) as u32;
@@ -341,17 +362,37 @@ pub(crate) fn first_block_hit(
             from.z + t * delta.z,
         );
         let bounds = Aabb::new(start.x, start.y, start.z, end.x, end.y, end.z);
-        let mut nearest = None;
+        let mut nearest: Option<(f64, Vec3)> = None;
         for pos in candidate_blocks(bounds) {
-            for &shape in table.boxes(state(pos)) {
-                let bb = BlockCollisionTable::world_box(shape, pos);
-                if let Some(hit) = crate::entity::segment_aabb_intersect(start, end, bb, 0.) {
-                    nearest = Some(hit.min(nearest.unwrap_or(1.)));
+            let s = state(pos);
+            for &shape in table.boxes(s) {
+                let bb = table.world_box_at(s, shape, pos);
+                if let Some(hit) = crate::entity::segment_aabb_intersect(start, end, bb, 0.)
+                    && nearest.is_none_or(|(t, _)| hit < t)
+                {
+                    let point = Vec3::new(
+                        start.x + (end.x - start.x) * hit,
+                        start.y + (end.y - start.y) * hit,
+                        start.z + (end.z - start.z) * hit,
+                    );
+                    let normal = [
+                        ((point.x - bb.min_x).abs(), Vec3::new(-1., 0., 0.)),
+                        ((point.x - bb.max_x).abs(), Vec3::new(1., 0., 0.)),
+                        ((point.y - bb.min_y).abs(), Vec3::new(0., -1., 0.)),
+                        ((point.y - bb.max_y).abs(), Vec3::new(0., 1., 0.)),
+                        ((point.z - bb.min_z).abs(), Vec3::new(0., 0., -1.)),
+                        ((point.z - bb.max_z).abs(), Vec3::new(0., 0., 1.)),
+                    ]
+                    .into_iter()
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap()
+                    .1;
+                    nearest = Some((hit, normal));
                 }
             }
         }
-        if let Some(hit) = nearest {
-            return Some((f64::from(part - 1) + hit) / f64::from(parts));
+        if let Some((hit, normal)) = nearest {
+            return Some(((f64::from(part - 1) + hit) / f64::from(parts), normal));
         }
         start = end;
     }
@@ -362,7 +403,7 @@ fn resolve(
     delta: Vec3,
     step: f64,
     grounded: bool,
-    mut shapes: impl FnMut(BlockPos) -> &'static [[f64; 6]],
+    mut shapes: impl FnMut(BlockPos) -> (u32, &'static [[f64; 6]]),
 ) -> CollisionResult {
     let can_step = step > 0. && (grounded || delta.y < 0.) && (delta.x != 0. || delta.z != 0.);
     let swept = Aabb::new(
@@ -376,9 +417,11 @@ fn resolve(
     // Include shapes projecting out of their block (e.g. fences and moving pistons).
     let mut boxes = SmallVec::<[Aabb; 8]>::new();
     add_border_planes(swept, &mut boxes);
+    let table = BlockCollisionTable::global();
     for pos in candidate_blocks(swept) {
-        for &shape in shapes(pos) {
-            let bb = BlockCollisionTable::world_box(shape, pos);
+        let (state, shapes) = shapes(pos);
+        for &shape in shapes {
+            let bb = table.world_box_at(state, shape, pos);
             if swept.intersects(&bb) {
                 boxes.push(bb);
             }
@@ -626,9 +669,9 @@ mod tests {
                 0.6,
                 grounded,
                 |p| match (p.x, p.y, p.z) {
-                    (_, -1 | 2, 0) | (2, 0, 0) => &FULL_BLOCK,
-                    (1, 0, 0) => &SLAB,
-                    _ => &[],
+                    (_, -1 | 2, 0) | (2, 0, 0) => (0, &FULL_BLOCK),
+                    (1, 0, 0) => (0, &SLAB),
+                    _ => (0, &[]),
                 },
             );
             assert!(result.on_ground && result.horizontal_collision);
@@ -670,9 +713,9 @@ mod tests {
         for slab in [false, true] {
             let hit = resolve(body, Vec3::new(1., 0.3, 0.), 0.6, true, |p| {
                 match (p.x, p.y, p.z) {
-                    (_, -1, 0) | (1, 2, 0) => &FULL_BLOCK,
-                    (1, 0, 0) if slab => &SLAB,
-                    _ => &[],
+                    (_, -1, 0) | (1, 2, 0) => (0, &FULL_BLOCK),
+                    (1, 0, 0) if slab => (0, &SLAB),
+                    _ => (0, &[]),
                 }
             });
             assert_eq!(hit.horizontal_collision, slab);
@@ -703,9 +746,9 @@ mod tests {
         let body = Aabb::new(0.2, 0.1, 0.2, 0.8, 1.9, 0.8);
         let hit = resolve(body, Vec3::new(1., -0.05, 0.), 0.6, false, |p| {
             if p == BlockPos::new(1, 0, 0) {
-                &SLAB
+                (0, &SLAB)
             } else {
-                &[]
+                (0, &[])
             }
         });
         assert!(!hit.on_ground);
@@ -728,6 +771,56 @@ mod tests {
                 assert!(hit.horizontal_collision && !hit.vertical_collision && !hit.on_ground);
             }
         }
+    }
+
+    #[test]
+    fn player_path_next_to_pointed_dripstone_uses_per_position_offset() {
+        let regs = GameRegistries::global();
+        let pointed = regs.block_state_id("minecraft:pointed_dripstone").unwrap();
+        let table = BlockCollisionTable::global();
+        let base = table.boxes(pointed);
+        assert!(!base.is_empty());
+        // Pick a position whose XZ offset shifts the shape east/north of the origin-baked box.
+        let pos = (1..=16)
+            .flat_map(|x| (1..=16).map(move |z| BlockPos::new(x, 0, z)))
+            .find(|p| {
+                let off = table.offset(pointed, *p);
+                off[2] > 0.1
+            })
+            .expect("position with positive Z offset");
+        let off = table.offset(pointed, pos);
+        let old_origin_offset = table.offset(pointed, BlockPos::ZERO);
+        let old_box = Aabb::new(
+            f64::from(pos.x) + base[0][0] + old_origin_offset[0],
+            base[0][1],
+            f64::from(pos.z) + base[0][2] + old_origin_offset[2],
+            f64::from(pos.x) + base[0][3] + old_origin_offset[0],
+            base[0][4],
+            f64::from(pos.z) + base[0][5] + old_origin_offset[2],
+        );
+        let actual_box = table.world_box_at(pointed, base[0], pos);
+        assert!((actual_box.min_z - off[2] - old_box.min_z + old_origin_offset[2]).abs() < 1e-9);
+
+        // Body sits in the strip covered by the old origin-baked box but clear of the real offset box.
+        let body = Aabb::new(
+            f64::from(pos.x) + 0.4,
+            0.0,
+            old_box.min_z + 0.01,
+            f64::from(pos.x) + 0.6,
+            1.8,
+            actual_box.min_z - 0.01,
+        );
+        assert!(body.intersects(&old_box));
+        assert!(!body.intersects(&actual_box));
+
+        let mut state = |p: BlockPos| if p == pos { pointed } else { 0 };
+        assert!(!CollisionContext::default().intersects_blocks(body, &mut state));
+        let delta = Vec3::new(0.5, 0.0, 0.0);
+        let moved = CollisionContext::default().resolve(body, delta, 0.6, true, |p| {
+            if p == pos { pointed } else { 0 }
+        });
+        assert_eq!(moved.delta, delta);
+        assert!(!moved.horizontal_collision);
     }
 
     #[test]
