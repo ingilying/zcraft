@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::core::Vec3;
 use crate::entity::{
-    EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, PLAYER_INVENTORY_SLOTS,
-    PlayerBundle, PlayerState, Transform,
+    AbilitySpeeds, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats,
+    PLAYER_INVENTORY_SLOTS, PlayerBundle, PlayerState, Transform,
 };
 use crate::nbt::{NbtAccounter, NbtCompound, NbtTag, read_auto_named_root, write_gzip_named_root};
 
@@ -26,6 +26,25 @@ pub struct SavedJoinState {
     pub yaw: f32,
     pub pitch: f32,
     pub game_mode: GameMode,
+    pub ability_speeds: AbilitySpeeds,
+    pub flying: bool,
+}
+
+fn read_abilities(root: &NbtCompound, mode: GameMode) -> (AbilitySpeeds, bool) {
+    let mut speeds = AbilitySpeeds::default();
+    let mut flying = mode == GameMode::Spectator;
+    if let Some(abilities) = root.get_compound("abilities") {
+        if let Some(walk) = abilities.get_float("walkSpeed").filter(|s| s.is_finite()) {
+            speeds.walk = walk;
+        }
+        if let Some(fly) = abilities.get_float("flySpeed").filter(|s| s.is_finite()) {
+            speeds.fly = fly;
+        }
+        if mode == GameMode::Creative {
+            flying = abilities.get_byte("flying").unwrap_or(0) != 0;
+        }
+    }
+    (speeds, flying)
 }
 
 /// Peeks `<player_data_dir>/<uuid>.dat` to extract saved dimension, position, rotation, and game mode.
@@ -61,7 +80,10 @@ pub fn peek_saved_player_join_state(player_data_dir: &Path, uuid: Uuid) -> Optio
         Some(3) => GameMode::Spectator,
         _ => GameMode::Creative,
     };
+    let (ability_speeds, flying) = read_abilities(&root, game_mode);
     Some(SavedJoinState {
+        ability_speeds,
+        flying,
         dimension,
         position: Vec3::new(coords[0], coords[1], coords[2]),
         yaw,
@@ -164,6 +186,11 @@ impl ServerLevel {
             })
             .collect();
         tag.insert("active_effects", NbtTag::List(effects));
+        let mut abilities = NbtCompound::new();
+        abilities.insert("walkSpeed", NbtTag::Float(player.ability_speeds.walk));
+        abilities.insert("flySpeed", NbtTag::Float(player.ability_speeds.fly));
+        abilities.insert("flying", NbtTag::Byte(i8::from(player.flying)));
+        tag.insert("abilities", NbtTag::Compound(abilities));
         tag.insert("playerGameType", NbtTag::Int(player.game_mode as i32));
         tag.insert(
             "SelectedItemSlot",
@@ -280,6 +307,9 @@ impl ServerLevel {
                 _ => GameMode::Survival,
             };
         }
+        let (speeds, flying) = read_abilities(&root, player.game_mode);
+        player.ability_speeds = speeds;
+        player.flying = flying;
         if let Some(slot) = root.get_int("SelectedItemSlot") {
             player.inventory.selected_hotbar = (slot.clamp(0, 8)) as u8;
         }
@@ -450,6 +480,10 @@ mod tests {
             living.health = 7.0;
             living.food = 11;
             player.game_mode = GameMode::Survival;
+            player.ability_speeds = AbilitySpeeds {
+                walk: 0.2,
+                fly: 0.125,
+            };
             player.inventory.selected_hotbar = 3;
             player
                 .inventory
@@ -481,6 +515,15 @@ mod tests {
         assert_eq!(living.food, 11);
         let player = level.entities.player(1).unwrap();
         assert_eq!(player.game_mode, GameMode::Survival);
+        let saved = peek_saved_player_join_state(&dir.join("playerdata"), uuid).unwrap();
+        assert_eq!(
+            player.ability_speeds,
+            AbilitySpeeds {
+                walk: 0.2,
+                fly: 0.125
+            }
+        );
+        assert_eq!(saved.ability_speeds, player.ability_speeds);
         assert_eq!(player.inventory.selected_hotbar, 3);
         assert_eq!(player.inventory.get(9).count, 5);
 

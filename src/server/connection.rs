@@ -34,10 +34,9 @@ use crate::protocol::packets::{
     decode_player_abilities, decode_punch, decode_rename_item, decode_select_trade,
     decode_set_beacon, decode_set_carried_item, encode_brand_payload, encode_chunk_batch_finished,
     encode_disconnect, encode_game_event, encode_keep_alive, encode_login_compression,
-    encode_login_disconnect, encode_player_abilities, encode_pong_response, encode_registry_data,
-    encode_select_known_packs, encode_set_chunk_cache_center, encode_set_default_spawn_position,
-    encode_status_response, encode_update_enabled_features, encode_update_tags, ids,
-    obfuscate_seed,
+    encode_login_disconnect, encode_pong_response, encode_registry_data, encode_select_known_packs,
+    encode_set_chunk_cache_center, encode_set_default_spawn_position, encode_status_response,
+    encode_update_enabled_features, encode_update_tags, ids, obfuscate_seed,
 };
 use crate::protocol::{
     PacketFramer, PacketReader, ProtocolError, Result, ServerKeypair, generate_verify_token,
@@ -533,6 +532,10 @@ async fn handle_play(
             .player_data_dir
             .as_deref()
             .and_then(|dir| peek_saved_player_join_state(dir, player.uuid));
+        let (speeds, flying) = saved
+            .as_ref()
+            .map(|s| (s.ability_speeds, s.flying))
+            .unwrap_or_default();
         let (join_dim, join_pos, join_yaw, join_pitch, join_mode) = match saved {
             Some(s) if shared.dimension_chunks.contains_key(&s.dimension) => {
                 (s.dimension, s.position, s.yaw, s.pitch, s.game_mode)
@@ -567,6 +570,7 @@ async fn handle_play(
             join_yaw,
             join_pitch,
             join_mode,
+            super::command::ability_packet(join_mode, flying, speeds),
             spawn_chunk,
             radius,
         )
@@ -624,6 +628,7 @@ async fn send_initial_play_state(
     join_yaw: f32,
     join_pitch: f32,
     join_mode: crate::entity::GameMode,
+    abilities: Vec<u8>,
     spawn_chunk: ChunkPos,
     radius: i32,
 ) -> Result<()> {
@@ -660,13 +665,8 @@ async fn send_initial_play_state(
     write_with_timeout(framer.write_packet(stream, ids::PLAY_CB_LOGIN, &play_login.encode()))
         .await?;
 
-    let abilities_flags = super::command::abilities_flags(join_mode);
-    write_with_timeout(framer.write_packet(
-        stream,
-        ids::PLAY_CB_PLAYER_ABILITIES,
-        &encode_player_abilities(abilities_flags, 0.05, 0.1),
-    ))
-    .await?;
+    write_with_timeout(framer.write_packet(stream, ids::PLAY_CB_PLAYER_ABILITIES, &abilities))
+        .await?;
 
     write_with_timeout(framer.write_packet(
         stream,

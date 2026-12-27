@@ -1062,21 +1062,7 @@ impl ServerLevel {
             entity_id,
             OutboundPacket::new(ids::PLAY_CB_SET_HEALTH, encode_set_health(20.0, 20, 5.0)),
         );
-        let mode = self
-            .with_player(entity_id, |p| p.game_mode)
-            .unwrap_or(GameMode::Survival);
-        self.send_to(
-            entity_id,
-            OutboundPacket::new(
-                ids::PLAY_CB_PLAYER_ABILITIES,
-                crate::protocol::packets::encode_player_abilities(
-                    crate::server::command::abilities_flags(mode),
-                    0.05,
-                    0.1,
-                ),
-            ),
-        );
-
+        self.sync_player_abilities(entity_id);
         self.send_player_position(entity_id, ev.respawn_pos, target_yaw, 0.0);
         self.handle_player_move(entity_id, ev.respawn_pos, Some(target_yaw), Some(0.0), true);
     }

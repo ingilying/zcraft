@@ -607,6 +607,20 @@ pub fn abilities_flags(mode: GameMode) -> u8 {
     }
 }
 
+pub(super) fn ability_packet(
+    mode: GameMode,
+    flying: bool,
+    speeds: crate::entity::AbilitySpeeds,
+) -> Vec<u8> {
+    let flags = abilities_flags(mode)
+        | if mode == GameMode::Creative && flying {
+            2
+        } else {
+            0
+        };
+    crate::protocol::packets::encode_player_abilities(flags, speeds.fly, speeds.walk)
+}
+
 fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     let Some(&mode_str) = args.first() else {
         send_reply(
@@ -656,13 +670,7 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
             encode_player_info_gamemode(uuid, mode as u8),
         ));
     }
-    level.send_to(
-        entity_id,
-        OutboundPacket::new(
-            ids::PLAY_CB_PLAYER_ABILITIES,
-            crate::protocol::packets::encode_player_abilities(abilities_flags(mode), 0.05, 0.1),
-        ),
-    );
+    level.sync_player_abilities(entity_id);
     send_reply(
         level,
         entity_id,

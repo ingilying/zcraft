@@ -1369,6 +1369,7 @@ impl ServerLevel {
             view_distance,
         );
         bundle.player.game_mode = self.default_game_mode;
+        bundle.player.flying = self.default_game_mode == GameMode::Spectator;
         if self.default_game_mode != GameMode::Creative {
             bundle.player.inventory = crate::entity::Inventory::new();
         }

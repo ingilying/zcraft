@@ -13,6 +13,17 @@ use crate::protocol::packets::{encode_swing_animation, ids};
 use super::{OutboundPacket, ServerLevel};
 
 impl ServerLevel {
+    pub(in crate::server) fn sync_player_abilities(&self, id: EntityId) {
+        if let Some(player) = self.entities.player(id) {
+            let body = crate::server::command::ability_packet(
+                player.game_mode,
+                player.flying,
+                player.ability_speeds,
+            );
+            self.send_to(id, OutboundPacket::new(ids::PLAY_CB_PLAYER_ABILITIES, body));
+        }
+    }
+
     /// Sends any non-default persisted player state (game mode, abilities, position, health, XP,
     /// active effects) after initial join packets when restored from `playerdata/<uuid>.dat`.
     pub(super) fn sync_restored_player_state(&mut self, entity_id: EntityId) {
@@ -41,14 +52,14 @@ impl ServerLevel {
                     crate::protocol::packets::encode_game_event(3, mode.as_f32()),
                 ),
             );
-            let flags = crate::server::command::abilities_flags(mode);
-            self.send_to(
-                entity_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_PLAYER_ABILITIES,
-                    crate::protocol::packets::encode_player_abilities(flags, 0.05, 0.1),
-                ),
-            );
+        }
+        if mode != GameMode::Creative
+            || self
+                .entities
+                .player(entity_id)
+                .is_some_and(|p| p.flying || p.ability_speeds != Default::default())
+        {
+            self.sync_player_abilities(entity_id);
         }
         if let Some(l) = living
             && (l.health != 20.0 || l.food != 20 || (l.saturation - 5.0).abs() > 1e-4)

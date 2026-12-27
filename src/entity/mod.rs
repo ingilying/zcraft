@@ -193,6 +193,22 @@ pub enum EntityKind {
     Vehicle,
 }
 
+/// Vanilla ability values, distinct from the movement speed attribute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AbilitySpeeds {
+    pub walk: f32,
+    pub fly: f32,
+}
+
+impl Default for AbilitySpeeds {
+    fn default() -> Self {
+        Self {
+            walk: 0.1,
+            fly: 0.05,
+        }
+    }
+}
+
 /// Packet accounting shared by a player and their controlled vehicle.
 #[derive(Debug, Clone)]
 pub(crate) struct MovementWindow {
@@ -220,6 +236,7 @@ pub struct PlayerData {
     /// Forced crouch or crawl when there is no clearance to stand.
     pub(crate) restricted_pose: Option<u8>,
     pub flying: bool,
+    pub ability_speeds: AbilitySpeeds,
     pub skin_parts: u8,
     pub main_hand: u8,
     pub next_container_id: u8,

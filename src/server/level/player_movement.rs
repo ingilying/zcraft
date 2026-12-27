@@ -114,14 +114,22 @@ impl ServerLevel {
         {
             return true;
         }
-        // Default walking (0.1 * 10) and flying (0.05 * 20) both yield 1.
-        let speed = if vehicle { 2. } else { 1. };
+        // Paper scales in float precision before applying the double multiplier.
+        let mut speed = if player.flying {
+            player.ability_speeds.fly * 20.
+        } else {
+            player.ability_speeds.walk * 10.
+        };
+        if vehicle {
+            speed *= 2.;
+        }
         let base: f64 = if !vehicle && player.fall_flying {
             300.
         } else {
             100.
         };
-        distance - velocity.length_squared() <= base.max((10.0 * speed * f64::from(count)).powi(2))
+        distance - velocity.length_squared()
+            <= base.max((10.0 * f64::from(speed) * f64::from(count)).powi(2))
     }
 
     pub(super) fn player_contact(

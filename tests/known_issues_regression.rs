@@ -1609,3 +1609,71 @@ async fn remote_command_sends_position_before_streaming_the_destination() {
     .await
     .expect("destination chunk never arrived");
 }
+
+#[tokio::test]
+async fn custom_ability_speeds_drive_packets_and_player_and_boat_limits() {
+    use zcraft::{
+        entity::{AbilitySpeeds, VehicleKind},
+        protocol::{PacketReader, packets::ids},
+        world::DIM_OVERWORLD,
+    };
+    for (flying, boat, limit) in [
+        (false, false, 15.),
+        (true, false, 25.),
+        (false, true, 30.),
+        (true, true, 50.),
+    ] {
+        for dx in [limit, limit + 0.01] {
+            let (mut level, h) = make_level();
+            let (_, mut rx) = join_player(&h, 1, "Speed");
+            level.tick().await;
+            level.ops.insert("speed".into());
+            level.with_player_mut(1, |p| {
+                p.ability_speeds = AbilitySpeeds {
+                    walk: 0.15,
+                    fly: 0.125,
+                }
+            });
+            while rx.try_recv().is_ok() {}
+            execute_command(&mut level, 1, "gamemode creative").await;
+            let packet = std::iter::from_fn(|| rx.try_recv().ok())
+                .find(|p| p.id == ids::PLAY_CB_PLAYER_ABILITIES)
+                .unwrap();
+            let mut reader = PacketReader::new(&packet.body);
+            reader.read_u8().unwrap();
+            assert_eq!(reader.read_f32().unwrap(), 0.125);
+            assert_eq!(reader.read_f32().unwrap(), 0.15);
+            let from = Vec3::new(0., 80., 0.);
+            level.set_entity_transform(1, from, None, None, false);
+            level.with_player_mut(1, |p| p.flying = flying);
+            let position = Vec3::new(dx, 80., 0.);
+            let subject = if boat {
+                let id = level.spawn_vehicle(DIM_OVERWORLD, VehicleKind::Boat, from);
+                assert!(level.mount_vehicle(1, id));
+                h.send(LevelAction::PlayerMoveVehicle {
+                    entity_id: 1,
+                    position,
+                    yaw: 0.,
+                    pitch: 0.,
+                    on_ground: false,
+                });
+                id
+            } else {
+                h.send(LevelAction::PlayerMove {
+                    entity_id: 1,
+                    position,
+                    yaw: None,
+                    pitch: None,
+                    on_ground: false,
+                });
+                1
+            };
+            level.tick().await;
+            assert_eq!(
+                level.entity_position(subject).unwrap().x,
+                if dx == limit { dx } else { 0. },
+                "boat={boat}, flying={flying}, dx={dx}"
+            );
+        }
+    }
+}

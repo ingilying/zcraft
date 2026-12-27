@@ -192,6 +192,7 @@ impl PlayerBundle {
                 swimming: false,
                 restricted_pose: None,
                 flying: false,
+                ability_speeds: Default::default(),
                 skin_parts: 0,
                 main_hand: 1,
                 next_container_id: 1,
