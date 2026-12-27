@@ -262,6 +262,7 @@ impl ServerLevel {
                 .map(ToString::to_string)
                 .unwrap_or_default()
         };
+        let smash = held_name == "minecraft:mace" && fall_distance > 1.5 && !player.fall_flying;
         if let Some(living) = living {
             let _ = crate::entity::hunger::add_exhaustion(living, 0.1);
         }
@@ -280,6 +281,24 @@ impl ServerLevel {
         // Sweeping edge: a charged sword strikes nearby entities too.
         let sweep = held_name.ends_with("_sword") && strength > 0.9;
         let did_hurt = self.hurt(target_id, Some(attacker_id), DamageKind::Melee, damage);
+        // MaceItem.hurtEnemy and postHurtEnemy run only on a successful strike.
+        if did_hurt
+            && smash
+            && let Some((player, living, velocity)) =
+                self.entities
+                    .query_one_mut::<(&mut PlayerState, &mut LivingStats, &mut Velocity)>(
+                        attacker_id,
+                    )
+        {
+            player.post_impulse_grace_ticks = player.post_impulse_grace_ticks.max(40);
+            living.fall_distance = 0.;
+            velocity.0.y = f64::from(0.01_f32);
+            let motion = encode_set_entity_motion(attacker_id, velocity.0);
+            self.send_to(
+                attacker_id,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_MOTION, motion),
+            );
+        }
         if did_hurt && attacker_survival && !held.is_empty() {
             self.damage_held_weapon(attacker_id, 1);
         }
@@ -1025,6 +1044,7 @@ impl ServerLevel {
             ident.dimension = target_dim.clone();
             vel.0 = Vec3::ZERO;
             if let Some(p) = player {
+                p.post_impulse_grace_ticks = 0;
                 p.sleeping_pos = None;
                 p.sleep_ticks = 0;
                 p.fall_flying = false;

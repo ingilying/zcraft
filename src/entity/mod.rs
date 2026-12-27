@@ -237,6 +237,8 @@ pub struct PlayerData {
     pub(crate) restricted_pose: Option<u8>,
     pub flying: bool,
     pub ability_speeds: AbilitySpeeds,
+    /// Remaining ticks exempt from Paper's moved-wrongly check after special impulses.
+    pub post_impulse_grace_ticks: u32,
     pub skin_parts: u8,
     pub main_hand: u8,
     pub next_container_id: u8,

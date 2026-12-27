@@ -191,6 +191,10 @@ impl ServerLevel {
         abilities.insert("flySpeed", NbtTag::Float(player.ability_speeds.fly));
         abilities.insert("flying", NbtTag::Byte(i8::from(player.flying)));
         tag.insert("abilities", NbtTag::Compound(abilities));
+        tag.insert(
+            "current_impulse_context_reset_grace_time",
+            NbtTag::Int(player.post_impulse_grace_ticks.min(i32::MAX as u32) as i32),
+        );
         tag.insert("playerGameType", NbtTag::Int(player.game_mode as i32));
         tag.insert(
             "SelectedItemSlot",
@@ -309,6 +313,10 @@ impl ServerLevel {
         }
         let (speeds, flying) = read_abilities(&root, player.game_mode);
         player.ability_speeds = speeds;
+        player.post_impulse_grace_ticks = root
+            .get_int("current_impulse_context_reset_grace_time")
+            .unwrap_or(0)
+            .max(0) as u32;
         player.flying = flying;
         if let Some(slot) = root.get_int("SelectedItemSlot") {
             player.inventory.selected_hotbar = (slot.clamp(0, 8)) as u8;
@@ -484,6 +492,7 @@ mod tests {
                 walk: 0.2,
                 fly: 0.125,
             };
+            player.post_impulse_grace_ticks = 12;
             player.inventory.selected_hotbar = 3;
             player
                 .inventory
@@ -524,6 +533,7 @@ mod tests {
             }
         );
         assert_eq!(saved.ability_speeds, player.ability_speeds);
+        assert_eq!(player.post_impulse_grace_ticks, 12);
         assert_eq!(player.inventory.selected_hotbar, 3);
         assert_eq!(player.inventory.get(9).count, 5);
 

@@ -648,6 +648,9 @@ fn handle_gamemode(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) 
     {
         let changed = player.game_mode != mode;
         player.game_mode = mode;
+        if changed && mode == GameMode::Creative {
+            player.post_impulse_grace_ticks = 0;
+        }
         player.flying = matches!(mode, GameMode::Spectator);
         if matches!(mode, GameMode::Survival | GameMode::Adventure)
             && let Some(living) = living

@@ -159,15 +159,16 @@ impl ServerLevel {
             return None;
         }
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
-        // Paper exempts creative players from moved-wrongly errors, but
-        // still rejects new collisions at the requested destination.
+        // Creative and special impulses skip only the moved-wrongly check.
         let blocked = match player.game_mode {
             GameMode::Spectator => false,
-            GameMode::Creative => has_new_block_collision(
-                collider.bounding_box(from),
-                collider.bounding_box(to),
-                |p| cache.get_block(p),
-            ),
+            mode if mode == GameMode::Creative || player.post_impulse_grace_ticks > 0 => {
+                has_new_block_collision(
+                    collider.bounding_box(from),
+                    collider.bounding_box(to),
+                    |p| cache.get_block(p),
+                )
+            }
             _ => !clear_path(
                 cache,
                 collider,

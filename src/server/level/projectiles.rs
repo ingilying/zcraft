@@ -498,6 +498,7 @@ impl ServerLevel {
                         .map(|tf| (tf.yaw, tf.pitch))
                 {
                     self.cancel_player_actions(shooter_id);
+                    self.with_player_mut(shooter_id, |p| p.post_impulse_grace_ticks = 0);
                     let teleport_pos = Vec3::new(position.x, position.y, position.z);
                     self.handle_player_move(shooter_id, teleport_pos, None, None, true);
                     self.send_player_position(shooter_id, teleport_pos, yaw, pitch);

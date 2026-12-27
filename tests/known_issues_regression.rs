@@ -1677,3 +1677,58 @@ async fn custom_ability_speeds_drive_packets_and_player_and_boat_limits() {
         }
     }
 }
+
+#[tokio::test]
+async fn mace_smash_grace_skips_only_path_error_and_expires() {
+    for (fall, wait, x, accepted) in [
+        (1.5, 0, 7.5, false),
+        (1.51, 0, 7.5, true),
+        (2., 0, 5.5, false),
+        (2., 0, 11.5, false),
+        (2., 38, 7.5, true),
+        (2., 39, 7.5, false),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Smash");
+        level.tick().await;
+        level.set_entity_transform(1, Vec3::new(0.5, -45., 0.5), None, None, false);
+        level.with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:mace", 1).unwrap());
+        });
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        level.set_world_block(BlockPos::new(5, -45, 0), stone).await;
+        level.with_living_mut(1, |l| l.fall_distance = fall);
+        let target = level
+            .spawn_mob(MobKind::Pig, Vec3::new(0.5, -46., 1.5))
+            .unwrap();
+        h.send(LevelAction::PlayerAttack {
+            attacker_id: 1,
+            target_id: target,
+        });
+        level.tick().await;
+        if fall > 1.5 {
+            assert_eq!(level.entity_living(1).map(|l| l.fall_distance), Some(0.));
+            assert_eq!(level.entity_velocity(1).unwrap().y, f64::from(0.01_f32));
+        }
+        for _ in 0..wait {
+            level.tick().await;
+        }
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(x, -45., 0.5),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.entity_position(1).unwrap().x,
+            if accepted { x } else { 0.5 },
+            "fall={fall} wait={wait} x={x}"
+        );
+    }
+}

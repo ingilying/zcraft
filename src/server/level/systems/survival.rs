@@ -35,6 +35,7 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
         let is_overworld = ident.dimension == crate::world::DIM_OVERWORLD;
         let on_ground = tf.on_ground;
         player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);
+        player.post_impulse_grace_ticks = player.post_impulse_grace_ticks.saturating_sub(1);
         player.shield_cooldown_ticks = player.shield_cooldown_ticks.saturating_sub(1);
 
         // Sleep progression

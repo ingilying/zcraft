@@ -193,6 +193,7 @@ impl PlayerBundle {
                 restricted_pose: None,
                 flying: false,
                 ability_speeds: Default::default(),
+                post_impulse_grace_ticks: 0,
                 skin_parts: 0,
                 main_hand: 1,
                 next_container_id: 1,
