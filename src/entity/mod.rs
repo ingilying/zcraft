@@ -350,6 +350,7 @@ impl PlayerData {
 /// Dropped-item state attached to `ItemEntity` instances.
 #[derive(Debug, Clone)]
 pub struct ItemEntityData {
+    pub stuck: physics::Stuck,
     pub stack: ItemStack,
     pub pickup_delay_ticks: u16,
     pub age_ticks: u32,

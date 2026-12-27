@@ -258,6 +258,7 @@ impl ItemBundle {
             collider: Collider::new(0.125, 0.25),
             activation: ActivationState::default(),
             item: ItemEntityData {
+                stuck: Default::default(),
                 stack,
                 pickup_delay_ticks,
                 age_ticks: 0,

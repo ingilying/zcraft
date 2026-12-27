@@ -2,7 +2,7 @@
 
 Captured with Java 25 and the local Paper 26.3 bundler (SHA-256
 `d71528a1aaa1206b8cf50687fc1fa006b9123aed731316841fe93c0df115561e`).
-The source checkout was at `98df9e0251`. The 33 samples cover three ticks for each of eleven probes.
+The source checkout was at `98df9e0251`. The 48 samples cover three ticks for each of sixteen probes.
 
 The driver freezes a fresh flat overworld (seed 42), force-loads chunks (-1,0) through (1,1)
 and (64,0), and sets Spigot misc activation range to zero so items tick without
@@ -12,6 +12,10 @@ before scheduled water spread. The warp probe gives the item horizontal motion
 after teleport so Paper's stationary-item ID-based update cadence cannot affect
 the trace. ZCraft applies the equivalent transform directly. Player teleport
 acknowledgements are tested separately in known_issues_regression.
+
+The contact probes cover slime restitution, honey side sliding, cobweb and
+powder snow drag. A fast item traverses web and snow in that order in one
+tick. The next displacement uses snow alone and clears stored velocity.
 
 Two diagonal probes hit corners across the positive and negative chunk seams.
 Equal horizontal components resolve X first. A larger Z component resolves Z first.

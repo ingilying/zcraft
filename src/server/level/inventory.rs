@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::api::{EntityPickupItemEvent, PlayerDropItemEvent};
 use crate::core::{Aabb, Vec3};
 use crate::entity::physics::{
-    Fluid, ITEM_GRAVITY, VERTICAL_DRAG, body_fluid, ground_friction, resolve_block_movement,
+    Fluid, ITEM_GRAVITY, VERTICAL_DRAG, body_fluid, contact, ground_friction,
+    resolve_block_movement,
 };
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, GameMode, ItemBundle, ItemEntityData,
@@ -481,17 +482,37 @@ impl ServerLevel {
                 } else {
                     vel.y -= ITEM_GRAVITY;
                 }
-                let res = resolve_block_movement(aabb, vel, 0., false, |bp| cache.get_block(bp));
+                let delta = item_data.stuck.take_motion(&mut vel);
+                let res = resolve_block_movement(aabb, delta, 0., false, |bp| cache.get_block(bp));
                 let new_pos = Vec3::new(
                     old_pos.x + res.delta.x,
                     old_pos.y + res.delta.y,
                     old_pos.z + res.delta.z,
                 );
-                if res.vertical_collision {
-                    // Ordinary blocks absorb vertical velocity before ItemEntity applies drag.
-                    vel.y = 0.;
+                let surface =
+                    if res.on_ground {
+                        contact::name(cache.get_block(
+                            Vec3::new(new_pos.x, new_pos.y - 1e-6, new_pos.z).block_pos(),
+                        ))
+                    } else {
+                        ""
+                    };
+                contact::restitution(res, &mut vel, surface, false);
+                if surface == "minecraft:honey_block" {
+                    vel.x *= 0.4;
+                    vel.z *= 0.4;
                 }
-                res.stop_blocked_axes(&mut vel);
+                contact::step_on(surface, &mut vel);
+                item_data.stuck = contact::Sweep {
+                    requested: delta,
+                    from: old_pos,
+                    to: new_pos,
+                    collider: *col,
+                    grounded: res.on_ground,
+                    living: false,
+                }
+                .inside(&mut vel, |p| cache.get_block(p))
+                .stuck;
                 let horiz_drag = if res.on_ground {
                     VERTICAL_DRAG
                         * ground_friction(cache.get_block(

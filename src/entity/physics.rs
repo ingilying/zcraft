@@ -30,6 +30,8 @@ pub struct CollisionResult {
 #[cfg(test)]
 mod benchmark;
 mod collision;
+pub(crate) mod contact;
+pub use contact::Stuck;
 mod environment;
 pub use collision::resolve_aabb_movement;
 pub(crate) use collision::{

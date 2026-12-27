@@ -18,6 +18,12 @@
     [[14, 80, 10], "powder_snow", {}],
     [[16, 80, 14], "stone", {}],
     [[-1, 80, 14], "stone", {}],
+    [[2, 68, 6], "slime_block", {}],
+    [[5, 68, 6], "honey_block", {}],
+    [[8, 68, 6], "cobweb", {}],
+    [[11, 68, 6], "powder_snow", {}],
+    [[2, 68, 10], "cobweb", {}],
+    [[3, 68, 10], "powder_snow", {}],
     [[1026, 80, 6], "stone", {}]
   ],
   "items": [
@@ -31,6 +37,11 @@
     {"name":"powder","start":[14.5,81.2,10.5]},
     {"name":"corner_x","start":[15.5,80.5,13.5],"velocity":[1.0,0.0,1.0]},
     {"name":"corner_z","start":[0.5,80.5,12.5],"velocity":[-2.0,0.0,2.1]},
+    {"name":"bounce","start":[2.5,69.2,6.5],"velocity":[0.1,-0.5,0.0]},
+    {"name":"slide","start":[5.5,68.8,7.0625],"velocity":[0.1,-0.3,0.0]},
+    {"name":"web","start":[8.5,68.6,6.5],"velocity":[0.1,-0.1,0.0]},
+    {"name":"snow_drag","start":[11.5,68.6,6.5],"velocity":[0.1,-0.1,0.0]},
+    {"name":"web_snow","start":[1.5,68.6,10.5],"velocity":[2.8,0.0,0.0]},
     {"name":"warp","start":[2.5,81.2,6.5],"tp":[1026.5,81.2,6.5],"velocity":[0.05,0.0,0.0]}
   ]
 }
