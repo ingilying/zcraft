@@ -214,6 +214,7 @@ pub enum DamageKind {
     SweetBerryBush,
     HotFloor,
     Freeze,
+    FlyIntoWall,
     Explosion,
     LightningBolt,
     Cramming,

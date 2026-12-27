@@ -357,6 +357,7 @@ impl ServerLevel {
                         )
                     };
                     player.fall_flying_ticks = 0;
+                    player.glide_step = None;
                 }
                 _ => {}
             }
@@ -914,6 +915,70 @@ impl ServerLevel {
             if before != (p.swimming, p.pose()) && !updates.contains(&ident.id) {
                 updates.push(ident.id);
             }
+        }
+    }
+
+    /// A velocity update alone is not a collision. Verify the client-reported
+    /// contact at its accepted position, without integrating another flight step.
+    pub(super) fn check_glide_impact(
+        &mut self,
+        id: EntityId,
+        from: crate::core::Vec3,
+        to: crate::core::Vec3,
+        reported: bool,
+    ) {
+        use crate::core::Vec3;
+        use crate::entity::physics::CollisionContext;
+        let Some((ident, col, player, velocity)) = self.entities.query_one_mut::<(
+            &EntityIdentity,
+            &crate::entity::Collider,
+            &mut PlayerState,
+            &mut Velocity,
+        )>(id) else {
+            return;
+        };
+        let previous = player.glide_step.take();
+        if !player.fall_flying || player.riding_vehicle_id.is_some() || player.flying {
+            return;
+        }
+        let current = Vec3::new(to.x - from.x, 0., to.z - from.z);
+        player.glide_step = Some((self.current_tick, current));
+        if !reported {
+            return;
+        }
+        let Some((tick, step)) = previous else {
+            return;
+        };
+        if self.current_tick.saturating_sub(tick) > 1 {
+            return;
+        }
+        let speed = step.x.hypot(step.z);
+        if speed <= 0.3 {
+            return;
+        }
+        let mut caches = super::world_sim::DimChunkCache::new(&self.dimensions, &self.chunks);
+        let cache = caches.for_dim(&ident.dimension);
+        let probe = Vec3::new(step.x.clamp(-1e-5, 1e-5), 0., step.z.clamp(-1e-5, 1e-5));
+        let hit = CollisionContext::player(player, 0.).resolve(
+            col.bounding_box(to),
+            probe,
+            0.,
+            false,
+            |p| cache.get_block(p),
+        );
+        let mut remaining = step;
+        if (hit.delta.x - probe.x).abs() > 1e-9 && current.x * step.x >= 0. {
+            remaining.x = 0.;
+            velocity.x = 0.;
+        }
+        if (hit.delta.z - probe.z).abs() > 1e-9 && current.z * step.z >= 0. {
+            remaining.z = 0.;
+            velocity.z = 0.;
+        }
+        let damage = ((speed - remaining.x.hypot(remaining.z)) * 10. - 3.) as f32;
+        if damage > 0. {
+            player.glide_step = None;
+            self.hurt(id, None, crate::api::DamageKind::FlyIntoWall, damage);
         }
     }
 

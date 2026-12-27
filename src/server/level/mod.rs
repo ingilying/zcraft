@@ -180,6 +180,14 @@ pub enum LevelAction {
         pitch: Option<f32>,
         on_ground: bool,
     },
+    /// Raw wire flags include horizontal collision in bit 1.
+    PlayerMovePacket {
+        entity_id: EntityId,
+        position: Vec3,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        flags: u8,
+    },
     PlayerMoveStatus {
         entity_id: EntityId,
         yaw: Option<f32>,
@@ -346,6 +354,7 @@ impl LevelAction {
             Self::PlayerJoin { entity_id, .. }
             | Self::PlayerLeave { entity_id }
             | Self::PlayerMove { entity_id, .. }
+            | Self::PlayerMovePacket { entity_id, .. }
             | Self::PlayerMoveStatus { entity_id, .. }
             | Self::PlayerInitialPositionSent { entity_id }
             | Self::PlayerAcceptTeleport { entity_id, .. }
@@ -731,6 +740,7 @@ impl ServerLevel {
             return;
         };
         player.movement_window = None;
+        player.glide_step = None;
         player.teleport_sequence = player.teleport_sequence.checked_add(1).unwrap_or(2);
         player.pending_teleport_id = Some(player.teleport_sequence);
         let packet = ClientboundPlayerPositionPacket {
@@ -1153,8 +1163,25 @@ impl ServerLevel {
                 pitch,
                 on_ground,
             } => {
-                self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground)
+                self.handle_player_move_checked(entity_id, position, yaw, pitch, on_ground, false)
                     .await;
+            }
+            LevelAction::PlayerMovePacket {
+                entity_id,
+                position,
+                yaw,
+                pitch,
+                flags,
+            } => {
+                self.handle_player_move_checked(
+                    entity_id,
+                    position,
+                    yaw,
+                    pitch,
+                    flags & 1 != 0,
+                    flags & 2 != 0,
+                )
+                .await;
             }
             LevelAction::PlayerMoveStatus {
                 entity_id,
@@ -1565,6 +1592,7 @@ impl ServerLevel {
         yaw: Option<f32>,
         pitch: Option<f32>,
         on_ground: bool,
+        horizontal_collision: bool,
     ) {
         let Some(from) = self.entities.position(entity_id) else {
             return;
@@ -1608,6 +1636,12 @@ impl ServerLevel {
         };
         let on_ground = contact.grounded;
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
+        self.check_glide_impact(
+            entity_id,
+            from,
+            ev.to,
+            horizontal_collision && ev.to == position,
+        );
 
         let (sprinting, is_survival) = self
             .with_player(entity_id, |p| {

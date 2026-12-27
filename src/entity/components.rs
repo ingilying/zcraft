@@ -213,6 +213,7 @@ impl PlayerBundle {
                 sleep_ticks: 0,
                 fall_flying: false,
                 fall_flying_ticks: 0,
+                glide_step: None,
                 fishing_bobber_id: None,
                 ender_items: std::array::from_fn(|_| ItemStack::empty()),
                 riding_vehicle_id: None,

@@ -991,22 +991,22 @@ fn dispatch_play_packet(
         }
         ids::PLAY_SB_MOVE_PLAYER_POS => {
             let mv = ServerboundMovePlayerPos::decode(body)?;
-            level.send(LevelAction::PlayerMove {
+            level.send(LevelAction::PlayerMovePacket {
                 entity_id,
                 position: mv.position,
                 yaw: None,
                 pitch: None,
-                on_ground: (mv.flags & 1) != 0,
+                flags: mv.flags,
             });
         }
         ids::PLAY_SB_MOVE_PLAYER_POS_ROT => {
             let mv = ServerboundMovePlayerPosRot::decode(body)?;
-            level.send(LevelAction::PlayerMove {
+            level.send(LevelAction::PlayerMovePacket {
                 entity_id,
                 position: mv.position,
                 yaw: Some(mv.yaw),
                 pitch: Some(mv.pitch),
-                on_ground: (mv.flags & 1) != 0,
+                flags: mv.flags,
             });
         }
         ids::PLAY_SB_MOVE_PLAYER_ROT => {

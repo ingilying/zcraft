@@ -681,7 +681,8 @@ impl ServerLevel {
             | DamageKind::Drown
             | DamageKind::OnFire
             | DamageKind::InWall
-            | DamageKind::Freeze => {
+            | DamageKind::Freeze
+            | DamageKind::FlyIntoWall => {
                 if let Some(player) = self.entities.player(victim_id) {
                     let resistance =
                         crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
@@ -720,6 +721,7 @@ impl ServerLevel {
             DamageKind::SweetBerryBush => "minecraft:sweet_berry_bush",
             DamageKind::HotFloor => "minecraft:hot_floor",
             DamageKind::Freeze => "minecraft:freeze",
+            DamageKind::FlyIntoWall => "minecraft:fly_into_wall",
             DamageKind::Explosion => "minecraft:explosion",
             DamageKind::LightningBolt => "minecraft:lightning_bolt",
         };
