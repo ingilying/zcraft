@@ -16,8 +16,8 @@ use crate::core::BlockStateTable;
 use crate::core::{BlockPos, GameRegistries, TagRegistry};
 use crate::entity::physics::{eyes_in_water, fluid_cell, fluid_positions, fluid_surface, is_water};
 use crate::entity::{
-    ActivationState, Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
-    Transform,
+    ActivationState, Collider, EntityId, EntityIdentity, GameMode, LivingStats, MobCore,
+    PlayerState, Transform,
 };
 use crate::protocol::entity_data::{
     DATA_AIR_SUPPLY_ID, DATA_SHARED_FLAGS, DATA_TICKS_FROZEN, EntityDataValue,
@@ -101,13 +101,14 @@ impl ServerLevel {
             let current_tick = self.current_tick;
             let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
 
-            for (ident, act, tf, col, living, player_opt) in self.entities.query_mut::<(
+            for (ident, act, tf, col, living, player_opt, mob_opt) in self.entities.query_mut::<(
                 &EntityIdentity,
                 &ActivationState,
                 &Transform,
                 &Collider,
                 &mut LivingStats,
                 Option<&PlayerState>,
+                Option<&MobCore>,
             )>() {
                 if living.dead
                     || (player_opt.is_none() && !act.active)
@@ -125,6 +126,14 @@ impl ServerLevel {
                     .unwrap_or(-64);
                 let pos = tf.position;
                 let height = col.height;
+                let mob_eye_height = mob_opt.map_or(height * 0.85, |core| {
+                    let base = core.mob_kind.dimensions().1;
+                    if base > 0.0 {
+                        core.mob_kind.eye_height() * (height / base)
+                    } else {
+                        height * 0.85
+                    }
+                });
                 let (is_creative, sneaking, sprinting) = player_opt
                     .map_or((false, false, false), |p| {
                         (p.game_mode == GameMode::Creative, p.sneaking, p.sprinting)
@@ -147,7 +156,7 @@ impl ServerLevel {
 
                 // Sample eye block and AABB blocks synchronously via local chunk cache.
                 let body = col.bounding_box(pos);
-                let eye_y = pos.y + player_opt.map_or(height * 0.85, |p| p.eye_height());
+                let eye_y = pos.y + player_opt.map_or(mob_eye_height, |p| p.eye_height());
                 let eye_bp = BlockPos::new(
                     pos.x.floor() as i32,
                     eye_y.floor() as i32,

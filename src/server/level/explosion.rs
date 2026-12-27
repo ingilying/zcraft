@@ -3,7 +3,8 @@ use super::{ServerLevel, world_sim::OwnedChunkReadCache};
 use crate::api::DamageKind;
 use crate::core::{Aabb, Vec3};
 use crate::entity::{
-    Collider, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState, Transform, Velocity,
+    Collider, EntityId, EntityIdentity, EntityKind, GameMode, LivingStats, MobCore, PlayerState,
+    ProjectileData, Transform, VehicleData, Velocity,
 };
 use crate::world::BlockCollisionTable;
 use std::collections::HashMap;
@@ -92,6 +93,47 @@ impl ServerLevel {
         center: Vec3,
         radius: f32,
     ) -> HashMap<EntityId, Vec3> {
+        self.blast_impulses(dim, owner, center, radius, false)
+    }
+
+    pub(super) fn wind_burst(&mut self, dim: &str, center: Vec3) {
+        let radius = 1.2_f32;
+        let impulses = self.blast_impulses(dim, None, center, radius, true);
+        let particle = crate::core::GameplayTables::global()
+            .particle_type_id("minecraft:gust_emitter_small")
+            .unwrap_or_default() as i32;
+        for (id, tf, _) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &PlayerState)>()
+            .iter()
+        {
+            if id.dimension != dim || tf.position.distance_squared(center) >= 4096. {
+                continue;
+            }
+            let packet = crate::protocol::packets::encode_explode(
+                center,
+                radius,
+                0,
+                impulses.get(&id.id).copied(),
+                particle,
+                "minecraft:entity.wind_charge.wind_burst",
+                true,
+            );
+            self.net.send_to(
+                id.id,
+                super::OutboundPacket::new(crate::protocol::packets::ids::PLAY_CB_EXPLODE, packet),
+            );
+        }
+    }
+
+    fn blast_impulses(
+        &mut self,
+        dim: &str,
+        owner: Option<EntityId>,
+        center: Vec3,
+        radius: f32,
+        wind: bool,
+    ) -> HashMap<EntityId, Vec3> {
         let mut players = HashMap::new();
         let Some(world) = self.dimensions.get(dim) else {
             return players;
@@ -99,19 +141,22 @@ impl ServerLevel {
         let mut cache = OwnedChunkReadCache::new(world.chunks.clone());
         let range = f64::from(radius) * 2.;
         let mut targets = Vec::new();
-        for (ident, tf, col, living, player) in self
+        for (ident, tf, col, living, player, mob, projectile, vehicle) in self
             .entities
             .query::<(
                 &EntityIdentity,
                 &Transform,
                 &Collider,
-                &LivingStats,
+                Option<&LivingStats>,
                 Option<&PlayerState>,
+                Option<&MobCore>,
+                Option<&ProjectileData>,
+                Option<&VehicleData>,
             )>()
             .iter()
         {
             if ident.dimension != dim
-                || living.dead
+                || living.is_some_and(|l| l.dead)
                 || player.is_some_and(|p| p.game_mode == GameMode::Spectator)
             {
                 continue;
@@ -121,13 +166,33 @@ impl ServerLevel {
             if !distance.is_finite() || distance > 1. {
                 continue;
             }
+            if wind && player.is_some_and(|p| p.flying) {
+                continue;
+            }
             let impact = (1. - distance) * exposure(&mut cache, col.bounding_box(pos), center);
             let damage = ((impact * impact + impact) * 7. * f64::from(radius) + 1.) as f32;
-            let mut delta = Vec3::new(
-                pos.x - center.x,
-                pos.y + player.map_or(col.height * 0.85, |p| p.eye_height()) - center.y,
-                pos.z - center.z,
-            );
+            let eye_height = match ident.kind {
+                EntityKind::Player => player.map_or(col.height * 0.85, |p| p.eye_height()),
+                EntityKind::Mob => mob.map_or(col.height * 0.85, |m| {
+                    let base = m.mob_kind.dimensions().1;
+                    if base > 0.0 {
+                        m.mob_kind.eye_height() * (col.height / base)
+                    } else {
+                        col.height * 0.85
+                    }
+                }),
+                EntityKind::Item => 0.2125,
+                EntityKind::ExperienceOrb => 0.425,
+                EntityKind::Projectile => {
+                    projectile.map_or(col.height * 0.85, |p| p.kind.eye_height())
+                }
+                EntityKind::Vehicle => vehicle.map_or(col.height * 0.85, |v| v.kind.eye_height()),
+                EntityKind::FallingBlock => col.height * 0.85,
+                // PrimedTnt uses its feet position for the blast direction.
+                EntityKind::PrimedTnt => 0.0,
+            };
+            let origin_y = pos.y + eye_height;
+            let mut delta = Vec3::new(pos.x - center.x, origin_y - center.y, pos.z - center.z);
             let resistance = player.map_or(0., |p| {
                 let level = crate::entity::combat::blast_protection(p.inventory.slots());
                 f64::from(0.15_f32 * f32::from(level)).min(1.)
@@ -136,7 +201,8 @@ impl ServerLevel {
             let scale = if length < 1e-5 {
                 0.
             } else {
-                impact * (1. - resistance) / length
+                let multiplier = if wind { f64::from(1.22_f32) } else { 1. };
+                impact * multiplier * (1. - resistance) / length
             };
             delta.x *= scale;
             delta.y *= scale;
@@ -144,13 +210,18 @@ impl ServerLevel {
             if player.is_some_and(|p| !(p.game_mode == GameMode::Creative && p.flying)) {
                 players.insert(ident.id, delta);
             }
-            targets.push((ident.id, damage, delta));
+            targets.push((
+                ident.id,
+                (living.is_some() && !wind).then_some(damage),
+                delta,
+            ));
         }
         // The caller supplies damage attribution (e.g. TNT owner), not the
         // already removed explosive entity. The owner can be hit too.
         for (id, damage, delta) in targets {
-            if self.hurt_outcome(id, owner, DamageKind::Explosion, damage)
-                == super::combat::DamageOutcome::Cancelled
+            if let Some(damage) = damage
+                && self.hurt_outcome(id, owner, DamageKind::Explosion, damage)
+                    == super::combat::DamageOutcome::Cancelled
             {
                 players.remove(&id);
                 continue;

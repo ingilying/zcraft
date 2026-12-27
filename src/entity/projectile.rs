@@ -9,6 +9,7 @@ pub enum ProjectileKind {
     Snowball,
     Egg,
     EnderPearl,
+    WindCharge,
     EnderEye,
     SplashPotion,
     SmallFireball,
@@ -24,6 +25,7 @@ impl ProjectileKind {
             Self::Snowball => "minecraft:snowball",
             Self::Egg => "minecraft:egg",
             Self::EnderPearl => "minecraft:ender_pearl",
+            Self::WindCharge => "minecraft:wind_charge",
             Self::EnderEye => "minecraft:eye_of_ender",
             Self::SplashPotion => "minecraft:splash_potion",
             Self::SmallFireball => "minecraft:small_fireball",
@@ -31,6 +33,16 @@ impl ProjectileKind {
             Self::FishingBobber => "minecraft:fishing_bobber",
             Self::Trident => "minecraft:trident",
         }
+    }
+
+    pub(crate) fn collider(self) -> super::Collider {
+        let size = match self {
+            Self::Arrow | Self::Trident => 0.5,
+            Self::SmallFireball | Self::WindCharge => 0.3125,
+            Self::LargeFireball => 1.,
+            _ => 0.25,
+        };
+        super::Collider::new(size * 0.5, size)
     }
 
     /// Return this tick's displacement and next tick's velocity. Arrows
@@ -44,7 +56,7 @@ impl ProjectileKind {
                 } else {
                     0.99
                 };
-                let mut next = scale(drag);
+                let mut next = scale(f64::from(drag as f32));
                 next.y -= self.gravity();
                 // AbstractArrow captures movement before water/air inertia and gravity.
                 (velocity, next)
@@ -55,13 +67,24 @@ impl ProjectileKind {
                 let next = scale((1. + acceleration) * if water { 0.8 } else { 0.95 });
                 (next, next)
             }
-            Self::EnderEye => (velocity, velocity),
+            Self::EnderEye | Self::WindCharge => (velocity, velocity),
             _ => {
-                let drag = if water { 0.8 } else { 0.99 };
+                let drag = f64::from(if water { 0.8_f32 } else { 0.99_f32 });
                 let mut next = scale(drag);
-                next.y -= self.gravity() * drag;
+                next.y = (velocity.y - self.gravity()) * drag;
                 (next, next)
             }
+        }
+    }
+
+    /// Paper `EntityType` eye height for this projectile type.
+    pub fn eye_height(self) -> f64 {
+        match self {
+            Self::Arrow | Self::Trident => 0.13,
+            Self::SmallFireball => 0.265625,
+            Self::WindCharge => 0.,
+            Self::LargeFireball => 0.85,
+            _ => 0.2125,
         }
     }
 
@@ -70,7 +93,7 @@ impl ProjectileKind {
             Self::Arrow | Self::Trident => 0.05,
             Self::Snowball | Self::Egg | Self::EnderPearl | Self::FishingBobber => 0.03,
             Self::SplashPotion => 0.05,
-            Self::SmallFireball | Self::LargeFireball | Self::EnderEye => 0.0,
+            Self::SmallFireball | Self::LargeFireball | Self::EnderEye | Self::WindCharge => 0.0,
         }
     }
 }
@@ -80,6 +103,8 @@ impl ProjectileKind {
 pub struct ProjectileData {
     pub kind: ProjectileKind,
     pub shooter_id: Option<i32>,
+    pub left_owner: bool,
+    /// Arrows store base damage per unit of impact speed.
     pub damage: f32,
     pub age: u32,
     pub potion_name: Option<String>,

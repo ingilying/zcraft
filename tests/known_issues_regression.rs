@@ -549,6 +549,8 @@ async fn arrows_sweep_shapes_and_choose_the_first_impact() {
 async fn arrow_moves_before_inertia_and_gravity_and_tracks_water_next_tick() {
     use zcraft::entity::ProjectileKind;
     let (mut level, _handle) = make_level();
+    let air = f64::from(0.99_f32);
+    let wet = f64::from(0.6_f32);
     let origin = Vec3::new(4.5, -47.5, 4.5);
     let water = GameRegistries::global()
         .block_state_id("minecraft:water")
@@ -582,17 +584,17 @@ async fn arrow_moves_before_inertia_and_gravity_and_tracks_water_next_tick() {
     );
     assert_eq!(
         level.entity_velocity(arrow),
-        Some(Vec3::new(0.99, -0.05, 0.))
+        Some(Vec3::new(air, -0.05, 0.))
     );
     // Second tick: movement is the old velocity; water inertia applies before gravity.
     level.tick_projectiles().await;
     assert_eq!(
         level.entity_position(arrow),
-        Some(Vec3::new(origin.x + 1.99, origin.y - 0.05, origin.z))
+        Some(Vec3::new(origin.x + 1. + air, origin.y - 0.05, origin.z))
     );
     assert_eq!(
         level.entity_velocity(arrow),
-        Some(Vec3::new(0.99 * 0.6, -0.05 * 0.6 - 0.05, 0.))
+        Some(Vec3::new(air * wet, -0.05 * wet - 0.05, 0.))
     );
 }
 
@@ -2119,4 +2121,32 @@ async fn cancelled_explosion_damage_suppresses_impulse_but_immunity_does_not() {
     assert_eq!(level.entity_health(a), level.entity_health(b));
     assert_eq!(level.entity_velocity(a), Some(Vec3::ZERO));
     assert!(level.entity_velocity(b).unwrap().x > 0.);
+}
+
+#[tokio::test]
+async fn returning_arrow_can_hit_its_owner_after_clearing_the_launch_area() {
+    use zcraft::entity::ProjectileKind;
+    use zcraft::world::DIM_OVERWORLD;
+    let (mut level, _h) = make_level();
+    let owner = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1., 80., 0.))
+        .unwrap();
+    let arrow = level
+        .spawn_projectile_in(
+            DIM_OVERWORLD,
+            owner,
+            ProjectileKind::Arrow,
+            Vec3::new(1., 81., 0.),
+            Vec3::new(3., 0., 0.),
+        )
+        .unwrap();
+    let hp = level.entity_health(owner).unwrap();
+    for _ in 0..2 {
+        level.tick_projectiles().await;
+    }
+    assert_eq!(level.entity_health(owner), Some(hp));
+    level.set_entity_velocity(arrow, Vec3::new(-7., 0., 0.));
+    level.tick_projectiles().await;
+    assert!(!level.has_entity(arrow));
+    assert!(level.entity_health(owner).unwrap() < hp);
 }

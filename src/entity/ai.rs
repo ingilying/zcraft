@@ -131,6 +131,17 @@ impl MobKind {
         }
     }
 
+    /// Vanilla `Attributes.KNOCKBACK_RESISTANCE` base value for this species.
+    pub fn knockback_resistance(self) -> f32 {
+        match self.entity_type_name() {
+            "minecraft:iron_golem" | "minecraft:warden" => 1.0,
+            "minecraft:ravager" => 0.75,
+            "minecraft:hoglin" | "minecraft:zoglin" => 0.6,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus" => 0.3,
+            _ => 0.0,
+        }
+    }
+
     pub fn entity_type_name(self) -> &'static str {
         match self {
             Self::Generic(species) => species.spec().entity,
@@ -310,6 +321,88 @@ impl MobKind {
             Self::Enderman => (0.3, 2.9),
             Self::Blaze => (0.3, 1.8),
             Self::Endermite => (0.2, 0.3),
+        }
+    }
+
+    /// Paper `EntityType` eye height for this species (feet-relative).
+    pub fn eye_height(self) -> f64 {
+        match self.entity_type_name() {
+            "minecraft:allay" => 0.36,
+            "minecraft:armadillo" => 0.26,
+            "minecraft:axolotl" => 0.2751,
+            "minecraft:bat" => 0.45,
+            "minecraft:bee" => 0.3,
+            "minecraft:blaze" => 1.53,
+            "minecraft:bogged" => 1.74,
+            "minecraft:breeze" => 1.3452,
+            "minecraft:camel" | "minecraft:camel_husk" => 2.275,
+            "minecraft:cat" => 0.35,
+            "minecraft:cave_spider" => 0.45,
+            "minecraft:chicken" => 0.644,
+            "minecraft:cod" => 0.195,
+            "minecraft:copper_golem" => 0.8125,
+            "minecraft:cow" | "minecraft:mooshroom" => 1.3,
+            "minecraft:creaking" => 2.3,
+            "minecraft:creeper" => 1.445,
+            "minecraft:dolphin" => 0.3,
+            "minecraft:donkey" => 1.425,
+            "minecraft:drowned" => 1.74,
+            "minecraft:elder_guardian" => 0.99875,
+            "minecraft:ender_dragon" => 6.8,
+            "minecraft:enderman" => 2.55,
+            "minecraft:endermite" => 0.13,
+            "minecraft:evoker" | "minecraft:pillager" | "minecraft:vindicator" => 1.6575,
+            "minecraft:fox" => 0.4,
+            "minecraft:frog" => 0.425,
+            "minecraft:ghast" | "minecraft:happy_ghast" => 2.6,
+            "minecraft:glow_squid" => 0.4,
+            "minecraft:goat" => 1.105,
+            "minecraft:guardian" => 0.425,
+            "minecraft:hoglin" | "minecraft:zoglin" => 1.19,
+            "minecraft:horse"
+            | "minecraft:mule"
+            | "minecraft:skeleton_horse"
+            | "minecraft:zombie_horse" => 1.52,
+            "minecraft:husk"
+            | "minecraft:parched"
+            | "minecraft:stray"
+            | "minecraft:zombie"
+            | "minecraft:zombie_villager" => 1.74,
+            "minecraft:iron_golem" => 2.295,
+            "minecraft:llama" | "minecraft:trader_llama" => 1.7765,
+            "minecraft:magma_cube" | "minecraft:slime" => 0.325,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus" => 0.2751,
+            "minecraft:ocelot" => 0.595,
+            "minecraft:panda" => 1.0625,
+            "minecraft:parrot" => 0.54,
+            "minecraft:phantom" => 0.175,
+            "minecraft:pig" => 0.765,
+            "minecraft:piglin" | "minecraft:piglin_brute" | "minecraft:zombified_piglin" => 1.79,
+            "minecraft:polar_bear" => 1.19,
+            "minecraft:pufferfish" => 0.455,
+            "minecraft:rabbit" => 0.59,
+            "minecraft:ravager" => 1.87,
+            "minecraft:salmon" => 0.26,
+            "minecraft:sheep" => 1.235,
+            "minecraft:shulker" => 0.5,
+            "minecraft:silverfish" => 0.13,
+            "minecraft:skeleton" => 1.74,
+            "minecraft:sniffer" => 1.05,
+            "minecraft:snow_golem" => 1.7,
+            "minecraft:spider" => 0.65,
+            "minecraft:squid" => 0.4,
+            "minecraft:strider" => 1.445,
+            "minecraft:sulfur_cube" => 0.175,
+            "minecraft:tadpole" => 0.19500001,
+            "minecraft:tropical_fish" => 0.26,
+            "minecraft:turtle" => 0.34,
+            "minecraft:vex" => 0.51875,
+            "minecraft:villager" | "minecraft:wandering_trader" | "minecraft:witch" => 1.62,
+            "minecraft:warden" => 2.465,
+            "minecraft:wither" => 2.975,
+            "minecraft:wither_skeleton" => 2.1,
+            "minecraft:wolf" => 0.68,
+            _ => self.dimensions().1 * 0.85,
         }
     }
 

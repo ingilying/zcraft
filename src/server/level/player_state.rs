@@ -255,6 +255,22 @@ impl ServerLevel {
         }
     }
 
+    /// Updates a player's sprinting state and broadcasts pose metadata if it changed.
+    pub(super) fn set_player_sprinting(&mut self, entity_id: EntityId, sprinting: bool) {
+        let changed = if let Some(player) = self.entities.player_mut(entity_id) {
+            let changed = player.sprinting != sprinting;
+            if changed {
+                player.sprinting = sprinting;
+            }
+            changed
+        } else {
+            false
+        };
+        if changed && let Some(entries) = self.player_pose_entries(entity_id) {
+            self.broadcast_player_metadata(entity_id, &entries);
+        }
+    }
+
     pub(super) fn handle_player_input(&mut self, entity_id: EntityId, flags: u8) {
         let Some(player) = self.entities.player_mut(entity_id) else {
             return;
@@ -679,7 +695,7 @@ impl ServerLevel {
                 Some(entity_id),
                 crate::entity::ProjectileKind::Arrow,
                 3.15,
-                9.0,
+                2.0,
                 None,
             );
             return;
@@ -714,6 +730,7 @@ impl ServerLevel {
             "minecraft:snowball" => Some(crate::entity::ProjectileKind::Snowball),
             "minecraft:egg" => Some(crate::entity::ProjectileKind::Egg),
             "minecraft:ender_pearl" => Some(crate::entity::ProjectileKind::EnderPearl),
+            "minecraft:wind_charge" => Some(crate::entity::ProjectileKind::WindCharge),
             "minecraft:splash_potion" => Some(crate::entity::ProjectileKind::SplashPotion),
             _ => None,
         };
@@ -817,7 +834,7 @@ impl ServerLevel {
         } else {
             1.0
         };
-        let damage = (charge * 6.0 * power_mult).max(1.0);
+        let damage = 2.0 * power_mult;
         self.spawn_projectile(
             Some(entity_id),
             crate::entity::ProjectileKind::Arrow,

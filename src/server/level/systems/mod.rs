@@ -175,11 +175,15 @@ mod tests {
         let hit = |entities: &EntityStore| {
             grid.closest_hit(
                 entities,
-                10,
                 Some(1),
                 DIM_OVERWORLD,
-                Vec3::new(12., 1., 0.),
-                Vec3::new(18., 1., 0.),
+                &super::projectile::Trace::new(
+                    Vec3::new(12., 1., 0.),
+                    Vec3::new(18., 1., 0.),
+                    crate::entity::ProjectileKind::Arrow,
+                    0,
+                ),
+                |_| 0,
             )
             .map(|(id, _)| id)
         };

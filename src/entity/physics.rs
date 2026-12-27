@@ -35,7 +35,8 @@ pub use contact::Stuck;
 mod environment;
 pub use collision::resolve_aabb_movement;
 pub(crate) use collision::{
-    CollisionContext, first_block_hit, has_new_block_collision, offset_aabb, resolve_block_movement,
+    CollisionContext, first_block_contact, first_block_hit, has_new_block_collision, offset_aabb,
+    resolve_block_movement,
 };
 pub(crate) use environment::{
     Fluid, FluidCell, Liquid, body_fluid, eyes_in_water, fluid_cell, fluid_positions,
@@ -53,20 +54,36 @@ fn scaled_fall_damage(fall_distance: f64, factor: f32) -> f32 {
         .max(0.0) as f32
 }
 
-/// Computes melee knockback velocity pushing `victim` away from `attacker`.
-pub fn knockback_velocity(attacker: Vec3, victim: Vec3, strength: f64) -> Vec3 {
-    let mut dx = victim.x - attacker.x;
-    let mut dz = victim.z - attacker.z;
-    let dist_sq = dx * dx + dz * dz;
-    if dist_sq < 1e-6 {
+/// Paper `LivingEntity.knockback` target velocity. `away` is a horizontal
+/// vector pointing from the source toward the victim (normalized here).
+pub fn knockback_motion(old: Vec3, on_ground: bool, away: Vec3, power: f64) -> Vec3 {
+    let mut dx = away.x;
+    let mut dz = away.z;
+    let length_sq = dx * dx + dz * dz;
+    if length_sq < 1e-5 {
         dx = 1.0;
         dz = 0.0;
     } else {
-        let inv = dist_sq.sqrt().recip();
+        let inv = length_sq.sqrt().recip();
         dx *= inv;
         dz *= inv;
     }
-    Vec3::new(dx * strength, 0.4, dz * strength)
+    let y = if on_ground {
+        (old.y / 2.0 + power).min(0.4)
+    } else {
+        old.y
+    };
+    Vec3::new(old.x / 2.0 + dx * power, y, old.z / 2.0 + dz * power)
+}
+
+/// Computes melee knockback velocity pushing `victim` away from `attacker`.
+pub fn knockback_velocity(attacker: Vec3, victim: Vec3, strength: f64) -> Vec3 {
+    knockback_motion(
+        Vec3::ZERO,
+        true,
+        Vec3::new(victim.x - attacker.x, 0., victim.z - attacker.z),
+        strength,
+    )
 }
 
 #[cfg(test)]

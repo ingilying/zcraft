@@ -5,7 +5,7 @@ use crate::core::{GameRegistries, Identifier, Vec3};
 use crate::entity::{
     Ageable, Collider, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget,
     MobCore, MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity,
-    VillagerState, knockback_velocity,
+    VillagerState, knockback_motion,
 };
 use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
@@ -288,7 +288,34 @@ impl ServerLevel {
         }
         // Sweeping edge: a charged sword strikes nearby entities too.
         let sweep = held_name.ends_with("_sword") && strength > 0.9;
+        let player_sprinting = self
+            .entities
+            .player(attacker_id)
+            .is_some_and(|p| p.sprinting);
         let did_hurt = self.hurt(target_id, Some(attacker_id), DamageKind::Melee, damage);
+        // Player.attack: hurt applies the default 0.4 knockback; then
+        // causeExtraKnockback applies getKnockback (Knockback enchantment / 2)
+        // plus 0.5 for a full-strength sprint hit along the attacker's facing.
+        let knockback_enchant =
+            crate::entity::mining::enchantment_level(&held, "minecraft:knockback").unwrap_or(0);
+        let knockback_attack = player_sprinting && strength > 0.9;
+        let extra_knockback =
+            f64::from(knockback_enchant) * 0.5 + if knockback_attack { 0.5 } else { 0.0 };
+        if did_hurt && extra_knockback > 0.0 {
+            let yaw = self
+                .entities
+                .transform(attacker_id)
+                .map(|tf| tf.yaw)
+                .unwrap_or(0.0);
+            let yaw = f64::from(yaw).to_radians();
+            let away = Vec3::new(-yaw.sin(), 0.0, yaw.cos());
+            self.apply_knockback_to(target_id, away, extra_knockback);
+            if let Some(vel) = self.entities.query_one_mut::<&mut Velocity>(attacker_id) {
+                vel.0.x *= 0.6;
+                vel.0.z *= 0.6;
+            }
+            self.set_player_sprinting(attacker_id, false);
+        }
         // MaceItem.hurtEnemy and postHurtEnemy run only on a successful strike.
         if did_hurt
             && smash
@@ -324,9 +351,51 @@ impl ServerLevel {
                 .map(|(ident, _)| ident.id)
                 .collect();
             for id in nearby {
-                self.hurt(id, Some(attacker_id), DamageKind::Melee, damage * 0.4);
+                if self.hurt(id, Some(attacker_id), DamageKind::Melee, damage * 0.4) {
+                    // Player.doSweepAttack applies an additional 0.4 knockback in
+                    // the attacker's facing direction after hurt's default knockback.
+                    let yaw = self
+                        .entities
+                        .transform(attacker_id)
+                        .map(|tf| tf.yaw)
+                        .unwrap_or(0.0);
+                    let yaw = f64::from(yaw).to_radians();
+                    let away = Vec3::new(-yaw.sin(), 0.0, yaw.cos());
+                    self.apply_knockback_to(id, away, 0.4);
+                }
             }
         }
+    }
+
+    /// Applies Paper `LivingEntity.knockback` velocity (including the victim's
+    /// Knockback Resistance attribute) and broadcasts the entity motion packet.
+    fn apply_knockback_to(&mut self, victim_id: EntityId, away: Vec3, power: f64) {
+        let resistance = self
+            .entities
+            .query_one::<&MobCore>(victim_id)
+            .get()
+            .ok()
+            .map(|mob| f64::from(mob.mob_kind.knockback_resistance().clamp(0.0, 1.0)))
+            .unwrap_or(0.0);
+        let power = power * (1.0 - resistance);
+        let (Some(on_ground), Some(old_vel)) = (
+            self.entities.transform(victim_id).map(|tf| tf.on_ground),
+            self.entities.velocity(victim_id),
+        ) else {
+            return;
+        };
+        let kb = knockback_motion(old_vel, on_ground, away, power);
+        self.entities.set_velocity(victim_id, kb);
+        let dim = self.entity_dimension(victim_id).to_owned();
+        self.broadcast_to_observers(
+            &dim,
+            victim_id,
+            true,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_ENTITY_MOTION,
+                encode_set_entity_motion(victim_id, kb),
+            ),
+        );
     }
 
     /// Unified damage entry point (`ServerLevel.hurt`): checks invulnerability/game mode,
@@ -341,12 +410,43 @@ impl ServerLevel {
         self.hurt_outcome(victim_id, attacker_id, kind, amount) == DamageOutcome::Applied
     }
 
+    /// Hurt variant used by projectiles: default knockback pushes along the
+    /// projectile's horizontal travel direction instead of away from the shooter.
+    pub(super) fn hurt_with_knockback_direction(
+        &mut self,
+        victim_id: EntityId,
+        attacker_id: Option<EntityId>,
+        kind: DamageKind,
+        amount: f32,
+        direction: Vec3,
+        projectile: EntityId,
+    ) -> bool {
+        self.hurt_outcome_with_direction(
+            victim_id,
+            attacker_id,
+            kind,
+            amount,
+            Some((direction, projectile)),
+        ) == DamageOutcome::Applied
+    }
+
     pub(super) fn hurt_outcome(
         &mut self,
         victim_id: EntityId,
         attacker_id: Option<EntityId>,
         kind: DamageKind,
         amount: f32,
+    ) -> DamageOutcome {
+        self.hurt_outcome_with_direction(victim_id, attacker_id, kind, amount, None)
+    }
+
+    fn hurt_outcome_with_direction(
+        &mut self,
+        victim_id: EntityId,
+        attacker_id: Option<EntityId>,
+        kind: DamageKind,
+        amount: f32,
+        projectile: Option<(Vec3, EntityId)>,
     ) -> DamageOutcome {
         let (can_hurt, victim_pos) = {
             let mut q = self.entities.query_one::<(
@@ -401,9 +501,14 @@ impl ServerLevel {
             return DamageOutcome::Ignored;
         }
         let mut ev_amount = ev.amount;
-        // Shield blocking (front 180 degrees) and axe disable.
-        if kind == DamageKind::Melee
-            && let Some(attacker_pos) = attacker_id.and_then(|aid| self.entities.position(aid))
+        let knockback_direction = projectile.map(|(direction, _)| direction);
+        // A shield faces the incoming projectile, even if the shooter has moved.
+        if matches!(
+            kind,
+            DamageKind::Melee | DamageKind::Arrow | DamageKind::Trident | DamageKind::WindCharge
+        ) && let Some(attacker_pos) = knockback_direction
+            .map(|d| Vec3::new(victim_pos.x - d.x, victim_pos.y, victim_pos.z - d.z))
+            .or_else(|| attacker_id.and_then(|aid| self.entities.position(aid)))
         {
             let victim_yaw = self
                 .entities
@@ -420,15 +525,16 @@ impl ServerLevel {
                 (victim_pos.x, victim_pos.y, victim_pos.z),
                 (attacker_pos.x, attacker_pos.y, attacker_pos.z),
             ) {
-                let attacker_axe = attacker_id
-                    .and_then(|aid| self.with_player(aid, |p| p.inventory.held_item().clone()))
-                    .is_some_and(|stack| {
-                        !stack.is_empty()
-                            && crate::core::GameRegistries::global()
-                                .items
-                                .get_key_by_id(stack.item_id)
-                                .is_some_and(|k| k.to_string().ends_with("_axe"))
-                    });
+                let attacker_axe = kind == DamageKind::Melee
+                    && attacker_id
+                        .and_then(|aid| self.with_player(aid, |p| p.inventory.held_item().clone()))
+                        .is_some_and(|stack| {
+                            !stack.is_empty()
+                                && crate::core::GameRegistries::global()
+                                    .items
+                                    .get_key_by_id(stack.item_id)
+                                    .is_some_and(|k| k.to_string().ends_with("_axe"))
+                        });
                 let victim_dim = self.entity_dimension(victim_id).to_owned();
                 self.broadcast_to_observers(
                     &victim_dim,
@@ -487,6 +593,9 @@ impl ServerLevel {
         }
         match kind {
             DamageKind::Melee
+            | DamageKind::Arrow
+            | DamageKind::Trident
+            | DamageKind::WindCharge
             | DamageKind::Lava
             | DamageKind::InFire
             | DamageKind::Cactus
@@ -552,6 +661,9 @@ impl ServerLevel {
 
         let damage_type_id = match kind {
             DamageKind::Fall => "minecraft:fall",
+            DamageKind::Arrow => "minecraft:arrow",
+            DamageKind::Trident => "minecraft:trident",
+            DamageKind::WindCharge => "minecraft:wind_charge",
             DamageKind::Melee => {
                 let attacker_is_player =
                     attacker_id.is_some_and(|aid| self.entities.player(aid).is_some());
@@ -704,9 +816,18 @@ impl ServerLevel {
                 ids::PLAY_CB_DAMAGE_EVENT,
                 crate::protocol::packets::encode_damage_event(
                     victim_id,
-                    0,
+                    GameRegistries::global()
+                        .synchronized_registries()
+                        .iter()
+                        .find(|r| r.registry.path() == "damage_type")
+                        .and_then(|r| {
+                            r.entries.iter().position(|id| {
+                                id.path() == damage_type_id.trim_start_matches("minecraft:")
+                            })
+                        })
+                        .unwrap_or(0) as i32,
                     attacker_id,
-                    attacker_id,
+                    projectile.map(|(_, id)| id).or(attacker_id),
                     Some(victim_pos),
                 ),
             ),
@@ -832,21 +953,24 @@ impl ServerLevel {
             }
         }
 
-        if kind == DamageKind::Melee
-            && let Some(aid) = attacker_id
-            && let Some(attacker_pos) = self.entities.position(aid)
-        {
-            let kb = knockback_velocity(attacker_pos, victim_pos, 0.4);
-            self.entities.set_velocity(victim_id, kb);
-            self.broadcast_to_observers(
-                &victim_dim,
-                victim_id,
-                true,
-                OutboundPacket::new(
-                    ids::PLAY_CB_SET_ENTITY_MOTION,
-                    encode_set_entity_motion(victim_id, kb),
-                ),
-            );
+        if matches!(
+            kind,
+            DamageKind::Melee | DamageKind::Arrow | DamageKind::Trident
+        ) {
+            let away = knockback_direction.or_else(|| {
+                attacker_id
+                    .and_then(|aid| self.entities.position(aid))
+                    .map(|attacker_pos| {
+                        Vec3::new(
+                            victim_pos.x - attacker_pos.x,
+                            0.,
+                            victim_pos.z - attacker_pos.z,
+                        )
+                    })
+            });
+            if let Some(away) = away {
+                self.apply_knockback_to(victim_id, away, 0.4);
+            }
         }
 
         if died {

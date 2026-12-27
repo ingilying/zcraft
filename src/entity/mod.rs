@@ -37,7 +37,8 @@ pub use mining::{MiningSession, calc_destroy_progress, can_harvest_block};
 pub use nbt_codec::{entity_from_nbt, entity_to_nbt};
 pub use physics::{
     CollisionResult, FALL_DAMAGE_THRESHOLD, HORIZONTAL_DRAG, ITEM_GRAVITY, LIVING_GRAVITY,
-    VERTICAL_DRAG, calculate_fall_damage, knockback_velocity, resolve_aabb_movement,
+    VERTICAL_DRAG, calculate_fall_damage, knockback_motion, knockback_velocity,
+    resolve_aabb_movement,
 };
 pub use projectile::{ProjectileData, ProjectileKind, launch_velocity, segment_aabb_intersect};
 pub use store::{EntityStore, TransferredEntity};
