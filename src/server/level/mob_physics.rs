@@ -13,7 +13,7 @@ use crate::entity::physics::{
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
 use crate::entity::physics::{
-    CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, offset_aabb, resolve_block_movement,
+    CollisionContext, CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, offset_aabb,
 };
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, MobCore,
@@ -217,7 +217,16 @@ fn step_mob(
     } else {
         0.
     };
-    let res = resolve_shape_move(cache, aabb, vel, pass_open_wood_door, step, tf.on_ground);
+    let context = CollisionContext::mob(kind, living.as_ref().map_or(0., |l| l.fall_distance));
+    let res = resolve_shape_move(
+        context,
+        cache,
+        aabb,
+        vel,
+        pass_open_wood_door,
+        step,
+        tf.on_ground,
+    );
     let new_pos = Vec3::new(
         old_pos.x + res.delta.x,
         old_pos.y + res.delta.y,
@@ -299,6 +308,7 @@ fn step_mob(
             // `LivingEntity#jumpOutOfFluid`: hop onto shore when colliding horizontally.
             if res.horizontal_collision
                 && !resolve_shape_move(
+                    context,
                     cache,
                     offset_aabb(collider.bounding_box(new_pos), 0.0, STEP_HEIGHT, 0.0),
                     Vec3::new(vel.x, 0.0, vel.z),
@@ -352,6 +362,7 @@ fn is_open_wooden_door(state: u32) -> bool {
 }
 
 fn resolve_shape_move(
+    context: CollisionContext,
     cache: &mut OwnedChunkReadCache,
     aabb: Aabb,
     delta: Vec3,
@@ -359,7 +370,7 @@ fn resolve_shape_move(
     step: f64,
     grounded: bool,
 ) -> CollisionResult {
-    resolve_block_movement(aabb, delta, step, grounded, |pos| {
+    context.resolve(aabb, delta, step, grounded, |pos| {
         let state = cache.get_block(pos);
         if pass_open_wood_door && is_open_wooden_door(state) {
             0
@@ -491,6 +502,7 @@ mod tests {
         handle.write().unwrap().set_block(5, -48, 4, fence);
         let mut cache = OwnedChunkReadCache::new(chunks);
         let moved = resolve_shape_move(
+            CollisionContext::default(),
             &mut cache,
             Collider::for_mob(MobKind::Zombie, false).bounding_box(start),
             Vec3::new(1., 0., 0.),

@@ -1,8 +1,10 @@
 //! Block collision queries shared by server-driven entities.
 use super::CollisionResult;
-use crate::core::{Aabb, BlockPos, Vec3};
+use crate::core::{Aabb, BlockPos, BlockStateTable, GameRegistries, TagRegistry, Vec3};
+use crate::entity::{MobKind, PlayerData};
 use crate::world::BlockCollisionTable;
 use smallvec::SmallVec;
+use std::sync::OnceLock;
 
 const EPS: f64 = 1e-7;
 const FULL_BLOCK: [[f64; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
@@ -30,15 +32,115 @@ pub fn resolve_aabb_movement(
     })
 }
 
+/// Inputs used by Paper's EntityCollisionContext. The feet height comes from
+/// the box being tested, so support probes and sweeps can share this value.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CollisionContext {
+    descending: bool,
+    snow_walker: bool,
+    fall_distance: f64,
+}
+
+#[derive(Clone, Copy)]
+enum ShapeKind {
+    Static,
+    Scaffolding { bottom: bool },
+    PowderSnow,
+}
+
+impl CollisionContext {
+    pub(crate) fn player(player: &PlayerData, fall_distance: f64) -> Self {
+        let feet = player.inventory.get(8);
+        let snow_walker = !feet.is_empty()
+            && GameRegistries::global()
+                .items
+                .get_key_by_id(feet.item_id)
+                .is_some_and(|key| key.namespace() == "minecraft" && key.path() == "leather_boots");
+        Self {
+            descending: player.sneaking,
+            snow_walker,
+            fall_distance,
+        }
+    }
+
+    pub(crate) fn mob(kind: MobKind, fall_distance: f64) -> Self {
+        Self {
+            snow_walker: TagRegistry::global().has_entity_tag(
+                "minecraft:powder_snow_walkable_mobs",
+                kind.entity_type_name(),
+            ),
+            fall_distance,
+            descending: false,
+        }
+    }
+
+    fn shapes(self, feet: f64) -> impl Fn(BlockPos, u32) -> &'static [[f64; 6]] {
+        static KINDS: OnceLock<Vec<ShapeKind>> = OnceLock::new();
+        let kinds = KINDS.get_or_init(|| {
+            let regs = GameRegistries::global();
+            let props = BlockStateTable::global();
+            (0..regs.total_block_states())
+                .map(|state| match regs.block_name_static_from_state(state) {
+                    Some("minecraft:scaffolding") => ShapeKind::Scaffolding {
+                        bottom: props.has_property(state, "bottom", "true")
+                            && !props.has_property(state, "distance", "0"),
+                    },
+                    Some("minecraft:powder_snow") => ShapeKind::PowderSnow,
+                    _ => ShapeKind::Static,
+                })
+                .collect()
+        });
+        let table = BlockCollisionTable::global();
+        move |pos, state| {
+            const BOTTOM: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];
+            const SNOW_IMPACT: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.9_f32 as f64, 1.]];
+            let above = |height: f64| feet > f64::from(pos.y) + height - f64::from(1e-5_f32);
+            match kinds.get(state as usize) {
+                Some(ShapeKind::Scaffolding { bottom }) => {
+                    if !self.descending && above(1.) {
+                        // The exported empty-context shape is the stable top and four posts.
+                        table.boxes(state)
+                    } else if *bottom && above(0.) {
+                        &BOTTOM
+                    } else {
+                        &[]
+                    }
+                }
+                Some(ShapeKind::PowderSnow) => {
+                    if self.fall_distance > 2.5 {
+                        &SNOW_IMPACT
+                    } else if self.snow_walker && !self.descending && above(1.) {
+                        &FULL_BLOCK
+                    } else {
+                        &[]
+                    }
+                }
+                _ => table.boxes(state),
+            }
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        body: Aabb,
+        delta: Vec3,
+        step: f64,
+        grounded: bool,
+        mut state: impl FnMut(BlockPos) -> u32,
+    ) -> CollisionResult {
+        let shapes = self.shapes(body.min_y);
+        resolve(body, delta, step, grounded, |pos| shapes(pos, state(pos)))
+    }
+}
+
 pub(crate) fn resolve_block_movement(
     body: Aabb,
     delta: Vec3,
     step: f64,
     grounded: bool,
-    mut state: impl FnMut(BlockPos) -> u32,
+    state: impl FnMut(BlockPos) -> u32,
 ) -> CollisionResult {
-    let table = BlockCollisionTable::global();
-    resolve(body, delta, step, grounded, |pos| table.boxes(state(pos)))
+    CollisionContext::default().resolve(body, delta, step, grounded, state)
 }
 
 // Paper 26.3 shapes extend up to 0.25 beyond a cell and 0.5 above it.
@@ -56,6 +158,7 @@ fn candidate_blocks(bounds: Aabb) -> impl Iterator<Item = BlockPos> {
 /// ServerGamePacketListenerImpl.hasNewCollision: a player may already be
 /// embedded in a shape (e.g. after a block update). Only new contacts block exit.
 pub(crate) fn has_new_block_collision(
+    context: CollisionContext,
     old: Aabb,
     new: Aabb,
     mut state: impl FnMut(BlockPos) -> u32,
@@ -70,11 +173,11 @@ pub(crate) fn has_new_block_collision(
             b.max_z - 1e-5,
         )
     };
+    let shapes = context.shapes(new.min_y);
     let old = inset(old);
     let new = inset(new);
-    let table = BlockCollisionTable::global();
     candidate_blocks(new).any(|pos| {
-        table.boxes(state(pos)).iter().any(|shape| {
+        shapes(pos, state(pos)).iter().any(|shape| {
             let bb = BlockCollisionTable::world_box(*shape, pos);
             new.intersects(&bb) && !old.intersects(&bb)
         })
@@ -231,6 +334,72 @@ mod tests {
     use super::*;
 
     const SLAB: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.5, 1.]];
+
+    fn vertical(context: CollisionContext, state: u32, feet: f64, dy: f64) -> CollisionResult {
+        let body = Aabb::new(0.2, feet, 0.2, 0.8, feet + 1.8, 0.8);
+        context.resolve(body, Vec3::new(0., dy, 0.), 0., false, |pos| {
+            if pos == BlockPos::ZERO { state } else { 0 }
+        })
+    }
+
+    #[test]
+    fn scaffolding_selects_top_bottom_or_empty_from_feet_and_intent() {
+        let scaffold = |distance, bottom| {
+            BlockStateTable::global()
+                .state_id_from_str_pairs(
+                    "minecraft:scaffolding",
+                    &[
+                        ("distance", distance),
+                        ("bottom", bottom),
+                        ("waterlogged", "true"),
+                    ],
+                )
+                .unwrap()
+        };
+        let supported = scaffold("0", "false");
+        let hanging = scaffold("1", "true");
+        let upright = CollisionContext::default();
+        let descending = CollisionContext {
+            descending: true,
+            ..upright
+        };
+        for state in [supported, hanging] {
+            let landing = vertical(upright, state, 1.25, -0.5);
+            assert_eq!(landing.delta.y, -0.25);
+            assert!(
+                landing.on_ground && landing.vertical_collision && !landing.horizontal_collision
+            );
+            assert_eq!(vertical(upright, state, -2., 3.5).delta.y, 3.5);
+        }
+        assert_eq!(vertical(descending, hanging, 1., -1.2).delta.y, -0.875);
+        for state in [supported, scaffold("0", "true"), scaffold("1", "false")] {
+            assert!(!vertical(descending, state, 1., -1.2).on_ground);
+        }
+        assert!(!upright.shapes(1. - 0.000009)(BlockPos::ZERO, supported).is_empty());
+        assert!(upright.shapes(1. - 0.000011)(BlockPos::ZERO, supported).is_empty());
+    }
+
+    #[test]
+    fn powder_snow_impact_precedes_walking_and_descending() {
+        let snow = GameRegistries::global()
+            .block_state_id("minecraft:powder_snow")
+            .unwrap();
+        let walker = CollisionContext::mob(MobKind::Endermite, 2.5);
+        let normal = CollisionContext::mob(MobKind::Pig, 2.5);
+        assert_eq!(vertical(walker, snow, 1.5, -1.).delta.y, -0.5);
+        assert!(!vertical(normal, snow, 1.5, -1.).on_ground);
+        assert!(!vertical(walker, snow, 0.9, -1.).on_ground);
+        for base in [walker, normal] {
+            let impact = CollisionContext {
+                descending: true,
+                fall_distance: 2.50001,
+                ..base
+            };
+            let hit = vertical(impact, snow, 1.5, -1.);
+            assert!(hit.on_ground && hit.vertical_collision);
+            assert_eq!(hit.delta.y, f64::from(0.9_f32) - 1.5);
+        }
+    }
 
     #[test]
     fn landing_can_step_under_low_ceiling_and_stop_at_next_wall() {

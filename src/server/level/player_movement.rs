@@ -1,7 +1,7 @@
 //! Validate client motion while leaving teleports and server-authored moves independent.
 use super::{ServerLevel, world_sim::DimChunkCache};
 use crate::core::{ChunkPos, Vec3};
-use crate::entity::physics::{body_fluid, has_new_block_collision, resolve_block_movement};
+use crate::entity::physics::{CollisionContext, body_fluid, has_new_block_collision};
 use crate::entity::{Collider, EntityId, EntityIdentity, GameMode, PlayerState};
 
 pub(super) struct Contact {
@@ -158,18 +158,24 @@ impl ServerLevel {
         {
             return None;
         }
+        let context = CollisionContext::player(
+            &player,
+            self.entities.living(id).map_or(0., |l| l.fall_distance),
+        );
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
         // Creative and special impulses skip only the moved-wrongly check.
         let blocked = match player.game_mode {
             GameMode::Spectator => false,
             mode if mode == GameMode::Creative || player.post_impulse_grace_ticks > 0 => {
                 has_new_block_collision(
+                    context,
                     collider.bounding_box(from),
                     collider.bounding_box(to),
                     |p| cache.get_block(p),
                 )
             }
             _ => !clear_path(
+                context,
                 cache,
                 collider,
                 from,
@@ -186,14 +192,15 @@ impl ServerLevel {
         let grounded = if bypass || !cache.is_loaded(feet.chunk_pos()) {
             reported_ground
         } else {
-            resolve_block_movement(
-                collider.bounding_box(to),
-                Vec3::new(0., -1e-5, 0.),
-                0.,
-                false,
-                |p| cache.get_block(p),
-            )
-            .on_ground
+            context
+                .resolve(
+                    collider.bounding_box(to),
+                    Vec3::new(0., -1e-5, 0.),
+                    0.,
+                    false,
+                    |p| cache.get_block(p),
+                )
+                .on_ground
         };
         Some(Contact {
             grounded,
@@ -220,6 +227,7 @@ pub(super) fn move_chunks_loaded(
 }
 
 pub(super) fn clear_path(
+    context: CollisionContext,
     cache: &mut super::world_sim::ChunkReadCache<'_>,
     collider: Collider,
     from: Vec3,
@@ -240,7 +248,7 @@ pub(super) fn clear_path(
     let step = Vec3::new(delta.x / n, delta.y / n, delta.z / n);
     let mut at = from;
     for _ in 0..parts {
-        let hit = resolve_block_movement(
+        let hit = context.resolve(
             collider.bounding_box(at),
             step,
             step_height,
@@ -255,7 +263,7 @@ pub(super) fn clear_path(
     let horizontal = (to.x - at.x).powi(2) + (to.z - at.z).powi(2);
     horizontal <= 0.0625
         && (to.y - at.y).abs() <= step_height.max(0.5) + 1e-5
-        && !has_new_block_collision(start, end, |p| cache.get_block(p))
+        && !has_new_block_collision(context, start, end, |p| cache.get_block(p))
 }
 
 #[cfg(test)]

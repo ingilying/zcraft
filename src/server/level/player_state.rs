@@ -758,7 +758,7 @@ impl ServerLevel {
     /// A submerged sprint starts swimming. Continued surface contact keeps it
     /// active. Under a low ceiling the short pose can outlast the swim flag.
     fn update_swimming(&mut self, updates: &mut Vec<EntityId>) {
-        use crate::entity::physics::{body_fluid, eyes_in_water, is_water, resolve_block_movement};
+        use crate::entity::physics::{CollisionContext, body_fluid, eyes_in_water, is_water};
         use crate::protocol::entity_data::{POSE_CROUCHING, POSE_SWIMMING};
         let mut caches = super::world_sim::DimChunkCache::new(&self.dimensions, &self.chunks);
         for (ident, tf, col, p, living) in self.entities.query_mut::<(
@@ -793,9 +793,13 @@ impl ServerLevel {
             let desired = p.body_height();
             if independent && desired > col.height {
                 let rise = crate::core::Vec3::new(0., desired - col.height, 0.);
-                let hit = resolve_block_movement(col.bounding_box(pos), rise, 0., false, |bp| {
-                    cache.get_block(bp)
-                });
+                let hit = CollisionContext::player(p, living.fall_distance).resolve(
+                    col.bounding_box(pos),
+                    rise,
+                    0.,
+                    false,
+                    |bp| cache.get_block(bp),
+                );
                 if hit.vertical_collision {
                     p.restricted_pose = Some(if col.height + hit.delta.y >= 1.5 - 1e-7 {
                         POSE_CROUCHING

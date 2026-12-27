@@ -267,6 +267,7 @@ impl ServerLevel {
                                 && move_chunks_loaded(cache, rider, pos, position)
                         })))
             || !clear_path(
+                Default::default(),
                 cache,
                 collider,
                 from.position,
