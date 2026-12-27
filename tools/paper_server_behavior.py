@@ -256,7 +256,8 @@ def physics_scene(console, case):
                         f'{{Tags:["{tag}"],Item:{{id:"minecraft:stone",count:1}},Motion:[0d,0d,0d],PickupDelay:100s}}')
         if "tp" in item:
             commands.append(f'tp @e[tag={tag},limit=1] {pos(item["tp"])}')
-            # A stationary teleported item skips movement based on its runtime ID.
+        if "velocity" in item:
+            # Apply velocity after any teleport, which can reset motion.
             motion = ",".join(f"{v}d" for v in item["velocity"])
             commands.append(f'data merge entity @e[tag={tag},limit=1] {{Motion:[{motion}]}}')
     console.command(*commands)
