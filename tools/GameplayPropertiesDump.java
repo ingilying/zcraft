@@ -30,6 +30,7 @@ import net.minecraft.world.item.component.CookingFuel;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.component.Tool;
+import net.minecraft.world.item.component.UseCooldown;
 import net.minecraft.world.item.equipment.Equippable;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -120,6 +121,9 @@ public class GameplayPropertiesDump {
             int nutrition = food == null ? 0 : food.nutrition();
             double saturation = food == null ? 0.0 : food.saturation();
             int eatTicks = consumable == null ? 0 : Math.round(consumable.consumeSeconds() * 20.0F);
+            UseCooldown useCooldown = stack.get(DataComponents.USE_COOLDOWN);
+            int useCooldownTicks = useCooldown == null ? 0 : useCooldown.ticks();
+            float minimumAttackCharge = stack.getOrDefault(DataComponents.MINIMUM_ATTACK_CHARGE, 0.0F);
 
             sb.append("    {\"max_stack\":").append(maxStack)
                 .append(",\"max_damage\":").append(maxDamage)
@@ -132,6 +136,14 @@ public class GameplayPropertiesDump {
                 .append(",\"nutrition\":").append(nutrition)
                 .append(",\"saturation\":").append(fmt(saturation))
                 .append(",\"eat_ticks\":").append(eatTicks)
+                .append(",\"use_cooldown_ticks\":").append(useCooldownTicks)
+                .append(",\"cooldown_group\":");
+            if (useCooldown != null && useCooldown.cooldownGroup().isPresent()) {
+                sb.append('"').append(escape(useCooldown.cooldownGroup().get().toString())).append('"');
+            } else {
+                sb.append("null");
+            }
+            sb.append(",\"minimum_attack_charge\":").append(fmt(minimumAttackCharge))
                 .append(",\"tool\":");
             Tool tool = stack.get(DataComponents.TOOL);
             if (tool == null) {

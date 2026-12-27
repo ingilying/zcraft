@@ -207,6 +207,7 @@ impl PlayerBundle {
                 regen_timer: 0,
                 starve_timer: 0,
                 shield_cooldown_ticks: 0,
+                item_cooldowns: Vec::new(),
                 respawn_point: None,
                 sleeping_pos: None,
                 sleep_ticks: 0,

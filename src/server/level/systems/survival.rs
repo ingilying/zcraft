@@ -12,6 +12,8 @@ pub(in crate::server::level) struct SurvivalEffects {
     pub starve_ids: Vec<EntityId>,
     pub ended_use: Vec<EntityId>,
     pub completed_use: Vec<(EntityId, usize, Vec<u8>)>,
+    pub used_items: Vec<(EntityId, ItemStack)>,
+    pub expired_item_cooldowns: Vec<(EntityId, String)>,
     pub potion_uses: Vec<(EntityId, Option<String>)>,
     pub periodic_effects: Vec<(EntityId, String, i32)>,
     pub elytra_damage_ids: Vec<EntityId>,
@@ -37,6 +39,19 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
         player.ticks_since_last_attack = player.ticks_since_last_attack.saturating_add(1);
         player.post_impulse_grace_ticks = player.post_impulse_grace_ticks.saturating_sub(1);
         player.shield_cooldown_ticks = player.shield_cooldown_ticks.saturating_sub(1);
+        let mut expired_groups = Vec::new();
+        for (group, remaining) in &mut player.item_cooldowns {
+            *remaining = remaining.saturating_sub(1);
+            if *remaining == 0 {
+                expired_groups.push(group.clone());
+            }
+        }
+        player
+            .item_cooldowns
+            .retain(|(_, remaining)| *remaining > 0);
+        for group in expired_groups {
+            out.expired_item_cooldowns.push((id, group));
+        }
 
         // Sleep progression
         if is_overworld {
@@ -145,6 +160,7 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
                         &new_stack,
                     );
                     out.completed_use.push((id, using.slot, slot_pkt));
+                    out.used_items.push((id, stack.clone()));
                     let health_pkt = crate::protocol::packets::encode_set_health(
                         living.health,
                         living.food,

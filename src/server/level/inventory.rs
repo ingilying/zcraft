@@ -47,8 +47,11 @@ impl ServerLevel {
             if player.inventory.selected_hotbar == slot {
                 return;
             }
+            let old_item_id = player.inventory.held_item().item_id;
             player.inventory.selected_hotbar = slot;
-            player.ticks_since_last_attack = 0;
+            if player.inventory.held_item().item_id != old_item_id {
+                player.ticks_since_last_attack = 0;
+            }
             self.cancel_player_actions(entity_id);
         }
         self.broadcast_player_equipment(entity_id);

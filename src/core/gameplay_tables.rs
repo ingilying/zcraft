@@ -1,5 +1,7 @@
 //! Compile-time generated gameplay property tables for MC 26.3 (Phase 5 Step 1).
 
+use std::sync::OnceLock;
+
 #[allow(clippy::excessive_precision)]
 mod generated {
     use super::ToolRule;
@@ -43,6 +45,44 @@ pub struct ItemProps {
     pub eat_ticks: u16,
     pub tool_default_speed: f32,
     pub tool_damage_per_block: u8,
+    pub use_cooldown_ticks: u32,
+    pub minimum_attack_charge: f32,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ItemRuntimeFieldsJson {
+    #[serde(default)]
+    use_cooldown_ticks: u32,
+    #[serde(default)]
+    cooldown_group: Option<String>,
+    #[serde(default)]
+    minimum_attack_charge: f32,
+}
+
+#[derive(serde::Deserialize)]
+struct GameplayPropertiesJson {
+    items: Vec<ItemRuntimeFieldsJson>,
+}
+
+impl GameplayTables {
+    fn item_extra(&self, item_id: u32) -> &'static ItemRuntimeFieldsJson {
+        static EXTRAS: OnceLock<Vec<ItemRuntimeFieldsJson>> = OnceLock::new();
+        let extras = EXTRAS.get_or_init(|| {
+            let raw: GameplayPropertiesJson = serde_json::from_str(include_str!(
+                "../../assets/generated/gameplay_properties.json"
+            ))
+            .expect("valid gameplay_properties.json");
+            raw.items
+        });
+        extras.get(item_id as usize).unwrap_or_else(|| {
+            static EMPTY: ItemRuntimeFieldsJson = ItemRuntimeFieldsJson {
+                use_cooldown_ticks: 0,
+                cooldown_group: None,
+                minimum_attack_charge: 0.0,
+            };
+            &EMPTY
+        })
+    }
 }
 
 /// Frozen gameplay property tables compiled from `assets/generated/gameplay_properties.json`.
@@ -57,6 +97,7 @@ impl GameplayTables {
 
     pub fn item_props(&self, item_id: u32) -> ItemProps {
         let i = item_id as usize;
+        let extra = self.item_extra(item_id);
         ItemProps {
             max_stack_size: generated::ITEM_MAX_STACK.get(i).copied().unwrap_or(64),
             max_damage: generated::ITEM_MAX_DAMAGE.get(i).copied().unwrap_or(0),
@@ -80,6 +121,8 @@ impl GameplayTables {
                 .get(i)
                 .copied()
                 .unwrap_or(0),
+            use_cooldown_ticks: extra.use_cooldown_ticks,
+            minimum_attack_charge: extra.minimum_attack_charge,
         }
     }
 
@@ -121,6 +164,18 @@ impl GameplayTables {
 
     pub fn item_equip_slot(&self, item_id: u32) -> u8 {
         self.item_props(item_id).equip_slot
+    }
+
+    pub fn item_use_cooldown_ticks(&self, item_id: u32) -> u32 {
+        self.item_extra(item_id).use_cooldown_ticks
+    }
+
+    pub fn item_cooldown_group_override(&self, item_id: u32) -> Option<&'static str> {
+        self.item_extra(item_id).cooldown_group.as_deref()
+    }
+
+    pub fn item_minimum_attack_charge(&self, item_id: u32) -> f32 {
+        self.item_extra(item_id).minimum_attack_charge
     }
 
     pub fn tool_rules(&self, item_id: u32) -> &'static [ToolRule] {
@@ -286,6 +341,20 @@ mod tests {
         let beef = t.item_props(item("minecraft:cooked_beef"));
         assert_eq!(beef.nutrition, 8);
         assert_eq!(beef.eat_ticks, 32);
+        assert_eq!(t.item_use_cooldown_ticks(item("minecraft:ender_pearl")), 20);
+        assert_eq!(
+            t.item_use_cooldown_ticks(item("minecraft:chorus_fruit")),
+            20
+        );
+        assert_eq!(t.item_use_cooldown_ticks(item("minecraft:wind_charge")), 10);
+        assert_eq!(
+            t.item_minimum_attack_charge(item("minecraft:diamond_spear")),
+            1.0
+        );
+        assert_eq!(
+            t.item_minimum_attack_charge(item("minecraft:diamond_sword")),
+            0.0
+        );
     }
 
     #[test]

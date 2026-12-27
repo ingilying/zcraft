@@ -76,6 +76,24 @@ impl ServerLevel {
             .await;
             return;
         }
+        if self.with_player(entity_id, |p| {
+            let slot = if hand == 1 {
+                crate::entity::OFFHAND_SLOT
+            } else {
+                p.inventory.selected_slot_index()
+            };
+            super::super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(slot))
+        }) == Some(true)
+        {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         if !sneaking {
             let clicked = self.get_world_block_in(&dim, pos).await;
             if let Some(name) = GameRegistries::global().block_name_from_state(clicked) {

@@ -451,7 +451,7 @@ impl ServerLevel {
             );
             return;
         }
-        let Some((slot, stack, dim, pos, eye_height, is_survival, yaw, pitch)) = self
+        let Some((slot, stack, dim, pos, eye_height, is_survival, yaw, pitch, on_cooldown)) = self
             .entities
             .query_one::<(&EntityIdentity, &Transform, &PlayerState)>(entity_id)
             .get()
@@ -465,19 +465,30 @@ impl ServerLevel {
                 let stack = player.inventory.get(slot).clone();
                 (
                     slot,
-                    stack,
+                    stack.clone(),
                     ident.dimension.clone(),
                     tf.position,
                     player.eye_height(),
                     player.game_mode == GameMode::Survival,
                     if y_rot.is_finite() { y_rot } else { tf.yaw },
                     if x_rot.is_finite() { x_rot } else { tf.pitch },
+                    super::systems::cooldown::is_item_on_cooldown(player, &stack),
                 )
             })
         else {
             return;
         };
         if stack.is_empty() {
+            return;
+        }
+        if on_cooldown {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
             return;
         }
         let name = crate::core::GameRegistries::global()
@@ -737,6 +748,7 @@ impl ServerLevel {
         if let Some(kind) = throwable {
             let potion = stack.components().potion_id.clone();
             let survival = player.game_mode == crate::entity::GameMode::Survival;
+            player.ticks_since_last_attack = 0;
             if survival {
                 let mut new_stack = stack.clone();
                 new_stack.split(1);
@@ -751,6 +763,7 @@ impl ServerLevel {
                 let _ = pkt;
             }
             self.spawn_projectile(Some(entity_id), kind, 1.5, 0.0, potion);
+            self.add_item_use_cooldown(entity_id, &stack);
             self.sync_inventory(entity_id);
             self.broadcast_player_equipment(entity_id);
             return;
@@ -904,6 +917,82 @@ impl ServerLevel {
         }
     }
 
+    fn teleport_chorus_fruit(&mut self, entity_id: EntityId) {
+        let Some((dim, pos, yaw, pitch, min_y, max_y)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform)>(entity_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| {
+                let dim = ident.dimension.clone();
+                let (min_y, max_y) = self
+                    .dimensions
+                    .get(&dim)
+                    .map(|d| {
+                        (
+                            d.dimension_type.min_y,
+                            d.dimension_type.min_y + d.dimension_type.height,
+                        )
+                    })
+                    .unwrap_or((-64, 320));
+                (dim, tf.position, tf.yaw, tf.pitch, min_y, max_y)
+            })
+        else {
+            return;
+        };
+        let light = crate::world::BlockLightTable::global();
+        let regs = crate::core::GameRegistries::global();
+        let base_y = pos.y.floor() as i32;
+        let top_y = (base_y + 8).clamp(min_y, max_y.saturating_sub(1));
+        let bottom_y = (base_y - 8).max(min_y);
+        for _ in 0..16 {
+            let x = pos.x + (rand::random::<f64>() - 0.5) * 16.0;
+            let z = pos.z + (rand::random::<f64>() - 0.5) * 16.0;
+            let mut found = None;
+            for y in (bottom_y..=top_y).rev() {
+                let feet = crate::core::Vec3::new(x, y as f64, z).block_pos();
+                let below = self.get_world_block_sync(&dim, feet.offset(0, -1, 0));
+                let at = self.get_world_block_sync(&dim, feet);
+                let head = self.get_world_block_sync(&dim, feet.offset(0, 1, 0));
+                if light.has_collision(below)
+                    && !light.has_collision(at)
+                    && !light.has_collision(head)
+                    && !regs.is_fluid_state(below)
+                    && !regs.is_fluid_state(at)
+                    && !regs.is_fluid_state(head)
+                {
+                    found = Some(y as f64);
+                    break;
+                }
+            }
+            let Some(y) = found else {
+                continue;
+            };
+            let dest = crate::core::Vec3::new(x, y, z);
+            self.cancel_player_actions(entity_id);
+            self.handle_player_move(entity_id, dest, None, None, false);
+            self.send_player_position(entity_id, dest, yaw, pitch);
+            if let Some(living) = self.entities.living_mut(entity_id) {
+                living.fall_distance = 0.0;
+            }
+            if let Some(sound_id) = crate::core::GameplayTables::global()
+                .sound_event_id("minecraft:item.chorus_fruit.teleport")
+            {
+                self.broadcast_within_range_in_dimension(
+                    &dim,
+                    dest,
+                    -1,
+                    16.0 * 16.0,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SOUND,
+                        crate::protocol::packets::encode_sound(sound_id, 0, dest, 1.0, 1.0, 0),
+                    ),
+                );
+            }
+            return;
+        }
+    }
+
     pub(super) fn tick_player_survival(&mut self) {
         use super::systems::survival::{SurvivalEffects, advance};
         let SurvivalEffects {
@@ -913,6 +1002,8 @@ impl ServerLevel {
             starve_ids,
             ended_use,
             completed_use,
+            used_items,
+            expired_item_cooldowns,
             potion_uses,
             periodic_effects,
             elytra_damage_ids,
@@ -927,6 +1018,31 @@ impl ServerLevel {
         // Structural changes are safe once the survival query has ended.
         for id in ended_use {
             self.take_item_use(id);
+        }
+        for (id, group) in expired_item_cooldowns {
+            if let Ok(identifier) = crate::core::Identifier::parse(&group) {
+                self.send_to(
+                    id,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_COOLDOWN,
+                        crate::protocol::packets::encode_cooldown(&identifier, 0),
+                    ),
+                );
+            }
+        }
+        for (id, stack) in used_items {
+            if let Some(player) = self.entities.player_mut(id) {
+                player.ticks_since_last_attack = 0;
+            }
+            let name = crate::core::GameRegistries::global()
+                .items
+                .get_key_by_id(stack.item_id)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            if name == "minecraft:chorus_fruit" {
+                self.teleport_chorus_fruit(id);
+            }
+            self.add_item_use_cooldown(id, &stack);
         }
         let mut wither_targets = Vec::new();
         for (id, name, amplifier) in periodic_effects {

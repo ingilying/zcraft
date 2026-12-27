@@ -141,6 +141,30 @@ impl ServerLevel {
             return;
         };
 
+        let tables = crate::core::GameplayTables::global();
+        let (attack_ticks, main_hand) = self
+            .with_player(attacker_id, |p| {
+                (p.ticks_since_last_attack, p.inventory.held_item().clone())
+            })
+            .unwrap_or((0, ItemStack::empty()));
+        let main_props = tables.item_props(if main_hand.is_empty() {
+            0
+        } else {
+            main_hand.item_id
+        });
+        let required_strength = tables.item_minimum_attack_charge(if main_hand.is_empty() {
+            0
+        } else {
+            main_hand.item_id
+        });
+        if required_strength > 0.0 {
+            let delay = 20.0 / main_props.attack_speed.max(0.1);
+            let optimistic_strength = (attack_ticks as f32 + 5.0) / delay;
+            if optimistic_strength < required_strength {
+                return;
+            }
+        }
+
         // End Dragon fight targets (End Crystals + Ender Dragon) live in `self.dragon_fight`.
         if self.dragon_fight.active && attacker_dim == crate::world::DIM_THE_END {
             if let Some(cpos) = self
@@ -175,13 +199,24 @@ impl ServerLevel {
                         let on_ground = tf.on_ground;
                         let fall_distance = living.map(|l| l.fall_distance).unwrap_or(0.0);
                         let is_crit = !on_ground && fall_distance > 0.0;
-                        let (dmg, _) = crate::entity::combat::compute_melee_damage(
-                            props.attack_damage.max(1.0),
+                        let strength_amp =
+                            crate::entity::effect_amplifier(&player.effects, "minecraft:strength");
+                        let weakness_amp =
+                            crate::entity::effect_amplifier(&player.effects, "minecraft:weakness");
+                        let base_damage = (props.attack_damage
+                            + strength_amp.map_or(0.0, |a| 3.0 * (a + 1) as f32)
+                            - weakness_amp.map_or(0.0, |a| 4.0 * (a + 1) as f32))
+                        .max(0.0);
+                        let strength =
+                            crate::entity::combat::attack_strength(ticks, props.attack_speed);
+                        let (mut dmg, _) = crate::entity::combat::compute_melee_damage(
+                            base_damage,
                             ticks,
                             props.attack_speed,
                             is_crit,
-                            false,
+                            player.sprinting,
                         );
+                        dmg += crate::entity::combat::sharpness_bonus(&held, strength);
                         dmg
                     } else {
                         1.0

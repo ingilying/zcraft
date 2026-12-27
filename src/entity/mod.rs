@@ -255,6 +255,9 @@ pub struct PlayerData {
     pub regen_timer: u32,
     pub starve_timer: u32,
     pub shield_cooldown_ticks: u16,
+    /// Per-cooldown-group remaining ticks (`ServerItemCooldowns`). Group names are
+    /// identifiers such as `"minecraft:ender_pearl"`.
+    pub item_cooldowns: Vec<(String, u32)>,
     /// Personal respawn point `(dimension_id, block_pos, yaw_angle)`.
     pub respawn_point: Option<(String, crate::core::BlockPos, f32)>,
     /// Bed position while sleeping, `None` when awake.
