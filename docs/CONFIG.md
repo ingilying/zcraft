@@ -63,7 +63,7 @@ Applies to every dimension unless overridden under `[worlds."<dimension>"]`.
 | `player_movement_check` | boolean | `true` | Check player speed in all modes, including gliding. Disabling this leaves vehicle checks, collision rules, unloaded chunk protection and the 128-block packet limit in place. |
 | `elytra_movement_check` | boolean | `true` | Check gliding speed when `player_movement_check` is enabled. |
 | `prevent_moving_into_unloaded_chunks` | boolean | `false` | Reject horizontal player moves and vehicle moves when the swept box plus a three-block margin reaches unloaded chunks. Also checks the rider. Server teleports bypass this check. |
-| `chunk_unload_delay_secs` | integer (seconds) | `60` | Grace period before an unused chunk is unloaded. |
+| `chunk_unload_delay_secs` | integer (seconds) | `10` | Grace period after a player leaves the chunk loading area. The next 20-tick sweep unloads eligible chunks. Set this to 60 to retain the old delay. |
 | `max_path_searches_per_tick` | nonnegative integer | `24` | Maximum A* searches started per simulation tick in each dimension actor. |
 | `max_stroll_starts_per_tick` | nonnegative integer | `160` | Maximum new random stroll destinations chosen per simulation tick in each dimension actor. |
 
@@ -145,7 +145,7 @@ view_distance = 8
 simulation_distance = 6
 generator = "noise"
 seed = 123456789
-chunk_unload_delay_secs = 60
+chunk_unload_delay_secs = 10
 player_movement_check = true
 elytra_movement_check = true
 prevent_moving_into_unloaded_chunks = false

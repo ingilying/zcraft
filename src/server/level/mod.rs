@@ -482,7 +482,7 @@ impl ServerLevel {
                 spawn_pos: SPAWN_POS,
                 chunks: Arc::clone(&chunks),
                 entity_activation: EntityActivationConfig::default(),
-                chunk_unload_delay_secs: 60,
+                chunk_unload_delay_secs: crate::server::config::DEFAULT_CHUNK_UNLOAD_DELAY_SECS,
                 runtime: DimensionRuntime::default(),
             },
         );
@@ -1500,7 +1500,7 @@ impl ServerLevel {
             .dimensions
             .get_mut(&removed_dim)
             .map(|d| {
-                d.runtime.remove_player_view(entity_id);
+                d.runtime.remove_player_view(entity_id, self.current_tick);
                 d.runtime.tracker.remove_entity(entity_id)
             })
             .unwrap_or_default();
@@ -1721,8 +1721,13 @@ impl ServerLevel {
                 .tracker
                 .update_entity_position(entity_id, position);
             if let Some((_old_chunk, new_chunk, radius)) = chunk_change {
-                dim.runtime
-                    .update_player_view(entity_id, new_chunk, radius, &self.net);
+                dim.runtime.update_player_view(
+                    entity_id,
+                    new_chunk,
+                    radius,
+                    &self.net,
+                    self.current_tick,
+                );
             }
         }
     }

@@ -504,6 +504,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn brief_return_between_sweeps_restarts_unload_delay() {
+        let (mut level, _rx) = level_with_ear(32, 16, 0);
+        let far = ChunkPos::new(100, 0);
+        level.chunks.get_or_load_chunk(far).await.unwrap();
+        assert_eq!(level.dimensions[DIM_OVERWORLD].chunk_unload_delay_secs, 10);
+        level.current_tick = 20;
+        level.sweep_idle_chunks().await;
+        // Old timer expires at tick 220, but the player revisits for one tick.
+        level.current_tick = 219;
+        level.handle_player_move(1, Vec3::new(1608., 80., 8.), None, None, false);
+        level.current_tick = 220;
+        level.handle_player_move(1, Vec3::new(0., 80., 0.), None, None, false);
+        for tick in [220, 400, 420] {
+            level.current_tick = tick;
+            level.sweep_idle_chunks().await;
+            assert_eq!(level.chunks.is_loaded_sync(far), tick < 420, "tick={tick}");
+        }
+    }
+
+    #[tokio::test]
     async fn idle_chunks_are_unloaded_after_delay() {
         let (mut level, _rx) = level_with_ear(32, 16, 0);
         if let Some(dim) = level.dimensions.get_mut(DIM_OVERWORLD) {

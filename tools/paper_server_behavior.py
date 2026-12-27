@@ -92,6 +92,25 @@ class Console:
         return None if value == "AIR" else int(value)
 
 
+def check_player_chunk_unload(console):
+    # Measure the observable loaded state, independent of when the client discards the chunk.
+    started = console.game_time()
+    console.command("tp VanillaBot 0.5 -48 0.5")
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        output = console.command(
+            "time query gametime", "execute unless loaded 4104 80 8 run say REMOTE_UNLOADED"
+        )
+        if "[Server] REMOTE_UNLOADED" in output:
+            elapsed = int(re.search(r"The game time is (\d+) tick", output).group(1)) - started
+            if elapsed < 200:
+                raise RuntimeError(f"Remote chunk unloaded early after {elapsed} ticks")
+            print(f"REMOTE unloaded after {elapsed} ticks")
+            return
+        time.sleep(0.2)
+    raise RuntimeError("Remote chunk stayed loaded after player departure")
+
+
 def pos(coordinates):
     return " ".join(map(str, coordinates))
 
@@ -308,6 +327,10 @@ def main():
                             console.command(*commands)
                             client.stdin.write("1")
                             client.stdin.flush()
+                        probe.read_until(lambda line: "FIXTURE DEPART" in line, 60)
+                        check_player_chunk_unload(console)
+                        client.stdin.write("1")
+                        client.stdin.flush()
                         probe.read_until(lambda line: "VANILLA_HEADLESS_OK" in line, 30)
                         if client.wait(timeout=10) != 0:
                             raise RuntimeError("Movement replay failed")

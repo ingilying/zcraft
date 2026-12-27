@@ -551,7 +551,8 @@ impl DimensionActor {
                     .dimensions
                     .get_mut(&self.dim_id)
                     .map(|d| {
-                        d.runtime.remove_player_view(entity_id);
+                        d.runtime
+                            .remove_player_view(entity_id, self.level.current_tick);
                         d.runtime.tracker.remove_entity(entity_id)
                     })
                     .unwrap_or_default();

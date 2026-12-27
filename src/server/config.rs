@@ -156,6 +156,9 @@ pub struct WorldDefaultsConfig {
     pub max_stroll_starts_per_tick: usize,
 }
 
+// Paper WorldConfiguration.chunks.delayChunkUnloadsBy.
+pub(crate) const DEFAULT_CHUNK_UNLOAD_DELAY_SECS: u64 = 10;
+
 impl Default for WorldDefaultsConfig {
     fn default() -> Self {
         Self {
@@ -163,7 +166,7 @@ impl Default for WorldDefaultsConfig {
             simulation_distance: 6,
             generator: GeneratorKind::Noise,
             seed: None,
-            chunk_unload_delay_secs: 60,
+            chunk_unload_delay_secs: DEFAULT_CHUNK_UNLOAD_DELAY_SECS,
             elytra_movement_check: true,
             player_movement_check: true,
             prevent_moving_into_unloaded_chunks: false,

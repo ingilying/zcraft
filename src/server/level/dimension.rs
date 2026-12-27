@@ -139,12 +139,16 @@ impl DimensionRuntime {
         center: ChunkPos,
         view: i32,
         net: &super::PacketBroadcaster,
+        tick: u64,
     ) {
+        self.tickets
+            .note_player_departure(id, Some((center, view + 1)), tick);
         self.sync_player_ticket(id, center, view);
         self.chunk_loader.update_player(id, center, view, net);
     }
 
-    pub(super) fn remove_player_view(&mut self, id: EntityId) {
+    pub(super) fn remove_player_view(&mut self, id: EntityId, tick: u64) {
+        self.tickets.note_player_departure(id, None, tick);
         self.tickets.remove_player_ticket(id);
         self.chunk_loader.remove_player(id);
     }
@@ -514,7 +518,9 @@ impl ServerLevel {
         );
 
         if let Some(old_dim_world) = self.dimensions.get_mut(&old_dim) {
-            old_dim_world.runtime.remove_player_view(entity_id);
+            old_dim_world
+                .runtime
+                .remove_player_view(entity_id, self.current_tick);
         }
 
         if let Some(dim) = self.dimensions.get_mut(target_dim) {

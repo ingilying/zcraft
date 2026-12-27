@@ -1271,6 +1271,7 @@ public final class VanillaHeadlessClient {
                         throw new AssertionError("Destination chunk arrived before remote teleport");
                     }
                     System.out.println("REMOTE position before chunk 256,0");
+                    awaitFixture("DEPART");
                 }
                 conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
                 return;

@@ -921,9 +921,15 @@ async fn run_vanilla_client_session(
                     .filter_map(|line| line.split_once("MOVEMENT dx=").map(|(_, v)| v.to_owned()))
                     .collect::<Vec<_>>()
             };
+            let paper_log = String::from_utf8_lossy(&reference.stdout);
+            let unload = paper_log
+                .lines()
+                .find(|line| line.starts_with("REMOTE unloaded after "))
+                .expect("Paper unload sample");
+            eprintln!("{unload}");
             let actual = trace(&stdout);
             assert_eq!(actual.len(), 7);
-            assert_eq!(actual, trace(&String::from_utf8_lossy(&reference.stdout)));
+            assert_eq!(actual, trace(&paper_log));
         } else {
             assert!(
                 std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),

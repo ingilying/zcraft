@@ -134,6 +134,37 @@ impl TicketManager {
         true
     }
 
+    /// Start the idle timer on departure, even for a view entered and left
+    /// between sweeps. The sweep drops entries still covered by another ticket.
+    pub(crate) fn note_player_departure(
+        &mut self,
+        id: i32,
+        next: Option<(ChunkPos, i32)>,
+        tick: u64,
+    ) {
+        let Some(ticket) = self
+            .player_tickets
+            .get(&id)
+            .and_then(|key| self.tickets.get(key))
+        else {
+            return;
+        };
+        let r = ticket.load_radius;
+        if next == Some((ticket.center, r)) {
+            return;
+        }
+        for z in ticket.center.z - r..=ticket.center.z + r {
+            for x in ticket.center.x - r..=ticket.center.x + r {
+                if next.is_some_and(|(center, radius)| {
+                    (x - center.x).abs().max((z - center.z).abs()) <= radius
+                }) {
+                    continue;
+                }
+                self.idle_since.insert(ChunkPos::new(x, z), tick);
+            }
+        }
+    }
+
     /// Inserts or updates a player's ticket. No-ops when center and radii are unchanged.
     pub fn upsert_player_ticket(
         &mut self,
