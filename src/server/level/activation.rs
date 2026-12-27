@@ -17,9 +17,6 @@ use super::ServerLevel;
 /// How often idle chunks are swept for unloading (1 second).
 const CHUNK_SWEEP_INTERVAL_TICKS: u64 = 20;
 
-/// Extra chunk ring kept loaded around every player beyond their view distance.
-const CHUNK_KEEP_MARGIN: i32 = 1;
-
 impl ServerLevel {
     pub(super) fn update_entity_activation(&mut self) {
         let count = super::systems::activation::update(
@@ -92,11 +89,7 @@ impl ServerLevel {
             let occupied: HashSet<ChunkPos> = if let Some(dim) = self.dimensions.get_mut(&dim_id) {
                 dim.runtime.tickets.retain_players(&active_player_ids);
                 for &(pid, center, view_dist) in &active_players {
-                    let load_radius = view_dist + CHUNK_KEEP_MARGIN;
-                    let sim_radius = view_dist.min(10);
-                    dim.runtime
-                        .tickets
-                        .upsert_player_ticket(pid, center, load_radius, sim_radius);
+                    dim.runtime.sync_player_ticket(pid, center, view_dist);
                 }
                 dim.runtime.tickets.tick_expirations(now);
                 dim.runtime.tickets.active_chunks()

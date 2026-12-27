@@ -1421,8 +1421,7 @@ impl ServerLevel {
                 }
             }
             dim.runtime
-                .chunk_loader
-                .add_player(entity_id, join_chunk, join_vd, already_sent);
+                .add_player_view(entity_id, join_chunk, join_vd, already_sent);
         }
         if let Some(coord_tx) = &self.coordinator_tx {
             let _ = coord_tx.send(CoordinatorEvent::PlayerJoinedGlobal {
@@ -1500,7 +1499,7 @@ impl ServerLevel {
             .dimensions
             .get_mut(&removed_dim)
             .map(|d| {
-                d.runtime.chunk_loader.remove_player(entity_id);
+                d.runtime.remove_player_view(entity_id);
                 d.runtime.tracker.remove_entity(entity_id)
             })
             .unwrap_or_default();
@@ -1722,8 +1721,7 @@ impl ServerLevel {
                 .update_entity_position(entity_id, position);
             if let Some((_old_chunk, new_chunk, radius)) = chunk_change {
                 dim.runtime
-                    .chunk_loader
-                    .update_player(entity_id, new_chunk, radius, &self.net);
+                    .update_player_view(entity_id, new_chunk, radius, &self.net);
             }
         }
     }

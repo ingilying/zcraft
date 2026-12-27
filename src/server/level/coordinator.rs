@@ -551,7 +551,7 @@ impl DimensionActor {
                     .dimensions
                     .get_mut(&self.dim_id)
                     .map(|d| {
-                        d.runtime.chunk_loader.remove_player(entity_id);
+                        d.runtime.remove_player_view(entity_id);
                         d.runtime.tracker.remove_entity(entity_id)
                     })
                     .unwrap_or_default();
@@ -598,7 +598,18 @@ impl DimensionActor {
     }
 
     fn restore_transfer(&mut self, transfer: CrossDimensionTransfer) {
+        let id = transfer.entity.id;
         self.attach_entity(transfer.entity, transfer.connection);
+        if let Some(player) = self.level.entities.player(id)
+            && let Some(dim) = self.level.dimensions.get_mut(&self.dim_id)
+        {
+            dim.runtime.add_player_view(
+                id,
+                player.current_chunk,
+                player.view_distance,
+                HashSet::new(),
+            );
+        }
         self.level.sync_dimension_entity_partitions();
         self.level.sync_dimension_tracker(&self.dim_id);
     }
@@ -717,7 +728,7 @@ impl DimensionActor {
                     Some(300),
                     self.level.current_tick,
                 );
-                dim.runtime.chunk_loader.add_player(
+                dim.runtime.add_player_view(
                     id,
                     dest_chunk,
                     view_distance.clamp(0, 16),
@@ -1492,6 +1503,17 @@ mod tests {
             Some(1)
         );
         assert_eq!(source.level.entity_position(1), Some(SPAWN_POS));
+        let runtime = &mut source
+            .level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .runtime;
+        assert_eq!(runtime.chunk_loader.player_count(), 1);
+        assert_eq!(
+            runtime.tickets.level_of(SPAWN_POS.block_pos().chunk_pos()),
+            crate::world::ChunkLoadLevel::EntityTicking
+        );
     }
 
     #[tokio::test]

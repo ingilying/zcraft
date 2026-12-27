@@ -1515,3 +1515,47 @@ async fn movement_rules_only_exempt_the_relevant_speed_checks() {
         );
     }
 }
+
+#[tokio::test]
+async fn teleport_moves_the_player_ticket_before_ack_and_without_a_sweep() {
+    use zcraft::{
+        core::ChunkPos,
+        world::{ChunkLoadLevel, DIM_OVERWORLD},
+    };
+    let (mut level, h) = make_level();
+    let (_, _rx) = join_player(&h, 1, "Tickets");
+    level.tick().await;
+    level.ops.insert("tickets".into());
+    let mut previous = level.with_player(1, |p| p.current_chunk).unwrap();
+    let load = |level: &mut ServerLevel, pos| {
+        level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .tickets
+            .level_of(pos)
+    };
+    assert_eq!(load(&mut level, previous), ChunkLoadLevel::EntityTicking);
+    for chunk_x in [256, -256] {
+        let target = ChunkPos::new(chunk_x, 0);
+        assert!(!level.chunks.is_loaded_sync(target));
+        execute_command(&mut level, 1, &format!("tp {} 80 8", chunk_x * 16 + 8)).await;
+        assert_eq!(load(&mut level, previous), ChunkLoadLevel::Unloaded);
+        assert_eq!(load(&mut level, target), ChunkLoadLevel::EntityTicking);
+        assert_eq!(
+            load(&mut level, ChunkPos::new(128, 0)),
+            ChunkLoadLevel::Unloaded
+        );
+        assert!(
+            level
+                .with_player(1, |p| p.pending_teleport_id)
+                .flatten()
+                .is_some()
+        );
+        previous = target;
+    }
+    h.send(LevelAction::PlayerLeave { entity_id: 1 });
+    level.tick().await;
+    assert_eq!(load(&mut level, previous), ChunkLoadLevel::Unloaded);
+}

@@ -201,8 +201,7 @@ impl ServerLevel {
             && let Some(dim) = self.dimensions.get_mut(&dim_id)
         {
             dim.runtime
-                .chunk_loader
-                .update_player(entity_id, center, new_vd, &self.net);
+                .update_player_view(entity_id, center, new_vd, &self.net);
         }
     }
 
