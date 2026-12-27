@@ -11,7 +11,8 @@ use crate::protocol::entity_data::{
     DATA_AGEABLE_BABY, DATA_ZOMBIE_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
 };
 use crate::protocol::packets::{
-    ClientboundRespawnPacket, encode_set_entity_motion, encode_set_health, ids, obfuscate_seed,
+    ClientboundRespawnPacket, encode_player_combat_kill, encode_set_entity_motion,
+    encode_set_health, ids, obfuscate_seed,
 };
 use crate::world::noise::coord_hash;
 
@@ -857,8 +858,19 @@ impl ServerLevel {
                     death_message: Some(format!("{name} died")),
                 };
                 self.events.dispatch(&mut death_ev);
+                let message = death_ev
+                    .death_message
+                    .clone()
+                    .unwrap_or_else(|| format!("{name} died"));
                 if let Some(msg) = death_ev.death_message {
                     self.broadcast_system_chat(&msg);
+                }
+                // Drives the client death screen and its Respawn button.
+                if let Ok(body) = encode_player_combat_kill(victim_id, &message) {
+                    self.send_to(
+                        victim_id,
+                        OutboundPacket::new(ids::PLAY_CB_PLAYER_COMBAT_KILL, body),
+                    );
                 }
             } else {
                 let victim_dim = self.entity_dimension(victim_id).to_owned();
@@ -962,10 +974,15 @@ impl ServerLevel {
     }
 
     pub(super) async fn handle_player_respawn(&mut self, entity_id: EntityId) {
-        let is_dead = self.entity_living(entity_id).is_some_and(|l| l.dead);
+        // Paper: `if (player.getHealth() > 0.0F) return;` — accept the request whenever the
+        // player is dead, even if the `dead` flag was not set (e.g. loaded 0-health state).
+        let is_dead = self
+            .entity_living(entity_id)
+            .is_some_and(|l| l.dead || l.health <= 0.0);
         if !is_dead {
             return;
         }
+        let old_dim = self.entity_dimension(entity_id).to_owned();
 
         // Resolve personal respawn point (bed or charged respawn anchor).
         let saved_respawn = self
@@ -1076,21 +1093,48 @@ impl ServerLevel {
                 p.sleep_ticks = 0;
                 p.fall_flying = false;
                 p.fall_flying_ticks = 0;
-                (p.game_mode as u8, p.portal_cooldown as i32)
+                p.portal_cooldown = 0;
+                (p.game_mode as u8, 0i32)
             } else {
                 (0, 0)
             }
         };
 
+        // Rebuild the respawned player's client view in the target dimension: Paper removes and
+        // re-adds player chunk tracking on respawn, and the client rebuilds its entity data.
+        if old_dim != target_dim {
+            self.untrack_and_notify_removed(&old_dim, &[entity_id]);
+        }
+        if let Some(old) = self.dimensions.get_mut(&old_dim) {
+            old.runtime.remove_player_view(entity_id, self.current_tick);
+        }
+        let Some(target_chunks) = self
+            .dimensions
+            .get(&target_dim)
+            .map(|d| std::sync::Arc::clone(&d.chunks))
+        else {
+            return;
+        };
+        let dest_chunk = target_pos.block_pos().chunk_pos();
+        if let Some(player) = self.entities.player_mut(entity_id) {
+            player.current_chunk = dest_chunk;
+            player.movement_window = None;
+        }
+
         if let Ok(dim_ident) = Identifier::parse(&target_dim) {
-            let (dimension_type_id, sea_level, is_flat) = self
+            let (dimension_type_id, sea_level, is_flat, default_spawn, view_distance) = self
                 .dimensions
                 .get(&target_dim)
-                .map(|d| (d.dimension_type_id, d.sea_level, d.is_flat))
-                .unwrap_or((0, 63, false));
+                .map(|d| (d.dimension_type_id, d.sea_level, d.is_flat, d.spawn_pos, 8))
+                .unwrap_or((0, 63, false, target_pos, 8));
+            let view_distance = self
+                .entities
+                .player(entity_id)
+                .map(|p| p.view_distance)
+                .unwrap_or(view_distance);
             let respawn = ClientboundRespawnPacket {
                 dimension_type_id,
-                dimension: dim_ident,
+                dimension: dim_ident.clone(),
                 hashed_seed: obfuscate_seed(self.level_data.seed),
                 game_type: game_mode_id,
                 previous_game_type: game_mode_id as i8,
@@ -1104,13 +1148,75 @@ impl ServerLevel {
                 entity_id,
                 OutboundPacket::new(ids::PLAY_CB_RESPAWN, respawn.encode()),
             );
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION,
+                    crate::protocol::packets::encode_set_default_spawn_position(
+                        &dim_ident,
+                        default_spawn.block_pos(),
+                        0.0,
+                        0.0,
+                    ),
+                ),
+            );
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_GAME_EVENT,
+                    crate::protocol::packets::encode_game_event(13, 0.0),
+                ),
+            );
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_CHUNK_CACHE_CENTER,
+                    crate::protocol::packets::encode_set_chunk_cache_center(
+                        dest_chunk.x,
+                        dest_chunk.z,
+                    ),
+                ),
+            );
+            if let Some(dim) = self.dimensions.get_mut(&target_dim) {
+                dim.runtime.tickets.add_ticket(
+                    crate::world::TicketKind::Portal,
+                    dest_chunk,
+                    2,
+                    1,
+                    Some(300),
+                    self.current_tick,
+                );
+                // Empty `sent` set forces the chunk loader to resend every visible chunk.
+                dim.runtime.add_player_view(
+                    entity_id,
+                    dest_chunk,
+                    view_distance.clamp(0, 16),
+                    std::collections::HashSet::new(),
+                );
+                dim.runtime.chunk_loader.tick(&target_chunks, &self.net);
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_TIME,
+                    crate::protocol::packets::encode_set_time(
+                        self.current_tick as i64,
+                        self.day_time,
+                        1.0,
+                    ),
+                ),
+            );
         }
         self.send_to(
             entity_id,
             OutboundPacket::new(ids::PLAY_CB_SET_HEALTH, encode_set_health(20.0, 20, 5.0)),
         );
         self.sync_player_abilities(entity_id);
+        // ClientboundRespawnPacket(dataToKeep = 0) drops client-side entity data; resend the
+        // player's own metadata (skin layers/pose) and equipment to their own client.
+        self.sync_player_metadata_to_self(entity_id);
         self.send_player_position(entity_id, ev.respawn_pos, target_yaw, 0.0);
         self.handle_player_move(entity_id, ev.respawn_pos, Some(target_yaw), Some(0.0), true);
+        self.sync_dimension_tracker(&target_dim);
     }
 }

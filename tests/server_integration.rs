@@ -204,6 +204,10 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         assert_eq!(id, ids::PLAY_CB_CONTAINER_SET_CONTENT);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_TIME);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_ENTITY_DATA);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_EQUIPMENT);
         let (id, body) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
         assert_eq!(
@@ -1149,6 +1153,8 @@ async fn server_level_item_entity_proximity_pickup() {
         ids::PLAY_CB_CONTAINER_SET_CONTENT
     );
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_TIME);
+    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_ENTITY_DATA);
+    assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_EQUIPMENT);
     let join_chat = out_rx.try_recv().unwrap();
     assert_eq!(join_chat.id, ids::PLAY_CB_SYSTEM_CHAT);
     assert_eq!(
@@ -1290,8 +1296,11 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     let _ = recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH);
     let death_pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_SYSTEM_CHAT);
     assert_eq!(decode_system_chat(&death_pkt.body).unwrap().0, "Bob died");
+    // ClientboundPlayerCombatKillPacket opens the client death screen.
+    let kill_pkt = recv_expected(&mut bob_rx, ids::PLAY_CB_PLAYER_COMBAT_KILL);
+    assert_eq!(kill_pkt.id, ids::PLAY_CB_PLAYER_COMBAT_KILL);
 
-    // 4. Bob requests respawn -> Respawn + SetHealth(20) + PlayerPosition
+    // 4. Bob requests respawn -> Respawn + SetHealth(20) + own metadata/equipment + PlayerPosition
     handle.send(LevelAction::PlayerRespawn { entity_id: 2 });
     level.tick().await;
     let living = level.entity_living(2).unwrap();
@@ -1302,8 +1311,32 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
         ids::PLAY_CB_RESPAWN
     );
     assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION).id,
+        ids::PLAY_CB_SET_DEFAULT_SPAWN_POSITION
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_GAME_EVENT).id,
+        ids::PLAY_CB_GAME_EVENT
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_CHUNK_CACHE_CENTER).id,
+        ids::PLAY_CB_SET_CHUNK_CACHE_CENTER
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_TIME).id,
+        ids::PLAY_CB_SET_TIME
+    );
+    assert_eq!(
         recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HEALTH).id,
         ids::PLAY_CB_SET_HEALTH
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_ENTITY_DATA).id,
+        ids::PLAY_CB_SET_ENTITY_DATA
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_EQUIPMENT).id,
+        ids::PLAY_CB_SET_EQUIPMENT
     );
     assert_eq!(
         recv_expected(&mut bob_rx, ids::PLAY_CB_PLAYER_POSITION).id,
@@ -2100,4 +2133,60 @@ async fn protocol_parity_end_to_end_move_rot_client_info_attributes_and_disconne
         "Alice should receive NBT PLAY_CB_DISCONNECT (32) on shutdown"
     );
     handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn player_client_info_broadcasts_skin_layers_to_self() {
+    use zcraft::server::level::outbound_channel;
+
+    let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+        SuperflatGenerator::default(),
+    )));
+    let metrics = Arc::new(TickMetrics::default());
+    let next_id = Arc::new(AtomicI32::new(10));
+    let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+
+    let (mut level, handle) = ServerLevel::new(chunks, metrics, next_id, shutdown_tx);
+    let (tx, mut rx) = outbound_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::new_v4(),
+        name: "Skinner".to_owned(),
+        properties: vec![],
+        view_distance: 0,
+        tx,
+    });
+    level.tick().await;
+    while rx.try_recv().is_ok() {}
+
+    // ClientInformation from configuration/play carries model customisation (0x7F = all layers).
+    handle.send(LevelAction::PlayerClientInfo {
+        entity_id: 1,
+        skin_parts: 0x7F,
+        main_hand: 0,
+        view_distance: None,
+    });
+    level.tick().await;
+
+    let mut saw_self_layers = false;
+    while let Ok(pkt) = rx.try_recv() {
+        if pkt.id == ids::PLAY_CB_SET_ENTITY_DATA {
+            let (entity_id, entries) =
+                zcraft::protocol::entity_data::decode_set_entity_data(&pkt.body).unwrap();
+            assert_eq!(entity_id, 1);
+            if entries.iter().any(|(index, value)| {
+                *index == 16
+                    && matches!(
+                        value,
+                        zcraft::protocol::entity_data::EntityDataValue::Byte(0x7F)
+                    )
+            }) {
+                saw_self_layers = true;
+            }
+        }
+    }
+    assert!(
+        saw_self_layers,
+        "own client must receive DATA_SKIN_PARTS so 3D skin layers render"
+    );
 }

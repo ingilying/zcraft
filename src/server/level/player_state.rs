@@ -129,11 +129,47 @@ impl ServerLevel {
             ids::PLAY_CB_SET_EQUIPMENT,
             encode_set_equipment(entity_id, &slots),
         );
-        self.broadcast_to_observers(&dim, entity_id, false, pkt);
+        self.broadcast_to_observers(&dim, entity_id, true, pkt);
     }
 
     pub(super) fn broadcast_player_equipment_to_others(&mut self, entity_id: EntityId) {
         self.broadcast_player_equipment(entity_id);
+    }
+
+    /// Sends the player's own entity metadata and equipment to their own client.
+    /// Vanilla tracks the player entity on their own connection, so own skin layers
+    /// (`DATA_SKIN_PARTS`), pose and equipment must reach the local player as well.
+    pub(super) fn sync_player_metadata_to_self(&mut self, entity_id: EntityId) {
+        let Some(entries) = self.player_metadata_entries(entity_id) else {
+            return;
+        };
+        self.broadcast_player_metadata(entity_id, &entries);
+        self.broadcast_player_equipment(entity_id);
+    }
+
+    fn player_metadata_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {
+        let mut q = self
+            .entities
+            .query_one::<(Option<&LivingStats>, &PlayerState)>(entity_id);
+        let (living, player) = q.get().ok()?;
+        let on_fire = living.is_some_and(|l| l.fire_ticks > 0);
+        let use_flags = self.item_use(entity_id).map_or(0, |s| s.living_flags());
+        Some(vec![
+            (
+                DATA_SHARED_FLAGS,
+                EntityDataValue::Byte(player.shared_flags(on_fire)),
+            ),
+            (DATA_POSE, EntityDataValue::Pose(player.pose())),
+            (
+                crate::protocol::entity_data::DATA_LIVING_FLAGS,
+                EntityDataValue::Byte(use_flags),
+            ),
+            (DATA_SKIN_PARTS, EntityDataValue::Byte(player.skin_parts)),
+            (
+                DATA_MAIN_HAND,
+                EntityDataValue::HumanoidArm(player.main_hand),
+            ),
+        ])
     }
 
     fn broadcast_player_metadata(
@@ -152,7 +188,7 @@ impl ServerLevel {
             return;
         };
         let pkt = OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body);
-        self.broadcast_to_observers(&dim, entity_id, false, pkt);
+        self.broadcast_to_observers(&dim, entity_id, true, pkt);
     }
 
     fn player_pose_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {
@@ -182,6 +218,9 @@ impl ServerLevel {
                 .entities
                 .query_one_mut::<(&EntityIdentity, &mut PlayerState)>(entity_id)
             else {
+                // May arrive before `PlayerJoin`; buffered until join consumes it.
+                self.pending_player_client_info
+                    .insert(entity_id, (skin_parts, main_hand));
                 return;
             };
             player.skin_parts = skin_parts;

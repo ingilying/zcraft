@@ -602,6 +602,14 @@ async fn handle_play(
         if join_dim != DIM_OVERWORLD {
             shared.level.set_entity_route(entity_id, &join_dim);
         }
+        // Queue initial client information before join so the join snapshot already
+        // carries the player's skin layers and main hand.
+        shared.level.send(LevelAction::PlayerClientInfo {
+            entity_id,
+            skin_parts: client_info.skin_parts,
+            main_hand: client_info.main_hand,
+            view_distance: None,
+        });
         shared.level.send(LevelAction::PlayerJoin {
             entity_id,
             uuid: player.uuid,
@@ -613,12 +621,6 @@ async fn handle_play(
         shared
             .level
             .send(LevelAction::PlayerInitialPositionSent { entity_id });
-        shared.level.send(LevelAction::PlayerClientInfo {
-            entity_id,
-            skin_parts: client_info.skin_parts,
-            main_hand: client_info.main_hand,
-            view_distance: None,
-        });
 
         run_play_loop(
             stream,

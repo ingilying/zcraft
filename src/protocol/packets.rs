@@ -124,6 +124,7 @@ pub mod ids {
     pub const PLAY_CB_OPEN_SCREEN: i32 = 60;
     pub const PLAY_CB_OPEN_SIGN_EDITOR: i32 = 61;
     pub const PLAY_CB_PLAYER_ABILITIES: i32 = 65;
+    pub const PLAY_CB_PLAYER_COMBAT_KILL: i32 = 69;
     pub const PLAY_CB_PLAYER_INFO_REMOVE: i32 = 70;
     pub const PLAY_CB_PLAYER_INFO_UPDATE: i32 = 71;
     pub const PLAY_CB_PLAYER_POSITION: i32 = 73;
@@ -1584,6 +1585,14 @@ pub fn decode_accept_teleportation(body: &[u8]) -> Result<i32> {
         ));
     }
     Ok(id)
+}
+
+/// Encodes `ClientboundPlayerCombatKillPacket` (`id = 69`): player entity id + death message.
+pub fn encode_player_combat_kill(player_id: i32, message: &str) -> Result<Vec<u8>> {
+    let mut w = PacketWriter::with_capacity(message.len() + 24);
+    w.write_varint(player_id);
+    encode_text_component(&mut w, message)?;
+    Ok(w.into_bytes().to_vec())
 }
 
 /// Decodes `ServerboundClientCommandPacket` (`id = 12`): `0 = PERFORM_RESPAWN`, `1 = REQUEST_STATS`.
@@ -3382,6 +3391,12 @@ mod move_entity_tests {
                 "clientbound",
                 "minecraft:player_abilities",
                 ids::PLAY_CB_PLAYER_ABILITIES,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:player_combat_kill",
+                ids::PLAY_CB_PLAYER_COMBAT_KILL,
             ),
             (
                 "play",

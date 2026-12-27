@@ -436,6 +436,8 @@ pub struct ServerLevel {
     pub(super) default_game_mode: GameMode,
     /// Player dimension + position at the last activation pass (drives incremental EAR).
     pub(super) activation_players: HashMap<EntityId, (String, Vec3)>,
+    /// Initial `ClientInformation` received before `PlayerJoin` is processed.
+    pub(super) pending_player_client_info: HashMap<EntityId, (u8, u8)>,
     pub(super) sim_blocks: SimulationBlocks,
     pub metrics: Arc<TickMetrics>,
     transform_packets: Vec<OutboundPacket>,
@@ -505,6 +507,7 @@ impl ServerLevel {
             enforce_op: false,
             default_game_mode: GameMode::Creative,
             activation_players: HashMap::new(),
+            pending_player_client_info: HashMap::new(),
             sim_blocks: SimulationBlocks::load(),
             metrics,
             transform_packets: Vec::with_capacity(2),
@@ -1379,6 +1382,10 @@ impl ServerLevel {
             bundle.player.inventory = crate::entity::Inventory::new();
         }
         self.load_player(&mut bundle);
+        if let Some((skin_parts, main_hand)) = self.pending_player_client_info.remove(&entity_id) {
+            bundle.player.skin_parts = skin_parts;
+            bundle.player.main_hand = main_hand;
+        }
         bundle.player.current_chunk = bundle.transform.position.block_pos().chunk_pos();
 
         let join_game_mode = bundle.player.game_mode as u8;
@@ -1454,6 +1461,7 @@ impl ServerLevel {
             ),
         );
         self.sync_restored_player_state(entity_id);
+        self.sync_player_metadata_to_self(entity_id);
         self.sync_weather_to_player(entity_id);
 
         let mut ev = PlayerJoinEvent {
