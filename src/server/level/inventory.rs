@@ -489,19 +489,8 @@ impl ServerLevel {
                     old_pos.y + res.delta.y,
                     old_pos.z + res.delta.z,
                 );
-                let surface =
-                    if res.on_ground {
-                        contact::name(cache.get_block(
-                            Vec3::new(new_pos.x, new_pos.y - 1e-6, new_pos.z).block_pos(),
-                        ))
-                    } else {
-                        ""
-                    };
+                let surface = contact::surface(new_pos, res.on_ground, |p| cache.get_block(p));
                 contact::restitution(res, &mut vel, surface, false);
-                if surface == "minecraft:honey_block" {
-                    vel.x *= 0.4;
-                    vel.z *= 0.4;
-                }
                 contact::step_on(surface, &mut vel);
                 item_data.stuck = contact::Sweep {
                     requested: delta,
@@ -509,7 +498,7 @@ impl ServerLevel {
                     to: new_pos,
                     collider: *col,
                     grounded: res.on_ground,
-                    living: false,
+                    body: contact::Body::Item,
                 }
                 .inside(&mut vel, |p| cache.get_block(p))
                 .stuck;

@@ -115,6 +115,7 @@ impl Transform {
 /// Shared living-entity stats (health, hunger, fall distance, invulnerability frames).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LivingStats {
+    pub stuck: physics::Stuck,
     pub health: f32,
     pub max_health: f32,
     pub food: i32,
@@ -135,6 +136,7 @@ pub struct LivingStats {
 impl Default for LivingStats {
     fn default() -> Self {
         Self {
+            stuck: Default::default(),
             health: 20.0,
             max_health: 20.0,
             food: 20,

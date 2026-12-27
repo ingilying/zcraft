@@ -1,13 +1,14 @@
 //! Validate client motion while leaving teleports and server-authored moves independent.
 use super::{ServerLevel, world_sim::DimChunkCache};
 use crate::core::{ChunkPos, Vec3};
-use crate::entity::physics::{CollisionContext, body_fluid, has_new_block_collision};
+use crate::entity::physics::{CollisionContext, body_fluid, contact, has_new_block_collision};
 use crate::entity::{Collider, EntityId, EntityIdentity, GameMode, PlayerState};
 
 pub(super) struct Contact {
     pub grounded: bool,
     pub water: bool,
     pub reset_fall: bool,
+    pub surface: &'static str,
 }
 
 pub(super) fn valid_motion(from: Vec3, to: Vec3, yaw: Option<f32>, pitch: Option<f32>) -> bool {
@@ -200,10 +201,26 @@ impl ServerLevel {
                 )
                 .on_ground
         };
+        // Player packets already contain client-simulated velocity effects.
+        // Inspect the accepted movement for fall resets without moving the player twice.
+        let mut motion = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+        let effects = contact::Sweep {
+            from,
+            to,
+            requested: motion,
+            collider,
+            grounded,
+            body: contact::Body::Living,
+        }
+        .inside(&mut motion, |p| cache.get_block(p));
         Some(Contact {
+            surface: contact::surface(to, grounded, |p| cache.get_block(p)),
             grounded,
             water,
             reset_fall: bypass
+                || contact::climbable(cache.get_block(feet))
+                // Landing damage is evaluated before entityInside clears fall distance.
+                || (!grounded && (effects.sliding || effects.stuck != crate::entity::physics::Stuck::Free))
                 || player.flying
                 || player.fall_flying
                 || water

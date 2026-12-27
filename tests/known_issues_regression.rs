@@ -1867,3 +1867,66 @@ async fn world_border_checks_new_contacts_but_allows_teleport_and_reentry() {
         assert_eq!(level.entity_position(1).unwrap(), start);
     }
 }
+
+#[tokio::test]
+async fn living_contacts_apply_landing_damage_once_for_client_driven_players() {
+    for (block, sneaking, height, expected) in [
+        ("minecraft:slime_block", false, 1., 20.),
+        ("minecraft:slime_block", true, 1., 20.),
+        ("minecraft:honey_block", false, 0.9375, 19.),
+        ("minecraft:stone", false, 1., 15.),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Landing");
+        level.tick().await;
+        level.with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.sneaking = sneaking;
+        });
+        level
+            .set_world_block(
+                BlockPos::new(3, -48, 3),
+                GameRegistries::global().block_state_id(block).unwrap(),
+            )
+            .await;
+        level.set_entity_transform(1, Vec3::new(3.5, -46.8, 3.5), None, None, false);
+        level.with_living_mut(1, |l| l.fall_distance = 8.);
+        let position = Vec3::new(3.5, -48. + height, 3.5);
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position,
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.entity_transform(1).unwrap().position,
+            position,
+            "{block}"
+        );
+        let stats = level.entity_living(1).unwrap();
+        assert_eq!(stats.fall_distance, 0.);
+        assert_eq!(stats.health, expected, "{block} sneak {sneaking}");
+        // The client supplies the rebound. Crouching stays put and repeated
+        // ground packets must not apply a second landing.
+        let rebound = block == "minecraft:slime_block" && !sneaking;
+        let next = if rebound {
+            Vec3::new(3.5, position.y + 0.43878912, 3.5)
+        } else {
+            position
+        };
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: next,
+            yaw: None,
+            pitch: None,
+            on_ground: !rebound,
+        });
+        level.tick().await;
+        let tf = level.entity_transform(1).unwrap();
+        assert_eq!(tf.position, next);
+        assert_eq!(tf.on_ground, !rebound);
+        assert_eq!(level.entity_living(1).unwrap().health, expected);
+    }
+}

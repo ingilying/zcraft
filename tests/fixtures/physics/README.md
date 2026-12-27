@@ -28,9 +28,11 @@ and boots with an initial fall distance of 8 stop at 90.9. These checks run
 separately from the JSON output. Rust tests cover player input and equipment,
 tagged mobs, landing damage and the same support heights.
 
-Two more live checks run outside the JSON trace. Armor stands with step height
+Further live checks run outside the JSON trace. Armor stands with step height
 explicitly set to 0.6 climb a bottom slab with 2.5 blocks of headroom and stop
-with only 2 blocks. Finally the driver sets a 32-block world border and checks
+with only 2 blocks. Two other stands start with vertical speed -0.5. The
+ladder limits descent to 0.15 and the slime block returns the other stand
+from Y 111 to approximately 111.438789 on the second tick. Finally the driver sets a 32-block world border and checks
 that a dropped item slides along it. Rust uses the same offsets from the
 default border at ±29,999,984.
 

@@ -44,7 +44,11 @@ pub(crate) use environment::{
 
 /// Paper 26.3 LivingEntity.calculateFallDamage with default attributes.
 pub fn calculate_fall_damage(fall_distance: f64) -> f32 {
-    (fall_distance + 1e-6 - FALL_DAMAGE_THRESHOLD)
+    scaled_fall_damage(fall_distance, 1.)
+}
+
+fn scaled_fall_damage(fall_distance: f64, factor: f32) -> f32 {
+    ((fall_distance + 1e-6 - FALL_DAMAGE_THRESHOLD) * f64::from(factor))
         .floor()
         .max(0.0) as f32
 }

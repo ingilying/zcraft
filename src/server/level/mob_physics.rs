@@ -8,7 +8,7 @@
 //! transform back so clients never receive teleport-like jumps.
 
 use crate::entity::physics::{
-    Fluid, HORIZONTAL_DRAG, body_fluid, ground_friction, is_water, track_fall,
+    Fluid, HORIZONTAL_DRAG, body_fluid, contact, ground_friction, is_water, track_fall,
 };
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
@@ -90,7 +90,7 @@ fn step_mob(
     velocity: &mut Velocity,
     kind: crate::entity::MobKind,
     move_intent: MoveIntent,
-    living: Option<&mut LivingStats>,
+    mut living: Option<&mut LivingStats>,
     fall_damage: &mut Vec<(EntityId, f32)>,
 ) {
     let old_pos = tf.position;
@@ -188,7 +188,9 @@ fn step_mob(
                     vel.y = -LIVING_GRAVITY * VERTICAL_DRAG;
                 }
                 if move_intent.jump && tf.on_ground {
-                    vel.y = vel.y.max(JUMP_VELOCITY);
+                    let honey = contact::surface(old_pos, true, |p| cache.get_block(p))
+                        == "minecraft:honey_block";
+                    vel.y = vel.y.max(JUMP_VELOCITY * if honey { 0.5 } else { 1. });
                 }
                 PostMoveMode::Land { friction }
             }
@@ -218,11 +220,24 @@ fn step_mob(
         0.
     };
     let context = CollisionContext::mob(kind, living.as_ref().map_or(0., |l| l.fall_distance));
+    let ladder = matches!(post_mode, PostMoveMode::Land { .. })
+        && contact::climbable(cache.get_block(feet_bp));
+    if ladder {
+        let limit = f64::from(0.15_f32);
+        vel.x = vel.x.clamp(-limit, limit);
+        vel.z = vel.z.clamp(-limit, limit);
+        vel.y = vel.y.max(-limit);
+    }
+    let delta = if let Some(stats) = living.as_deref_mut() {
+        stats.stuck.take_motion(&mut vel)
+    } else {
+        vel
+    };
     let res = resolve_shape_move(
         context,
         cache,
         aabb,
-        vel,
+        delta,
         pass_open_wood_door,
         step,
         tf.on_ground,
@@ -254,12 +269,22 @@ fn step_mob(
     } else {
         body_fluid(collider.bounding_box(new_pos), |p| cache.get_block(p)).water()
     };
-    if let Some(living) = living {
+    let surface = contact::surface(new_pos, on_ground, |p| cache.get_block(p));
+    let on_ladder = contact::climbable(cache.get_block(new_pos.block_pos()));
+    if let Some(living) = living.as_deref_mut() {
         let reset = kind.is_fall_damage_immune()
+            || ladder
+            || on_ladder
             || climbing_now
             || new_in_water
             || matches!(nav, NavigationKind::Air | NavigationKind::Water);
-        let damage = track_fall(&mut living.fall_distance, moved.y, on_ground, reset);
+        let damage = track_fall(
+            &mut living.fall_distance,
+            moved.y,
+            on_ground,
+            reset,
+            surface,
+        );
         if damage > 0.
             && !context
                 .landed_on_powder_snow(collider.bounding_box(new_pos), |p| cache.get_block(p))
@@ -270,13 +295,13 @@ fn step_mob(
 
     // Post-move velocity decay & gravity (`LivingEntity#travelInAir` / `travelInWater`).
     let mut remaining = vel;
-    res.stop_blocked_axes(&mut remaining);
+    contact::restitution(res, &mut remaining, surface, true);
     velocity.0 = match post_mode {
         PostMoveMode::Land { friction } => {
-            let post_vy = if on_ground || res.vertical_collision {
-                0.0
+            let post_vy = if on_ladder && (res.horizontal_collision || move_intent.jump) {
+                0.2
             } else {
-                moved.y
+                remaining.y
             };
             Vec3::new(
                 remaining.x * friction,
@@ -335,6 +360,27 @@ fn step_mob(
             remaining.z * drag,
         ),
     };
+
+    contact::step_on(surface, &mut velocity.0);
+    let effects = contact::Sweep {
+        from: old_pos,
+        to: new_pos,
+        requested: delta,
+        collider,
+        grounded: on_ground,
+        body: if kind == crate::entity::MobKind::Spider {
+            contact::Body::Spider
+        } else {
+            contact::Body::Living
+        },
+    }
+    .inside(&mut velocity.0, |p| cache.get_block(p));
+    if let Some(living) = living {
+        living.stuck = effects.stuck;
+        if effects.sliding || living.stuck != crate::entity::physics::Stuck::Free {
+            living.fall_distance = 0.;
+        }
+    }
 
     if new_pos != old_pos || tf.on_ground != on_ground {
         tf.position = new_pos;
@@ -487,6 +533,64 @@ mod tests {
             &mut vec![],
         );
         assert!(tf.position.y < start.y && v.0.y < -0.3 && tf.position.x.is_finite());
+    }
+
+    #[tokio::test]
+    async fn living_contacts_follow_paper_ladder_and_slime_motion() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let start = Vec3::new(2.5, 111.2, 2.5);
+        let handle = chunks
+            .get_or_load_chunk(start.block_pos().chunk_pos())
+            .await
+            .unwrap();
+        for (x, block) in [
+            (2, "minecraft:slime_block"),
+            (5, "minecraft:ladder"),
+            (8, "minecraft:cobweb"),
+        ] {
+            handle.write().unwrap().set_block(
+                x,
+                110,
+                2,
+                GameRegistries::global().block_state_id(block).unwrap(),
+            );
+        }
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        for (x, y, first, second) in [
+            (2.5, 111.2, 111., 111.43878912),
+            (5.5, 110.8, 110.65, 110.5),
+            (8.5, 110.8, 110.3, 110.27158),
+        ] {
+            let mut tf = Transform::new(Vec3::new(x, y, 2.5), 0., 0., false);
+            let mut v = Velocity(Vec3::new(0., -0.5, 0.));
+            let mut living = LivingStats {
+                fall_distance: 8.,
+                ..Default::default()
+            };
+            let mut damage = vec![];
+            for expected in [first, second] {
+                step_mob(
+                    &mut cache,
+                    1,
+                    Collider::new(0.25, 1.975),
+                    &mut tf,
+                    &mut v,
+                    MobKind::Pig,
+                    MoveIntent::default(),
+                    Some(&mut living),
+                    &mut damage,
+                );
+                assert!(
+                    (tf.position.y - expected).abs() < 1e-6,
+                    "{x} {:?} expected {expected}",
+                    tf.position
+                );
+                assert_eq!(living.fall_distance, 0.);
+                assert!(damage.is_empty());
+            }
+        }
     }
 
     #[tokio::test]

@@ -33,6 +33,22 @@ pub(crate) fn name(state: u32) -> &'static str {
         .unwrap_or("")
 }
 
+pub(crate) fn climbable(state: u32) -> bool {
+    state != 0
+        && crate::core::TagRegistry::global().has_block_tag("minecraft:climbable", name(state))
+}
+
+pub(crate) fn surface(
+    at: Vec3,
+    grounded: bool,
+    mut read: impl FnMut(BlockPos) -> u32,
+) -> &'static str {
+    if !grounded {
+        return "";
+    }
+    name(read(Vec3::new(at.x, at.y - 1e-6, at.z).block_pos()))
+}
+
 pub(crate) fn restitution(hit: CollisionResult, velocity: &mut Vec3, surface: &str, living: bool) {
     hit.stop_blocked_axes(velocity);
     if hit.vertical_collision {
@@ -46,6 +62,9 @@ pub(crate) fn restitution(hit: CollisionResult, velocity: &mut Vec3, surface: &s
         } else {
             0.
         };
+    }
+    if surface == "minecraft:honey_block" {
+        scale_horizontal(velocity, f64::from(0.4_f32));
     }
 }
 
@@ -66,13 +85,20 @@ pub(crate) struct Contacts {
     pub sliding: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Body {
+    Item,
+    Living,
+    Spider,
+}
+
 pub(crate) struct Sweep {
     pub from: Vec3,
     pub to: Vec3,
     pub requested: Vec3,
     pub collider: Collider,
     pub grounded: bool,
-    pub living: bool,
+    pub body: Body,
 }
 
 impl Sweep {
@@ -116,9 +142,9 @@ impl Sweep {
                     continue;
                 }
                 match name(state) {
-                    "minecraft:cobweb" => contacts.stuck = Stuck::Web,
+                    "minecraft:cobweb" if self.body != Body::Spider => contacts.stuck = Stuck::Web,
                     "minecraft:powder_snow"
-                        if !self.living
+                        if self.body == Body::Item
                             || name(read(self.to.block_pos())) == "minecraft:powder_snow" =>
                     {
                         contacts.stuck = Stuck::Snow
@@ -192,7 +218,7 @@ mod tests {
             to: Vec3::new(1.5, 0.5, 0.5),
             requested: v,
             collider: Collider::new(0.125, 0.25),
-            living: false,
+            body: Body::Item,
             grounded: false,
         }
         .inside(&mut v, |p| match p.x {
@@ -207,11 +233,36 @@ mod tests {
     }
 
     #[test]
+    fn living_snow_requires_feet_inside_and_spiders_ignore_webs() {
+        let state = |name| GameRegistries::global().block_state_id(name).unwrap();
+        let web = state("minecraft:cobweb");
+        let snow = state("minecraft:powder_snow");
+        let at = Vec3::new(0.5, 0., 0.5);
+        let check = |body, feet, head| {
+            let mut velocity = Vec3::ZERO;
+            Sweep {
+                from: at,
+                to: at,
+                requested: velocity,
+                collider: Collider::new(0.25, 1.8),
+                body,
+                grounded: false,
+            }
+            .inside(&mut velocity, |p| if p.y == 0 { feet } else { head })
+            .stuck
+        };
+        assert_eq!(check(Body::Living, 0, snow), Stuck::Free);
+        assert_eq!(check(Body::Living, snow, web), Stuck::Web);
+        assert_eq!(check(Body::Spider, snow, web), Stuck::Snow);
+        assert_eq!(check(Body::Spider, web, 0), Stuck::Free);
+    }
+
+    #[test]
     fn gravity_alone_does_not_restart_slime_bounces() {
         let mut v = Vec3::new(1., -ITEM_GRAVITY, 0.);
         restitution(
             CollisionResult {
-                delta: Vec3::ZERO,
+                delta: Vec3::new(1., 0., 0.),
                 on_ground: true,
                 vertical_collision: true,
                 horizontal_collision: false,

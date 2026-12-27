@@ -246,6 +246,25 @@ def probe_position(console, tag):
     return x, y, z
 
 
+def check_living_contacts(console):
+    console.command(
+        "setblock 2 110 2 slime_block",
+        "setblock 5 110 3 stone",
+        "setblock 5 110 2 ladder[facing=north]",
+        'summon armor_stand 2.5 111.2 2.5 {Tags:["slime_jump"],Motion:[0d,-0.5d,0d]}',
+        'summon armor_stand 5.5 110.8 2.5 {Tags:["ladder"],Motion:[0d,-0.5d,0d]}',
+    )
+    console.step(1)
+    for tag, expected in [("slime_jump", 111.0), ("ladder", 110.65)]:
+        _, y, _ = probe_position(console, tag)
+        if abs(y - expected) > 1e-6:
+            raise RuntimeError(f"Unexpected {tag} height: {y}")
+    console.step(1)
+    _, y, _ = probe_position(console, "slime_jump")
+    if abs(y - 111.43878912) > 1e-6:
+        raise RuntimeError(f"Unexpected slime rebound height: {y}")
+
+
 def check_step_clearance(console):
     # A 1.975-block armor stand needs 2.475 blocks of clearance to climb a slab.
     for tag, z, ceiling in [("step_ok", 2, "stone_slab[type=top]"), ("step_blocked", 5, "stone")]:
@@ -339,6 +358,7 @@ def physics_scene(console, case):
                                 velocity=vector("Motion"), grounded=ground[1] in ("1b", "true")))
     check_powder_snow(console)
     check_step_clearance(console)
+    check_living_contacts(console)
     check_border_slide(console)
     return samples
 

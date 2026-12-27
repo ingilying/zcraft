@@ -12,14 +12,26 @@ pub(crate) fn ground_friction(state: u32) -> f64 {
     }
 }
 
-pub(crate) fn track_fall(distance: &mut f64, dy: f64, grounded: bool, reset: bool) -> f32 {
+pub(crate) fn track_fall(
+    distance: &mut f64,
+    dy: f64,
+    grounded: bool,
+    reset: bool,
+    surface: &str,
+) -> f32 {
     if reset || dy > 0. {
         *distance = 0.;
     } else {
         *distance -= dy;
     }
     if grounded {
-        calculate_fall_damage(std::mem::take(distance))
+        let fall = std::mem::take(distance);
+        match surface {
+            // SlimeBlock.fallOn never calls the ordinary damage path, including when crouched.
+            "minecraft:slime_block" => 0.,
+            "minecraft:honey_block" => super::scaled_fall_damage(fall, 0.2),
+            _ => calculate_fall_damage(fall),
+        }
     } else {
         0.
     }
@@ -202,9 +214,9 @@ mod tests {
             Fluid::Dry
         );
         let mut distance = 6.;
-        assert_eq!(track_fall(&mut distance, -1., true, true), 0.);
+        assert_eq!(track_fall(&mut distance, -1., true, true, ""), 0.);
         assert_eq!(distance, 0.);
-        assert_eq!(track_fall(&mut distance, -7., true, false), 4.);
-        assert_eq!(track_fall(&mut distance, 0., true, false), 0.);
+        assert_eq!(track_fall(&mut distance, -7., true, false, ""), 4.);
+        assert_eq!(track_fall(&mut distance, 0., true, false, ""), 0.);
     }
 }

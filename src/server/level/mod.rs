@@ -1627,6 +1627,7 @@ impl ServerLevel {
                 ev.to.y - from.y,
                 on_ground,
                 contact.reset_fall,
+                contact.surface,
             )
         } else {
             0.0
@@ -1679,6 +1680,7 @@ impl ServerLevel {
             0.,
             contact.grounded,
             contact.reset_fall,
+            contact.surface,
         );
         if fall_damage > 0.0 {
             self.hurt(entity_id, None, DamageKind::Fall, fall_damage);
