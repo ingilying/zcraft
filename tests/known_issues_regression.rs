@@ -1732,3 +1732,93 @@ async fn mace_smash_grace_skips_only_path_error_and_expires() {
         );
     }
 }
+
+#[tokio::test]
+async fn player_support_depends_on_boots_and_descending_input() {
+    for (block, boots, descending, supported) in [
+        ("scaffolding", None, false, true),
+        ("scaffolding", None, true, false),
+        ("powder_snow", None, false, false),
+        ("powder_snow", Some("minecraft:iron_boots"), false, false),
+        ("powder_snow", Some("minecraft:leather_boots"), false, true),
+        ("powder_snow", Some("minecraft:leather_boots"), true, false),
+    ] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Walker");
+        level.tick().await;
+        level.with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            if let Some(name) = boots {
+                p.inventory.set(8, ItemStack::from_name(name, 1).unwrap());
+            }
+        });
+        let state = GameRegistries::global()
+            .block_state_id(&format!("minecraft:{block}"))
+            .unwrap();
+        level.set_world_block(BlockPos::new(3, -48, 3), state).await;
+        level.set_entity_transform(1, Vec3::new(3.5, -46.8, 3.5), None, None, false);
+        h.send(LevelAction::PlayerInput {
+            entity_id: 1,
+            flags: if descending { 0x20 } else { 0 },
+        });
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(3.5, -47., 3.5),
+            yaw: None,
+            pitch: None,
+            on_ground: !supported,
+        });
+        level.tick().await;
+        let tf = level.entity_transform(1).unwrap();
+        assert_eq!(tf.position.y, -47.);
+        assert_eq!(
+            tf.on_ground, supported,
+            "{block} {boots:?} descending={descending}"
+        );
+        if !supported {
+            h.send(LevelAction::PlayerMove {
+                entity_id: 1,
+                position: Vec3::new(3.5, -47.8, 3.5),
+                yaw: None,
+                pitch: None,
+                on_ground: false,
+            });
+            level.tick().await;
+            assert_eq!(level.entity_position(1).unwrap().y, -47.8);
+        }
+    }
+}
+
+#[tokio::test]
+async fn powder_snow_cushions_high_falls_only_on_its_supporting_surface() {
+    for (x, height, cushioned) in [(3.5, f64::from(0.9_f32), true), (4.2, 1., false)] {
+        let (mut level, h) = make_level();
+        let (_, _rx) = join_player(&h, 1, "Landing");
+        level.tick().await;
+        level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+        for (bx, block) in [(3, "minecraft:powder_snow"), (4, "minecraft:stone")] {
+            level
+                .set_world_block(
+                    BlockPos::new(bx, -48, 3),
+                    GameRegistries::global().block_state_id(block).unwrap(),
+                )
+                .await;
+        }
+        level.set_entity_transform(1, Vec3::new(x, -46.8, 3.5), None, None, false);
+        level.with_living_mut(1, |l| l.fall_distance = 8.);
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(x, -48. + height, 3.5),
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+        level.tick().await;
+        let tf = level.entity_transform(1).unwrap();
+        assert_eq!(tf.position.y, -48. + height);
+        assert!(tf.on_ground);
+        let living = level.entity_living(1).unwrap();
+        assert_eq!(living.fall_distance, 0.);
+        assert_eq!(living.health == 20., cushioned);
+    }
+}

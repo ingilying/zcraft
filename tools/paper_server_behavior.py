@@ -237,6 +237,26 @@ def portal_comparison(jar, fixture, java, classpath, data_dir):
         print(client.stdout, end="")
 
 
+def check_powder_snow(console):
+    # Same initial position and motion, varying only equipment and fall distance.
+    probes = [("bare", 2, 0, False, 90.8), ("boots", 5, 0, True, 91.0),
+              ("impact", 8, 8, True, 90.9)]
+    for tag, x, distance, boots, _ in probes:
+        console.command(
+            f"setblock {x} 90 2 minecraft:powder_snow",
+            f'summon armor_stand {x}.5 91.2 2.5 '
+            f'{{Tags:["{tag}"],Motion:[0d,-0.4d,0d],fall_distance:{distance}d}}',
+        )
+        if boots:
+            console.command(f"item replace entity @e[tag={tag},limit=1] armor.feet with leather_boots")
+    console.step(1)
+    for tag, _, _, _, expected in probes:
+        raw = console.command(f"data get entity @e[tag={tag},limit=1] Pos")
+        match = re.search(r"entity data: \[[^,]+, ([^,]+),", raw)
+        if not match or abs(float(match[1].rstrip("dD")) - expected) > 1e-6:
+            raise RuntimeError(f"Unexpected powder snow height for {tag}, expected {expected}: {raw}")
+
+
 def physics_scene(console, case):
     console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
     console.command("tick freeze", "forceload add 0 0", "forceload add 1024 0")
@@ -277,6 +297,7 @@ def physics_scene(console, case):
                 raise RuntimeError(f"Missing ground flag: {raw}")
             samples.append(dict(tick=tick, name=tag, position=vector("Pos"),
                                 velocity=vector("Motion"), grounded=ground[1] in ("1b", "true")))
+    check_powder_snow(console)
     return samples
 
 

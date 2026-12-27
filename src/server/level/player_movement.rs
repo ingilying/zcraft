@@ -158,10 +158,8 @@ impl ServerLevel {
         {
             return None;
         }
-        let context = CollisionContext::player(
-            &player,
-            self.entities.living(id).map_or(0., |l| l.fall_distance),
-        );
+        let fall_distance = self.entities.living(id).map_or(0., |l| l.fall_distance);
+        let context = CollisionContext::player(&player, fall_distance);
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
         // Creative and special impulses skip only the moved-wrongly check.
         let blocked = match player.game_mode {
@@ -205,7 +203,15 @@ impl ServerLevel {
         Some(Contact {
             grounded,
             water,
-            reset_fall: bypass || player.flying || player.fall_flying || water,
+            reset_fall: bypass
+                || player.flying
+                || player.fall_flying
+                || water
+                || (grounded
+                    && fall_distance + (from.y - to.y)
+                        > crate::entity::physics::FALL_DAMAGE_THRESHOLD
+                    && context
+                        .landed_on_powder_snow(collider.bounding_box(to), |p| cache.get_block(p))),
         })
     }
 }

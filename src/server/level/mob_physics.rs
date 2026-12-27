@@ -260,7 +260,10 @@ fn step_mob(
             || new_in_water
             || matches!(nav, NavigationKind::Air | NavigationKind::Water);
         let damage = track_fall(&mut living.fall_distance, moved.y, on_ground, reset);
-        if damage > 0. {
+        if damage > 0.
+            && !context
+                .landed_on_powder_snow(collider.bounding_box(new_pos), |p| cache.get_block(p))
+        {
             fall_damage.push((id, damage));
         }
     }
@@ -484,6 +487,54 @@ mod tests {
             &mut vec![],
         );
         assert!(tf.position.y < start.y && v.0.y < -0.3 && tf.position.x.is_finite());
+    }
+
+    #[tokio::test]
+    async fn snow_support_and_impact_match_the_first_tick_of_descent() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let start = Vec3::new(2.5, 91.2, 2.5);
+        let handle = chunks
+            .get_or_load_chunk(start.block_pos().chunk_pos())
+            .await
+            .unwrap();
+        let snow = GameRegistries::global()
+            .block_state_id("minecraft:powder_snow")
+            .unwrap();
+        handle.write().unwrap().set_block(2, 90, 2, snow);
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        for (kind, fall, expected, grounded) in [
+            (MobKind::Pig, 0., 90.8, false),
+            (MobKind::Endermite, 0., 91., true),
+            (MobKind::Pig, 8., 90.9, true),
+            (MobKind::Endermite, 8., 90.9, true),
+        ] {
+            let mut tf = Transform::new(start, 0., 0., false);
+            let mut living = LivingStats {
+                fall_distance: fall,
+                ..LivingStats::default()
+            };
+            let mut damage = vec![];
+            step_mob(
+                &mut cache,
+                1,
+                Collider::for_mob(kind, false),
+                &mut tf,
+                &mut Velocity(Vec3::new(0., -0.4, 0.)),
+                kind,
+                MoveIntent::default(),
+                Some(&mut living),
+                &mut damage,
+            );
+            assert!(
+                (tf.position.y - expected).abs() < 1e-6,
+                "{kind:?} {fall} {:?}",
+                tf.position
+            );
+            assert_eq!(tf.on_ground, grounded);
+            assert!(damage.is_empty());
+        }
     }
 
     #[tokio::test]

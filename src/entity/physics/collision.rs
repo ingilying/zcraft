@@ -37,7 +37,8 @@ pub fn resolve_aabb_movement(
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CollisionContext {
     descending: bool,
-    snow_walker: bool,
+    boots: Option<u32>,
+    mob: Option<MobKind>,
     fall_distance: f64,
 }
 
@@ -51,27 +52,43 @@ enum ShapeKind {
 impl CollisionContext {
     pub(crate) fn player(player: &PlayerData, fall_distance: f64) -> Self {
         let feet = player.inventory.get(8);
-        let snow_walker = !feet.is_empty()
-            && GameRegistries::global()
-                .items
-                .get_key_by_id(feet.item_id)
-                .is_some_and(|key| key.namespace() == "minecraft" && key.path() == "leather_boots");
         Self {
             descending: player.sneaking,
-            snow_walker,
+            boots: (!feet.is_empty()).then_some(feet.item_id),
             fall_distance,
+            ..Self::default()
         }
     }
 
     pub(crate) fn mob(kind: MobKind, fall_distance: f64) -> Self {
         Self {
-            snow_walker: TagRegistry::global().has_entity_tag(
+            mob: Some(kind),
+            fall_distance,
+            ..Self::default()
+        }
+    }
+
+    // Keep registry and tag lookups off the normal movement path.
+    fn powder_snow_shape(self, above: bool) -> &'static [[f64; 6]] {
+        const IMPACT: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.9_f32 as f64, 1.]];
+        if self.fall_distance > 2.5 {
+            return &IMPACT;
+        }
+        if !above || self.descending {
+            return &[];
+        }
+        let walks = self.boots.is_some_and(|id| {
+            GameRegistries::global()
+                .items
+                .get_key_by_id(id)
+                .is_some_and(|key| key.namespace() == "minecraft" && key.path() == "leather_boots")
+        }) || self.mob.is_some_and(|kind| {
+            TagRegistry::global().has_entity_tag(
                 "minecraft:powder_snow_walkable_mobs",
                 kind.entity_type_name(),
-            ),
-            fall_distance,
-            descending: false,
-        }
+            )
+        });
+        if walks { &FULL_BLOCK } else { &[] }
     }
 
     fn shapes(self, feet: f64) -> impl Fn(BlockPos, u32) -> &'static [[f64; 6]] {
@@ -93,7 +110,6 @@ impl CollisionContext {
         let table = BlockCollisionTable::global();
         move |pos, state| {
             const BOTTOM: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];
-            const SNOW_IMPACT: [[f64; 6]; 1] = [[0., 0., 0., 1., 0.9_f32 as f64, 1.]];
             let above = |height: f64| feet > f64::from(pos.y) + height - f64::from(1e-5_f32);
             match kinds.get(state as usize) {
                 Some(ShapeKind::Scaffolding { bottom }) => {
@@ -106,18 +122,35 @@ impl CollisionContext {
                         &[]
                     }
                 }
-                Some(ShapeKind::PowderSnow) => {
-                    if self.fall_distance > 2.5 {
-                        &SNOW_IMPACT
-                    } else if self.snow_walker && !self.descending && above(1.) {
-                        &FULL_BLOCK
-                    } else {
-                        &[]
-                    }
-                }
+                Some(ShapeKind::PowderSnow) => self.powder_snow_shape(above(1.)),
                 _ => table.boxes(state),
             }
         }
+    }
+
+    /// PowderSnowBlock.fallOn plays a sound without applying ordinary fall damage.
+    /// Check the surface under the footprint, including landings across a block edge.
+    pub(crate) fn landed_on_powder_snow(
+        self,
+        body: Aabb,
+        mut state: impl FnMut(BlockPos) -> u32,
+    ) -> bool {
+        let y = (body.min_y - 1e-5).floor() as i32;
+        let regs = GameRegistries::global();
+        for x in (body.min_x + EPS).floor() as i32..=(body.max_x - EPS).floor() as i32 {
+            for z in (body.min_z + EPS).floor() as i32..=(body.max_z - EPS).floor() as i32 {
+                if regs.block_name_static_from_state(state(BlockPos::new(x, y, z)))
+                    == Some("minecraft:powder_snow")
+                {
+                    let local_y = body.min_y - f64::from(y);
+                    return self
+                        .powder_snow_shape(local_y > 1. - f64::from(1e-5_f32))
+                        .first()
+                        .is_some_and(|shape| (local_y - shape[4]).abs() <= 1e-5);
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn resolve(
