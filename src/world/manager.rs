@@ -316,6 +316,35 @@ impl ChunkManager {
             .cloned()
     }
 
+    /// Read existing terrain for a portal lookup without generating missing chunks
+    /// or admitting the entire search window to the live chunk cache.
+    pub(crate) async fn existing_for_search(
+        &self,
+        positions: &[ChunkPos],
+    ) -> Result<Vec<ChunkHandle>> {
+        let mut handles = Vec::new();
+        let mut missing = Vec::new();
+        for &pos in positions {
+            if let Some(chunk) = self.get_loaded_sync(pos) {
+                handles.push(chunk);
+            } else {
+                missing.push(pos);
+            }
+        }
+        if !missing.is_empty()
+            && let Some(io) = &self.io
+        {
+            for (pos, result) in io.load_batch(missing).await? {
+                if let Some(live) = self.get_loaded_sync(pos) {
+                    handles.push(live);
+                } else if let Some(chunk) = result? {
+                    handles.push(Arc::new(RwLock::new(chunk)));
+                }
+            }
+        }
+        Ok(handles)
+    }
+
     /// Returns a snapshot of all currently loaded chunk handles for synchronous tick caching.
     pub fn snapshot_loaded_handles(&self) -> HashMap<ChunkPos, ChunkHandle> {
         self.chunks.read().expect("chunks lock poisoned").clone()

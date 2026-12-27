@@ -624,8 +624,10 @@ impl DimensionActor {
             .unwrap_or_else(|| default_spawn_for(&self.dim_id));
         match arrival {
             PortalArrival::Direct(pos) => pos.unwrap_or(default_spawn),
-            PortalArrival::NetherPortal(pos) => {
-                self.level.nether_portal_arrival(&self.dim_id, pos).await
+            PortalArrival::NetherPortal(pos, axis) => {
+                self.level
+                    .nether_portal_arrival(&self.dim_id, pos, axis)
+                    .await
             }
             PortalArrival::EndEntry => self.level.prepare_end_entry().await,
             PortalArrival::EndExit => default_spawn,

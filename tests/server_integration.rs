@@ -1854,9 +1854,9 @@ async fn server_level_portal_trigger_transfers_with_coordinate_scale() {
     level.tick().await;
 
     assert_eq!(level.entity_dimension(1), DIM_THE_NETHER);
-    // The scaled target (10.0625, 33, 10.0625) gets a destination portal;
-    // arrival is centered in its bottom portal block.
-    assert_eq!(level.entity_position(1), Some(Vec3::new(10.5, 33.0, 10.5)));
+    // The scaled target near (10, 0, 10) searches MOTION_BLOCKING ground via Paper's
+    // spiral; the nearest hostable surface here is at (2, 64, 3), centered in the portal.
+    assert_eq!(level.entity_position(1), Some(Vec3::new(3.0, 64.0, 3.5)));
     assert!(level.with_player(1, |p| p.portal_cooldown).unwrap() > 0);
 
     let first = level

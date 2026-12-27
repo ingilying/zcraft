@@ -1,7 +1,7 @@
 //! Multi-dimension world registry, cross-dimension `ClientboundRespawnPacket` teleportation,
 //! and Nether/End portal triggers for `ServerLevel`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Identifier, Vec3};
@@ -30,10 +30,11 @@ pub const END_SPAWN_POS: Vec3 = Vec3::new(0.5, 65.0, 0.5);
 pub const PORTAL_COOLDOWN_TICKS: u32 = 80;
 
 /// Selects the landing behavior independently of the transfer transport.
+/// `NetherPortal` carries the destination position and the source portal axis (`"x"` / `"z"`).
 #[derive(Debug, Clone, Copy)]
 pub enum PortalArrival {
     Direct(Option<Vec3>),
-    NetherPortal(Vec3),
+    NetherPortal(Vec3, &'static str),
     EndEntry,
     EndExit,
 }
@@ -425,7 +426,9 @@ impl ServerLevel {
 
         let dest_pos = match arrival {
             PortalArrival::Direct(pos) => pos.unwrap_or(default_spawn),
-            PortalArrival::NetherPortal(pos) => self.nether_portal_arrival(target_dim, pos).await,
+            PortalArrival::NetherPortal(pos, axis) => {
+                self.nether_portal_arrival(target_dim, pos, axis).await
+            }
             PortalArrival::EndEntry => self.prepare_end_entry().await,
             PortalArrival::EndExit => default_spawn,
         };
@@ -612,11 +615,28 @@ impl ServerLevel {
                         .map(|d| d.dimension_type.coordinate_scale)
                         .unwrap_or(8.0)
                         .max(1.0);
-                    let dest = Vec3::new(pos.x / scale, pos.y.clamp(33.0, 118.0), pos.z / scale);
+                    let y = self
+                        .dimensions
+                        .get(DIM_THE_NETHER)
+                        .map(|d| {
+                            let min = f64::from(d.dimension_type.min_y);
+                            let max = f64::from(d.dimension_type.max_y().saturating_sub(1));
+                            pos.y.clamp(min, max)
+                        })
+                        .unwrap_or(pos.y);
+                    let dest = Vec3::new(pos.x / scale, y, pos.z / scale);
+                    let axis = if crate::core::BlockStateTable::global()
+                        .get_property(state_id, "axis")
+                        == Some("z")
+                    {
+                        "z"
+                    } else {
+                        "x"
+                    };
                     self.transfer_player_with_arrival(
                         entity_id,
                         DIM_THE_NETHER,
-                        PortalArrival::NetherPortal(dest),
+                        PortalArrival::NetherPortal(dest, axis),
                     )
                     .await;
                 } else if cur_dim == DIM_THE_NETHER && has_dim(DIM_OVERWORLD) {
@@ -626,11 +646,28 @@ impl ServerLevel {
                         .map(|d| d.dimension_type.coordinate_scale)
                         .unwrap_or(8.0)
                         .max(1.0);
-                    let dest = Vec3::new(pos.x * scale, pos.y.clamp(-50.0, 200.0), pos.z * scale);
+                    let y = self
+                        .dimensions
+                        .get(DIM_OVERWORLD)
+                        .map(|d| {
+                            let min = f64::from(d.dimension_type.min_y);
+                            let max = f64::from(d.dimension_type.max_y().saturating_sub(1));
+                            pos.y.clamp(min, max)
+                        })
+                        .unwrap_or(pos.y);
+                    let dest = Vec3::new(pos.x * scale, y, pos.z * scale);
+                    let axis = if crate::core::BlockStateTable::global()
+                        .get_property(state_id, "axis")
+                        == Some("z")
+                    {
+                        "z"
+                    } else {
+                        "x"
+                    };
                     self.transfer_player_with_arrival(
                         entity_id,
                         DIM_OVERWORLD,
-                        PortalArrival::NetherPortal(dest),
+                        PortalArrival::NetherPortal(dest, axis),
                     )
                     .await;
                 }
@@ -753,8 +790,13 @@ impl ServerLevel {
     }
 
     /// Reuses a nearby portal when present. Otherwise builds a portal with a clear landing
-    /// and a solid floor in the destination chunk.
-    pub(super) async fn nether_portal_arrival(&mut self, dim: &str, target: Vec3) -> Vec3 {
+    /// and a solid floor in the destination chunk, following Paper's `PortalForcer.createPortal`.
+    pub(super) async fn nether_portal_arrival(
+        &mut self,
+        dim: &str,
+        target: Vec3,
+        source_axis: &'static str,
+    ) -> Vec3 {
         let table = crate::core::BlockStateTable::global();
         let ids = ["x", "z"].map(|axis| {
             table
@@ -770,21 +812,383 @@ impl ServerLevel {
         let chunks = self.chunks_for_dimension(dim);
         let block = target.block_pos();
         let center = block.chunk_pos();
-        let Ok(handle) = chunks.get_or_load_chunk(center).await else {
-            return self.dimensions[dim].spawn_pos;
+        let fallback = self
+            .dimensions
+            .get(dim)
+            .map(|d| d.spawn_pos)
+            .unwrap_or(target);
+
+        let scale = self
+            .dimensions
+            .get(dim)
+            .map_or(8., |d| d.dimension_type.coordinate_scale);
+        let radius = portal_search_radius(dim, scale);
+        let nearest = match nearby_portal(&chunks, block, radius, ids, obsidian).await {
+            Ok(portal) => portal,
+            Err(err) => {
+                tracing::warn!(%err, "could not search existing portal chunks");
+                return fallback;
+            }
         };
-        let mut nearest = None;
-        let mut shortest = i64::MAX;
-        for dz in -2..=2 {
-            for dx in -2..=2 {
-                let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                let Some(chunk) = chunks.get_loaded_sync(pos) else {
-                    continue;
+        if let Some((portal, axis)) = nearest {
+            // Only the destination and its immediate frame need to be live.
+            let cp = portal.chunk_pos();
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if chunks
+                        .get_or_load_chunk(ChunkPos::new(cp.x + dx, cp.z + dz))
+                        .await
+                        .is_err()
+                    {
+                        return fallback;
+                    }
+                }
+            }
+            let handles = HashMap::new();
+            let world = LoadedBlocks {
+                handles: &handles,
+                chunks: &chunks,
+                motion_cache: HashMap::new(),
+            };
+            let state = world.state(portal);
+            if !ids.contains(&state) {
+                return fallback;
+            }
+            let mut min_along = if axis == "x" { portal.x } else { portal.z };
+            let mut max_along = min_along;
+            loop {
+                let probe = if axis == "x" {
+                    BlockPos::new(min_along - 1, portal.y, portal.z)
+                } else {
+                    BlockPos::new(portal.x, portal.y, min_along - 1)
                 };
-                let chunk = chunk.read().expect("chunk lock poisoned");
+                if world.state(probe) != state {
+                    break;
+                }
+                min_along -= 1;
+            }
+            loop {
+                let probe = if axis == "x" {
+                    BlockPos::new(max_along + 1, portal.y, portal.z)
+                } else {
+                    BlockPos::new(portal.x, portal.y, max_along + 1)
+                };
+                if world.state(probe) != state {
+                    break;
+                }
+                max_along += 1;
+            }
+            let (center_pos, along_min, along_max, perp_min, perp_max) = if axis == "x" {
+                (
+                    Vec3::new(
+                        f64::from(min_along + max_along + 1) / 2.0,
+                        f64::from(portal.y),
+                        f64::from(portal.z) + 0.5,
+                    ),
+                    f64::from(min_along) + 0.3,
+                    f64::from(max_along + 1) - 0.3,
+                    f64::from(portal.z) + 0.3,
+                    f64::from(portal.z + 1) - 0.3,
+                )
+            } else {
+                (
+                    Vec3::new(
+                        f64::from(portal.x) + 0.5,
+                        f64::from(portal.y),
+                        f64::from(min_along + max_along + 1) / 2.0,
+                    ),
+                    f64::from(min_along) + 0.3,
+                    f64::from(max_along + 1) - 0.3,
+                    f64::from(portal.x) + 0.3,
+                    f64::from(portal.x + 1) - 0.3,
+                )
+            };
+            return find_collision_free_portal_position(
+                &world, center_pos, axis, along_min, along_max, perp_min, perp_max,
+            );
+        }
+
+        let mut handles: HashMap<ChunkPos, crate::world::ChunkHandle> = HashMap::new();
+        // Load every chunk needed for the ±16 block creation spiral and its frame margins,
+        // one await at a time (never holding a chunk lock across await points).
+        let min_cx = (block.x - 20) >> 4;
+        let max_cx = (block.x + 20) >> 4;
+        let min_cz = (block.z - 20) >> 4;
+        let max_cz = (block.z + 20) >> 4;
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let cp = ChunkPos::new(cx, cz);
+                if let Ok(handle) = chunks.get_or_load_chunk(cp).await {
+                    handles.insert(cp, handle);
+                }
+            }
+        }
+        let Some(center_handle) = handles
+            .get(&center)
+            .cloned()
+            .or_else(|| chunks.get_loaded_sync(center))
+        else {
+            return fallback;
+        };
+        let (min_y, max_y, logical_height) = {
+            let chunk = center_handle.read().expect("chunk lock poisoned");
+            let min_y = chunk.min_y();
+            let max_y = chunk.max_y();
+            let logical = self
+                .dimensions
+                .get(dim)
+                .map(|d| d.dimension_type.logical_height)
+                .unwrap_or(max_y - min_y);
+            (min_y, max_y, logical)
+        };
+        let mut world = LoadedBlocks {
+            handles: &handles,
+            chunks: &chunks,
+            motion_cache: HashMap::new(),
+        };
+
+        let axis = source_axis;
+        let (dir, perp) = if axis == "x" {
+            ((1, 0), (0, 1))
+        } else {
+            ((0, 1), (-1, 0))
+        };
+        let max_placeable_y = max_y.min(min_y + logical_height - 1);
+
+        let mut closest_full: Option<(i64, BlockPos)> = None;
+        let mut closest_partial: Option<(i64, BlockPos)> = None;
+        for (cx, cz) in spiral_columns(block, 16) {
+            let height = max_placeable_y.min(world.motion_blocking_y(cx, cz, min_y));
+            let mut y = height;
+            while y >= min_y {
+                let pos = BlockPos::new(cx, y, cz);
+                if can_portal_replace_block(world.state(pos)) {
+                    let first_empty_y = y;
+                    while y > min_y
+                        && can_portal_replace_block(world.state(BlockPos::new(cx, y - 1, cz)))
+                    {
+                        y -= 1;
+                    }
+                    if y + 4 <= max_placeable_y {
+                        let delta_y = first_empty_y - y;
+                        if delta_y <= 0 || delta_y >= 3 {
+                            let base = BlockPos::new(cx, y, cz);
+                            if can_host_frame(&world, base, dir, perp, 0) {
+                                let dx = i64::from(cx - block.x);
+                                let dy = i64::from(y - block.y);
+                                let dz = i64::from(cz - block.z);
+                                let distance = dx * dx + dy * dy + dz * dz;
+                                if can_host_frame(&world, base, dir, perp, -1)
+                                    && can_host_frame(&world, base, dir, perp, 1)
+                                    && closest_full.is_none_or(|(d, _)| distance < d)
+                                {
+                                    closest_full = Some((distance, base));
+                                }
+                                if closest_full.is_none()
+                                    && closest_partial.is_none_or(|(d, _)| distance < d)
+                                {
+                                    closest_partial = Some((distance, base));
+                                }
+                            }
+                        }
+                    }
+                }
+                y -= 1;
+            }
+        }
+
+        let base = if let Some((_, base)) = closest_full.or(closest_partial) {
+            base
+        } else {
+            // Paper fallback: build at the clamped approximate y and clear a small platform.
+            let max_start_y = max_placeable_y - 9;
+            if max_start_y < min_y + 1 {
+                return fallback;
+            }
+            let min_start_y = (min_y + 1).max(70).min(max_start_y);
+            let base = BlockPos::new(
+                block.x - dir.0,
+                block.y.clamp(min_start_y, max_start_y),
+                block.z - dir.1,
+            );
+            for box_offset in -1..2 {
+                for width in 0..2 {
+                    for height in -1..3 {
+                        let pos = BlockPos::new(
+                            base.x + dir.0 * width + perp.0 * box_offset,
+                            base.y + height,
+                            base.z + dir.1 * width + perp.1 * box_offset,
+                        );
+                        let state = if height < 0 { obsidian } else { 0 };
+                        self.set_world_block_in(dim, pos, state).await;
+                    }
+                }
+            }
+            base
+        };
+
+        // Paper frame placement: 4x5 obsidian frame with a 2x3 portal interior matching axis.
+        for width in -1..3 {
+            for height in -1..4 {
+                if width == -1 || width == 2 || height == -1 || height == 3 {
+                    let pos = BlockPos::new(
+                        base.x + dir.0 * width,
+                        base.y + height,
+                        base.z + dir.1 * width,
+                    );
+                    self.set_world_block_in(dim, pos, obsidian).await;
+                }
+            }
+        }
+        let portal_state = if axis == "x" { ids[0] } else { ids[1] };
+        for width in 0..2 {
+            for height in 0..3 {
+                let pos = BlockPos::new(
+                    base.x + dir.0 * width,
+                    base.y + height,
+                    base.z + dir.1 * width,
+                );
+                self.set_world_block_in(dim, pos, portal_state).await;
+            }
+        }
+
+        let (center_pos, along_min, along_max, perp_min, perp_max) = if axis == "x" {
+            (
+                Vec3::new(
+                    f64::from(base.x) + 1.0,
+                    f64::from(base.y),
+                    f64::from(base.z) + 0.5,
+                ),
+                f64::from(base.x) + 0.3,
+                f64::from(base.x + 2) - 0.3,
+                f64::from(base.z) + 0.3,
+                f64::from(base.z + 1) - 0.3,
+            )
+        } else {
+            (
+                Vec3::new(
+                    f64::from(base.x) + 0.5,
+                    f64::from(base.y),
+                    f64::from(base.z) + 1.0,
+                ),
+                f64::from(base.z) + 0.3,
+                f64::from(base.z + 2) - 0.3,
+                f64::from(base.x) + 0.3,
+                f64::from(base.x + 1) - 0.3,
+            )
+        };
+        find_collision_free_portal_position(
+            &world, center_pos, axis, along_min, along_max, perp_min, perp_max,
+        )
+    }
+}
+
+struct LoadedBlocks<'a> {
+    handles: &'a HashMap<ChunkPos, crate::world::ChunkHandle>,
+    chunks: &'a crate::world::ChunkManager,
+    motion_cache: HashMap<u32, bool>,
+}
+
+impl LoadedBlocks<'_> {
+    fn state(&self, pos: BlockPos) -> u32 {
+        let cp = pos.chunk_pos();
+        let Some(handle) = self
+            .handles
+            .get(&cp)
+            .cloned()
+            .or_else(|| self.chunks.get_loaded_sync(cp))
+        else {
+            return 0;
+        };
+        let (lx, _, lz) = pos.section_local();
+        handle.read().expect("chunk lock poisoned").get_block(
+            usize::from(lx),
+            pos.y,
+            usize::from(lz),
+        )
+    }
+
+    /// Vanilla `MOTION_BLOCKING` height: one past the highest block that blocks motion or is a
+    /// fluid (`blocks_motion_in_heightmap` tag or fluid state).
+    fn motion_blocking_y(&mut self, x: i32, z: i32, fallback_min_y: i32) -> i32 {
+        let cp = ChunkPos::new(x >> 4, z >> 4);
+        let Some(handle) = self
+            .handles
+            .get(&cp)
+            .cloned()
+            .or_else(|| self.chunks.get_loaded_sync(cp))
+        else {
+            return fallback_min_y;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        let regs = GameRegistries::global();
+        let tags = crate::core::TagRegistry::global();
+        let lx = (x & 15) as usize;
+        let lz = (z & 15) as usize;
+        let min_y = chunk.min_y();
+        for y in (min_y..chunk.max_y()).rev() {
+            let state = chunk.get_block(lx, y, lz);
+            if state == 0 {
+                continue;
+            }
+            let fluid = regs.is_fluid_state(state);
+            let motion = *self.motion_cache.entry(state).or_insert_with(|| {
+                regs.block_name_static_from_state(state)
+                    .is_some_and(|name| {
+                        tags.has_block_tag("minecraft:blocks_motion_in_heightmap", name)
+                    })
+            });
+            if fluid || motion {
+                return y + 1;
+            }
+        }
+        min_y
+    }
+}
+
+// NetherPortalBlock scales the 128-block search only when entering the Nether.
+// Portal creation retains its independent 16-block radius.
+fn portal_search_radius(dim: &str, scale: f64) -> i32 {
+    if dim == DIM_THE_NETHER && scale.is_finite() && scale >= 1. {
+        (128. / scale) as i32
+    } else {
+        128
+    }
+}
+
+async fn nearby_portal(
+    chunks: &ChunkManager,
+    block: BlockPos,
+    radius: i32,
+    ids: [u32; 2],
+    obsidian: u32,
+) -> crate::world::Result<Option<(BlockPos, &'static str)>> {
+    let mut nearest = None;
+    let mut best = (i64::MAX, i32::MAX);
+    let mut columns = Vec::new();
+    for cz in ((block.z - radius) >> 4)..=((block.z + radius) >> 4) {
+        columns.clear();
+        for cx in ((block.x - radius) >> 4)..=((block.x + radius) >> 4) {
+            columns.push(ChunkPos::new(cx, cz));
+        }
+        for handle in chunks.existing_for_search(&columns).await? {
+            let chunk = handle.read().expect("chunk lock poisoned");
+            for (index, section) in chunk.sections().iter().enumerate() {
+                if !section.blocks().maybe_has(|s| ids.contains(&s)) {
+                    continue;
+                }
+                let bottom = chunk.min_y() + index as i32 * 16;
                 for x in 0..16 {
+                    let wx = chunk.pos().x * 16 + x as i32;
+                    if wx.abs_diff(block.x) > radius as u32 {
+                        continue;
+                    }
                     for z in 0..16 {
-                        for y in chunk.min_y() + 1..chunk.max_y() - 1 {
+                        let wz = chunk.pos().z * 16 + z as i32;
+                        if wz.abs_diff(block.z) > radius as u32 {
+                            continue;
+                        }
+                        for y in bottom..bottom + 16 {
                             let state = chunk.get_block(x, y, z);
                             if !ids.contains(&state)
                                 || chunk.get_block(x, y - 1, z) != obsidian
@@ -792,56 +1196,219 @@ impl ServerLevel {
                             {
                                 continue;
                             }
-                            let wx = pos.x * 16 + x as i32;
-                            let wz = pos.z * 16 + z as i32;
-                            let dx = i64::from(wx - block.x);
-                            let dz = i64::from(wz - block.z);
-                            let dy = i64::from(y - block.y);
-                            let distance = dx * dx + dy * dy + dz * dz;
-                            if distance < shortest {
-                                shortest = distance;
-                                nearest = Some(BlockPos::new(wx, y, wz));
+                            let dist = [wx - block.x, wz - block.z, y - block.y]
+                                .map(|d| i64::from(d).pow(2))
+                                .into_iter()
+                                .sum::<i64>();
+                            if (dist, y) < best {
+                                best = (dist, y);
+                                nearest = Some((
+                                    BlockPos::new(wx, y, wz),
+                                    if state == ids[0] { "x" } else { "z" },
+                                ));
                             }
                         }
                     }
                 }
             }
         }
-        let at = if let Some(portal) = nearest {
-            portal
-        } else {
-            let (min, max) = {
-                let chunk = handle.read().expect("chunk lock poisoned");
-                (chunk.min_y() + 2, chunk.max_y() - 6)
-            };
-            let base = BlockPos::new(
-                block.x.clamp(center.x * 16 + 2, center.x * 16 + 12),
-                block.y.clamp(min, max),
-                block.z.clamp(center.z * 16 + 2, center.z * 16 + 13),
+    }
+    Ok(nearest)
+}
+
+fn can_portal_replace_block(state: u32) -> bool {
+    if state == 0 {
+        return true;
+    }
+    !GameRegistries::global().is_fluid_state(state)
+        && crate::world::BlockLightTable::global().is_replaceable(state)
+}
+
+fn is_portal_floor_solid(state: u32) -> bool {
+    if state == 0 || GameRegistries::global().is_fluid_state(state) {
+        return false;
+    }
+    crate::world::BlockLightTable::global().is_solid(state)
+}
+
+fn can_host_frame(
+    world: &LoadedBlocks<'_>,
+    origin: BlockPos,
+    dir: (i32, i32),
+    perp: (i32, i32),
+    offset: i32,
+) -> bool {
+    for width in -1..3 {
+        for height in -1..4 {
+            let pos = BlockPos::new(
+                origin.x + dir.0 * width + perp.0 * offset,
+                origin.y + height,
+                origin.z + dir.1 * width + perp.1 * offset,
             );
-            for dx in -2..=3 {
-                for dz in -2..=2 {
-                    for dy in -1..=3 {
-                        let state = if dy == -1
-                            || dz == 0 && (dx == -1 || dx == 2 || dy == 3) && (-1..=2).contains(&dx)
-                        {
-                            obsidian
-                        } else if dz == 0 && (0..=1).contains(&dx) && dy < 3 {
-                            ids[0]
-                        } else {
-                            0
-                        };
-                        self.set_world_block_in(dim, base.offset(dx, dy, dz), state)
-                            .await;
-                    }
+            let state = world.state(pos);
+            if height < 0 {
+                if !is_portal_floor_solid(state) {
+                    return false;
+                }
+            } else if !can_portal_replace_block(state) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn spiral_columns(center: BlockPos, radius: i32) -> Vec<(i32, i32)> {
+    let directions = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+    let mut out = Vec::with_capacity(((radius * 2 + 1) * (radius * 2 + 1)) as usize);
+    let mut cursor_x = center.x;
+    let mut cursor_z = center.z + 1;
+    let legs = 4 * radius;
+    let mut leg = -1i32;
+    let mut leg_size = 0i32;
+    let mut leg_index = 0i32;
+    loop {
+        let d = directions[((leg + 4) % 4) as usize];
+        cursor_x += d.0;
+        cursor_z += d.1;
+        if leg_index >= leg_size {
+            if leg >= legs {
+                break;
+            }
+            leg += 1;
+            leg_index = 0;
+            leg_size = leg / 2 + 1;
+        }
+        leg_index += 1;
+        out.push((cursor_x, cursor_z));
+    }
+    out
+}
+
+fn portal_collides(world: &LoadedBlocks<'_>, bottom_center: Vec3) -> bool {
+    const HALF_WIDTH: f64 = 0.3;
+    const HEIGHT: f64 = 1.8;
+    let body = crate::core::Aabb::new(
+        bottom_center.x - HALF_WIDTH,
+        bottom_center.y,
+        bottom_center.z - HALF_WIDTH,
+        bottom_center.x + HALF_WIDTH,
+        bottom_center.y + HEIGHT,
+        bottom_center.z + HALF_WIDTH,
+    );
+    let min_x = body.min_x.floor() as i32;
+    let max_x = (body.max_x - 1.0e-7).floor() as i32;
+    let min_y = body.min_y.floor() as i32;
+    let max_y = (body.max_y - 1.0e-7).floor() as i32;
+    let min_z = body.min_z.floor() as i32;
+    let max_z = (body.max_z - 1.0e-7).floor() as i32;
+    let regs = GameRegistries::global();
+    for x in min_x..=max_x {
+        for y in min_y..=max_y {
+            for z in min_z..=max_z {
+                let pos = BlockPos::new(x, y, z);
+                let state = world.state(pos);
+                if state == 0 {
+                    continue;
+                }
+                let name = regs.block_name_static_from_state(state).unwrap_or("");
+                if let Some(block_box) =
+                    crate::world::placement::block_collision_aabb(name, state, pos)
+                    && body.intersects(&block_box)
+                {
+                    return true;
                 }
             }
-            base
-        };
-        Vec3::new(
-            f64::from(at.x) + 0.5,
-            f64::from(at.y),
-            f64::from(at.z) + 0.5,
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_collision_free_portal_position(
+    world: &LoadedBlocks<'_>,
+    center: Vec3,
+    axis: &str,
+    along_min: f64,
+    along_max: f64,
+    perp_min: f64,
+    perp_max: f64,
+) -> Vec3 {
+    let (along, perp) = if axis == "x" {
+        (center.x, center.z)
+    } else {
+        (center.z, center.x)
+    };
+    let mut candidates = Vec::new();
+    for da in [0.0, 0.4, -0.4, 0.7, -0.7] {
+        for dp in [0.0, 0.2, -0.2] {
+            let a = (along + da).clamp(along_min, along_max);
+            let p = (perp + dp).clamp(perp_min, perp_max);
+            let pos = if axis == "x" {
+                Vec3::new(a, center.y, p)
+            } else {
+                Vec3::new(p, center.y, a)
+            };
+            candidates.push(pos);
+        }
+    }
+    candidates.sort_by(|a, b| {
+        let da = (a.x - center.x).powi(2) + (a.z - center.z).powi(2);
+        let db = (b.x - center.x).powi(2) + (b.z - center.z).powi(2);
+        da.total_cmp(&db)
+    });
+    for candidate in candidates {
+        if !portal_collides(world, candidate) {
+            return candidate;
+        }
+    }
+    center
+}
+
+#[cfg(test)]
+mod portal_search_tests {
+    use super::*;
+    #[tokio::test]
+    async fn scaled_search_reads_saved_portals_without_generating_the_search_square() {
+        assert_eq!(portal_search_radius(DIM_THE_NETHER, 8.), 16);
+        assert_eq!(portal_search_radius(DIM_OVERWORLD, 1.), 128);
+        let dir = std::env::temp_dir().join(format!("zc_portal_{}", uuid::Uuid::new_v4()));
+        let chunks = ChunkManager::with_region_dir(
+            dir.clone(),
+            Arc::new(crate::world::SuperflatGenerator::default()),
         )
+        .unwrap();
+        let regs = GameRegistries::global();
+        let obsidian = regs.block_state_id("minecraft:obsidian").unwrap();
+        let portal = regs.block_state_id("minecraft:nether_portal").unwrap();
+        let origin = BlockPos::new(0, 80, 0);
+        for x in [-128, 129] {
+            let pos = BlockPos::new(x, 80, 0);
+            let cp = pos.chunk_pos();
+            let chunk = chunks.get_or_load_chunk(cp).await.unwrap();
+            for (y, id) in [(79, obsidian), (80, portal), (81, portal)] {
+                chunk
+                    .write()
+                    .unwrap()
+                    .set_block((x & 15) as usize, y, 0, id);
+            }
+            chunks.unload_chunk(cp).await.unwrap();
+        }
+        let ids = [portal, portal];
+        assert!(
+            nearby_portal(&chunks, origin, 16, ids, obsidian)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            nearby_portal(&chunks, origin, 128, ids, obsidian)
+                .await
+                .unwrap(),
+            Some((BlockPos::new(-128, 80, 0), "x"))
+        );
+        assert_eq!(chunks.loaded_chunk_count_sync(), 0);
+        chunks.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

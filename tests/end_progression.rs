@@ -504,6 +504,9 @@ async fn lit_nether_portal_has_a_safe_landing_and_returns_to_the_source_portal()
     assert_eq!(level.entity_dimension(1), DIM_THE_NETHER);
     confirm_arrival(&level, &handle, 1);
     let landed = level.entity_position(1).unwrap();
+    // Destination portal lands on the superflat MOTION_BLOCKING surface, not the old
+    // hardcoded/approximate y clamped placement.
+    assert_eq!(landed.y, -48.0);
     let hub = landed.block_pos();
     assert_eq!(
         level
