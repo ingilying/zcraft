@@ -259,13 +259,13 @@ def check_powder_snow(console):
 
 def physics_scene(console, case):
     console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
-    console.command("tick freeze", "forceload add 0 0", "forceload add 1024 0")
-    for x in (2, 1026):
+    console.command("tick freeze", "forceload add -16 0 16 16", "forceload add 1024 0")
+    for x, z in [(-1, 2), (2, 2), (16, 2), (2, 16), (1026, 2)]:
         for _ in range(100):
-            if "[Server] READY" in console.command(f"execute if loaded {x} 80 2 run say READY"):
+            if "[Server] READY" in console.command(f"execute if loaded {x} 80 {z} run say READY"):
                 break
         else:
-            raise RuntimeError(f"Missing physics chunk at {x}")
+            raise RuntimeError(f"Missing physics chunk at {x}, {z}")
     commands = []
     for xyz, block, props in case["blocks"]:
         state = ",".join(f"{k}={v}" for k, v in props.items())

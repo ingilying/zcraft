@@ -318,7 +318,7 @@ fn resolve(
     let can_step = step > 0. && (grounded || delta.y < 0.) && (delta.x != 0. || delta.z != 0.);
     let swept = Aabb::new(
         body.min_x + delta.x.min(0.),
-        body.min_y + delta.y.min(0.),
+        body.min_y + delta.y.min(if can_step { -1e-5 } else { 0. }),
         body.min_z + delta.z.min(0.),
         body.max_x + delta.x.max(0.),
         body.max_y + delta.y.max(if can_step { step } else { 0. }),
@@ -340,15 +340,18 @@ fn resolve(
         // Paper Entity.collide tries the lowest height that improves horizontal progress.
         let base_y = if landed { moved.y } else { 0. };
         let base = offset_aabb(body, 0., base_y, 0.);
-        let mut heights: SmallVec<[f64; 8]> = boxes
+        // Moonrise.calculateStepHeights uses both faces, in float precision.
+        // A grounded jump under an overhang may make progress at height zero.
+        let mut heights: SmallVec<[f32; 8]> = boxes
             .iter()
-            .map(|b| b.max_y - base.min_y)
-            .filter(|&h| h > EPS && h <= step + EPS)
+            .flat_map(|b| [b.min_y, b.max_y])
+            .map(|y| (y - base.min_y) as f32)
+            .filter(|&h| h >= 0. && h != moved.y as f32 && h <= step as f32)
             .collect();
-        heights.sort_unstable_by(f64::total_cmp);
+        heights.sort_unstable_by(f32::total_cmp);
         heights.dedup();
         for height in heights {
-            let candidate = sweep(base, Vec3::new(delta.x, height, delta.z), &boxes);
+            let candidate = sweep(base, Vec3::new(delta.x, f64::from(height), delta.z), &boxes);
             if candidate.x * candidate.x + candidate.z * candidate.z
                 > moved.x * moved.x + moved.z * moved.z
             {
@@ -583,6 +586,40 @@ mod tests {
             assert!((result.delta.x - 1.2).abs() < EPS);
             result.stop_blocked_axes(&mut velocity);
             assert_eq!(velocity, Vec3::new(0., -0.2, 0.1));
+        }
+    }
+
+    #[test]
+    fn low_overhang_allows_level_progress_but_not_an_obstructed_step() {
+        let body = Aabb::new(0.2, 0., 0.2, 0.8, 1.8, 0.8);
+        for slab in [false, true] {
+            let hit = resolve(body, Vec3::new(1., 0.3, 0.), 0.6, true, |p| {
+                match (p.x, p.y, p.z) {
+                    (_, -1, 0) | (1, 2, 0) => &FULL_BLOCK,
+                    (1, 0, 0) if slab => &SLAB,
+                    _ => &[],
+                }
+            });
+            assert_eq!(hit.horizontal_collision, slab);
+            assert_eq!(hit.vertical_collision, !slab);
+            assert!(!hit.on_ground);
+            assert!((hit.delta.x - if slab { 0.2 } else { 1. }).abs() < EPS);
+            assert_eq!(hit.delta.y, if slab { 0.3 } else { 0. });
+        }
+    }
+
+    #[test]
+    fn diagonal_corner_clips_the_second_axis_at_chunk_seams() {
+        for (x, z, dx, dz, wall_x, expected_x, expected_z) in [
+            (15.5, 13.5, 1., 1., 16, 1., 0.375),
+            (0.5, 12.5, -2., 2.1, -1, -0.375, 2.1),
+        ] {
+            let body = Aabb::new(x - 0.125, 80.5, z - 0.125, x + 0.125, 80.75, z + 0.125);
+            let hit = resolve_aabb_movement(body, Vec3::new(dx, -0.04, dz), |pos| {
+                pos == BlockPos::new(wall_x, 80, 14)
+            });
+            assert_eq!(hit.delta, Vec3::new(expected_x, -0.04, expected_z));
+            assert!(hit.horizontal_collision && !hit.on_ground && !hit.vertical_collision);
         }
     }
 

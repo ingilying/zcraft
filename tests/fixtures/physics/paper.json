@@ -7,6 +7,8 @@
   {"tick": 1, "name": "lily", "position": [8.5, 80.25375, 10.5], "velocity": [0.0, -0.03920000076293945, 0.0], "grounded": false},
   {"tick": 1, "name": "wet_slab", "position": [11.5, 81.16, 10.5], "velocity": [0.0, -0.03920000076293945, 0.0], "grounded": false},
   {"tick": 1, "name": "powder", "position": [14.5, 81.16, 10.5], "velocity": [0.0, -0.03920000076293945, 0.0], "grounded": false},
+  {"tick": 1, "name": "corner_x", "position": [16.5, 80.46, 13.875], "velocity": [0.9800000190734863, -0.03920000076293945, 0.0], "grounded": false},
+  {"tick": 1, "name": "corner_z", "position": [0.125, 80.46, 14.6], "velocity": [0.0, -0.03920000076293945, 2.0580000400543215], "grounded": false},
   {"tick": 1, "name": "warp", "position": [1026.55, 81.16, 6.5], "velocity": [0.04900000095367432, -0.03920000076293945, 0.0], "grounded": false},
   {"tick": 2, "name": "floor", "position": [2.5, 81.08079999923706, 2.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
   {"tick": 2, "name": "slab", "position": [6.5, 80.58079999923706, 2.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
@@ -16,6 +18,8 @@
   {"tick": 2, "name": "lily", "position": [8.5, 80.17454999923706, 10.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
   {"tick": 2, "name": "wet_slab", "position": [11.5, 81.08079999923706, 10.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
   {"tick": 2, "name": "powder", "position": [14.5, 81.08079999923706, 10.5], "velocity": [0.0, -0.0776160022583008, 0.0], "grounded": false},
+  {"tick": 2, "name": "corner_x", "position": [17.480000019073486, 80.38079999923706, 13.875], "velocity": [0.9604000373840336, -0.0776160022583008, 0.0], "grounded": false},
+  {"tick": 2, "name": "corner_z", "position": [0.125, 80.38079999923706, 16.658000040054322], "velocity": [0.0, -0.0776160022583008, 2.016840078506471], "grounded": false},
   {"tick": 2, "name": "warp", "position": [1026.5990000009535, 81.08079999923706, 6.5], "velocity": [0.04802000186920168, -0.0776160022583008, 0.0], "grounded": false},
   {"tick": 3, "name": "floor", "position": [2.5, 81.0, 2.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
   {"tick": 3, "name": "slab", "position": [6.5, 80.5, 2.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
@@ -25,5 +29,7 @@
   {"tick": 3, "name": "lily", "position": [8.5, 80.09375, 10.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
   {"tick": 3, "name": "wet_slab", "position": [11.5, 81.0, 10.5], "velocity": [0.0, 0.0, 0.0], "grounded": true},
   {"tick": 3, "name": "powder", "position": [14.5, 80.96318399697876, 10.5], "velocity": [0.0, -0.115263684456482, 0.0], "grounded": false},
+  {"tick": 3, "name": "corner_x", "position": [18.44040005645752, 80.26318399697875, 13.875], "velocity": [0.9411920549545298, -0.115263684456482, 0.0], "grounded": false},
+  {"tick": 3, "name": "corner_z", "position": [0.125, 80.26318399697875, 18.674840118560795], "velocity": [0.0, -0.115263684456482, 1.976503315404513], "grounded": false},
   {"tick": 3, "name": "warp", "position": [1026.6470200028227, 81.0, 6.5], "velocity": [0.028235763938408022, 0.0, 0.0], "grounded": true}
 ]

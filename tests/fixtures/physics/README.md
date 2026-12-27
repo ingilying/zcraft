@@ -2,9 +2,9 @@
 
 Captured with Java 25 and the local Paper 26.3 bundler (SHA-256
 `d71528a1aaa1206b8cf50687fc1fa006b9123aed731316841fe93c0df115561e`).
-The source checkout was at `98df9e0251`. Three independent launches produced identical JSON for all 27 samples.
+The source checkout was at `98df9e0251`. The 33 samples cover three ticks for each of eleven probes.
 
-The driver freezes a fresh flat overworld (seed 42), force-loads chunks (0,0)
+The driver freezes a fresh flat overworld (seed 42), force-loads chunks (-1,0) through (1,1)
 and (64,0), and sets Spigot misc activation range to zero so items tick without
 players. All other game rules use the build defaults. Each sample reads Pos,
 Motion and OnGround after one tick step. The short trace ends at first landing,
@@ -13,7 +13,9 @@ after teleport so Paper's stationary-item ID-based update cadence cannot affect
 the trace. ZCraft applies the equivalent transform directly. Player teleport
 acknowledgements are tested separately in known_issues_regression.
 
-The nine probes include landing on a supported scaffold, rising through its
+Two diagonal probes hit corners across the positive and negative chunk seams.
+Equal horizontal components resolve X first. A larger Z component resolves Z first.
+Other probes include landing on a supported scaffold, rising through its
 underside, landing on a lily pad and a waterlogged top slab, and entering powder
 snow. After the item snapshots the live driver checks three armor stands
 starting at Y 91.2 with vertical velocity -0.4 above powder snow at Y 90.

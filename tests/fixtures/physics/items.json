@@ -16,6 +16,8 @@
     [[8, 80, 10], "lily_pad", {}],
     [[11, 80, 10], "stone_slab", {"type":"top","waterlogged":"true"}],
     [[14, 80, 10], "powder_snow", {}],
+    [[16, 80, 14], "stone", {}],
+    [[-1, 80, 14], "stone", {}],
     [[1026, 80, 6], "stone", {}]
   ],
   "items": [
@@ -27,6 +29,8 @@
     {"name":"lily","start":[8.5,80.29375,10.5]},
     {"name":"wet_slab","start":[11.5,81.2,10.5]},
     {"name":"powder","start":[14.5,81.2,10.5]},
+    {"name":"corner_x","start":[15.5,80.5,13.5],"velocity":[1.0,0.0,1.0]},
+    {"name":"corner_z","start":[0.5,80.5,12.5],"velocity":[-2.0,0.0,2.1]},
     {"name":"warp","start":[2.5,81.2,6.5],"tp":[1026.5,81.2,6.5],"velocity":[0.05,0.0,0.0]}
   ]
 }
