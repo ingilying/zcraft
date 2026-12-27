@@ -507,6 +507,7 @@ impl ServerLevel {
                 }
             }
             DamageKind::Generic
+            | DamageKind::Cramming
             | DamageKind::Drown
             | DamageKind::OnFire
             | DamageKind::InWall
@@ -535,6 +536,7 @@ impl ServerLevel {
                 }
             }
             DamageKind::Generic => "minecraft:generic",
+            DamageKind::Cramming => "minecraft:cramming",
             DamageKind::Drown => "minecraft:drown",
             DamageKind::Lava => "minecraft:lava",
             DamageKind::InFire => "minecraft:in_fire",

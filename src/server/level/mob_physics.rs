@@ -16,10 +16,7 @@ use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
 use crate::entity::physics::{
     CollisionContext, CollisionResult, LIVING_GRAVITY, VERTICAL_DRAG, offset_aabb,
 };
-use crate::entity::{
-    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, LivingStats, MobCore,
-    MoveIntent, Transform, Velocity,
-};
+use crate::entity::{Collider, EntityId, LivingStats, MobCore, MoveIntent, Transform, Velocity};
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockLightTable, BlockPathTypeTable};
 
@@ -39,50 +36,69 @@ impl ServerLevel {
         let mut expired = Vec::new();
         {
             let mut cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
-            for (ident, act, col, tf, velocity, core, intent, living, effects) in
-                self.entities.query_mut::<(
-                    &EntityIdentity,
-                    &ActivationState,
-                    &Collider,
-                    &mut Transform,
-                    &mut Velocity,
-                    &MobCore,
-                    &MoveIntent,
-                    Option<&mut LivingStats>,
-                    Option<&mut super::effects::MobMotionEffects>,
-                )>()
-            {
-                if ident.kind != EntityKind::Mob || !act.active {
-                    continue;
+            let grids = super::entity_push::PushGrid::collect(
+                &self.entities,
+                &mut cache,
+                &mut self.collision_counts,
+            );
+            let mut rng = rand::thread_rng();
+            for (dim, mut grid) in grids {
+                let cache = cache.for_dim(&dim);
+                for i in 0..grid.len() {
+                    let Some((id, mob)) = grid.actor(i) else {
+                        continue;
+                    };
+                    if mob {
+                        let Some((col, tf, velocity, core, intent, living, effects)) =
+                            self.entities.query_one_mut::<(
+                                &Collider,
+                                &mut Transform,
+                                &mut Velocity,
+                                &MobCore,
+                                &MoveIntent,
+                                &mut LivingStats,
+                                Option<&mut super::effects::MobMotionEffects>,
+                            )>(id)
+                        else {
+                            continue;
+                        };
+                        let effects = if let Some(effects) = effects {
+                            effects.0.retain_mut(|effect| {
+                                if effect.duration < 0 || effect.tick() {
+                                    return true;
+                                }
+                                expired.push((id, effect.effect_id));
+                                false
+                            });
+                            effects.0.as_slice()
+                        } else {
+                            &[]
+                        };
+
+                        step_mob(
+                            cache,
+                            id,
+                            *col,
+                            tf,
+                            velocity,
+                            core.mob_kind,
+                            *intent,
+                            effects,
+                            Some(living),
+                            &mut fall_damage,
+                        );
+                        grid.moved(
+                            i,
+                            tf.position,
+                            cache.is_loaded(tf.position.block_pos().chunk_pos())
+                                && !contact::climbable(cache.get_block(tf.position.block_pos())),
+                        );
+                    }
+                    if grid.push(i, &self.entities, rand::Rng::gen_ratio(&mut rng, 1, 4)) {
+                        self.hurt(id, None, crate::api::DamageKind::Cramming, 6.);
+                    }
                 }
-                if living.as_ref().is_some_and(|l| l.dead) {
-                    continue;
-                }
-                let effects = if let Some(effects) = effects {
-                    effects.0.retain_mut(|effect| {
-                        if effect.duration < 0 || effect.tick() {
-                            return true;
-                        }
-                        expired.push((ident.id, effect.effect_id));
-                        false
-                    });
-                    effects.0.as_slice()
-                } else {
-                    &[]
-                };
-                let dim = ident.dimension.clone();
-                step_mob(
-                    cache.for_dim(&dim),
-                    ident.id,
-                    *col,
-                    tf,
-                    velocity,
-                    core.mob_kind,
-                    *intent,
-                    effects,
-                    living,
-                    &mut fall_damage,
-                );
+                grid.save_counts(&mut self.collision_counts);
             }
         }
         for (id, effect) in expired {

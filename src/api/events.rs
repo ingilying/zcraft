@@ -216,6 +216,7 @@ pub enum DamageKind {
     Freeze,
     Explosion,
     LightningBolt,
+    Cramming,
 }
 
 /// Fired before damage is applied to a living entity. Listeners may alter `amount` or cancel.

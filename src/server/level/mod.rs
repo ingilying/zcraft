@@ -14,6 +14,8 @@ mod dimension;
 mod dragon;
 mod effects;
 mod entity_access;
+mod entity_push;
+pub use entity_push::{CollisionRule, CollisionTeam};
 mod environment;
 mod inventory;
 mod mob_ai;
@@ -442,6 +444,7 @@ pub struct ServerLevel {
     stroll_queue: ai_budget::WorkQueue,
     navigation_scratch: mob_ai::NavigationScratch,
     profile: profile::Profiler,
+    collision_counts: HashMap<EntityId, usize>,
     pub current_tick: u64,
     pub day_time: i64,
     pub level_data: LevelData,
@@ -510,6 +513,7 @@ impl ServerLevel {
             stroll_queue: Default::default(),
             navigation_scratch: Default::default(),
             profile: profile::Profiler::default(),
+            collision_counts: HashMap::new(),
             current_tick: 0,
             day_time: 1000,
             level_data: LevelData::default(),
