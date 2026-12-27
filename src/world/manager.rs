@@ -239,6 +239,7 @@ impl IoWorker {
 /// Async chunk manager handling caching, staged terrain reuse, deduplicated loading/generation,
 /// and disk persistence.
 pub struct ChunkManager {
+    pending_pistons: StdMutex<Vec<crate::core::BlockPos>>,
     chunks: RwLock<HashMap<ChunkPos, ChunkHandle>>,
     in_flight: StdMutex<HashMap<ChunkPos, Vec<oneshot::Sender<Result<ChunkHandle>>>>>,
     terrain_cache: RwLock<TerrainCache>,
@@ -251,9 +252,27 @@ pub struct ChunkManager {
 }
 
 impl ChunkManager {
+    pub(crate) fn queue_piston(&self, pos: crate::core::BlockPos) {
+        self.pending_pistons.lock().unwrap().push(pos);
+    }
+
+    pub(crate) fn take_pistons(&self) -> Vec<crate::core::BlockPos> {
+        std::mem::take(&mut *self.pending_pistons.lock().unwrap())
+    }
+
+    fn register_pistons(&self, chunk: &Chunk) {
+        if !chunk.piston_destinations.is_empty() {
+            self.pending_pistons
+                .lock()
+                .unwrap()
+                .extend(chunk.piston_destinations.keys().copied());
+        }
+    }
+
     /// Creates an in-memory-only `ChunkManager` (no disk persistence).
     pub fn in_memory(generator: Arc<dyn ChunkGenerator>) -> Self {
         Self {
+            pending_pistons: StdMutex::default(),
             chunks: RwLock::new(HashMap::new()),
             in_flight: StdMutex::new(HashMap::new()),
             terrain_cache: RwLock::new(TerrainCache::default()),
@@ -284,6 +303,7 @@ impl ChunkManager {
     ) -> Result<Self> {
         let io = IoWorker::spawn(region_dir, section_count, has_skylight)?;
         Ok(Self {
+            pending_pistons: StdMutex::default(),
             chunks: RwLock::new(HashMap::new()),
             in_flight: StdMutex::new(HashMap::new()),
             terrain_cache: RwLock::new(TerrainCache::default()),
@@ -833,6 +853,7 @@ impl ChunkManager {
             for (pos, chunk) in batch {
                 let handle = match guard.entry(pos) {
                     std::collections::hash_map::Entry::Vacant(e) => {
+                        self.register_pistons(&chunk);
                         let h = Arc::new(RwLock::new(chunk));
                         e.insert(Arc::clone(&h));
                         inserted_positions.insert(pos);
@@ -1063,11 +1084,10 @@ impl ChunkManager {
 
         let result = match loaded {
             Ok(chunk) => {
+                let mut chunks = self.chunks.write().expect("chunks lock poisoned");
+                self.register_pistons(&chunk);
                 let handle = Arc::new(RwLock::new(chunk));
-                self.chunks
-                    .write()
-                    .expect("chunks lock poisoned")
-                    .insert(pos, Arc::clone(&handle));
+                chunks.insert(pos, Arc::clone(&handle));
                 Ok(handle)
             }
             Err(e) => Err(e),

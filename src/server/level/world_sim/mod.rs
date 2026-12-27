@@ -353,7 +353,7 @@ impl ServerLevel {
         dim_id: &str,
         pos: BlockPos,
         block_state_id: u32,
-        piston_final: Option<u32>,
+        piston: Option<crate::world::chunk::PistonMove>,
     ) {
         if dim_id == "minecraft:the_nether"
             && GameRegistries::global()
@@ -385,7 +385,8 @@ impl ServerLevel {
             let mut chunk = handle.write().expect("chunk lock poisoned");
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
             if res.is_some() {
-                if let Some(state) = piston_final {
+                if let Some(state) = piston {
+                    chunks.queue_piston(pos);
                     chunk.piston_destinations.insert(pos, state);
                 }
                 sync_block_entity_for_block(

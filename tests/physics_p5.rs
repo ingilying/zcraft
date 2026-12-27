@@ -423,7 +423,14 @@ async fn piston_replace() {
                 let saved = chunk_to_nbt(&chunk, &RegistryAnvilMapper);
                 let loaded =
                     chunk_from_nbt(&saved, &RegistryAnvilMapper, chunk.sections().len()).unwrap();
-                assert_eq!(loaded.get_block(4, -48, 2), block("minecraft:stone"));
+                assert_eq!(loaded.get_block(4, -48, 2), chunk.get_block(4, -48, 2));
+                assert_eq!(
+                    chunk_to_nbt(&loaded, &RegistryAnvilMapper)
+                        .get_list("block_entities")
+                        .unwrap()
+                        .len(),
+                    2
+                );
                 assert_ne!(chunk.get_block(4, -48, 2), block("minecraft:stone"));
             }
             set(&mut level, 4, -48, 2, block("minecraft:diamond_block")).await;
@@ -521,4 +528,54 @@ async fn slime_launch_preserves_tangential_speed_and_piston_push_stops_at_wall()
     );
     let x = level.entity_position(pig).unwrap().x;
     assert!((x - 4.55).abs() < 1e-5, "wall clip {x}");
+}
+
+#[tokio::test]
+async fn reloaded_piston_finishes_only_its_remaining_half_step() {
+    let dir = std::env::temp_dir().join(format!("zc_piston_{}", Uuid::new_v4()));
+    let open = || {
+        let chunks = Arc::new(
+            ChunkManager::with_region_dir(dir.clone(), Arc::new(SuperflatGenerator::default()))
+                .unwrap(),
+        );
+        ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100)),
+            watch::channel(false).0,
+        )
+    };
+    let dest = BlockPos::new(4, -48, 2);
+    let piston = state(
+        "minecraft:piston",
+        &[("facing", "east"), ("extended", "false")],
+    );
+    let stone = block("minecraft:stone");
+    {
+        let (mut level, _h) = open();
+        set(&mut level, 2, -48, 2, piston).await;
+        set(&mut level, 3, -48, 2, stone).await;
+        set(&mut level, 1, -48, 2, block("minecraft:redstone_block")).await;
+        level.tick().await;
+        assert!(level.chunks.unload_chunk(dest.chunk_pos()).await.unwrap());
+    }
+    {
+        let (mut level, _h) = open();
+        level
+            .chunks
+            .get_or_load_chunk(dest.chunk_pos())
+            .await
+            .unwrap();
+        assert_eq!(
+            GameRegistries::global()
+                .block_name_static_from_state(level.get_world_block_sync(DIM_OVERWORLD, dest)),
+            Some("minecraft:moving_piston")
+        );
+        level.tick().await;
+        assert_eq!(level.get_world_block_sync(DIM_OVERWORLD, dest), stone);
+        set(&mut level, 4, -48, 2, 0).await;
+        level.tick().await;
+        assert_eq!(level.get_world_block_sync(DIM_OVERWORLD, dest), 0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

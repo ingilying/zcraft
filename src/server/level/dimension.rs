@@ -88,16 +88,6 @@ impl BlockEventQueue {
     }
 }
 
-/// In-flight piston block movement (`PistonMovingBlockEntity` progress 0..2).
-#[derive(Debug, Clone)]
-pub struct PistonMove {
-    pub source: BlockPos,
-    pub destination: BlockPos,
-    pub moved_state: u32,
-    pub movement: crate::core::Direction,
-    pub progress: u8,
-}
-
 /// Mutable per-dimension simulation state owned directly by a `DimensionWorld`.
 #[derive(Debug, Default)]
 pub struct DimensionRuntime {
@@ -112,8 +102,6 @@ pub struct DimensionRuntime {
     pub fluid_ticks: LevelTicks,
     /// Deduplicated FIFO block event queue (pistons, note blocks, chests, etc.).
     pub block_events: BlockEventQueue,
-    /// Moving piston block entities synced with chunk unload/reload state.
-    pub piston_moves: Vec<PistonMove>,
     /// Moonrise-style chunk ticket manager driving load levels and idle chunk unloading.
     pub tickets: TicketManager,
     /// Loaded furnaces/blast furnaces/smokers currently ticking in this dimension.

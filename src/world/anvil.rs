@@ -99,18 +99,32 @@ impl AnvilIdMapper for RegistryAnvilMapper {
     }
 }
 
+fn decode_piston(
+    tag: &NbtCompound,
+    mapper: &dyn AnvilIdMapper,
+    chunk: &Chunk,
+) -> Option<(crate::core::BlockPos, super::chunk::PistonMove)> {
+    let pos = crate::core::BlockPos::new(tag.get_int("x")?, tag.get_int("y")?, tag.get_int("z")?);
+    let (x, _, z) = pos.section_local();
+    if pos.chunk_pos() != chunk.pos()
+        || GameRegistries::global().block_name_static_from_state(chunk.get_block(
+            x.into(),
+            pos.y,
+            z.into(),
+        )) != Some("minecraft:moving_piston")
+    {
+        return None;
+    }
+    let facing = crate::core::Direction::from_id(tag.get_int("facing")?.try_into().ok()?)?;
+    let moved_state = mapper.block_state_from_nbt(tag.get_compound("blockState")?);
+    let mut mv =
+        super::chunk::PistonMove::new(moved_state, facing, tag.get_byte("extending")? != 0);
+    mv.progress = u8::from(tag.get_float("progress")? >= 0.5);
+    Some((pos, mv))
+}
+
 /// Serializes a `Chunk` into a standard MC 26.3 (`DataVersion = 5023`) Anvil root `NbtCompound`.
 pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
-    // Save a completed move without advancing the live world's animation.
-    // The runtime queue is intentionally not needed when reopening this chunk.
-    if !chunk.piston_destinations.is_empty() {
-        let mut snapshot = chunk.clone();
-        for (pos, state) in std::mem::take(&mut snapshot.piston_destinations) {
-            let (x, _, z) = pos.section_local();
-            snapshot.set_block(x.into(), pos.y, z.into(), state);
-        }
-        return chunk_to_nbt(&snapshot, mapper);
-    }
     let min_section_y = chunk.min_y() >> 4;
     let mut root = NbtCompound::new();
     root.insert("DataVersion", NbtTag::Int(WORLD_VERSION));
@@ -195,11 +209,33 @@ pub fn chunk_to_nbt(chunk: &Chunk, mapper: &dyn AnvilIdMapper) -> NbtCompound {
     heightmaps.insert("MOTION_BLOCKING", NbtTag::LongArray(hm_longs));
     root.insert("Heightmaps", NbtTag::Compound(heightmaps));
 
-    let be_list: Vec<NbtTag> = chunk
+    let mut be_list: Vec<NbtTag> = chunk
         .block_entities()
         .iter()
         .map(|(&pos, be)| NbtTag::Compound(be.to_nbt(pos)))
         .collect();
+    for (pos, mv) in &chunk.piston_destinations {
+        let mut tag = NbtCompound::new();
+        tag.insert("id", NbtTag::String("minecraft:piston".into()));
+        for (key, value) in [
+            ("x", pos.x),
+            ("y", pos.y),
+            ("z", pos.z),
+            ("facing", mv.facing as i32),
+        ] {
+            tag.insert(key, NbtTag::Int(value));
+        }
+        tag.insert(
+            "blockState",
+            NbtTag::Compound(mapper.block_state_to_nbt(mv.moved_state)),
+        );
+        tag.insert("progress", NbtTag::Float(f32::from(mv.progress) * 0.5));
+        tag.insert("extending", NbtTag::Byte(i8::from(mv.extending)));
+        let head = GameRegistries::global().block_name_static_from_state(mv.moved_state)
+            == Some("minecraft:piston_head");
+        tag.insert("source", NbtTag::Byte(i8::from(head)));
+        be_list.push(NbtTag::Compound(tag));
+    }
     root.insert("block_entities", NbtTag::List(be_list));
 
     let entity_list: Vec<NbtTag> = chunk
@@ -323,6 +359,12 @@ pub fn chunk_from_nbt(
     if let Some(be_list) = root.get_list("block_entities") {
         for tag in be_list {
             if let NbtTag::Compound(c) = tag
+                && c.get_string("id") == Some("minecraft:piston")
+            {
+                if let Some((pos, mv)) = decode_piston(c, mapper, &chunk) {
+                    chunk.piston_destinations.insert(pos, mv);
+                }
+            } else if let NbtTag::Compound(c) = tag
                 && let Some((pos, be)) = BlockEntity::from_nbt(c)
             {
                 chunk.set_block_entity(pos, be);

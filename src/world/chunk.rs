@@ -271,6 +271,36 @@ impl ChunkSection {
     }
 }
 
+/// Progress is measured in half-block steps. The chunk owns the authoritative
+/// state so unloading cannot leave a stale animation in the level.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PistonMove {
+    pub moved_state: u32,
+    pub facing: crate::core::Direction,
+    pub extending: bool,
+    pub progress: u8,
+}
+
+impl PistonMove {
+    pub fn new(moved_state: u32, facing: crate::core::Direction, extending: bool) -> Self {
+        Self {
+            moved_state,
+            facing,
+            extending,
+            progress: 0,
+        }
+    }
+}
+
+impl Chunk {
+    pub(crate) fn advance_piston(&mut self, pos: BlockPos) {
+        if let Some(mv) = self.piston_destinations.get_mut(&pos) {
+            mv.progress = 1;
+            self.dirty = true;
+        }
+    }
+}
+
 /// A full 16x(N*16)x16 chunk column (`net.minecraft.world.level.chunk.LevelChunk`).
 #[derive(Debug, Clone)]
 pub struct Chunk {
@@ -278,8 +308,8 @@ pub struct Chunk {
     min_y: i32,
     sections: Vec<ChunkSection>,
     block_entities: HashMap<BlockPos, BlockEntity>,
-    /// Final states of transient moving pistons. Cleared on any replacement.
-    pub(crate) piston_destinations: HashMap<BlockPos, u32>,
+    /// Moving piston block entities. Cleared on any replacement.
+    pub(crate) piston_destinations: HashMap<BlockPos, PistonMove>,
     dirty: bool,
     cached_packet: Option<Bytes>,
     /// Whether this chunk's dimension has skylight (`true` for Overworld, `false` for Nether/End).

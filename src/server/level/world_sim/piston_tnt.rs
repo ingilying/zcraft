@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use super::super::ServerLevel;
-use super::super::dimension::{BlockEvent, PistonMove};
+use super::super::dimension::BlockEvent;
 use super::interactions::set_prop;
 use crate::core::{Aabb, BlockPos, BlockStateTable, Direction, GameRegistries, Identifier, Vec3};
 use crate::entity::physics::resolve_block_movement;
@@ -11,6 +11,7 @@ use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, GameMode, LivingStats,
     PlayerState, PrimedTntBundle, PrimedTntData, Transform, Velocity,
 };
+use crate::world::chunk::PistonMove;
 
 /// Vanilla piston push limit.
 pub const MAX_PISTON_PUSH_BLOCKS: usize = 12;
@@ -243,14 +244,17 @@ impl ServerLevel {
                 self.set_world_block_in(dim, bpos, 0).await;
             }
             let moving = moving_piston_state(dir, is_sticky);
-            let mut moves = Vec::new();
             for (bpos, bst) in moved {
                 let destination = bpos.relative(dir);
                 if let Some(ms) = moving {
-                    self.set_world_block_in_inner(dim, destination, ms, Some(bst))
-                        .await;
+                    self.set_world_block_in_inner(
+                        dim,
+                        destination,
+                        ms,
+                        Some(PistonMove::new(bst, dir, true)),
+                    )
+                    .await;
                 }
-                moves.push((bpos, destination, bst));
             }
             let head_type = if is_sticky { "sticky" } else { "normal" };
             if let Some(head_state) = table.state_id(
@@ -263,20 +267,13 @@ impl ServerLevel {
             ) {
                 let destination = ev.pos.relative(dir);
                 if let Some(ms) = moving {
-                    self.set_world_block_in_inner(dim, destination, ms, Some(head_state))
-                        .await;
-                    moves.push((ev.pos, destination, head_state));
-                }
-            }
-            if let Some(dim_runtime) = self.dimensions.get_mut(dim) {
-                for (source, destination, moved_state) in moves {
-                    dim_runtime.runtime.piston_moves.push(PistonMove {
-                        source,
+                    self.set_world_block_in_inner(
+                        dim,
                         destination,
-                        moved_state,
-                        movement: dir,
-                        progress: 0,
-                    });
+                        ms,
+                        Some(PistonMove::new(head_state, dir, true)),
+                    )
+                    .await;
                 }
             }
             set_prop(&mut props, "extended", "true".to_owned());
@@ -309,24 +306,16 @@ impl ServerLevel {
                         self.set_world_block_in(dim, bpos, 0).await;
                     }
                     let moving = moving_piston_state(dir, true);
-                    let mut moves = Vec::new();
                     for (bpos, bst) in pulled {
                         let destination = bpos.relative(pull_dir);
                         if let Some(ms) = moving {
-                            self.set_world_block_in_inner(dim, destination, ms, Some(bst))
-                                .await;
-                        }
-                        moves.push((bpos, destination, bst));
-                    }
-                    if let Some(dim_runtime) = self.dimensions.get_mut(dim) {
-                        for (source, destination, moved_state) in moves {
-                            dim_runtime.runtime.piston_moves.push(PistonMove {
-                                source,
+                            self.set_world_block_in_inner(
+                                dim,
                                 destination,
-                                moved_state,
-                                movement: pull_dir,
-                                progress: 0,
-                            });
+                                ms,
+                                Some(PistonMove::new(bst, dir, false)),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -347,32 +336,32 @@ impl ServerLevel {
         let mut piston_deltas: std::collections::HashMap<(EntityId, usize), f64> =
             std::collections::HashMap::new();
         for dim in dims {
-            let moves = self
-                .dimensions
-                .get_mut(&dim)
-                .map(|d| std::mem::take(&mut d.runtime.piston_moves))
-                .unwrap_or_default();
-            if moves.is_empty() {
-                continue;
-            }
-            let mut remaining = Vec::new();
             let chunks = self.chunks_for_dimension(&dim);
-            for mut mv in moves {
-                // A replacement, unload or cancelled extension invalidates the move.
-                let Some(handle) = chunks.get_loaded_sync(mv.destination.chunk_pos()) else {
-                    continue;
-                };
-                if handle
-                    .read()
-                    .expect("chunk lock poisoned")
-                    .piston_destinations
-                    .get(&mv.destination)
-                    != Some(&mv.moved_state)
-                {
+            let mut seen = std::collections::HashSet::new();
+            for destination in chunks.take_pistons() {
+                if !seen.insert(destination) {
                     continue;
                 }
+                let Some(handle) = chunks.get_loaded_sync(destination.chunk_pos()) else {
+                    continue;
+                };
+                let Some(mv) = handle
+                    .read()
+                    .unwrap()
+                    .piston_destinations
+                    .get(&destination)
+                    .copied()
+                else {
+                    continue;
+                };
+                let movement = if mv.extending {
+                    mv.facing
+                } else {
+                    mv.facing.opposite()
+                };
+                let source = destination.relative(movement.opposite());
                 // Half-block progress step; vanilla uses two ticks per block.
-                let step = mv.movement.step();
+                let step = movement.step();
                 let delta = Vec3::new(
                     f64::from(step.0) * 0.5,
                     f64::from(step.1) * 0.5,
@@ -382,11 +371,11 @@ impl ServerLevel {
                 // The old destination-wide box pushed entities before contact.
                 let progress = f64::from(mv.progress);
                 let start = Vec3::new(
-                    f64::from(mv.source.x) + delta.x * progress,
-                    f64::from(mv.source.y) + delta.y * progress,
-                    f64::from(mv.source.z) + delta.z * progress,
+                    f64::from(source.x) + delta.x * progress,
+                    f64::from(source.y) + delta.y * progress,
+                    f64::from(source.z) + delta.z * progress,
                 );
-                let axis = match mv.movement.axis() {
+                let axis = match movement.axis() {
                     crate::core::Axis::X => 0,
                     crate::core::Axis::Y => 1,
                     crate::core::Axis::Z => 2,
@@ -497,16 +486,13 @@ impl ServerLevel {
                     tf.dirty = true;
                 }
 
-                mv.progress += 1;
-                if mv.progress >= 2 {
-                    self.set_world_block_in(&dim, mv.destination, mv.moved_state)
+                if mv.progress >= 1 {
+                    self.set_world_block_in(&dim, destination, mv.moved_state)
                         .await;
                 } else {
-                    remaining.push(mv);
+                    handle.write().unwrap().advance_piston(destination);
+                    chunks.queue_piston(destination);
                 }
-            }
-            if let Some(d) = self.dimensions.get_mut(&dim) {
-                d.runtime.piston_moves.extend(remaining);
             }
         }
     }
