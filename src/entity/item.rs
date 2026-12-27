@@ -30,6 +30,8 @@ pub struct ItemComponents {
     pub max_stack_size: Option<i32>,
     /// Anvil repair cost (`minecraft:repair_cost`).
     pub repair_cost: Option<i32>,
+    /// Vanilla fireworks component, including optional explosion descriptions.
+    pub fireworks: Option<Box<NbtCompound>>,
     /// Explicitly removed default component registry IDs (`DataComponentPatch` negative entries).
     pub removed_components: Vec<u32>,
     /// Lossless passthrough for unrecognized components received from untrusted/delimited codecs:
@@ -54,6 +56,7 @@ impl ItemComponents {
             custom_data: None,
             max_stack_size: None,
             repair_cost: None,
+            fireworks: None,
             removed_components: Vec::new(),
             raw_unknown: Vec::new(),
         }
@@ -72,6 +75,7 @@ impl ItemComponents {
             && self.custom_data.is_none()
             && self.max_stack_size.is_none()
             && self.repair_cost.is_none()
+            && self.fireworks.is_none()
             && self.removed_components.is_empty()
             && self.raw_unknown.is_empty()
     }
@@ -160,6 +164,9 @@ impl ItemComponents {
         }
         if let Some(max_stack) = self.max_stack_size {
             tag.insert("minecraft:max_stack_size", NbtTag::Int(max_stack));
+        }
+        if let Some(data) = &self.fireworks {
+            tag.insert("minecraft:fireworks", NbtTag::Compound((**data).clone()));
         }
         if let Some(cost) = self.repair_cost {
             tag.insert("minecraft:repair_cost", NbtTag::Int(cost));
@@ -265,6 +272,10 @@ impl ItemComponents {
             custom_data,
             max_stack_size,
             repair_cost,
+            fireworks: tag
+                .get_compound("minecraft:fireworks")
+                .cloned()
+                .map(Box::new),
             removed_components,
             raw_unknown: Vec::new(),
         }

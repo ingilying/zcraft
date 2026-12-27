@@ -44,7 +44,90 @@ const KNOWN_COMPONENTS: &[&str] = &[
     "minecraft:custom_data",
     "minecraft:max_stack_size",
     "minecraft:repair_cost",
+    "minecraft:fireworks",
 ];
+
+const FIREWORK_SHAPES: [&str; 5] = ["small_ball", "large_ball", "star", "creeper", "burst"];
+
+fn write_fireworks(w: &mut PacketWriter, data: &NbtCompound) {
+    w.write_varint(i32::from(
+        data.get_byte("flight_duration").unwrap_or(0) as u8
+    ));
+    let effects = data.get_list("explosions").unwrap_or_default();
+    w.write_varint(effects.len().min(256) as i32);
+    for effect in effects.iter().take(256) {
+        let empty = NbtCompound::new();
+        let effect = if let NbtTag::Compound(c) = effect {
+            c
+        } else {
+            &empty
+        };
+        let shape = effect.get_string("shape").unwrap_or("small_ball");
+        w.write_varint(
+            FIREWORK_SHAPES
+                .iter()
+                .position(|s| *s == shape)
+                .unwrap_or_default() as i32,
+        );
+        for key in ["colors", "fade_colors"] {
+            if let Some(NbtTag::IntArray(colors)) = effect.get(key) {
+                w.write_varint(colors.len() as i32);
+                for color in colors {
+                    w.write_i32(*color);
+                }
+            } else {
+                w.write_varint(0);
+            }
+        }
+        for key in ["has_trail", "has_twinkle"] {
+            w.write_bool(effect.get_byte(key).unwrap_or(0) != 0);
+        }
+    }
+}
+
+fn read_fireworks(r: &mut PacketReader<'_>) -> Result<NbtCompound> {
+    let mut data = NbtCompound::new();
+    let duration = r.read_varint()?;
+    let count = r.read_varint()?;
+    if !(0..=255).contains(&duration) || !(0..=256).contains(&count) {
+        return Err(ProtocolError::InvalidData(
+            "invalid fireworks component".into(),
+        ));
+    }
+    data.insert("flight_duration", NbtTag::Byte(duration as i8));
+    let mut effects = Vec::new();
+    for _ in 0..count {
+        let mut effect = NbtCompound::new();
+        let shape = FIREWORK_SHAPES
+            .get(r.read_varint()? as usize)
+            .ok_or_else(|| ProtocolError::InvalidData("invalid firework shape".into()))?;
+        effect.insert("shape", NbtTag::String((*shape).into()));
+        for key in ["colors", "fade_colors"] {
+            let n = r.read_varint()? as usize;
+            if n > r.remaining() / 4 {
+                return Err(ProtocolError::InvalidData(
+                    "invalid firework color count".into(),
+                ));
+            }
+            if n > 0 {
+                effect.insert(
+                    key,
+                    NbtTag::IntArray((0..n).map(|_| r.read_i32()).collect::<Result<Vec<_>>>()?),
+                );
+            }
+        }
+        for key in ["has_trail", "has_twinkle"] {
+            if r.read_bool()? {
+                effect.insert(key, NbtTag::Byte(1));
+            }
+        }
+        effects.push(NbtTag::Compound(effect));
+    }
+    if !effects.is_empty() {
+        data.insert("explosions", NbtTag::List(effects));
+    }
+    Ok(data)
+}
 
 impl ItemComponents {
     fn has_named_component(&self, name: &str) -> bool {
@@ -61,6 +144,7 @@ impl ItemComponents {
             "minecraft:custom_data" => self.custom_data.is_some(),
             "minecraft:max_stack_size" => self.max_stack_size.is_some(),
             "minecraft:repair_cost" => self.repair_cost.is_some(),
+            "minecraft:fireworks" => self.fireworks.is_some(),
             _ => false,
         }
     }
@@ -173,6 +257,14 @@ impl ItemComponents {
             "minecraft:repair_cost" => {
                 if let Some(cost) = self.repair_cost {
                     w.write_varint(cost.max(0));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            "minecraft:fireworks" => {
+                if let Some(data) = &self.fireworks {
+                    write_fireworks(w, data);
                     Ok(true)
                 } else {
                     Ok(false)
@@ -292,6 +384,7 @@ impl ItemComponents {
             "minecraft:repair_cost" => {
                 self.repair_cost = Some(r.read_varint()?);
             }
+            "minecraft:fireworks" => self.fireworks = Some(Box::new(read_fireworks(r)?)),
             _ => return Ok(false),
         }
         Ok(true)
@@ -522,6 +615,32 @@ mod tests {
         let decoded2 = ItemStack::decode_network_untrusted(&mut r2).unwrap();
         assert_eq!(decoded2, decoded);
         assert_eq!(r2.remaining(), 0);
+    }
+
+    #[test]
+    fn rocket_duration_and_explosions_roundtrip() {
+        let mut rocket = ItemStack::from_name("minecraft:firework_rocket", 1).unwrap();
+        let mut data = NbtCompound::new();
+        data.insert("flight_duration", NbtTag::Byte(3));
+        let mut star = NbtCompound::new();
+        star.insert("shape", NbtTag::String("star".into()));
+        star.insert("colors", NbtTag::IntArray(vec![0xabcdef]));
+        star.insert("has_trail", NbtTag::Byte(1));
+        data.insert("explosions", NbtTag::List(vec![NbtTag::Compound(star)]));
+        rocket.components_mut().fireworks = Some(Box::new(data));
+        let mut w = PacketWriter::new();
+        rocket.encode_network(&mut w);
+        assert_eq!(
+            ItemStack::decode_network_trusted(&mut PacketReader::new(w.as_slice())).unwrap(),
+            rocket
+        );
+        let mut w = PacketWriter::new();
+        rocket.encode_network_untrusted(&mut w);
+        assert_eq!(
+            ItemStack::decode_network_untrusted(&mut PacketReader::new(w.as_slice())).unwrap(),
+            rocket
+        );
+        assert_eq!(ItemStack::from_nbt(&rocket.to_nbt()).unwrap(), rocket);
     }
 
     #[test]

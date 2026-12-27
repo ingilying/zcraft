@@ -1361,7 +1361,14 @@ fn match_special_recipe(
                 }
             }
             if has_shell && fuel_count >= 1 {
-                ItemStack::from_name(result_item, *result_count)
+                let mut rocket = ItemStack::from_name(result_item, *result_count)?;
+                let mut data = crate::nbt::NbtCompound::new();
+                data.insert(
+                    "flight_duration",
+                    crate::nbt::NbtTag::Byte(fuel_count as i8),
+                );
+                rocket.components_mut().fireworks = Some(Box::new(data));
+                Some(rocket)
             } else {
                 None
             }
@@ -2065,6 +2072,26 @@ mod tests {
         assert_eq!(recipes.banner_duplicate_recipes().len(), 16);
         assert_eq!(recipes.special_recipes().len(), 7);
         assert_eq!(recipes.total_count(), 2042);
+
+        let powder = ItemStack::from_name("minecraft:gunpowder", 1).unwrap();
+        let paper = ItemStack::from_name("minecraft:paper", 1).unwrap();
+        let rocket = recipes
+            .match_crafting_stacks(
+                2,
+                2,
+                &[paper, powder.clone(), powder.clone(), powder],
+                &tags,
+            )
+            .unwrap();
+        assert_eq!(
+            rocket
+                .components()
+                .fireworks
+                .as_ref()
+                .unwrap()
+                .get_byte("flight_duration"),
+            Some(3)
+        );
 
         // Special recipe: combine two damaged diamond pickaxes.
         let mut pick1 = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
