@@ -121,7 +121,7 @@ enum PostMoveMode {
 
 // MoveIntent is a target velocity, not raw keyboard input. Preserve its
 // steady-state speed on stone, then apply Paper's friction ratio on ice.
-fn input_scale(grounded: bool, friction: f32) -> f64 {
+pub(in crate::server::level) fn input_scale(grounded: bool, friction: f32) -> f64 {
     if !grounded {
         return f64::from(0.02_f32);
     }
@@ -912,6 +912,121 @@ mod tests {
             assert_eq!(tf.on_ground, grounded);
             assert!(damage.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn ai_intent_ice_start_stop_jump_and_climb() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let start = Vec3::new(4.5, 80.0, 4.5);
+        let handle = chunks
+            .get_or_load_chunk(start.block_pos().chunk_pos())
+            .await
+            .unwrap();
+        let ice = GameRegistries::global()
+            .block_state_id("minecraft:ice")
+            .unwrap();
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        let ladder = GameRegistries::global()
+            .block_state_id("minecraft:ladder")
+            .unwrap();
+        let mut cache = OwnedChunkReadCache::new(chunks);
+
+        let run = |cache: &mut OwnedChunkReadCache,
+                   floor: u32,
+                   block: u32,
+                   intent: MoveIntent,
+                   ticks: usize| {
+            handle.write().unwrap().set_block(4, 79, 4, floor);
+            handle.write().unwrap().set_block(4, 80, 4, block);
+            let mut tf = Transform::new(start, 0., 0., true);
+            let mut velocity = Velocity(Vec3::ZERO);
+            let mut out = Vec::new();
+            for _ in 0..ticks {
+                step_mob(
+                    cache,
+                    1,
+                    Collider::for_mob(MobKind::Pig, false),
+                    &mut tf,
+                    &mut velocity,
+                    MobKind::Pig,
+                    intent,
+                    &[],
+                    None,
+                    &mut vec![],
+                );
+                out.push((tf.position, velocity.0, tf.on_ground));
+            }
+            out
+        };
+        let drive = MoveIntent {
+            velocity: Vec3::new(1., 0., 0.),
+            jump: false,
+        };
+        let ice_start = run(&mut cache, ice, 0, drive, 1);
+        let stone_start = run(&mut cache, stone, 0, drive, 1);
+        assert!(ice_start[0].1.x > 0. && ice_start[0].1.x < stone_start[0].1.x);
+        let ice_10 = run(&mut cache, ice, 0, drive, 10);
+        let stone_10 = run(&mut cache, stone, 0, drive, 10);
+        let stop = |cache: &mut OwnedChunkReadCache, floor: u32, v: f64| {
+            handle.write().unwrap().set_block(4, 79, 4, floor);
+            handle.write().unwrap().set_block(4, 80, 4, 0);
+            let mut tf = Transform::new(start, 0., 0., true);
+            let mut velocity = Velocity(Vec3::new(v, 0., 0.));
+            step_mob(
+                cache,
+                1,
+                Collider::for_mob(MobKind::Pig, false),
+                &mut tf,
+                &mut velocity,
+                MobKind::Pig,
+                MoveIntent::default(),
+                &[],
+                None,
+                &mut vec![],
+            );
+            velocity.0.x
+        };
+        let ice_stop = stop(&mut cache, ice, ice_start[0].1.x);
+        let stone_stop = stop(&mut cache, stone, stone_start[0].1.x);
+        assert!(ice_stop > 0. && ice_stop < ice_start[0].1.x);
+        assert!(ice_stop / ice_start[0].1.x > stone_stop / stone_start[0].1.x);
+        assert!(ice_10[9].1.x > stone_10[9].1.x);
+
+        // A jump intent starts with the vanilla 0.42 impulse.
+        let jump = run(
+            &mut cache,
+            ice,
+            0,
+            MoveIntent {
+                velocity: Vec3::ZERO,
+                jump: true,
+            },
+            1,
+        );
+        assert!((jump[0].1.y - 0.3332).abs() < 1e-6);
+
+        // Climbing a ladder caps descent at 0.15 blocks/tick.
+        handle.write().unwrap().set_block(4, 79, 4, stone);
+        handle.write().unwrap().set_block(4, 80, 4, ladder);
+        let mut tf = Transform::new(start, 0., 0., false);
+        let mut velocity = Velocity(Vec3::new(0., -0.5, 0.));
+        step_mob(
+            &mut cache,
+            1,
+            Collider::for_mob(MobKind::Pig, false),
+            &mut tf,
+            &mut velocity,
+            MobKind::Pig,
+            MoveIntent::default(),
+            &[],
+            None,
+            &mut vec![],
+        );
+        assert!(velocity.0.y >= -0.15 - 1e-9, "{}", velocity.0.y);
     }
 
     #[tokio::test]

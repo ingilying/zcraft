@@ -358,6 +358,44 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "manual dense P4 query benchmark"]
+    async fn dense_push_and_blast_query_benchmark() {
+        let mut l = level();
+        for cx in 0..=1 {
+            for cz in 0..=1 {
+                l.chunks
+                    .get_or_load_chunk(crate::core::ChunkPos::new(cx, cz))
+                    .await
+                    .unwrap();
+            }
+        }
+        let mut spawned = 0;
+        'spawn: for x in 0..20 {
+            for z in 0..20 {
+                let pos = Vec3::new(4.5 + x as f64 * 0.25, 90., 4.5 + z as f64 * 0.25);
+                if l.spawn_mob(MobKind::Pig, pos).is_none() {
+                    break 'spawn;
+                }
+                spawned += 1;
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut grid = grid(&mut l).await;
+        for i in 0..grid.len() {
+            grid.push(i, &l.entities, false);
+        }
+        let push_us = start.elapsed().as_secs_f64() * 1e6;
+        let start = std::time::Instant::now();
+        let hit_players = l.blast_living(DIM_OVERWORLD, None, Vec3::new(6.9, 90., 6.9), 4.);
+        let blast_us = start.elapsed().as_secs_f64() * 1e6;
+        println!(
+            "dense P4: entities={spawned} push={push_us:.0} us blast={blast_us:.0} us hit_players={}",
+            hit_players.len()
+        );
+        assert!(spawned >= 300);
+    }
+
+    #[tokio::test]
     async fn cramming_counts_non_passengers_beyond_the_push_cap() {
         let mut l = level();
         for _ in 0..=24 {
