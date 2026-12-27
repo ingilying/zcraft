@@ -268,6 +268,8 @@ pub struct PlayerData {
     pub fall_flying: bool,
     /// Cumulative ticks gliding with an elytra (damages elytra by 1 every 20 ticks).
     pub fall_flying_ticks: u32,
+    /// Remaining attached firework lifetimes in ticks.
+    pub(crate) glide_rockets: Vec<u16>,
     /// Previous accepted glide displacement, valid for one tick only.
     pub(crate) glide_step: Option<(u64, Vec3)>,
     /// Active fishing bobber entity ID if the player has cast a fishing rod.

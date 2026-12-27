@@ -808,3 +808,84 @@ fn arrow_enchantments_are_captured_at_launch_and_crit_bonus_is_bounded() {
     }
     assert_eq!(ArrowEffects::from_weapon(&bow, false).damage(2., 3.), 6.);
 }
+
+#[tokio::test]
+async fn attached_firework_blends_momentum_tracks_turns_and_expires() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "Glider");
+    level.tick().await;
+    let start = Vec3::new(2., 80., 2.);
+    level.set_entity_transform(1, start, Some(0.), Some(0.), false);
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.fall_flying = true;
+        p.inventory
+            .set(6, ItemStack::from_name("minecraft:elytra", 1).unwrap());
+        let mut rocket = ItemStack::from_name("minecraft:firework_rocket", 2).unwrap();
+        let mut data = zcraft::nbt::NbtCompound::new();
+        data.insert("flight_duration", zcraft::nbt::NbtTag::Byte(3));
+        rocket.components_mut().fireworks = Some(Box::new(data));
+        p.inventory.set(p.inventory.selected_slot_index(), rocket);
+    });
+    level.set_entity_velocity(1, Vec3::new(0.4, -0.2, 0.));
+    h.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand: 0,
+        sequence: 3,
+        y_rot: 0.,
+        x_rot: 0.,
+    });
+    level.tick().await;
+    assert_eq!(level.entity_velocity(1), Some(Vec3::new(0.2, -0.1, 0.85)));
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.held_item().count),
+        Some(1)
+    );
+    level.set_entity_transform(1, start, Some(-90.), Some(0.), false);
+    level.tick().await;
+    let v = level.entity_velocity(1).unwrap();
+    assert!(
+        (v.x - 0.95).abs() < 1e-7 && (v.z - 0.425).abs() < 1e-7,
+        "{v:?}"
+    );
+    for _ in 2..40 {
+        level.tick().await;
+    }
+    level.set_entity_velocity(1, Vec3::ZERO);
+    level.tick().await;
+    assert!(level.entity_velocity(1).unwrap().x > 0.8);
+    for _ in 41..52 {
+        level.tick().await;
+    }
+    level.set_entity_velocity(1, Vec3::ZERO);
+    level.tick().await;
+    assert_eq!(level.entity_velocity(1), Some(Vec3::ZERO));
+    assert_eq!(level.entity_position(1), Some(start));
+}
+
+#[tokio::test]
+async fn glancing_wall_impact_keeps_measured_tangential_speed() {
+    let (mut level, h) = make_level();
+    let _rx = join_player(&h, 1, "Glider");
+    level.tick().await;
+    set(&mut level, 7, 80, 2, block("minecraft:stone")).await;
+    level.set_entity_transform(1, Vec3::new(5., 80., 1.), None, None, false);
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.fall_flying = true;
+        p.inventory
+            .set(6, ItemStack::from_name("minecraft:elytra", 1).unwrap());
+    });
+    for (x, z, flags) in [(6.2, 1.9, 0), (6.699999, 2.4, 2)] {
+        h.send(LevelAction::PlayerMovePacket {
+            entity_id: 1,
+            position: Vec3::new(x, 80., z),
+            yaw: None,
+            pitch: None,
+            flags,
+        });
+        level.tick().await;
+    }
+    // Horizontal speed 1.5 -> 0.5 along the wall, losing 1.0 for seven damage.
+    assert_eq!(level.entity_health(1), Some(13.));
+}

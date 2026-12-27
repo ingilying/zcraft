@@ -741,6 +741,7 @@ impl ServerLevel {
         };
         player.movement_window = None;
         player.glide_step = None;
+        player.glide_rockets.clear();
         player.teleport_sequence = player.teleport_sequence.checked_add(1).unwrap_or(2);
         player.pending_teleport_id = Some(player.teleport_sequence);
         let packet = ClientboundPlayerPositionPacket {
@@ -1078,6 +1079,7 @@ impl ServerLevel {
             self.tick_player_mining().await;
             self.profile.mark(TickPhase::Mining);
             self.tick_player_survival();
+            self.tick_glide_rockets();
             self.profile.mark(TickPhase::Survival);
             self.tick_environment();
             self.profile.mark(TickPhase::Environment);

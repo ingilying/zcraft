@@ -678,16 +678,12 @@ impl ServerLevel {
             self.handle_fishing_rod_use(entity_id, slot);
             return;
         }
-        let Some((tf, velocity, player, living)) = self.entities.query_one_mut::<(
-            &Transform,
-            &mut Velocity,
-            &mut PlayerState,
-            &crate::entity::LivingStats,
-        )>(entity_id) else {
+        let Some((player, living)) = self
+            .entities
+            .query_one_mut::<(&mut PlayerState, &LivingStats)>(entity_id)
+        else {
             return;
         };
-        let cur_yaw = tf.yaw;
-        let cur_pitch = tf.pitch;
         // Loaded crossbow fires immediately on right-click and clears charged state.
         if name == "minecraft:crossbow"
             && stack
@@ -718,27 +714,20 @@ impl ServerLevel {
             return;
         }
         if name == "minecraft:firework_rocket" && player.fall_flying {
-            let yaw_rad = f64::from(cur_yaw).to_radians();
-            let pitch_rad = f64::from(cur_pitch).to_radians();
-            let look = crate::core::Vec3::new(
-                -yaw_rad.sin() * pitch_rad.cos(),
-                -pitch_rad.sin(),
-                yaw_rad.cos() * pitch_rad.cos(),
-            );
-            let boost = crate::core::Vec3::new(look.x * 1.5, look.y * 1.5, look.z * 1.5);
-            velocity.0 = boost;
-            if player.game_mode == GameMode::Survival {
+            use rand::Rng;
+            let flight = stack.components().fireworks.as_ref().map_or(1, |data| {
+                data.get_byte("flight_duration").unwrap_or(0) as u8
+            });
+            let mut rng = rand::thread_rng();
+            // FireworkRocketEntity expires when ++life > lifetime.
+            player
+                .glide_rockets
+                .push(10 * (1 + u16::from(flight)) + rng.gen_range(0..6) + rng.gen_range(0..7) + 1);
+            if matches!(player.game_mode, GameMode::Survival | GameMode::Adventure) {
                 let mut new_stack = stack.clone();
                 new_stack.split(1);
                 player.inventory.set(slot, new_stack);
             }
-            self.send_to(
-                entity_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_SET_ENTITY_MOTION,
-                    crate::protocol::packets::encode_set_entity_motion(entity_id, boost),
-                ),
-            );
             self.sync_inventory(entity_id);
             return;
         }
@@ -929,6 +918,46 @@ impl ServerLevel {
         }
     }
 
+    /// Attached rockets accelerate toward the current look direction every tick.
+    /// The rider's client still supplies positions through validated movement packets.
+    pub(super) fn tick_glide_rockets(&mut self) {
+        for (ident, tf, player, vel, living) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &mut PlayerState,
+            &mut Velocity,
+            &LivingStats,
+        )>() {
+            if !player.fall_flying
+                || player.flying
+                || living.dead
+                || player.riding_vehicle_id.is_some()
+            {
+                player.glide_rockets.clear();
+                player.glide_step = None;
+                continue;
+            }
+            if player.glide_rockets.is_empty() {
+                continue;
+            }
+            let look = crate::entity::launch_velocity(tf.yaw, tf.pitch, 1.);
+            for life in &mut player.glide_rockets {
+                vel.x = vel.x * 0.5 + look.x * 0.85;
+                vel.y = vel.y * 0.5 + look.y * 0.85;
+                vel.z = vel.z * 0.5 + look.z * 0.85;
+                *life -= 1;
+            }
+            player.glide_rockets.retain(|life| *life > 0);
+            self.net.send_to(
+                ident.id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SET_ENTITY_MOTION,
+                    crate::protocol::packets::encode_set_entity_motion(ident.id, vel.0),
+                ),
+            );
+        }
+    }
+
     /// A velocity update alone is not a collision. Verify the client-reported
     /// contact at its accepted position, without integrating another flight step.
     pub(super) fn check_glide_impact(
@@ -977,14 +1006,22 @@ impl ServerLevel {
             false,
             |p| cache.get_block(p),
         );
-        let mut remaining = step;
+        // Keep the measured tangential motion. A reported collision alone
+        // cannot convert voluntary deceleration into wall damage.
+        let mut remaining = current;
+        let mut blocked = false;
         if (hit.delta.x - probe.x).abs() > 1e-9 && current.x * step.x >= 0. {
+            blocked = true;
             remaining.x = 0.;
             velocity.x = 0.;
         }
         if (hit.delta.z - probe.z).abs() > 1e-9 && current.z * step.z >= 0. {
+            blocked = true;
             remaining.z = 0.;
             velocity.z = 0.;
+        }
+        if !blocked {
+            return;
         }
         let damage = ((speed - remaining.x.hypot(remaining.z)) * 10. - 3.) as f32;
         if damage > 0. {
