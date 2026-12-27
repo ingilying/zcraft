@@ -475,13 +475,15 @@ async fn movement_parity() {
         (10, -48, 1, "minecraft:stone_slab"),
         (10, -48, 3, "minecraft:stone"),
         (14, -47, 2, "minecraft:stone"),
+        (27, -42, 4, "minecraft:stone"),
+        (27, -41, 4, "minecraft:stone"),
     ] {
         let pos = BlockPos::new(x, y, z);
         let chunk = chunks.get_or_load_chunk(pos.chunk_pos()).await.unwrap();
         chunk.write().unwrap().set_block(
-            x as usize,
+            x as usize & 15,
             y,
-            z as usize,
+            z as usize & 15,
             GameRegistries::global().block_state_id(name).unwrap(),
         );
     }
@@ -959,7 +961,7 @@ async fn run_vanilla_client_session(
                 .expect("Paper unload sample");
             eprintln!("{unload}");
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 9);
+            assert_eq!(actual.len(), 10);
             assert_eq!(actual, trace(&paper_log));
         } else {
             assert!(

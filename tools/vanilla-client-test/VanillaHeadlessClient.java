@@ -819,6 +819,7 @@ public final class VanillaHeadlessClient {
         AtomicReference<RegistryAccess.Frozen> frozenRegistriesRef = new AtomicReference<>();
         AtomicInteger totalPlayPackets = new AtomicInteger();
         AtomicInteger horizontalImpulses = new AtomicInteger();
+        AtomicReference<Float> latestHealth = new AtomicReference<>(20.0f);
 
         net.minecraft.server.packs.PackResources fakePack = (net.minecraft.server.packs.PackResources) Proxy.newProxyInstance(
             net.minecraft.server.packs.PackResources.class.getClassLoader(),
@@ -889,6 +890,9 @@ public final class VanillaHeadlessClient {
                             if (paperMovement && pos.distanceToSqr(4104.5, 80, 8.5) < 1.e-10) remotePosition.complete(null);
                             if (movementParity) corrections.add(p);
                             if (portalParity && respawnFut.isDone()) portalArrival.complete(p);
+                        }
+                        else if (movementParity && pkt instanceof net.minecraft.network.protocol.game.ClientboundSetHealthPacket p) {
+                            latestHealth.set(p.getHealth());
                         }
                         else if (movementParity && pkt instanceof net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket p
                                 && playLoginFut.isDone() && p.id() == playLoginFut.join().playerId()
@@ -1255,6 +1259,21 @@ public final class VanillaHeadlessClient {
                     throw new AssertionError("Unexpected glide rollback " + glide);
                 }
                 System.out.println("MOVEMENT dx=glide rollback=" + glide.change().position().x);
+                // The attempted overlap is rejected. It must not be treated as a
+                // second server-simulated crash based on packet distance.
+                Thread.sleep(250);
+                float healthBeforeWall = latestHealth.get();
+                sendPosition(conn, 27.5, -42, 3.699999);
+                Thread.sleep(200);
+                sendPosition(conn, 27.5, -42, 4.5);
+                var wall = corrections.poll(5, TimeUnit.SECONDS);
+                Thread.sleep(200);
+                if (wall == null || wall.change().position().distanceToSqr(27.5, -42, 3.699999) > 1.e-10
+                        || latestHealth.get() < healthBeforeWall) {
+                    throw new AssertionError("Unexpected gliding wall contact " + wall + " health " + latestHealth.get());
+                }
+                System.out.println("MOVEMENT dx=glide_wall rollback=" + wall.change().position().z);
+                sendPosition(conn, 27.5, -42, 2.700001);
                 if (paperMovement) {
                     awaitFixture("BOAT");
                     Thread.sleep(300);
