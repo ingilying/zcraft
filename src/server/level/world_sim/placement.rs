@@ -79,6 +79,17 @@ impl ServerLevel {
         if !sneaking {
             let clicked = self.get_world_block_in(&dim, pos).await;
             if let Some(name) = GameRegistries::global().block_name_from_state(clicked) {
+                if name == "minecraft:dragon_egg" {
+                    self.teleport_dragon_egg(&dim, pos, clicked).await;
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 let is_container_menu = matches!(
                     name.as_str(),
                     "minecraft:crafting_table"
@@ -1089,7 +1100,7 @@ impl ServerLevel {
     }
 }
 
-fn is_in_world_bounds(pos: BlockPos, min_y: i32, max_y: i32) -> bool {
+pub(super) fn is_in_world_bounds(pos: BlockPos, min_y: i32, max_y: i32) -> bool {
     const MAX_HORIZ: i32 = 30_000_000;
     pos.y >= min_y
         && pos.y < max_y

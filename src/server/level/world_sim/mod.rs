@@ -12,7 +12,7 @@ mod placement;
 mod random_tick;
 
 use crate::core::{BlockPos, Direction, GameRegistries};
-use crate::protocol::packets::{encode_block_update, ids};
+use crate::protocol::packets::{encode_block_update, encode_level_event, ids};
 use crate::world::{
     BlockEntity, BlockLightTable, Chunk, DIM_OVERWORLD, TagRegistry, TickKind, TickPriority,
 };
@@ -261,6 +261,62 @@ pub(in crate::server::level) fn block_sync_in(
 }
 
 impl ServerLevel {
+    /// Teleports a dragon egg to a random air block with solid ground beneath it
+    /// (`DragonEggBlock.teleport`), keeping its block state and emitting the 2015 level event.
+    pub(in crate::server::level) async fn teleport_dragon_egg(
+        &mut self,
+        dim_id: &str,
+        pos: BlockPos,
+        state: u32,
+    ) {
+        use rand::Rng;
+
+        let (min_y, max_y) = self
+            .dimensions
+            .get(dim_id)
+            .map(|d| {
+                (
+                    d.dimension_type.min_y,
+                    d.dimension_type.min_y + d.dimension_type.height,
+                )
+            })
+            .unwrap_or((-64, 320));
+        for _ in 0..1000 {
+            let (dx, dy, dz) = {
+                let mut rng = rand::thread_rng();
+                (
+                    rng.gen_range(0..16) - rng.gen_range(0..16),
+                    rng.gen_range(0..8) - rng.gen_range(0..8),
+                    rng.gen_range(0..16) - rng.gen_range(0..16),
+                )
+            };
+            let test_pos = pos.offset(dx, dy, dz);
+            if !placement::is_in_world_bounds(test_pos, min_y, max_y) {
+                continue;
+            }
+            let test_state = self.get_world_block_in(dim_id, test_pos).await;
+            if !is_dragon_egg_air_state(test_state) {
+                continue;
+            }
+            let below = self
+                .get_world_block_in(dim_id, test_pos.offset(0, -1, 0))
+                .await;
+            if is_dragon_egg_air_state(below) {
+                continue;
+            }
+            self.broadcast_in_dimension(
+                dim_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_LEVEL_EVENT,
+                    encode_level_event(2015, pos, 0, false),
+                ),
+            );
+            self.set_world_block_in(dim_id, test_pos, state).await;
+            self.set_world_block_in(dim_id, pos, 0).await;
+            return;
+        }
+    }
+
     pub async fn get_world_block(&self, pos: BlockPos) -> u32 {
         self.get_world_block_in(DIM_OVERWORLD, pos).await
     }
@@ -566,6 +622,15 @@ fn sync_block_entity_for_block(
             chunk.remove_block_entity(pos);
         }
     }
+}
+
+fn is_dragon_egg_air_state(state_id: u32) -> bool {
+    matches!(
+        GameRegistries::global()
+            .block_name_from_state(state_id)
+            .as_deref(),
+        Some("minecraft:air" | "minecraft:cave_air")
+    )
 }
 
 #[cfg(test)]

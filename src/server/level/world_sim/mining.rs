@@ -85,6 +85,21 @@ impl ServerLevel {
                     return;
                 }
                 self.take_item_use(entity_id);
+                if GameRegistries::global()
+                    .block_name_from_state(previous_block)
+                    .as_deref()
+                    == Some("minecraft:dragon_egg")
+                {
+                    self.teleport_dragon_egg(&dim, pos, previous_block).await;
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 if game_mode != GameMode::Survival {
                     self.break_block_now(entity_id, &dim, pos, previous_block, tool.clone(), false)
                         .await;
