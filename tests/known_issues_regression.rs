@@ -1944,3 +1944,54 @@ async fn living_contacts_apply_landing_damage_once_for_client_driven_players() {
         assert_eq!(level.entity_living(1).unwrap().health, expected);
     }
 }
+
+#[tokio::test]
+async fn movement_effects_expire_on_mobs_without_double_moving_players() {
+    let (mut level, h) = make_level();
+    let (_, _rx) = join_player(&h, 1, "Floating");
+    level.tick().await;
+    let start = Vec3::new(4.5, -43., 4.5);
+    level
+        .chunks
+        .get_or_load_chunk(start.block_pos().chunk_pos())
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(7.5, -43., 4.5), None, None, false);
+    let pig = level.spawn_mob(MobKind::Pig, start).unwrap();
+    level.set_entity_transform(pig, start, None, None, false);
+    level.set_entity_velocity(pig, Vec3::ZERO);
+    level.apply_effect(pig, "minecraft:levitation", 2, 1);
+    level.tick().await;
+    assert!(
+        (level.entity_velocity(pig).unwrap().y - 0.0196).abs() < 1e-6,
+        "{:?}",
+        level.entity_velocity(pig)
+    );
+    level.tick().await;
+    assert!(level.entity_velocity(pig).unwrap().y < 0.);
+    level.apply_effect(pig, "minecraft:slow_falling", 40, 0);
+    level.set_entity_velocity(pig, Vec3::new(0., -0.1, 0.));
+    level.tick().await;
+    assert!((level.entity_velocity(pig).unwrap().y + 0.1078).abs() < 1e-6);
+    level.clear_effects(pig);
+    level.tick().await;
+    assert!(level.entity_velocity(pig).unwrap().y < -0.17);
+    for effect in ["minecraft:slow_falling", "minecraft:levitation"] {
+        let at = Vec3::new(7.5, -43., 4.5);
+        level.set_entity_transform(1, at, None, None, false);
+        level.with_living_mut(1, |l| l.fall_distance = 7.);
+        level.apply_effect(1, effect, 20, 0);
+        let next = Vec3::new(at.x, at.y - 0.1, at.z);
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: next,
+            yaw: None,
+            pitch: None,
+            on_ground: false,
+        });
+        level.tick().await;
+        assert_eq!(level.entity_position(1), Some(next));
+        assert_eq!(level.entity_living(1).unwrap().fall_distance, 0.);
+        level.remove_effect(1, effect);
+    }
+}

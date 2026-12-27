@@ -162,6 +162,20 @@ impl CollisionContext {
         }
     }
 
+    pub(crate) fn intersects_blocks(
+        self,
+        body: Aabb,
+        mut state: impl FnMut(BlockPos) -> u32,
+    ) -> bool {
+        let shapes = self.shapes(body.min_y);
+        crosses_border(body)
+            || candidate_blocks(body).any(|p| {
+                shapes(p, state(p))
+                    .iter()
+                    .any(|shape| body.intersects(&BlockCollisionTable::world_box(*shape, p)))
+            })
+    }
+
     /// PowderSnowBlock.fallOn plays a sound without applying ordinary fall damage.
     /// Check the surface under the footprint, including landings across a block edge.
     pub(crate) fn landed_on_powder_snow(

@@ -8,7 +8,8 @@
 //! transform back so clients never receive teleport-like jumps.
 
 use crate::entity::physics::{
-    Fluid, HORIZONTAL_DRAG, body_fluid, contact, ground_friction, is_water, track_fall,
+    Fluid, HORIZONTAL_DRAG, body_fluid, contact, fluid_cell, fluid_positions, ground_friction,
+    track_fall,
 };
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
@@ -35,25 +36,40 @@ impl ServerLevel {
     /// Advances physical movement for every active mob. Returns landing fall damage events.
     pub(super) fn tick_mob_physics(&mut self) -> Vec<(EntityId, f32)> {
         let mut fall_damage = Vec::new();
+        let mut expired = Vec::new();
         {
             let mut cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
-            for (ident, act, col, tf, velocity, core, intent, living) in self.entities.query_mut::<(
-                &EntityIdentity,
-                &ActivationState,
-                &Collider,
-                &mut Transform,
-                &mut Velocity,
-                &MobCore,
-                &MoveIntent,
-                Option<&mut LivingStats>,
-            )>(
-            ) {
+            for (ident, act, col, tf, velocity, core, intent, living, effects) in
+                self.entities.query_mut::<(
+                    &EntityIdentity,
+                    &ActivationState,
+                    &Collider,
+                    &mut Transform,
+                    &mut Velocity,
+                    &MobCore,
+                    &MoveIntent,
+                    Option<&mut LivingStats>,
+                    Option<&mut super::effects::MobMotionEffects>,
+                )>()
+            {
                 if ident.kind != EntityKind::Mob || !act.active {
                     continue;
                 }
                 if living.as_ref().is_some_and(|l| l.dead) {
                     continue;
                 }
+                let effects = if let Some(effects) = effects {
+                    effects.0.retain_mut(|effect| {
+                        if effect.duration < 0 || effect.tick() {
+                            return true;
+                        }
+                        expired.push((ident.id, effect.effect_id));
+                        false
+                    });
+                    effects.0.as_slice()
+                } else {
+                    &[]
+                };
                 let dim = ident.dimension.clone();
                 step_mob(
                     cache.for_dim(&dim),
@@ -63,9 +79,15 @@ impl ServerLevel {
                     velocity,
                     core.mob_kind,
                     *intent,
+                    effects,
                     living,
                     &mut fall_damage,
                 );
+            }
+        }
+        for (id, effect) in expired {
+            if let Some(name) = crate::core::GameplayTables::global().mob_effect_name(effect) {
+                self.remove_effect(id, name);
             }
         }
         fall_damage
@@ -77,8 +99,30 @@ enum PostMoveMode {
     Land { friction: f64 },
     Climb { friction: f64 },
     InWater { drag: f64 },
-    Lava { shallow: bool },
+    Lava,
     FluidOrAir { drag: f64 },
+}
+
+// MoveIntent is a target velocity, not raw keyboard input. Preserve its
+// steady-state speed on stone, then apply Paper's friction ratio on ice.
+fn input_scale(grounded: bool, friction: f32) -> f64 {
+    if !grounded {
+        return f64::from(0.02_f32);
+    }
+    let ratio = if friction > 0.6 {
+        0.21600002 / (friction * friction * friction)
+    } else {
+        1.
+    };
+    f64::from((1. - 0.6 * 0.91) * ratio)
+}
+
+fn fluid_fall(y: f64, gravity: f64, falling: bool) -> f64 {
+    if falling && (y - 0.005).abs() >= 0.003 && (y - gravity / 16.).abs() < 0.003 {
+        -0.003
+    } else {
+        y - gravity / 16.
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,6 +134,7 @@ fn step_mob(
     velocity: &mut Velocity,
     kind: crate::entity::MobKind,
     move_intent: MoveIntent,
+    effects: &[crate::entity::ActiveEffect],
     mut living: Option<&mut LivingStats>,
     fall_damage: &mut Vec<(EntityId, f32)>,
 ) {
@@ -125,13 +170,26 @@ fn step_mob(
         }
     }
 
+    let slow = !effects.is_empty() && crate::entity::has_effect(effects, "minecraft:slow_falling");
+    let levitation = if effects.is_empty() {
+        None
+    } else {
+        crate::entity::effect_amplifier(effects, "minecraft:levitation")
+    };
+    let gravity = |y: f64| {
+        if slow && y <= 0. {
+            0.01
+        } else {
+            LIVING_GRAVITY
+        }
+    };
     let fluid = body_fluid(collider.bounding_box(old_pos), |p| cache.get_block(p));
     let touching_wall = nav == NavigationKind::Climber && touches_wall(cache, feet_bp);
 
     // Follow Paper's `LivingEntity#aiStep` + `travel`: apply jump impulse and movement
     // acceleration BEFORE `Entity#move`, then apply gravity and friction/drag AFTER `move`
     // so jumps reach vanilla's ~1.252-block height and knockback moves at full initial speed.
-    let land_drag = |cache: &mut OwnedChunkReadCache| {
+    let land_parameters = |cache: &mut OwnedChunkReadCache| {
         let block = if tf.on_ground {
             ground_friction(
                 cache.get_block(Vec3::new(old_pos.x, old_pos.y - 0.500001, old_pos.z).block_pos()),
@@ -140,49 +198,54 @@ fn step_mob(
             1.
         };
         // travelInAir multiplies the two float coefficients before widening.
-        f64::from(block as f32 * HORIZONTAL_DRAG as f32)
+        (
+            f64::from(block as f32 * HORIZONTAL_DRAG as f32),
+            input_scale(tf.on_ground, block as f32),
+        )
     };
+    let jump_threshold = if collider.height < 0.4 { 0. } else { 0.4 };
     let post_mode = match nav {
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
-            if let Fluid::Lava(depth) = fluid {
-                vel.x += intent.x * 0.02;
-                vel.z += intent.z * 0.02;
+            if let Fluid::Lava(depth) | Fluid::Water(depth) = fluid {
+                let shallow = depth <= jump_threshold;
                 if move_intent.jump {
-                    vel.y += 0.04;
-                }
-                PostMoveMode::Lava {
-                    shallow: depth <= 0.4,
-                }
-            } else if fluid.water() {
-                let drag = 0.8;
-                vel.x += intent.x * (1.0 - drag);
-                vel.z += intent.z * (1.0 - drag);
-                if nav == NavigationKind::Amphibious {
-                    if intent.y != 0.0 {
-                        vel.y += intent.y * (1.0 - drag);
+                    if shallow && tf.on_ground {
+                        vel.y = vel.y.max(JUMP_VELOCITY);
                     } else {
-                        vel.y -= LIVING_GRAVITY / 16.0;
+                        vel.y += f64::from(0.04_f32);
                     }
-                } else if move_intent.jump
-                    || intent.y > 0.0
-                    || is_water(cache.get_block(feet_bp.offset(0, 1, 0)))
-                {
-                    vel.y += 0.035;
-                } else {
-                    vel.y -= LIVING_GRAVITY / 16.0;
                 }
-                PostMoveMode::InWater { drag }
+                let speed = f64::from(0.02_f32);
+                vel.x += intent.x * speed;
+                vel.z += intent.z * speed;
+                if nav == NavigationKind::Amphibious {
+                    vel.y += intent.y * speed;
+                }
+                if fluid.water() {
+                    let drag = if !effects.is_empty()
+                        && crate::entity::has_effect(effects, "minecraft:dolphins_grace")
+                    {
+                        0.96_f32
+                    } else {
+                        0.8_f32
+                    };
+                    PostMoveMode::InWater {
+                        drag: f64::from(drag),
+                    }
+                } else {
+                    PostMoveMode::Lava
+                }
             } else if nav == NavigationKind::Climber && touching_wall {
-                let friction = land_drag(cache);
-                vel.x += intent.x * (1.0 - friction);
-                vel.z += intent.z * (1.0 - friction);
+                let (friction, scale) = land_parameters(cache);
+                vel.x += intent.x * scale;
+                vel.z += intent.z * scale;
                 vel.y = vel.y * 0.6 + intent.y * 0.4;
                 PostMoveMode::Climb { friction }
             } else {
-                let friction = land_drag(cache);
-                vel.x += intent.x * (1.0 - friction);
-                vel.z += intent.z * (1.0 - friction);
-                if tf.on_ground && vel.y == 0.0 {
+                let (friction, scale) = land_parameters(cache);
+                vel.x += intent.x * scale;
+                vel.z += intent.z * scale;
+                if tf.on_ground && vel.y == 0.0 && levitation.is_none() {
                     vel.y = -LIVING_GRAVITY * VERTICAL_DRAG;
                 }
                 if move_intent.jump && tf.on_ground {
@@ -262,19 +325,21 @@ fn step_mob(
     // Landing / fall distance tracking (`LivingEntity#handleOnClimbable` & `#fall_damage_immune`).
     let climbing_now = nav == NavigationKind::Climber
         && (touching_wall || touches_wall(cache, new_pos.block_pos()));
-    let new_in_water = if old_pos == new_pos {
-        fluid.water()
+    let new_fluid = if old_pos == new_pos {
+        fluid
     } else {
-        body_fluid(collider.bounding_box(new_pos), |p| cache.get_block(p)).water()
+        body_fluid(collider.bounding_box(new_pos), |p| cache.get_block(p))
     };
     let surface = contact::surface(new_pos, on_ground, |p| cache.get_block(p));
     let on_ladder = contact::climbable(cache.get_block(new_pos.block_pos()));
     if let Some(living) = living.as_deref_mut() {
-        let reset = kind.is_fall_damage_immune()
+        let reset = slow
+            || levitation.is_some()
+            || kind.is_fall_damage_immune()
             || ladder
             || on_ladder
             || climbing_now
-            || new_in_water
+            || new_fluid.water()
             || matches!(nav, NavigationKind::Air | NavigationKind::Water);
         let damage = track_fall(
             &mut living.fall_distance,
@@ -301,9 +366,14 @@ fn step_mob(
             } else {
                 remaining.y
             };
+            let vertical = if let Some(amp) = levitation {
+                post_vy + (0.05 * (f64::from(amp) + 1.) - post_vy) * 0.2
+            } else {
+                post_vy - gravity(remaining.y)
+            };
             Vec3::new(
                 remaining.x * friction,
-                (post_vy - LIVING_GRAVITY) * f64::from(VERTICAL_DRAG as f32),
+                vertical * f64::from(VERTICAL_DRAG as f32),
                 remaining.z * friction,
             )
         }
@@ -312,41 +382,28 @@ fn step_mob(
             if on_ground { 0.0 } else { moved.y },
             remaining.z * friction,
         ),
-        PostMoveMode::Lava { shallow } => {
-            let vy = if res.vertical_collision { 0. } else { moved.y };
+        PostMoveMode::Lava => {
+            // checkFallDamage refreshes non-water contact before travelInLava applies drag.
+            let shallow = !matches!(new_fluid, Fluid::Lava(depth) if depth > jump_threshold);
+            let g = gravity(vel.y);
             let vy = if shallow {
-                vy * 0.8 - LIVING_GRAVITY / 16.
+                fluid_fall(remaining.y * f64::from(0.8_f32), g, vel.y <= 0.)
             } else {
-                vy * 0.5
+                remaining.y * 0.5
             };
-            Vec3::new(
-                remaining.x * 0.5,
-                vy - LIVING_GRAVITY / 4.,
-                remaining.z * 0.5,
-            )
+            Vec3::new(remaining.x * 0.5, vy - g / 4., remaining.z * 0.5)
         }
         PostMoveMode::InWater { drag } => {
-            let mut vy = if res.vertical_collision {
-                0.0
+            let y = if res.horizontal_collision && on_ladder {
+                0.2
             } else {
-                moved.y * drag
+                remaining.y
             };
-            // `LivingEntity#jumpOutOfFluid`: hop onto shore when colliding horizontally.
-            if res.horizontal_collision
-                && !resolve_shape_move(
-                    context,
-                    cache,
-                    offset_aabb(collider.bounding_box(new_pos), 0.0, STEP_HEIGHT, 0.0),
-                    Vec3::new(vel.x, 0.0, vel.z),
-                    pass_open_wood_door,
-                    0.,
-                    false,
-                )
-                .horizontal_collision
-            {
-                vy = 0.3;
-            }
-            Vec3::new(remaining.x * drag, vy, remaining.z * drag)
+            Vec3::new(
+                remaining.x * drag,
+                fluid_fall(y * f64::from(0.8_f32), gravity(vel.y), vel.y <= 0.),
+                remaining.z * drag,
+            )
         }
         PostMoveMode::FluidOrAir { drag } => Vec3::new(
             remaining.x * drag,
@@ -359,6 +416,23 @@ fn step_mob(
         ),
     };
 
+    // jumpOutOfFluid tests the translated destination after drag in either liquid.
+    if res.horizontal_collision
+        && matches!(post_mode, PostMoveMode::InWater { .. } | PostMoveMode::Lava)
+    {
+        let v = velocity.0;
+        let target = offset_aabb(
+            collider.bounding_box(new_pos),
+            v.x,
+            v.y + f64::from(0.6_f32) - moved.y,
+            v.z,
+        );
+        if !context.intersects_blocks(target, |p| cache.get_block(p))
+            && !fluid_positions(target).any(|p| fluid_cell(cache.get_block(p)).is_some())
+        {
+            velocity.0.y = f64::from(0.3_f32);
+        }
+    }
     contact::step_on(surface, &mut velocity.0);
     let effects = contact::Sweep {
         from: old_pos,
@@ -441,6 +515,63 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    async fn shore_jump_requires_clearance_above_the_fluid_in_both_liquids() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let handle = chunks
+            .get_or_load_chunk(BlockPos::new(2, 80, 2).chunk_pos())
+            .await
+            .unwrap();
+        let block = |name| GameRegistries::global().block_state_id(name).unwrap();
+        let stone = block("minecraft:stone");
+        for liquid in ["minecraft:water", "minecraft:lava"] {
+            for (height, ceiling, hop) in
+                [(80.65, 0, true), (80.65, stone, false), (80.2, 0, false)]
+            {
+                {
+                    let mut chunk = handle.write().unwrap();
+                    chunk.set_block(2, 80, 2, block(liquid));
+                    chunk.set_block(3, 80, 2, stone);
+                    chunk.set_block(2, 82, 2, ceiling);
+                }
+                let mut cache = OwnedChunkReadCache::new(chunks.clone());
+                let mut tf = Transform::new(Vec3::new(2.5, height, 2.5), 0., 0., false);
+                let mut v = Velocity(Vec3::new(0.5, 0., 0.));
+                step_mob(
+                    &mut cache,
+                    1,
+                    Collider::new(0.25, 1.),
+                    &mut tf,
+                    &mut v,
+                    MobKind::Pig,
+                    MoveIntent::default(),
+                    &[],
+                    None,
+                    &mut vec![],
+                );
+                assert_eq!(tf.position.x, 2.75);
+                assert_eq!(v.0.x, 0.);
+                assert_eq!(
+                    v.0.y == f64::from(0.3_f32),
+                    hop,
+                    "{liquid} {height} {ceiling} {v:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ground_input_scales_with_friction_and_air_control_is_independent() {
+        let stone = input_scale(true, 0.6);
+        assert!((stone - 0.454).abs() < 1e-6);
+        assert!((input_scale(true, 0.98) / stone - (0.6_f64 / 0.98).powi(3)).abs() < 1e-6);
+        assert_eq!(input_scale(true, 0.5), stone);
+        assert_eq!(input_scale(false, 0.98), input_scale(false, 0.6));
+        assert!((input_scale(false, 0.6) - 0.02).abs() < 1e-7);
+    }
+
+    #[tokio::test]
     async fn living_motion_matches_paper_for_one_hundred_ticks() {
         #[derive(serde::Deserialize)]
         struct Scene {
@@ -451,6 +582,8 @@ mod tests {
         struct Stand {
             name: String,
             floor: String,
+            pool: Option<String>,
+            effect: Option<String>,
             start: [f64; 3],
             velocity: [f64; 3],
         }
@@ -484,11 +617,37 @@ mod tests {
             let floor = GameRegistries::global()
                 .block_state_id(&format!("minecraft:{}", stand.floor))
                 .unwrap();
-            for x in 1..=14 {
-                handle
-                    .write()
-                    .unwrap()
-                    .set_block(x, 80, start.z as usize, floor);
+            let mut effects = Vec::new();
+            if let Some(effect) = stand.effect {
+                effects.push(
+                    crate::entity::ActiveEffect::from_name(&format!("minecraft:{effect}"), 200, 0)
+                        .unwrap(),
+                );
+            }
+            {
+                let mut chunk = handle.write().unwrap();
+                let z = start.z as usize;
+                let y = start.y.floor() as i32;
+                for x in start.x as usize - 1..=14 {
+                    chunk.set_block(x, y - 1, z, floor);
+                    if let Some(pool) = &stand.pool {
+                        let liquid = GameRegistries::global()
+                            .block_state_id(&format!("minecraft:{pool}"))
+                            .unwrap();
+                        chunk.set_block(x, y, z - 1, floor);
+                        chunk.set_block(x, y, z + 1, floor);
+                        chunk.set_block(
+                            x,
+                            y,
+                            z,
+                            if x == start.x as usize - 1 || x == 14 {
+                                floor
+                            } else {
+                                liquid
+                            },
+                        );
+                    }
+                }
             }
             let mut cache = OwnedChunkReadCache::new(chunks.clone());
             let mut tf = Transform::new(start, 0., 0., true);
@@ -508,6 +667,7 @@ mod tests {
                     &mut velocity,
                     MobKind::Pig,
                     MoveIntent::default(),
+                    &effects,
                     Some(&mut stats),
                     &mut damage,
                 );
@@ -553,6 +713,7 @@ mod tests {
                     jump: tick == 0,
                     velocity: Vec3::ZERO,
                 },
+                &[],
                 None,
                 &mut vec![],
             );
@@ -573,6 +734,7 @@ mod tests {
             &mut velocity,
             MobKind::Zombie,
             MoveIntent::default(),
+            &[],
             None,
             &mut vec![],
         );
@@ -602,6 +764,7 @@ mod tests {
             &mut v,
             kind,
             intent,
+            &[],
             None,
             &mut vec![],
         );
@@ -620,6 +783,7 @@ mod tests {
             &mut v,
             kind,
             intent,
+            &[],
             None,
             &mut vec![],
         );
@@ -670,6 +834,7 @@ mod tests {
                     &mut v,
                     MobKind::Pig,
                     MoveIntent::default(),
+                    &[],
                     Some(&mut living),
                     &mut damage,
                 );
@@ -719,6 +884,7 @@ mod tests {
                 &mut Velocity(Vec3::new(0., -0.4, 0.)),
                 kind,
                 MoveIntent::default(),
+                &[],
                 Some(&mut living),
                 &mut damage,
             );
@@ -771,6 +937,7 @@ mod tests {
             &mut Velocity(Vec3::new(0., -0.2, 0.)),
             MobKind::Spider,
             MoveIntent::default(),
+            &[],
             Some(&mut living),
             &mut damage,
         );

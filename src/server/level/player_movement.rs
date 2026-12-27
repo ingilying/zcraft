@@ -222,6 +222,8 @@ impl ServerLevel {
                 // Landing damage is evaluated before entityInside clears fall distance.
                 || (!grounded && (effects.sliding || effects.stuck != crate::entity::physics::Stuck::Free))
                 || player.flying
+                || crate::entity::has_effect(&player.effects,"minecraft:slow_falling")
+                || crate::entity::has_effect(&player.effects,"minecraft:levitation")
                 || player.fall_flying
                 || water
                 || (grounded

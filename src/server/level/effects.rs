@@ -10,7 +10,21 @@ use crate::protocol::packets::{
 
 use super::{OutboundPacket, ServerLevel};
 
+/// Attached only while a server-simulated mob has movement effects.
+#[derive(Default)]
+pub(super) struct MobMotionEffects(pub Vec<ActiveEffect>);
+
 impl ServerLevel {
+    fn entity_effects_mut(&mut self, id: EntityId) -> Option<&mut Vec<ActiveEffect>> {
+        let (player, mob) = self.entities.query_one_mut::<(
+            Option<&mut crate::entity::PlayerState>,
+            Option<&mut MobMotionEffects>,
+        )>(id)?;
+        player
+            .map(|p| &mut p.0.effects)
+            .or_else(|| mob.map(|m| &mut m.0))
+    }
+
     /// Applies or refreshes a status effect and broadcasts `UpdateMobEffect`.
     pub fn apply_effect(
         &mut self,
@@ -22,20 +36,30 @@ impl ServerLevel {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
         };
-        let Some(player) = self.entities.player_mut(entity_id) else {
+        if self.mob_kind(entity_id).is_some() {
+            if !matches!(
+                effect_name,
+                "minecraft:levitation" | "minecraft:slow_falling" | "minecraft:dolphins_grace"
+            ) {
+                return;
+            }
+            if self
+                .entities
+                .get_comp::<MobMotionEffects>(entity_id)
+                .is_none()
+            {
+                self.entities
+                    .insert_one(entity_id, MobMotionEffects::default());
+            }
+        }
+        let Some(effects) = self.entity_effects_mut(entity_id) else {
             return;
         };
-        if let Some(existing) = player
-            .effects
-            .iter_mut()
-            .find(|effect| effect.effect_id == effect_id)
-        {
+        if let Some(existing) = effects.iter_mut().find(|e| e.effect_id == effect_id) {
             existing.duration = duration;
             existing.amplifier = amplifier;
         } else {
-            player
-                .effects
-                .push(ActiveEffect::new(effect_id, duration, amplifier));
+            effects.push(ActiveEffect::new(effect_id, duration, amplifier));
         }
         let flags = 0x02 | 0x04;
         let dim = self.entity_dimension(entity_id).to_owned();
@@ -55,10 +79,11 @@ impl ServerLevel {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
         };
-        if let Some(player) = self.entities.player_mut(entity_id) {
-            player
-                .effects
-                .retain(|effect| effect.effect_id != effect_id);
+        if let Some(effects) = self.entity_effects_mut(entity_id) {
+            effects.retain(|e| e.effect_id != effect_id);
+            if effects.is_empty() && self.mob_kind(entity_id).is_some() {
+                self.entities.remove_one::<MobMotionEffects>(entity_id);
+            }
         }
         let dim = self.entity_dimension(entity_id).to_owned();
         self.broadcast_to_observers(
@@ -74,16 +99,14 @@ impl ServerLevel {
     }
 
     pub fn clear_effects(&mut self, entity_id: EntityId) {
-        let ids_removed: Vec<u32> = self
-            .entities
-            .player_mut(entity_id)
-            .map(|p| {
-                let ids: Vec<u32> = p.effects.iter().map(|e| e.effect_id).collect();
-                p.effects.clear();
-                ids
-            })
+        let ids_removed: Vec<_> = self
+            .entity_effects_mut(entity_id)
+            .map(|effects| effects.drain(..).map(|e| e.effect_id).collect())
             .unwrap_or_default();
         let dim = self.entity_dimension(entity_id).to_owned();
+        if self.mob_kind(entity_id).is_some() {
+            self.entities.remove_one::<MobMotionEffects>(entity_id);
+        }
         for effect_id in ids_removed {
             self.broadcast_to_observers(
                 &dim,
@@ -243,6 +266,8 @@ impl ServerLevel {
             Some("minecraft:poison") | Some("minecraft:long_poison") => {
                 vec![("minecraft:poison", 900, 0)]
             }
+            Some("minecraft:slow_falling") => vec![("minecraft:slow_falling", 1800, 0)],
+            Some("minecraft:long_slow_falling") => vec![("minecraft:slow_falling", 4800, 0)],
             Some("minecraft:healing") => vec![("minecraft:regeneration", 100, 0)],
             _ => Vec::new(),
         };

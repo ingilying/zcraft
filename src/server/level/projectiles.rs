@@ -528,6 +528,12 @@ impl ServerLevel {
                     Some("minecraft:swiftness") | Some("minecraft:long_swiftness") => {
                         vec![("minecraft:speed".to_owned(), 3600, 0)]
                     }
+                    Some("minecraft:slow_falling") => {
+                        vec![("minecraft:slow_falling".to_owned(), 1800, 0)]
+                    }
+                    Some("minecraft:long_slow_falling") => {
+                        vec![("minecraft:slow_falling".to_owned(), 4800, 0)]
+                    }
                     Some("minecraft:poison") | Some("minecraft:long_poison") => {
                         vec![("minecraft:poison".to_owned(), 900, 0)]
                     }

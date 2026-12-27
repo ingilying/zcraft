@@ -4,6 +4,11 @@
     {"name": "ice", "floor": "ice", "start": [2.5, 81.0, 2.5], "velocity": [0.4, -0.0784, 0.0]},
     {"name": "stone", "floor": "stone", "start": [2.5, 81.0, 5.5], "velocity": [0.4, -0.0784, 0.0]},
     {"name": "jump", "floor": "stone", "start": [2.5, 81.0, 8.5], "velocity": [0.0, 0.42, 0.0]},
-    {"name": "impulse", "floor": "stone", "start": [2.5, 81.0, 11.5], "velocity": [0.4, 0.35, 0.0]}
+    {"name": "impulse", "floor": "stone", "start": [2.5, 81.0, 11.5], "velocity": [0.4, 0.35, 0.0]},
+    {"name": "water_drag", "floor": "stone", "pool": "water", "start": [3.5, 91.2, 2.5], "velocity": [0.2, 0.12, 0.0]},
+    {"name": "lava_deep", "floor": "stone", "pool": "lava", "start": [3.5, 91.2, 6.5], "velocity": [0.2, 0.0, 0.0]},
+    {"name": "lava_shallow", "floor": "stone", "pool": "lava", "start": [3.5, 91.65, 10.5], "velocity": [0.2, -0.05, 0.0]},
+    {"name": "slow", "floor": "stone", "effect": "slow_falling", "start": [3.5, 141.0, 3.5], "velocity": [0.0, 0.42, 0.0]},
+    {"name": "rise", "floor": "stone", "effect": "levitation", "start": [3.5, 141.0, 7.5], "velocity": [0.0, 0.0, 0.0]}
   ]
 }

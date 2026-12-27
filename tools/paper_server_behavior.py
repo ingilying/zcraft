@@ -414,8 +414,14 @@ def physics_scene(console, case):
         x, y, z = map(int, stand["start"])
         motion = ",".join(f"{v}d" for v in stand["velocity"])
         commands.append(f'fill {x-1} {y-1} {z} 14 {y-1} {z} {stand["floor"]}')
+        if pool := stand.get("pool"):
+            commands.append(f"fill {x-1} {y} {z-1} 14 {y} {z+1} stone")
+            commands.append(f"fill {x} {y} {z} 13 {y} {z} {pool}")
+        effects = ""
+        if effect := stand.get("effect"):
+            effects = f',active_effects:[{{id:"minecraft:{effect}",amplifier:0b,duration:200}}]'
         commands.append(f'summon armor_stand {pos(stand["start"])} '
-                        f'{{Tags:["{stand["name"]}"],Motion:[{motion}],OnGround:1b}}')
+                        f'{{Tags:["{stand["name"]}"],Motion:[{motion}],Invulnerable:1b,OnGround:1b{effects}}}')
     for xyz, block, props in case.get("blocks", []):
         state = ",".join(f"{k}={v}" for k, v in props.items())
         commands.append(f"setblock {pos(xyz)} minecraft:{block}" + (f"[{state}]" if state else ""))

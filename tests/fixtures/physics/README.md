@@ -63,7 +63,11 @@ python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures
 
 ## Living motion
 
-`living.json` seeds four armor stands with fixed initial velocities on stone or ice.
+`living.json` seeds nine invulnerable armor stands with fixed initial velocities.
+Four cover stone and ice. Three start in still water or lava, including a shallow
+lava start that crosses the drag threshold on tick 3. Two use slow falling
+and levitation for the entire trace. Invulnerability prevents lava damage from
+removing a probe. The replay tests motion only.
 `living_paper.json` contains 100 consecutive ticks for each stand. The jump and
 diagonal impulse start with velocity already applied. They isolate movement from AI
 and combat. Replay with `cargo test --lib living_motion_matches_paper` and compare
