@@ -1151,3 +1151,54 @@ async fn movement_speed_accounts_for_gliding_velocity_and_tick_origin() {
         );
     }
 }
+
+#[tokio::test]
+async fn movement_distinguishes_edge_noise_existing_overlap_and_new_shapes() {
+    let (mut level, h) = make_level();
+    let (_, _rx) = join_player(&h, 1, "Edges");
+    level.tick().await;
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let slab = GameRegistries::global()
+        .block_state_id("minecraft:stone_slab")
+        .unwrap();
+    level.set_world_block(BlockPos::new(5, -48, 4), stone).await;
+    level.set_world_block(BlockPos::new(6, -48, 4), stone).await;
+    level.set_world_block(BlockPos::new(3, -48, 4), slab).await;
+    let go = |x, y| {
+        h.send(LevelAction::PlayerMove {
+            entity_id: 1,
+            position: Vec3::new(x, y, 4.5),
+            yaw: None,
+            pitch: None,
+            on_ground: true,
+        })
+    };
+    level.set_entity_transform(1, Vec3::new(2.5, -48., 4.5), None, None, true);
+    // Landing on the slab and stepping back down onto the floor.
+    for (x, y) in [(3.5, -47.5), (4.5, -48.), (4.700001, -48.)] {
+        go(x, y);
+        level.tick().await;
+        assert_eq!(level.entity_position(1), Some(Vec3::new(x, y, 4.5)));
+        assert!(level.entity_transform(1).unwrap().on_ground);
+    }
+    // A block placed over the player must not trap them.
+    level.set_entity_transform(1, Vec3::new(5.5, -48., 4.5), None, None, true);
+    go(5.2, -48.);
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 5.2);
+    go(4.5, -48.);
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 4.5);
+    // A new overlap is rejected even below the horizontal residual threshold.
+    go(4.71, -48.);
+    level.tick().await;
+    assert_eq!(level.entity_position(1).unwrap().x, 4.5);
+    assert!(
+        level
+            .with_player(1, |p| p.pending_teleport_id.is_some())
+            .unwrap()
+    );
+}

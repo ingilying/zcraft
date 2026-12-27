@@ -1,7 +1,7 @@
 //! Validate client motion while leaving teleports and server-authored moves independent.
 use super::{ServerLevel, world_sim::DimChunkCache};
 use crate::core::Vec3;
-use crate::entity::physics::{body_fluid, resolve_block_movement};
+use crate::entity::physics::{body_fluid, has_new_block_collision, resolve_block_movement};
 use crate::entity::{Collider, EntityId, GameMode};
 
 pub(super) struct Contact {
@@ -128,7 +128,16 @@ impl ServerLevel {
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);
         let bypass = player.game_mode == GameMode::Spectator || player.riding_vehicle_id.is_some();
-        if !bypass && !clear_path(cache, collider, from, to) {
+        if !bypass
+            && !clear_path(
+                cache,
+                collider,
+                from,
+                to,
+                0.6,
+                self.entities.transform(id)?.on_ground,
+            )
+        {
             return None;
         }
         let feet = to.block_pos();
@@ -158,29 +167,38 @@ pub(super) fn clear_path(
     collider: Collider,
     from: Vec3,
     to: Vec3,
+    step_height: f64,
+    mut grounded: bool,
 ) -> bool {
-    let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
-    if delta != Vec3::ZERO {
-        // Limit swept volume on long diagonals and check the entire path.
-        let parts = (delta.length_squared().sqrt() / 2.).ceil().max(1.) as i32;
-        let n = f64::from(parts);
-        let step = Vec3::new(delta.x / n, delta.y / n, delta.z / n);
-        for i in 0..parts {
-            let k = f64::from(i);
-            let at = Vec3::new(
-                from.x + k * step.x,
-                from.y + k * step.y,
-                from.z + k * step.z,
-            );
-            let hit = resolve_block_movement(collider.bounding_box(at), step, 0., false, |p| {
-                cache.get_block(p)
-            });
-            if hit.delta.distance_squared(step) > 1e-12 {
-                return false;
-            }
-        }
+    if from == to {
+        return true;
     }
-    true
+    let start = collider.bounding_box(from);
+    let end = collider.bounding_box(to);
+    let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    // Keep a normal packet in one axis-ordered sweep. Bound candidate volume
+    // for long diagonals, carrying the resolved position into the next sweep.
+    let parts = (delta.length_squared().sqrt() / 10.).ceil().max(1.) as i32;
+    let n = f64::from(parts);
+    let step = Vec3::new(delta.x / n, delta.y / n, delta.z / n);
+    let mut at = from;
+    for _ in 0..parts {
+        let hit = resolve_block_movement(
+            collider.bounding_box(at),
+            step,
+            step_height,
+            grounded,
+            |p| cache.get_block(p),
+        );
+        at = Vec3::new(at.x + hit.delta.x, at.y + hit.delta.y, at.z + hit.delta.z);
+        grounded = hit.on_ground || (grounded && step.y == 0.);
+    }
+    // Paper's moved-wrongly threshold is squared horizontal error. Retain a
+    // vertical guard against skipping an entire floor or ceiling in one packet.
+    let horizontal = (to.x - at.x).powi(2) + (to.z - at.z).powi(2);
+    horizontal <= 0.0625
+        && (to.y - at.y).abs() <= step_height.max(0.5) + 1e-5
+        && !has_new_block_collision(start, end, |p| cache.get_block(p))
 }
 
 #[cfg(test)]

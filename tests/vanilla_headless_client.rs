@@ -447,14 +447,36 @@ async fn vanilla_minecraft_classes_protocol_parity() {
 
 #[tokio::test]
 async fn movement_parity() {
+    use zcraft::core::{BlockPos, GameRegistries};
+    use zcraft::world::{ChunkManager, SuperflatGenerator};
+    let dir = std::env::temp_dir().join(format!("zcraft_movement_{}", uuid::Uuid::new_v4()));
+    let chunks = ChunkManager::with_region_dir(
+        dir.join("region"),
+        std::sync::Arc::new(SuperflatGenerator::default()),
+    )
+    .unwrap();
+    for (z, name) in [(1, "minecraft:stone_slab"), (3, "minecraft:stone")] {
+        let pos = BlockPos::new(10, -48, z);
+        let chunk = chunks.get_or_load_chunk(pos.chunk_pos()).await.unwrap();
+        chunk.write().unwrap().set_block(
+            10,
+            -48,
+            z as usize,
+            GameRegistries::global().block_state_id(name).unwrap(),
+        );
+    }
+    chunks.save_dirty_chunks().await.unwrap();
+    drop(chunks);
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         view_distance: 1,
         online_mode: false,
         default_game_mode: zcraft::entity::GameMode::Survival,
+        world_dir: Some(dir.clone()),
         ..Default::default()
     };
     run_vanilla_client_against(cfg, "minecraft:stone", "movement_parity").await;
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -884,7 +906,7 @@ async fn run_vanilla_client_session(
                     .collect::<Vec<_>>()
             };
             let actual = trace(&stdout);
-            assert_eq!(actual.len(), 4);
+            assert_eq!(actual.len(), 5);
             assert_eq!(actual, trace(&String::from_utf8_lossy(&reference.stdout)));
         } else {
             assert!(

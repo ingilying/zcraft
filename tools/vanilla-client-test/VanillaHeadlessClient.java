@@ -1144,6 +1144,21 @@ public final class VanillaHeadlessClient {
                     }
                     System.out.println("MOVEMENT dx=" + distance + " rollback=" + (pos.x - spawn.x));
                 }
+                // Walk up a slab and down again. A one-millionth of a block
+                // of edge noise is tolerated, a real overlap must be corrected.
+                if (spawn.distanceToSqr(0.5, -48, 0.5) > 1.e-10) {
+                    throw new AssertionError("Unexpected movement spawn " + spawn);
+                }
+                for (double[] target : new double[][]{{-47.5, 1.5}, {-48, 2.5}, {-48, 2.700001}, {-48, 2.71}}) {
+                    Thread.sleep(150);
+                    conn.send(new ServerboundMovePlayerPacket.Pos(10.5, target[0], target[1], true, false));
+                    conn.send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                }
+                var edge = corrections.poll(5, TimeUnit.SECONDS);
+                if (edge == null || edge.change().position().distanceToSqr(10.5, -48, 2.700001) > 1.e-14) {
+                    throw new AssertionError("Unexpected edge rollback " + edge);
+                }
+                System.out.println("MOVEMENT dx=edge rollback=" + edge.change().position().z);
                 conn.disconnect(net.minecraft.network.chat.Component.literal("Movement complete"));
                 return;
             }

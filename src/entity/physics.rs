@@ -32,7 +32,9 @@ mod benchmark;
 mod collision;
 mod environment;
 pub use collision::resolve_aabb_movement;
-pub(crate) use collision::{first_block_hit, offset_aabb, resolve_block_movement};
+pub(crate) use collision::{
+    first_block_hit, has_new_block_collision, offset_aabb, resolve_block_movement,
+};
 pub(crate) use environment::{
     Fluid, FluidCell, Liquid, body_fluid, eyes_in_water, fluid_cell, fluid_positions,
     fluid_surface, ground_friction, is_water, track_fall,

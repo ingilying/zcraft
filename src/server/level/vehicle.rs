@@ -237,12 +237,12 @@ impl ServerLevel {
         else {
             return;
         };
-        let Some((from, collider, dim)) = self
+        let Some((from, collider, dim, kind)) = self
             .entities
-            .query_one::<(&Transform, &Collider, &EntityIdentity)>(vehicle_id)
+            .query_one::<(&Transform, &Collider, &EntityIdentity, &VehicleData)>(vehicle_id)
             .get()
             .ok()
-            .map(|(tf, col, id)| (*tf, *col, id.dimension.clone()))
+            .map(|(tf, col, id, v)| (*tf, *col, id.dimension.clone(), v.kind))
         else {
             return;
         };
@@ -250,7 +250,17 @@ impl ServerLevel {
             && self.within_move_budget(entity_id, vehicle_id, from.position, position, false);
         let mut chunks = DimChunkCache::new(&self.dimensions, &self.chunks);
         let cache = chunks.for_dim(&dim);
-        if !valid || !clear_path(cache, collider, from.position, position) {
+        let step = if kind == VehicleKind::Horse { 1. } else { 0. };
+        if !valid
+            || !clear_path(
+                cache,
+                collider,
+                from.position,
+                position,
+                step,
+                from.on_ground,
+            )
+        {
             self.send_to(
                 entity_id,
                 OutboundPacket::new(

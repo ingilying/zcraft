@@ -53,6 +53,34 @@ fn candidate_blocks(bounds: Aabb) -> impl Iterator<Item = BlockPos> {
     })
 }
 
+/// ServerGamePacketListenerImpl.hasNewCollision: a player may already be
+/// embedded in a shape (e.g. after a block update). Only new contacts block exit.
+pub(crate) fn has_new_block_collision(
+    old: Aabb,
+    new: Aabb,
+    mut state: impl FnMut(BlockPos) -> u32,
+) -> bool {
+    let inset = |b: Aabb| {
+        Aabb::new(
+            b.min_x + 1e-5,
+            b.min_y + 1e-5,
+            b.min_z + 1e-5,
+            b.max_x - 1e-5,
+            b.max_y - 1e-5,
+            b.max_z - 1e-5,
+        )
+    };
+    let old = inset(old);
+    let new = inset(new);
+    let table = BlockCollisionTable::global();
+    candidate_blocks(new).any(|pos| {
+        table.boxes(state(pos)).iter().any(|shape| {
+            let bb = BlockCollisionTable::world_box(*shape, pos);
+            new.intersects(&bb) && !old.intersects(&bb)
+        })
+    })
+}
+
 /// Return the first block contact along the flight segment. Split long rays
 /// so candidate volume grows linearly even for diagonal flights.
 pub(crate) fn first_block_hit(

@@ -270,6 +270,16 @@ def main():
             work = Path(temp)
             with paper_server(Path(jar), work, f"server-port={port}\ngamemode=survival\n") as console:
                 console.read_until(lambda line: 'For help, type "help"' in line and "Done (" in line, 180)
+                console.command("gamerule minecraft:respawn_radius 0", "setworldspawn 0 -48 0",
+                                "forceload add 0 0")
+                for _ in range(100):
+                    if "[Server] READY" in console.command("execute if loaded 0 -48 0 run say READY"):
+                        break
+                else:
+                    raise RuntimeError("Missing movement fixture chunk")
+                console.command("fill 0 -49 0 15 -49 5 stone",
+                                "setblock 10 -48 1 stone_slab[type=bottom]",
+                                "setblock 10 -48 3 stone")
                 subprocess.run([java, "-cp", classpath, "VanillaHeadlessClient", "127.0.0.1",
                                 str(port), "VanillaBot", data_dir, "minecraft:stone", "movement_parity"],
                                cwd=work, check=True, timeout=90)
