@@ -7,10 +7,11 @@
 use uuid::Uuid;
 
 use super::super::ServerLevel;
-use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
+use crate::api::DamageKind;
+use crate::core::{BlockPos, Direction, GameRegistries, Identifier, Vec3};
 use crate::entity::{
-    ActivationState, Collider, EntityIdentity, EntityKind, FallingBlockBundle, FallingBlockData,
-    ItemStack, Transform, Velocity,
+    ActivationState, Collider, EntityId, EntityIdentity, EntityKind, FallingBlockBundle,
+    FallingBlockData, GameMode, ItemStack, LivingStats, PlayerState, Transform, Velocity,
 };
 
 /// Returns `true` if the block name is affected by gravity.
@@ -24,6 +25,7 @@ pub fn is_gravity_block(name: &str) -> bool {
             | "minecraft:chipped_anvil"
             | "minecraft:damaged_anvil"
             | "minecraft:dragon_egg"
+            | "minecraft:pointed_dripstone"
     ) || name.ends_with("_concrete_powder")
 }
 
@@ -69,6 +71,50 @@ impl ServerLevel {
         if !is_gravity_block(&name) {
             return false;
         }
+        if name == "minecraft:pointed_dripstone" {
+            let Some(tip_direction) = crate::world::placement::pointed_dripstone_direction(state)
+            else {
+                return false;
+            };
+            let can_survive = crate::world::placement::pointed_dripstone_valid_placement(
+                pos,
+                tip_direction,
+                |q| self.get_world_block_sync(dim, q),
+            );
+            if can_survive {
+                return false;
+            }
+            if tip_direction == Direction::Up {
+                // Paper SpeleothemBlock.tick destroys unsupported stalagmites (with item drop).
+                self.set_world_block_in(dim, pos, 0).await;
+                if let Some(stack) = ItemStack::from_name("minecraft:pointed_dripstone", 1) {
+                    let drop_pos = Vec3::new(
+                        f64::from(pos.x) + 0.5,
+                        f64::from(pos.y) + 0.5,
+                        f64::from(pos.z) + 0.5,
+                    );
+                    self.spawn_item_entity_in(dim, stack, drop_pos, 10);
+                }
+                return true;
+            }
+            // Paper spawnFallingStalactite: convert the downward stalactite chain from `pos`
+            // through its tip into falling block entities.
+            let mut fall_pos = pos;
+            let mut fall_state = state;
+            while crate::world::placement::pointed_dripstone_direction(fall_state)
+                == Some(Direction::Down)
+            {
+                let thickness = crate::world::placement::pointed_dripstone_thickness(fall_state);
+                self.set_world_block_in(dim, fall_pos, 0).await;
+                self.spawn_falling_block_entity(dim, fall_pos, fall_state);
+                if matches!(thickness, Some("tip" | "tip_merge")) {
+                    break;
+                }
+                fall_pos = fall_pos.offset(0, -1, 0);
+                fall_state = self.get_world_block_sync(dim, fall_pos);
+            }
+            return true;
+        }
         let below = self.get_world_block_sync(dim, pos.offset(0, -1, 0));
         if !can_fall_through(below) {
             return false;
@@ -76,6 +122,11 @@ impl ServerLevel {
 
         // Remove original block and spawn FallingBlock entity.
         self.set_world_block_in(dim, pos, 0).await;
+        self.spawn_falling_block_entity(dim, pos, state);
+        true
+    }
+
+    fn spawn_falling_block_entity(&mut self, dim: &str, pos: BlockPos, state: u32) {
         let eid = self
             .next_entity_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -108,16 +159,16 @@ impl ServerLevel {
                 falling_block: FallingBlockData {
                     block_state_id: state,
                     age_ticks: 0,
+                    fall_distance: 0.0,
                 },
             },
         );
         self.track_spawned_entity(dim, eid);
-        true
     }
 
     /// Ticks all active `FallingBlock` entities (gravity, landing, or torch-drop).
     pub(in crate::server::level) async fn tick_falling_blocks(&mut self) {
-        let mut landed: Vec<(i32, String, BlockPos, u32, bool)> = Vec::new();
+        let mut landed: Vec<(i32, String, BlockPos, u32, bool, f64)> = Vec::new();
 
         {
             let dimensions = &self.dimensions;
@@ -137,13 +188,17 @@ impl ServerLevel {
                     .count(crate::server::level::TickPhase::FallingBlocks, 1);
                 let dim = &ident.dimension;
                 let pos = tf.position;
-                let new_vy = (vel.0.y - 0.04) * 0.98;
-                let new_y = pos.y + new_vy;
+                // FallingBlockEntity applies gravity before moving and air drag afterwards.
+                let step_y = vel.0.y - 0.04;
+                let new_y = pos.y + step_y;
                 let new_pos = Vec3::new(pos.x, new_y, pos.z);
                 let min_y = dimensions
                     .get(dim)
                     .map(|d| d.dimension_type.min_y)
                     .unwrap_or(-64);
+                if step_y < 0.0 {
+                    fb.fall_distance -= step_y;
+                }
 
                 if new_y < f64::from(min_y - 16) || fb.age_ticks > 600 {
                     cmd.despawn(handle);
@@ -154,6 +209,7 @@ impl ServerLevel {
                         new_pos.block_pos(),
                         fb.block_state_id,
                         true,
+                        fb.fall_distance,
                     ));
                     continue;
                 }
@@ -178,6 +234,7 @@ impl ServerLevel {
                                 .as_deref(),
                             Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
                         );
+                    let landing_fall = (fb.fall_distance + new_y - f64::from(land_bp.y)).max(0.0);
                     cmd.despawn(handle);
                     pending_despawns.push(ident.id);
                     landed.push((
@@ -186,6 +243,7 @@ impl ServerLevel {
                         land_bp,
                         fb.block_state_id,
                         drop_as_item,
+                        landing_fall,
                     ));
                 } else if !can_fall_through(below_state) && (new_y - new_y.floor()) <= 0.15 {
                     let drop_as_item = feet_state != 0
@@ -195,6 +253,7 @@ impl ServerLevel {
                                 .as_deref(),
                             Some("minecraft:air" | "minecraft:water" | "minecraft:lava")
                         );
+                    let landing_fall = (fb.fall_distance + new_y - f64::from(feet_bp.y)).max(0.0);
                     cmd.despawn(handle);
                     pending_despawns.push(ident.id);
                     landed.push((
@@ -203,18 +262,21 @@ impl ServerLevel {
                         feet_bp,
                         fb.block_state_id,
                         drop_as_item,
+                        landing_fall,
                     ));
                 } else {
                     tf.position = new_pos;
-                    vel.0.y = new_vy;
+                    vel.0.y = step_y * f64::from(0.98_f32);
                     tf.dirty = true;
+                    tf.on_ground = false;
                     fb.age_ticks += 1;
                 }
             }
         }
         self.entities.flush_commands();
 
-        for (eid, dim, land_bp, block_state_id, drop_as_item) in landed {
+        let mut anvil_hits: Vec<(EntityId, f32)> = Vec::new();
+        for (eid, dim, land_bp, block_state_id, drop_as_item, fall_distance) in landed {
             self.untrack_and_notify_removed(&dim, &[eid]);
             if drop_as_item {
                 if let Some(name) = GameRegistries::global().block_name_from_state(block_state_id)
@@ -230,6 +292,50 @@ impl ServerLevel {
             } else {
                 self.set_world_block_in(&dim, land_bp, block_state_id).await;
             }
+            let is_anvil = matches!(
+                GameRegistries::global()
+                    .block_name_from_state(block_state_id)
+                    .as_deref(),
+                Some("minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil")
+            );
+            // Paper accumulates Entity.fallDistance as f32.
+            let fall_distance = f64::from(fall_distance as f32);
+            let distance = (fall_distance - 1.0).ceil() as i32;
+            if is_anvil && distance >= 0 {
+                let damage = (distance as f32 * 2.0).floor().min(40.0);
+                if damage > 0.0 {
+                    let land = Collider::new(0.49, 0.98).bounding_box(Vec3::new(
+                        f64::from(land_bp.x) + 0.5,
+                        f64::from(land_bp.y),
+                        f64::from(land_bp.z) + 0.5,
+                    ));
+                    for (ident, tf, col, living, player) in self
+                        .entities
+                        .query::<(
+                            &EntityIdentity,
+                            &Transform,
+                            &Collider,
+                            &LivingStats,
+                            Option<&PlayerState>,
+                        )>()
+                        .iter()
+                    {
+                        if ident.dimension != dim
+                            || living.dead
+                            || player.is_some_and(|p| {
+                                matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                            })
+                            || !col.bounding_box(tf.position).intersects(&land)
+                        {
+                            continue;
+                        }
+                        anvil_hits.push((ident.id, damage));
+                    }
+                }
+            }
+        }
+        for (victim, damage) in anvil_hits {
+            self.hurt(victim, None, DamageKind::Generic, damage);
         }
     }
 }

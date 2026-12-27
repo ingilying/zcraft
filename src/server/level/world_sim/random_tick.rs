@@ -4,7 +4,7 @@
 //! farmland hydration/drying, grass spread/decay, leaf decay, fire spread/extinguish,
 //! and ice melting.
 
-use crate::core::{BlockPos, BlockStateTable, GameRegistries, Vec3};
+use crate::core::{Aabb, BlockPos, BlockStateTable, Direction, GameRegistries, Vec3};
 use crate::entity::ItemStack;
 use crate::world::noise::coord_hash;
 
@@ -77,6 +77,12 @@ impl ServerLevel {
             return;
         };
         let hash = coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z);
+
+        if name == "minecraft:pointed_dripstone" {
+            self.random_tick_pointed_dripstone(dim, pos, state, hash)
+                .await;
+            return;
+        }
 
         // 1. Crops (wheat, carrots, potatoes, beetroots, nether_wart)
         let crop_max_age = match name.as_str() {
@@ -303,6 +309,202 @@ impl ServerLevel {
         }
     }
 
+    async fn random_tick_pointed_dripstone(
+        &mut self,
+        dim: &str,
+        pos: BlockPos,
+        state: u32,
+        hash: u64,
+    ) {
+        use crate::world::placement;
+        let random_value = (hash & 0xFF_FFFF) as f32 / 16_777_216.0_f32;
+        let tip_direction = placement::pointed_dripstone_direction(state);
+        let above = self.get_world_block_sync(dim, pos.offset(0, 1, 0));
+        let above_name = GameRegistries::global().block_name_from_state(above);
+        let is_stalactite_start = tip_direction == Some(Direction::Down)
+            && above_name.as_deref() != Some("minecraft:pointed_dripstone");
+        if random_value >= 0.011_377_778_f32 || !is_stalactite_start {
+            return;
+        }
+        if !self.pointed_dripstone_can_grow(dim, pos) {
+            return;
+        }
+        let Some(tip_pos) = self.pointed_dripstone_find_tip(state, dim, pos, 7, false) else {
+            return;
+        };
+        let tip_state = self.get_world_block_sync(dim, tip_pos);
+        if !self.is_free_hanging_stalactite(tip_state)
+            || !self.pointed_dripstone_can_tip_grow(dim, tip_state, tip_pos)
+        {
+            return;
+        }
+        if (hash >> 40) & 1 == 0 {
+            self.grow_pointed_dripstone(dim, tip_pos, Direction::Down)
+                .await;
+        } else {
+            self.grow_stalagmite_below_pointed_tip(dim, tip_pos).await;
+        }
+    }
+
+    fn pointed_dripstone_can_grow(&self, dim: &str, pos: BlockPos) -> bool {
+        let above = self.get_world_block_sync(dim, pos.offset(0, 1, 0));
+        let above_name = GameRegistries::global().block_name_from_state(above);
+        if above_name.as_deref() != Some("minecraft:dripstone_block") {
+            return false;
+        }
+        let two_above = self.get_world_block_sync(dim, pos.offset(0, 2, 0));
+        state_is_water_source(two_above)
+    }
+
+    fn pointed_dripstone_find_tip(
+        &self,
+        state: u32,
+        dim: &str,
+        pos: BlockPos,
+        max_search_length: i32,
+        include_merged_tip: bool,
+    ) -> Option<BlockPos> {
+        use crate::world::placement;
+        if is_pointed_tip(state, include_merged_tip) {
+            return Some(pos);
+        }
+        let search_direction = placement::pointed_dripstone_direction(state)?;
+        let mut p = pos;
+        for _ in 1..max_search_length {
+            p = p.relative(search_direction);
+            let st = self.get_world_block_sync(dim, p);
+            if is_pointed_tip(st, include_merged_tip) {
+                return Some(p);
+            }
+            if placement::pointed_dripstone_direction(st) != Some(search_direction) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn is_free_hanging_stalactite(&self, state: u32) -> bool {
+        use crate::world::placement;
+        placement::pointed_dripstone_direction(state) == Some(Direction::Down)
+            && placement::pointed_dripstone_thickness(state) == Some("tip")
+            && !pointed_is_waterlogged(state)
+    }
+
+    fn pointed_dripstone_can_tip_grow(&self, dim: &str, tip_state: u32, tip_pos: BlockPos) -> bool {
+        use crate::world::placement;
+        let Some(grow_direction) = placement::pointed_dripstone_direction(tip_state) else {
+            return false;
+        };
+        let grow_pos = tip_pos.relative(grow_direction);
+        let state_at_grow_pos = self.get_world_block_sync(dim, grow_pos);
+        !state_has_fluid(state_at_grow_pos)
+            && (state_is_air(state_at_grow_pos)
+                || self
+                    .is_unmerged_tip_with_direction(state_at_grow_pos, grow_direction.opposite()))
+    }
+
+    fn is_unmerged_tip_with_direction(&self, state: u32, direction: Direction) -> bool {
+        use crate::world::placement;
+        placement::pointed_dripstone_direction(state) == Some(direction)
+            && placement::pointed_dripstone_thickness(state) == Some("tip")
+    }
+
+    async fn grow_pointed_dripstone(
+        &mut self,
+        dim: &str,
+        grow_from_pos: BlockPos,
+        grow_to_direction: Direction,
+    ) {
+        use crate::world::placement;
+        let target_pos = grow_from_pos.relative(grow_to_direction);
+        let existing = self.get_world_block_sync(dim, target_pos);
+        if self.is_unmerged_tip_with_direction(existing, grow_to_direction.opposite()) {
+            self.create_merged_pointed_tips(dim, existing, target_pos)
+                .await;
+        } else if state_is_air(existing) || state_is_water(existing) {
+            let waterlogged = state_is_water(existing);
+            if let Some(new_state) =
+                placement::pointed_dripstone_state(grow_to_direction, "tip", waterlogged)
+            {
+                self.set_world_block_in(dim, target_pos, new_state).await;
+            }
+        }
+    }
+
+    async fn create_merged_pointed_tips(&mut self, dim: &str, tip_state: u32, tip_pos: BlockPos) {
+        use crate::world::placement;
+        let (stalactite_pos, stalagmite_pos) =
+            if placement::pointed_dripstone_direction(tip_state) == Some(Direction::Up) {
+                (tip_pos.offset(0, 1, 0), tip_pos)
+            } else {
+                (tip_pos, tip_pos.offset(0, -1, 0))
+            };
+        for (pos, direction) in [
+            (stalactite_pos, Direction::Down),
+            (stalagmite_pos, Direction::Up),
+        ] {
+            let current = self.get_world_block_sync(dim, pos);
+            let waterlogged = state_is_water(current) || pointed_is_waterlogged(current);
+            if let Some(new_state) =
+                placement::pointed_dripstone_state(direction, "tip_merge", waterlogged)
+            {
+                self.set_world_block_in(dim, pos, new_state).await;
+            }
+        }
+    }
+
+    async fn grow_stalagmite_below_pointed_tip(&mut self, dim: &str, tip_pos: BlockPos) {
+        use crate::world::placement;
+        let mut p = tip_pos;
+        for _ in 0..10 {
+            p = p.offset(0, -1, 0);
+            let state = self.get_world_block_sync(dim, p);
+            if state_has_fluid(state) {
+                return;
+            }
+            if self.is_unmerged_tip_with_direction(state, Direction::Up)
+                && self.pointed_dripstone_can_tip_grow(dim, state, p)
+            {
+                self.grow_pointed_dripstone(dim, p, Direction::Up).await;
+                return;
+            }
+            let below = self.get_world_block_sync(dim, p.offset(0, -1, 0));
+            let below_is_water = crate::entity::physics::fluid_cell(below)
+                .is_some_and(|cell| cell.kind == crate::entity::physics::Liquid::Water);
+            if placement::pointed_dripstone_valid_placement(p, Direction::Up, |q| {
+                self.get_world_block_sync(dim, q)
+            }) && !below_is_water
+            {
+                self.grow_pointed_dripstone(dim, p.offset(0, -1, 0), Direction::Up)
+                    .await;
+                return;
+            }
+            if !self.can_drip_through_pointed(dim, p, state) {
+                return;
+            }
+        }
+    }
+
+    fn can_drip_through_pointed(&self, _dim: &str, pos: BlockPos, state: u32) -> bool {
+        if state_is_air(state) {
+            return true;
+        }
+        if state_has_fluid(state) {
+            return false;
+        }
+        let table = crate::world::BlockCollisionTable::global();
+        let x = f64::from(pos.x);
+        let y = f64::from(pos.y);
+        let z = f64::from(pos.z);
+        let required = Aabb::new(x + 0.375, y, z + 0.375, x + 0.625, y + 1.0, z + 0.625);
+        !table.boxes(state).iter().any(|&b| {
+            crate::world::placement::aabbs_intersect_strict(
+                table.world_box_at(state, b, pos),
+                required,
+            )
+        })
+    }
+
     fn light_level_at_sync(&self, dim: &str, pos: BlockPos) -> u8 {
         let chunks = self.chunks_for_dimension(dim);
         let Some(handle) = chunks.get_loaded_sync(pos.chunk_pos()) else {
@@ -372,6 +574,50 @@ impl ServerLevel {
     }
 }
 
+fn state_is_air(state_id: u32) -> bool {
+    if state_id == 0 {
+        return true;
+    }
+    matches!(
+        GameRegistries::global()
+            .block_name_from_state(state_id)
+            .as_deref(),
+        Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+    )
+}
+
+fn state_is_water(state_id: u32) -> bool {
+    GameRegistries::global()
+        .block_name_from_state(state_id)
+        .as_deref()
+        == Some("minecraft:water")
+}
+
+fn state_is_water_source(state_id: u32) -> bool {
+    crate::entity::physics::fluid_cell(state_id)
+        .is_some_and(|cell| cell.kind == crate::entity::physics::Liquid::Water && cell.level == 0)
+}
+
+fn state_has_fluid(state_id: u32) -> bool {
+    crate::entity::physics::fluid_cell(state_id).is_some()
+}
+
+fn pointed_is_waterlogged(state_id: u32) -> bool {
+    BlockStateTable::global()
+        .properties(state_id)
+        .iter()
+        .any(|(k, v)| k == "waterlogged" && v == "true")
+}
+
+fn is_pointed_tip(state_id: u32, include_merged_tip: bool) -> bool {
+    use crate::world::placement;
+    match placement::pointed_dripstone_thickness(state_id) {
+        Some("tip") => true,
+        Some("tip_merge") => include_merged_tip,
+        _ => false,
+    }
+}
+
 fn is_random_tickable(state_id: u32) -> bool {
     let Some(name) = GameRegistries::global().block_name_from_state(state_id) else {
         return false;
@@ -390,6 +636,7 @@ fn is_random_tickable(state_id: u32) -> bool {
             | "minecraft:mycelium"
             | "minecraft:fire"
             | "minecraft:ice"
+            | "minecraft:pointed_dripstone"
     ) || name.ends_with("_sapling")
         || name.ends_with("_leaves")
 }

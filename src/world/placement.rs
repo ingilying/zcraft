@@ -157,6 +157,41 @@ pub fn resolve_placement_state(ctx: &BlockPlacementContext<'_>) -> u32 {
         props.push(("waterlogged".to_owned(), "true".to_owned()));
     }
 
+    // Pointed dripstone: vertical direction from clicked face, then thickness from neighbors.
+    if ctx.block_name == "minecraft:pointed_dripstone"
+        && prop_value(&default_props, "vertical_direction").is_some()
+    {
+        let neighbor = |dir: Direction| -> u32 {
+            ctx.neighbor_states
+                .iter()
+                .find(|(d, _)| *d == dir)
+                .map(|(_, s)| *s)
+                .unwrap_or(0)
+        };
+        let default_dir = if ctx.clicked_face == Direction::Up {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+        let valid = |dir: Direction| -> bool {
+            let behind = neighbor(dir.opposite());
+            is_sturdy_support(behind) || is_pointed_with_direction(behind, dir)
+        };
+        let tip_direction = if valid(default_dir) {
+            default_dir
+        } else if valid(default_dir.opposite()) {
+            default_dir.opposite()
+        } else {
+            default_dir
+        };
+        let thickness = pointed_thickness_from_neighbors(tip_direction, true, neighbor);
+        props.push((
+            "vertical_direction".to_owned(),
+            direction_to_vertical_str(tip_direction).to_owned(),
+        ));
+        props.push(("thickness".to_owned(), thickness.to_owned()));
+    }
+
     // Stairs corner shape joining from adjacent stairs.
     if ctx.block_name.contains("stairs") && prop_value(&default_props, "shape").is_some() {
         let facing = props
@@ -442,62 +477,165 @@ fn has_empty_collision(block_name: &str, state_id: u32) -> bool {
     false
 }
 
-/// Returns the world-space collision AABB of `block_name` (`state_id`) at `pos`, or `None` if the
-/// block has an empty collision shape (`BlockStateBase.getCollisionShape` in Paper/Vanilla).
-pub fn block_collision_aabb(block_name: &str, state_id: u32, pos: BlockPos) -> Option<Aabb> {
-    if has_empty_collision(block_name, state_id) {
+fn direction_to_vertical_str(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Up => "up",
+        _ => "down",
+    }
+}
+
+fn pointed_thickness(state_id: u32) -> Option<&'static str> {
+    match state_id {
+        0 => None,
+        _ => {
+            let name = GameRegistries::global().block_name_from_state(state_id)?;
+            if name != "minecraft:pointed_dripstone" {
+                return None;
+            }
+            let props = BlockStateTable::global().properties(state_id);
+            match prop_value(&props, "thickness") {
+                Some("tip") => Some("tip"),
+                Some("tip_merge") => Some("tip_merge"),
+                Some("frustum") => Some("frustum"),
+                Some("middle") => Some("middle"),
+                Some("base") => Some("base"),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Returns the `vertical_direction` of a pointed dripstone state (`Up` = stalagmite,
+/// `Down` = stalactite), or `None` for any other block.
+pub fn pointed_dripstone_direction(state_id: u32) -> Option<Direction> {
+    if state_id == 0 {
         return None;
     }
-    let x = f64::from(pos.x);
-    let y = f64::from(pos.y);
-    let z = f64::from(pos.z);
+    let name = GameRegistries::global().block_name_from_state(state_id)?;
+    if name != "minecraft:pointed_dripstone" {
+        return None;
+    }
+    let props = BlockStateTable::global().properties(state_id);
+    match prop_value(&props, "vertical_direction") {
+        Some("up") => Some(Direction::Up),
+        Some("down") => Some(Direction::Down),
+        _ => None,
+    }
+}
 
-    if block_name.ends_with("_slab") {
-        let props = BlockStateTable::global().properties(state_id);
-        return Some(match prop_value(&props, "type").unwrap_or("bottom") {
-            "bottom" => Aabb::new(x, y, z, x + 1.0, y + 0.5, z + 1.0),
-            "top" => Aabb::new(x, y + 0.5, z, x + 1.0, y + 1.0, z + 1.0),
-            _ => Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0),
-        });
-    }
-    if block_name.ends_with("_carpet") {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.0625, z + 1.0));
-    }
-    if block_name.ends_with("_bed") {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.5625, z + 1.0));
-    }
-    if block_name == "minecraft:snow" {
-        let props = BlockStateTable::global().properties(state_id);
-        let layers = prop_value(&props, "layers")
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(1);
-        let h = f64::from(layers.saturating_sub(1)) * 0.125;
-        return (h > 0.0).then(|| Aabb::new(x, y, z, x + 1.0, y + h, z + 1.0));
-    }
-    if matches!(block_name, "minecraft:repeater" | "minecraft:comparator") {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.125, z + 1.0));
-    }
-    if block_name == "minecraft:cake" {
-        return Some(Aabb::new(
-            x + 0.0625,
-            y,
-            z + 0.0625,
-            x + 0.9375,
-            y + 0.5,
-            z + 0.9375,
-        ));
-    }
-    if block_name == "minecraft:daylight_detector" {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.375, z + 1.0));
-    }
-    if block_name == "minecraft:enchanting_table" {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.75, z + 1.0));
-    }
-    if matches!(block_name, "minecraft:soul_sand" | "minecraft:mud") {
-        return Some(Aabb::new(x, y, z, x + 1.0, y + 0.875, z + 1.0));
-    }
+/// Returns the pointed dripstone `thickness` property string.
+pub fn pointed_dripstone_thickness(state_id: u32) -> Option<&'static str> {
+    pointed_thickness(state_id)
+}
 
-    Some(Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0))
+fn is_pointed_with_direction(state_id: u32, direction: Direction) -> bool {
+    pointed_dripstone_direction(state_id) == Some(direction)
+        && pointed_thickness(state_id).is_some()
+}
+
+fn pointed_thickness_from_neighbors<F>(
+    tip_direction: Direction,
+    merge_opposing_tips: bool,
+    mut neighbor: F,
+) -> &'static str
+where
+    F: FnMut(Direction) -> u32,
+{
+    let base_direction = tip_direction.opposite();
+    let in_front = neighbor(tip_direction);
+    if is_pointed_with_direction(in_front, base_direction) {
+        return if !merge_opposing_tips && pointed_thickness(in_front) != Some("tip_merge") {
+            "tip"
+        } else {
+            "tip_merge"
+        };
+    }
+    if !is_pointed_with_direction(in_front, tip_direction) {
+        return "tip";
+    }
+    let in_front_thickness = pointed_thickness(in_front).unwrap_or("tip");
+    if in_front_thickness != "tip" && in_front_thickness != "tip_merge" {
+        let behind = neighbor(base_direction);
+        if !is_pointed_with_direction(behind, tip_direction) {
+            "base"
+        } else {
+            "middle"
+        }
+    } else {
+        "frustum"
+    }
+}
+
+/// Paper `SpeleothemBlock.calculateSpeleothemThickness` at `pos`.
+pub fn pointed_dripstone_thickness_for<F>(
+    pos: BlockPos,
+    tip_direction: Direction,
+    merge_opposing_tips: bool,
+    mut get_block: F,
+) -> &'static str
+where
+    F: FnMut(BlockPos) -> u32,
+{
+    pointed_thickness_from_neighbors(tip_direction, merge_opposing_tips, |dir| {
+        get_block(pos.relative(dir))
+    })
+}
+
+/// Resolves a pointed dripstone state with the given properties.
+pub fn pointed_dripstone_state(
+    tip_direction: Direction,
+    thickness: &str,
+    waterlogged: bool,
+) -> Option<u32> {
+    BlockStateTable::global().state_id(
+        "minecraft:pointed_dripstone",
+        &[
+            (
+                "vertical_direction".to_owned(),
+                direction_to_vertical_str(tip_direction).to_owned(),
+            ),
+            ("thickness".to_owned(), thickness.to_owned()),
+            ("waterlogged".to_owned(), waterlogged.to_string()),
+        ],
+    )
+}
+
+/// Paper `SpeleothemBlock.isValidSpeleothemPlacement`: sturdy face behind the tip direction, or
+/// an adjacent pointed dripstone with the same tip direction.
+pub fn pointed_dripstone_valid_placement<F>(
+    pos: BlockPos,
+    tip_direction: Direction,
+    mut get_block: F,
+) -> bool
+where
+    F: FnMut(BlockPos) -> u32,
+{
+    let behind = get_block(pos.relative(tip_direction.opposite()));
+    is_sturdy_support(behind) || is_pointed_with_direction(behind, tip_direction)
+}
+
+/// Returns the world-space collision AABB of `block_name` (`state_id`) at `pos`, or `None` if the
+/// block has an empty collision shape (`BlockStateBase.getCollisionShape` in Paper/Vanilla).
+pub fn block_collision_aabb(_block_name: &str, state_id: u32, pos: BlockPos) -> Option<Aabb> {
+    let table = crate::world::BlockCollisionTable::global();
+    let boxes = table.boxes(state_id);
+    let mut iter = boxes.iter().map(|&b| table.world_box_at(state_id, b, pos));
+    let first = iter.next()?;
+    let mut min_x = first.min_x;
+    let mut min_y = first.min_y;
+    let mut min_z = first.min_z;
+    let mut max_x = first.max_x;
+    let mut max_y = first.max_y;
+    let mut max_z = first.max_z;
+    for b in iter {
+        min_x = min_x.min(b.min_x);
+        min_y = min_y.min(b.min_y);
+        min_z = min_z.min(b.min_z);
+        max_x = max_x.max(b.max_x);
+        max_y = max_y.max(b.max_y);
+        max_z = max_z.max(b.max_z);
+    }
+    Some(Aabb::new(min_x, min_y, min_z, max_x, max_y, max_z))
 }
 
 /// Strict AABB overlap check matching Paper's `Shapes.joinIsNotEmpty(..., BooleanOp.AND)` with
@@ -571,6 +709,13 @@ where
     F: FnMut(BlockPos) -> u32,
 {
     let below_pos = target.offset(0, -1, 0);
+
+    if block_name == "minecraft:pointed_dripstone" {
+        let Some(tip_direction) = pointed_dripstone_direction(state_id) else {
+            return false;
+        };
+        return pointed_dripstone_valid_placement(target, tip_direction, &mut get_block);
+    }
 
     // Wall-mounted torches, signs, banners, ladders, tripwire hooks: need sturdy block behind facing.
     if matches!(

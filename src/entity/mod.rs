@@ -363,6 +363,7 @@ pub struct ItemEntityData {
 pub struct FallingBlockData {
     pub block_state_id: u32,
     pub age_ticks: u32,
+    pub fall_distance: f64,
 }
 
 /// Primed TNT entity with fuse countdown.

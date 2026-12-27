@@ -642,6 +642,14 @@ impl ServerLevel {
                 ));
             }
         }
+        if block_name == "minecraft:pointed_dripstone" {
+            for dir in [Direction::Up, Direction::Down] {
+                neighbors.push((
+                    dir,
+                    self.get_world_block_in(&dim, target.relative(dir)).await,
+                ));
+            }
+        }
         let ctx = crate::world::placement::BlockPlacementContext {
             block_name: &block_name,
             default_state,

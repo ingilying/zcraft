@@ -454,6 +454,53 @@ impl ServerLevel {
 
         self.schedule_neighbor_updates(dim_id, pos, previous_block, block_state_id)
             .await;
+        self.update_pointed_dripstone_after_change(dim_id, pos)
+            .await;
+    }
+
+    /// Paper `SpeleothemBlock.updateShape`: refresh thickness and schedule support-failure ticks
+    /// for pointed dripstone at `pos` and its vertical neighbours.
+    async fn update_pointed_dripstone_after_change(&mut self, dim: &str, pos: BlockPos) {
+        let candidates = [
+            (pos, None),
+            (pos.offset(0, 1, 0), Some(Direction::Down)),
+            (pos.offset(0, -1, 0), Some(Direction::Up)),
+        ];
+        for (p, changed_dir) in candidates {
+            let st = self.get_world_block_sync(dim, p);
+            let Some(tip_dir) = crate::world::placement::pointed_dripstone_direction(st) else {
+                continue;
+            };
+            let can_survive =
+                crate::world::placement::pointed_dripstone_valid_placement(p, tip_dir, |q| {
+                    self.get_world_block_sync(dim, q)
+                });
+            if changed_dir == Some(tip_dir.opposite()) && !can_survive {
+                let delay = if tip_dir == Direction::Down { 2 } else { 1 };
+                self.schedule_dim_tick(dim, p, TickKind::Block, delay, TickPriority::Normal);
+                continue;
+            }
+            let merge =
+                crate::world::placement::pointed_dripstone_thickness(st) == Some("tip_merge");
+            let new_thickness =
+                crate::world::placement::pointed_dripstone_thickness_for(p, tip_dir, merge, |q| {
+                    self.get_world_block_sync(dim, q)
+                });
+            if crate::world::placement::pointed_dripstone_thickness(st) == Some(new_thickness) {
+                continue;
+            }
+            let waterlogged = crate::core::BlockStateTable::global()
+                .properties(st)
+                .iter()
+                .any(|(k, v)| k == "waterlogged" && v == "true");
+            if let Some(new_state) = crate::world::placement::pointed_dripstone_state(
+                tip_dir,
+                new_thickness,
+                waterlogged,
+            ) {
+                Box::pin(self.set_world_block_in_inner(dim, p, new_state, None)).await;
+            }
+        }
     }
 
     async fn schedule_neighbor_updates(
