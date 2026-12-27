@@ -388,6 +388,17 @@ pub enum VehicleKind {
     Horse,
 }
 
+impl VehicleKind {
+    /// Paper `EntityType` eye height for this vehicle.
+    pub fn eye_height(self) -> f64 {
+        match self {
+            Self::Boat => 0.5625,
+            Self::Minecart => 0.595,
+            Self::Horse => 1.52,
+        }
+    }
+}
+
 /// Vehicle state attached to rideable entities.
 #[derive(Debug, Clone)]
 pub struct VehicleData {
@@ -395,9 +406,21 @@ pub struct VehicleData {
     pub passenger_id: Option<EntityId>,
     pub left_paddle: bool,
     pub right_paddle: bool,
-    /// Number of consecutive ticks with water above the boat rim.
+    pub input_forward: bool,
+    pub input_backward: bool,
+    pub input_left: bool,
+    pub input_right: bool,
+    pub input_jump: bool,
+    /// Boat turn velocity in degrees/tick (`AbstractBoat.deltaRotation`).
+    pub delta_rotation: f32,
+    /// Consecutive ticks with water above the boat rim.
     pub submerged_ticks: u8,
     pub was_airborne: bool,
+    /// Boat bubble-column countdown and direction.
+    pub bubble_ticks: u8,
+    pub bubble_down: bool,
+    /// AbstractHorse.playerJumpPendingScale.
+    pub horse_jump_pending: f32,
 }
 
 #[cfg(test)]

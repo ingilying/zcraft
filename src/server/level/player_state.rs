@@ -2,7 +2,7 @@
 
 use crate::entity::{
     Ageable, EntityId, EntityIdentity, GameMode, ItemStack, Leashable, LivingStats, MobCore,
-    OFFHAND_SLOT, PlayerState, SheepState, Tameable, Transform, Velocity,
+    OFFHAND_SLOT, PlayerState, SheepState, Tameable, Transform, VehicleData, VehicleKind, Velocity,
 };
 use crate::protocol::entity_data::{
     DATA_MAIN_HAND, DATA_POSE, DATA_SHARED_FLAGS, DATA_SKIN_PARTS, EntityDataValue,
@@ -267,13 +267,23 @@ impl ServerLevel {
         let Some(player) = self.entities.player_mut(entity_id) else {
             return;
         };
-        if player.sneaking == sneaking && player.sprinting == sprinting {
-            return;
+        let vehicle_id = player.riding_vehicle_id;
+        let changed = player.sneaking != sneaking || player.sprinting != sprinting;
+        if changed {
+            player.sneaking = sneaking;
+            player.sprinting = sprinting;
         }
-        player.sneaking = sneaking;
-        player.sprinting = sprinting;
-        if let Some(entries) = self.player_pose_entries(entity_id) {
+        if changed && let Some(entries) = self.player_pose_entries(entity_id) {
             self.broadcast_player_metadata(entity_id, &entries);
+        }
+        if let Some(vehicle_id) = vehicle_id
+            && let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id)
+        {
+            v.input_forward = flags & 0x01 != 0;
+            v.input_backward = flags & 0x02 != 0;
+            v.input_left = flags & 0x04 != 0;
+            v.input_right = flags & 0x08 != 0;
+            v.input_jump = flags & 0x10 != 0;
         }
     }
 
@@ -281,9 +291,10 @@ impl ServerLevel {
         &mut self,
         entity_id: EntityId,
         action: i32,
-        _data: i32,
+        data: i32,
     ) {
         let mut wake_up = false;
+        let mut horse_jump = None;
         {
             let Some((tf, player, collider, identity)) = self.entities.query_one_mut::<(
                 &Transform,
@@ -304,6 +315,18 @@ impl ServerLevel {
                 }
                 1 => player.sprinting = true,
                 2 => player.sprinting = false,
+                3 => {
+                    // START_RIDING_JUMP: snapshot the charge scale; the horse
+                    // executes it on its next grounded tick.
+                    if data > 0 {
+                        horse_jump = Some(if data >= 90 {
+                            1.0
+                        } else {
+                            0.4 + 0.4 * data as f32 / 90.0
+                        });
+                    }
+                }
+                4 => {}
                 6 => {
                     use crate::entity::physics::{Fluid, body_fluid};
                     // Paper checks liquid only on start. A rejected request stops gliding.
@@ -321,6 +344,16 @@ impl ServerLevel {
                 }
                 _ => {}
             }
+        }
+        if let Some(scale) = horse_jump
+            && let Some(vehicle_id) = self
+                .entities
+                .player(entity_id)
+                .and_then(|p| p.riding_vehicle_id)
+            && let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id)
+            && v.kind == VehicleKind::Horse
+        {
+            v.horse_jump_pending = scale;
         }
         if wake_up {
             let dim = self.entity_dimension(entity_id).to_owned();
@@ -1070,7 +1103,48 @@ impl ServerLevel {
 
         // 0a. Right-clicking a rideable vehicle mounts it.
         if self.entities.kind(target_id) == Some(EntityKind::Vehicle) {
-            self.mount_vehicle(entity_id, target_id);
+            // Match Paper's eye-to-AABB interaction range, including the default
+            // three-block client allowance. Scripted mounts do not use this path.
+            let Some((eye, range)) = self
+                .entities
+                .query_one::<(&Transform, &PlayerState, &LivingStats)>(entity_id)
+                .get()
+                .ok()
+                .and_then(|(tf, p, living)| {
+                    if living.dead || p.game_mode == GameMode::Spectator {
+                        return None;
+                    }
+                    let mut eye = tf.position;
+                    eye.y += p.eye_height();
+                    Some((
+                        eye,
+                        if p.game_mode == GameMode::Creative {
+                            8.
+                        } else {
+                            6.
+                        },
+                    ))
+                })
+            else {
+                return;
+            };
+
+            let Some(bounds) = self
+                .entities
+                .collider(target_id)
+                .zip(self.entities.position(target_id))
+                .map(|(c, pos)| c.bounding_box(pos))
+            else {
+                return;
+            };
+            let closest = crate::core::Vec3::new(
+                eye.x.clamp(bounds.min_x, bounds.max_x),
+                eye.y.clamp(bounds.min_y, bounds.max_y),
+                eye.z.clamp(bounds.min_z, bounds.max_z),
+            );
+            if eye.distance_squared(closest) < range * range {
+                self.mount_vehicle(entity_id, target_id);
+            }
             return;
         }
 
