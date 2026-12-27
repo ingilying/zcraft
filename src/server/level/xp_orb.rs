@@ -5,12 +5,15 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::core::{GameRegistries, GameplayTables, Identifier, Vec3};
+use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
+use crate::entity::physics::{
+    CollisionContext, Liquid, eyes_in_water, fluid_cell, ground_friction, resolve_block_movement,
+};
 use crate::entity::{
     ActivationState, Collider, EntityId, EntityIdentity, EntityKind, ExperienceOrbBundle,
     ExperienceOrbData, GameMode, LivingStats, OFFHAND_SLOT, PlayerState, Transform, Velocity,
 };
-use crate::protocol::packets::{encode_sound, ids};
+use crate::protocol::packets::{encode_take_item_entity, ids};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -18,6 +21,7 @@ const XP_SPLITS: &[i32] = &[2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
 const XP_ORB_ATTRACT_RANGE_SQ: f64 = 64.0; // 8.0 blocks
 const XP_ORB_PICKUP_RANGE_SQ: f64 = 2.25; // 1.5 blocks
 const XP_ORB_DESPAWN_TICKS: u32 = 6000;
+const XP_ORB_GRAVITY: f64 = 0.03;
 
 impl ServerLevel {
     /// Splits `total_xp` into vanilla-sized `ExperienceOrb` entities and spawns them at `pos`.
@@ -81,8 +85,8 @@ impl ServerLevel {
     /// Ticks all active `ExperienceOrb` entities: gravity, magnetic pull toward players within
     /// 8 blocks, pickup with `minecraft:mending` repair, and 5-minute despawn.
     pub(super) fn tick_experience_orbs(&mut self) {
-        let mut players = super::systems::PlayerGroups::<Vec<(EntityId, Vec3)>>::default();
-        for (ident, tf, _, _) in self
+        let mut players = super::systems::PlayerGroups::<Vec<(EntityId, Vec3, f64)>>::default();
+        for (ident, tf, _, p) in self
             .entities
             .query::<(&EntityIdentity, &Transform, &LivingStats, &PlayerState)>()
             .iter()
@@ -90,11 +94,11 @@ impl ServerLevel {
         {
             players
                 .group_mut(&ident.dimension)
-                .push((ident.id, tf.position));
+                .push((ident.id, tf.position, p.eye_height()));
         }
 
         let mut despawned: Vec<(EntityId, String)> = Vec::new();
-        let mut pickups: Vec<(EntityId, EntityId, String, Vec3, i32)> = Vec::new();
+        let mut pickups: Vec<(EntityId, EntityId, String, i32)> = Vec::new();
 
         {
             let dimensions = &self.dimensions;
@@ -102,12 +106,13 @@ impl ServerLevel {
             let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
             let (world, cmd, pending_despawns) = self.entities.split_mut();
 
-            for (handle, (ident, tf, velocity, orb)) in world.query_mut::<(
+            for (handle, (ident, tf, velocity, col, orb)) in world.query_mut::<(
                 hecs::Entity,
                 (
                     &EntityIdentity,
                     &mut Transform,
                     &mut Velocity,
+                    &Collider,
                     &mut ExperienceOrbData,
                 ),
             )>() {
@@ -129,45 +134,110 @@ impl ServerLevel {
                     .get(dim)
                     .into_iter()
                     .flatten()
-                    .map(|(pid, ppos)| (*pid, *ppos, ppos.distance_squared(pos)))
-                    .filter(|(_, _, d2)| *d2 <= XP_ORB_ATTRACT_RANGE_SQ)
-                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                    .map(|(pid, ppos, eye_height)| {
+                        (*pid, *ppos, *eye_height, ppos.distance_squared(pos))
+                    })
+                    .filter(|(_, _, _, d2)| *d2 <= XP_ORB_ATTRACT_RANGE_SQ)
+                    .min_by(|a, b| a.3.total_cmp(&b.3));
 
-                if let Some((pid, ppos, d2)) = nearest {
+                let following = if let Some((pid, ppos, eye_height, d2)) = nearest {
                     if orb.pickup_delay == 0 && d2 <= XP_ORB_PICKUP_RANGE_SQ {
                         cmd.despawn(handle);
                         pending_despawns.push(ident.id);
-                        pickups.push((ident.id, pid, dim.clone(), ppos, orb.value));
+                        pickups.push((ident.id, pid, dim.clone(), orb.value));
                         continue;
                     }
-                    let raw_dx = ppos.x - pos.x;
-                    let raw_dy = ppos.y + 0.9 - pos.y;
-                    let raw_dz = ppos.z - pos.z;
-                    let pull_dist = (raw_dx * raw_dx + raw_dy * raw_dy + raw_dz * raw_dz)
-                        .sqrt()
-                        .max(0.1);
-                    let strength = (1.0 - pull_dist / 8.0).clamp(0.0, 1.0);
-                    vel.x =
-                        (vel.x + (raw_dx / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
-                    vel.y =
-                        (vel.y + (raw_dy / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
-                    vel.z =
-                        (vel.z + (raw_dz / pull_dist) * strength * strength * 0.1).clamp(-0.5, 0.5);
+                    Some((ppos, eye_height))
                 } else {
-                    vel.y = (vel.y - 0.03) * 0.98;
-                }
-
-                let next_pos = Vec3::new(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
-                let below = chunk_cache.get_block(dim, next_pos.block_pos());
-                let final_pos = if below != 0 && vel.y < 0.0 {
-                    vel.y = 0.0;
-                    Vec3::new(next_pos.x, pos.y, next_pos.z)
-                } else {
-                    next_pos
+                    None
                 };
 
-                if final_pos.distance_squared(pos) > 1e-10 {
+                let cache = chunk_cache.for_dim(dim);
+                let body = col.bounding_box(pos);
+                let colliding =
+                    CollisionContext::default().intersects_blocks(body, |p| cache.get_block(p));
+                let eye_y = pos.y + col.height * 0.85;
+                let eye_bp = BlockPos::new(
+                    pos.x.floor() as i32,
+                    eye_y.floor() as i32,
+                    pos.z.floor() as i32,
+                );
+                let eye_state = cache.get_block(eye_bp);
+                let eye_in_water = fluid_cell(eye_state).is_some_and(|c| c.kind == Liquid::Water)
+                    && eyes_in_water(eye_y, eye_bp, eye_state, || {
+                        cache.get_block(eye_bp.offset(0, 1, 0))
+                    });
+                if eye_in_water {
+                    vel.x *= f64::from(0.99_f32);
+                    vel.y = (vel.y + f64::from(0.0005_f32)).min(f64::from(0.06_f32));
+                    vel.z *= f64::from(0.99_f32);
+                } else if !colliding {
+                    vel.y -= XP_ORB_GRAVITY;
+                }
+                if GameRegistries::global()
+                    .block_name_static_from_state(cache.get_block(pos.block_pos()))
+                    == Some("minecraft:lava")
+                {
+                    vel = Vec3::new(0.0, 0.2, 0.0);
+                }
+
+                if let Some((ppos, eye_height)) = following {
+                    let dx = ppos.x - pos.x;
+                    let dy = ppos.y + eye_height / 2.0 - pos.y;
+                    let dz = ppos.z - pos.z;
+                    let length_sq = dx * dx + dy * dy + dz * dz;
+                    if length_sq > 0.0 {
+                        let length = length_sq.sqrt();
+                        let power = 1.0 - length / 8.0;
+                        let scale = power * power * 0.1 / length;
+                        vel.x += dx * scale;
+                        vel.y += dy * scale;
+                        vel.z += dz * scale;
+                    }
+                }
+
+                let fall_speed = vel.y;
+                let res = resolve_block_movement(body, vel, 0., false, |p| cache.get_block(p));
+                let final_pos = Vec3::new(
+                    pos.x + res.delta.x,
+                    pos.y + res.delta.y,
+                    pos.z + res.delta.z,
+                );
+                let want_x = vel.x;
+                let want_z = vel.z;
+                if res.horizontal_collision {
+                    if (res.delta.x - want_x).abs() > 1e-9 {
+                        vel.x = 0.0;
+                    }
+                    if (res.delta.z - want_z).abs() > 1e-9 {
+                        vel.z = 0.0;
+                    }
+                }
+                if res.vertical_collision {
+                    vel.y = 0.0;
+                }
+                let mut friction = f64::from(0.98_f32);
+                if res.on_ground {
+                    let below = cache.get_block(
+                        Vec3::new(final_pos.x, final_pos.y - 0.000001, final_pos.z).block_pos(),
+                    );
+                    friction *= ground_friction(below);
+                }
+                vel = Vec3::new(vel.x * friction, vel.y * friction, vel.z * friction);
+                if res.vertical_collision && res.delta.y < 0.0 && fall_speed < -XP_ORB_GRAVITY {
+                    vel.y = -fall_speed * 0.4;
+                }
+                super::systems::movement::apply_flow(
+                    col.bounding_box(final_pos),
+                    &mut vel,
+                    dim == crate::world::DIM_THE_NETHER,
+                    false,
+                    |p| cache.get_block(p),
+                );
+
+                if final_pos.distance_squared(pos) > 1e-10 || tf.on_ground != res.on_ground {
                     tf.position = final_pos;
+                    tf.on_ground = res.on_ground;
                     tf.dirty = true;
                 }
                 velocity.0 = vel;
@@ -182,26 +252,21 @@ impl ServerLevel {
             removed_by_dim.entry(dim).or_default().push(eid);
         }
 
-        for (eid, pid, dim, ppos, xp_value) in pickups {
+        for (eid, pid, dim, xp_value) in pickups {
             removed_by_dim.entry(dim.clone()).or_default().push(eid);
             let remaining_xp = self.apply_mending_repair(pid, xp_value);
             if remaining_xp > 0 {
                 self.add_xp(pid, remaining_xp);
             }
-            if let Some(sound_id) =
-                GameplayTables::global().sound_event_id("minecraft:entity.experience_orb.pickup")
-            {
-                self.broadcast_within_range_in_dimension(
-                    &dim,
-                    ppos,
-                    -1,
-                    16.0 * 16.0,
-                    OutboundPacket::new(
-                        ids::PLAY_CB_SOUND,
-                        encode_sound(sound_id, 0, ppos, 0.2, 1.0, self.current_tick as i64),
-                    ),
-                );
-            }
+            self.broadcast_to_observers(
+                &dim,
+                pid,
+                true,
+                OutboundPacket::new(
+                    ids::PLAY_CB_TAKE_ITEM_ENTITY,
+                    encode_take_item_entity(eid, pid, 1),
+                ),
+            );
         }
 
         for (dim, ids_to_remove) in removed_by_dim {

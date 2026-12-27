@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use zcraft::core::{BlockPos, BlockStateTable, Direction, GameRegistries, Vec3};
 use zcraft::entity::{EntityId, GameMode, Inventory, ItemStack, MobKind, VehicleKind, click_type};
+use zcraft::protocol::PacketReader;
 use zcraft::protocol::packets::ids;
 use zcraft::server::level::{
     LevelAction, LevelHandle, OutboundPacket, OutboundReceiver, ServerLevel, outbound_channel,
@@ -519,10 +520,23 @@ async fn step10_xp_orb_mending_and_step11_villager_vehicle_totem() {
         .unwrap();
 
     let ppos = level.entity_position(1).unwrap();
+    drain(&mut rx);
     let orbs = level.spawn_experience_orbs(DIM_OVERWORLD, ppos, 5);
     assert!(!orbs.is_empty());
     for _ in 0..5 {
         level.tick().await;
+    }
+    let pickups = drain(&mut rx);
+    let take_packets: Vec<_> = pickups
+        .iter()
+        .filter(|p| p.id == ids::PLAY_CB_TAKE_ITEM_ENTITY)
+        .collect();
+    assert_eq!(take_packets.len(), orbs.len());
+    for (pkt, orb_id) in take_packets.iter().zip(orbs.iter()) {
+        let mut reader = PacketReader::new(&pkt.body);
+        assert_eq!(reader.read_varint().unwrap(), *orb_id);
+        assert_eq!(reader.read_varint().unwrap(), 1);
+        assert_eq!(reader.read_varint().unwrap(), 1);
     }
     let repaired_dmg = level
         .with_player(1, |p| {
