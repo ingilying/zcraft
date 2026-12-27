@@ -311,6 +311,14 @@ async fn empty_dimension_pauses_at_300_ticks_and_wakes_on_player_join() {
     // Disable whole-server pause so we specifically test the 300-tick per-dimension `emptyTime` pause.
     level.pause_when_empty_seconds = 0;
 
+    // Keep the unticketed probe chunk resident beyond the pause threshold.
+    // Adding a ticket would keep the dimension awake and invalidate the test.
+    level
+        .dimensions
+        .get_mut(DIM_OVERWORLD)
+        .unwrap()
+        .chunk_unload_delay_secs = 30;
+
     // Spawn a primed TNT with a 500-tick fuse (won't explode, lets us observe fuse countdown).
     let _ = level
         .chunks
