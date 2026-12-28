@@ -882,3 +882,35 @@ async fn mined_ore_drops_launch_and_only_eligible_ores_give_xp() {
         assert!(range.contains(&xp), "{ore} gave {xp}");
     }
 }
+
+#[tokio::test]
+async fn scrolling_then_equipping_keeps_absolute_hotbar_slots() {
+    let (mut level, h, mut rx) = miner().await;
+    while rx.try_recv().is_ok() {}
+    let boots = ItemStack::from_name("minecraft:iron_boots", 1).unwrap();
+    level
+        .with_player_mut(1, |p| p.inventory.set(38, boots.clone()))
+        .unwrap();
+    for slot in [1, 2, 3, 2] {
+        h.send(LevelAction::PlayerSelectSlot { entity_id: 1, slot });
+    }
+    use_item(&h, 0);
+    h.send(LevelAction::PlayerSelectSlot {
+        entity_id: 1,
+        slot: 0,
+    });
+    level.tick().await;
+    level
+        .with_player(1, |p| {
+            assert_eq!(p.inventory.get(8), &boots);
+            assert!(p.inventory.get(38).is_empty());
+            assert_eq!(
+                p.inventory.held_item(),
+                &ItemStack::from_name("minecraft:iron_pickaxe", 1).unwrap()
+            );
+        })
+        .unwrap();
+    while let Ok(pkt) = rx.try_recv() {
+        assert_ne!(pkt.id, ids::PLAY_CB_SET_EQUIPMENT);
+    }
+}

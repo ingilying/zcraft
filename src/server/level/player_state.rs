@@ -129,8 +129,9 @@ impl ServerLevel {
             ids::PLAY_CB_SET_EQUIPMENT,
             encode_set_equipment(entity_id, &slots),
         );
-        // The client applies main-hand equipment to its *current* selected slot.
-        // Local inventory packets already carry absolute slot indices.
+        // The client applies main-hand equipment to its *current* selected slot, so
+        // routine updates must not reach self (local inventory packets carry absolute
+        // slot indices). Join/respawn explicitly resend self equipment for the model.
         self.broadcast_to_observers(&dim, entity_id, false, pkt);
     }
 
@@ -138,7 +139,7 @@ impl ServerLevel {
         self.broadcast_player_equipment(entity_id);
     }
 
-    /// Sync local metadata and refresh equipment for observers.
+    /// Sync local metadata and equipment to the player's own client.
     /// Vanilla tracks the player entity on their own connection, so own skin layers
     /// (`DATA_SKIN_PARTS`), pose and equipment must reach the local player as well.
     pub(super) fn sync_player_metadata_to_self(&mut self, entity_id: EntityId) {
@@ -146,7 +147,17 @@ impl ServerLevel {
             return;
         };
         self.broadcast_player_metadata(entity_id, &entries);
-        self.broadcast_player_equipment(entity_id);
+        let slots = self.player_equipment(entity_id);
+        if slots.is_empty() {
+            return;
+        }
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                encode_set_equipment(entity_id, &slots),
+            ),
+        );
     }
 
     fn player_metadata_entries(&self, entity_id: EntityId) -> Option<Vec<(u8, EntityDataValue)>> {

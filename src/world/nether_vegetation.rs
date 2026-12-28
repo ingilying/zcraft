@@ -861,3 +861,35 @@ fn place_huge_fungus(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warped_forest_without_crimson_neighbors_grows_stems_and_caps() {
+        let mut grid = Vec::new();
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let mut chunk = Chunk::new_empty(ChunkPos::new(x, z), 0, 8);
+                for section in chunk.sections_mut() {
+                    section.set_uniform_biome(biome_id("minecraft:warped_forest"));
+                }
+                let soil = st("minecraft:warped_nylium");
+                for i in 0..16 {
+                    for j in 0..16 {
+                        chunk.set_block(i, 32, j, soil);
+                    }
+                }
+                grid.push(chunk);
+            }
+        }
+        apply_nether_vegetation_single_chunk(42, ChunkPos::new(0, 0), 0, 128, &mut grid);
+        let contains = |state| {
+            (33..64).any(|y| (0..16).any(|x| (0..16).any(|z| grid[4].get_block(x, y, z) == state)))
+        };
+        assert!(contains(st("minecraft:warped_stem")));
+        assert!(contains(st("minecraft:warped_wart_block")));
+        assert!(!contains(st("minecraft:crimson_stem")));
+    }
+}

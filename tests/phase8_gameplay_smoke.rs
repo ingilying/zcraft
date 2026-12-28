@@ -1038,3 +1038,32 @@ async fn container_state_machine_paper_parity() {
     );
     assert!(level.with_player(2, |p| p.open_menu.is_none()).unwrap());
 }
+
+#[tokio::test]
+async fn only_player_kills_spawn_mob_experience() {
+    use zcraft::{api::DamageKind, entity::ExperienceOrbData};
+    let (mut level, _handle, _rx) = create_test_level();
+    level.tick().await;
+    let pos = Vec3::new(3.5, -48., 3.5);
+    let mob = level.spawn_mob(MobKind::Zombie, pos).unwrap();
+    for attacker in [None, Some(mob), Some(1)] {
+        let victim = level.spawn_mob(MobKind::Pig, pos).unwrap();
+        assert!(level.hurt(
+            victim,
+            attacker,
+            if attacker.is_none() {
+                DamageKind::Fall
+            } else {
+                DamageKind::Melee
+            },
+            100.
+        ));
+        let xp: i32 = level
+            .entities
+            .query::<&ExperienceOrbData>()
+            .iter()
+            .map(|orb| orb.value)
+            .sum();
+        assert_eq!(xp, if attacker == Some(1) { 5 } else { 0 });
+    }
+}

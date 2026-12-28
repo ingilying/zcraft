@@ -202,8 +202,9 @@ impl LootCondition {
                     return false;
                 }
                 let level = usize::from(ctx.enchantment_level(enchantment));
-                let chance = chances[level.min(chances.len() - 1)];
-                rng.next_f64() < chance
+                // Paper BonusLevelTableCondition compares a nextFloat roll to a float threshold.
+                let chance = chances[level.min(chances.len() - 1)] as f32;
+                rng.next_f32() < chance
             }
             Self::RandomChanceWithEnchantedBonus {
                 enchantment,

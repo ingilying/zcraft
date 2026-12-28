@@ -1129,3 +1129,51 @@ async fn phase5_audit_regressions_instant_break_double_chest_hopper_and_combat_e
     );
     assert_eq!(level.with_player(2, |p| p.shield_cooldown_ticks), Some(100));
 }
+
+#[tokio::test]
+async fn survival_gravel_mining_with_fortune_three_spawns_flint() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Miner").await;
+    let mut shovel = ItemStack::from_name("minecraft:diamond_shovel", 1).unwrap();
+    let fortune = zcraft::core::GameplayTables::global()
+        .enchantment_id("minecraft:fortune")
+        .unwrap() as u16;
+    shovel.components_mut().enchantments.push((fortune, 3));
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(36, shovel);
+        })
+        .unwrap();
+    let pos = BlockPos::new(2, -48, 0);
+    let regs = GameRegistries::global();
+    level
+        .set_world_block(pos, regs.block_state_id("minecraft:gravel").unwrap())
+        .await;
+    for action in [
+        0,
+        zcraft::protocol::packets::ServerboundPlayerAction::STOP_DESTROY_BLOCK,
+    ] {
+        handle.send(LevelAction::PlayerBreakBlock {
+            entity_id: 1,
+            action,
+            pos,
+            sequence: action + 1,
+        });
+        for _ in 0..6 {
+            level.tick().await;
+        }
+    }
+    assert_eq!(level.get_world_block(pos).await, 0);
+    let flint = regs.item_id("minecraft:flint").unwrap();
+    assert!(
+        level.any_item_entity(|item| item.stack.item_id == flint)
+            || level
+                .with_player(1, |p| p
+                    .inventory
+                    .slots()
+                    .iter()
+                    .any(|stack| stack.item_id == flint))
+                .unwrap()
+    );
+}
