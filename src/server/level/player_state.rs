@@ -452,7 +452,7 @@ impl ServerLevel {
             );
             return;
         }
-        let Some((slot, stack, dim, pos, eye_height, is_survival, yaw, pitch, on_cooldown)) = self
+        let Some((slot, stack, dim, pos, eye_height, game_mode, yaw, pitch, on_cooldown)) = self
             .entities
             .query_one::<(&EntityIdentity, &Transform, &PlayerState)>(entity_id)
             .get()
@@ -470,7 +470,7 @@ impl ServerLevel {
                     ident.dimension.clone(),
                     tf.position,
                     player.eye_height(),
-                    player.game_mode == GameMode::Survival,
+                    player.game_mode,
                     if y_rot.is_finite() { y_rot } else { tf.yaw },
                     if x_rot.is_finite() { x_rot } else { tf.pitch },
                     super::systems::cooldown::is_item_on_cooldown(player, &stack),
@@ -479,6 +479,7 @@ impl ServerLevel {
         else {
             return;
         };
+        let is_survival = game_mode == GameMode::Survival;
         if stack.is_empty() {
             return;
         }
@@ -570,99 +571,19 @@ impl ServerLevel {
             return;
         }
 
-        // Vanilla fluid raycast for empty bucket scooping and water/lava bucket placement via UseItem.
         if matches!(
             name.as_str(),
             "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
         ) {
-            let eye_y = pos.y + eye_height;
-            let yaw_rad = f64::from(yaw).to_radians();
-            let pitch_rad = f64::from(pitch).to_radians();
-            let dir_x = -yaw_rad.sin() * pitch_rad.cos();
-            let dir_y = -pitch_rad.sin();
-            let dir_z = yaw_rad.cos() * pitch_rad.cos();
-
-            let regs = crate::core::GameRegistries::global();
-            let table = crate::core::BlockStateTable::global();
-            let light_table = crate::world::BlockLightTable::global();
-
-            let mut prev_bp: Option<crate::core::BlockPos> = None;
-            let mut last_checked: Option<crate::core::BlockPos> = None;
-            for step in 1..=50 {
-                let dist = f64::from(step) * 0.1;
-                let bp = crate::core::BlockPos::new(
-                    (pos.x + dir_x * dist).floor() as i32,
-                    (eye_y + dir_y * dist).floor() as i32,
-                    (pos.z + dir_z * dist).floor() as i32,
-                );
-                if last_checked == Some(bp) {
-                    continue;
+            if matches!(game_mode, GameMode::Survival | GameMode::Creative) {
+                let eye = crate::core::Vec3::new(pos.x, pos.y + eye_height, pos.z);
+                let direction = crate::entity::launch_velocity(yaw, pitch, 1.);
+                if let Some(result) = self
+                    .use_bucket(entity_id, &dim, &name, eye, direction, is_survival)
+                    .await
+                {
+                    self.replace_bucket_item(entity_id, slot, is_survival, result);
                 }
-                last_checked = Some(bp);
-                let state = self.get_world_block_in(&dim, bp).await;
-                let bname = regs.block_name_from_state(state);
-
-                if name == "minecraft:bucket" {
-                    if matches!(bname.as_deref(), Some("minecraft:water" | "minecraft:lava")) {
-                        let level = table
-                            .properties(state)
-                            .iter()
-                            .find(|(k, _)| k == "level")
-                            .and_then(|(_, v)| v.parse::<u32>().ok())
-                            .unwrap_or(0);
-                        if level == 0 {
-                            self.set_world_block_in(&dim, bp, 0).await;
-                            let filled = if bname.as_deref() == Some("minecraft:water") {
-                                "minecraft:water_bucket"
-                            } else {
-                                "minecraft:lava_bucket"
-                            };
-                            self.replace_bucket_item(entity_id, slot, is_survival, filled);
-                            self.send_to(
-                                entity_id,
-                                OutboundPacket::new(
-                                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
-                                    crate::protocol::packets::encode_block_changed_ack(sequence),
-                                ),
-                            );
-                            return;
-                        }
-                    } else if light_table.is_solid(state) {
-                        break;
-                    }
-                } else if light_table.is_solid(state) {
-                    if let Some(target_bp) = prev_bp {
-                        let target_state = self.get_world_block_in(&dim, target_bp).await;
-                        if !light_table.is_solid(target_state) {
-                            let fluid_name = if name == "minecraft:water_bucket" {
-                                "minecraft:water"
-                            } else {
-                                "minecraft:lava"
-                            };
-                            if let Some(fluid_state) = regs.block_state_id(fluid_name) {
-                                self.set_world_block_in(&dim, target_bp, fluid_state).await;
-                                self.replace_bucket_item(
-                                    entity_id,
-                                    slot,
-                                    is_survival,
-                                    "minecraft:bucket",
-                                );
-                                self.send_to(
-                                    entity_id,
-                                    OutboundPacket::new(
-                                        ids::PLAY_CB_BLOCK_CHANGED_ACK,
-                                        crate::protocol::packets::encode_block_changed_ack(
-                                            sequence,
-                                        ),
-                                    ),
-                                );
-                                return;
-                            }
-                        }
-                    }
-                    break;
-                }
-                prev_bp = Some(bp);
             }
             self.send_to(
                 entity_id,

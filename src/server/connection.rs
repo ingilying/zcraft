@@ -1063,17 +1063,9 @@ fn dispatch_play_packet(
             }
         }
         ids::PLAY_SB_USE_ITEM_ON => {
-            let use_item = ServerboundUseItemOn::decode(body)?;
-            level.send(LevelAction::PlayerPlaceBlock {
+            level.send(LevelAction::PlayerUseItemOn {
                 entity_id,
-                hand: use_item.hand,
-                pos: use_item.pos,
-                direction: use_item.direction,
-                click_x: use_item.click_x,
-                click_y: use_item.click_y,
-                click_z: use_item.click_z,
-                inside: use_item.inside,
-                sequence: use_item.sequence,
+                packet: ServerboundUseItemOn::decode(body)?,
             });
         }
         ids::PLAY_SB_USE_ITEM => {
@@ -1235,6 +1227,148 @@ mod tests {
     use crate::server::{OutboundPacket, ServerLevel, TickMetrics};
     use crate::world::SuperflatGenerator;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn bucket_packet_pair_pours_and_scoops_once() {
+        use crate::core::{BlockPos, Direction, GameRegistries};
+        use crate::entity::{GameMode, ItemStack, OFFHAND_SLOT};
+        use crate::server::level::outbound_channel;
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let (mut level, handle) = ServerLevel::new(
+            chunks,
+            Arc::new(TickMetrics::default()),
+            Arc::new(AtomicI32::new(100)),
+            watch::channel(false).0,
+        );
+        let (tx, mut rx) = outbound_channel();
+        handle.send(LevelAction::PlayerJoin {
+            entity_id: 1,
+            uuid: Uuid::new_v4(),
+            name: "Bucket".into(),
+            properties: vec![],
+            view_distance: 1,
+            tx,
+        });
+        level.tick().await;
+        let regs = GameRegistries::global();
+        let floor = BlockPos::new(4, -49, 4);
+        let target = floor.relative(Direction::Up);
+        level
+            .set_world_block(floor, regs.block_state_id("minecraft:stone").unwrap())
+            .await;
+        level.set_entity_position(1, Vec3::new(4.5, -48., 4.5));
+        let send = |id, body: Vec<u8>| {
+            dispatch_play_packet(
+                &mut false,
+                "127.0.0.1:12345".parse().unwrap(),
+                &handle,
+                1,
+                1,
+                id,
+                &body,
+            )
+            .unwrap();
+        };
+        let mut sequence = 0;
+        let slab = regs.block_state_id("minecraft:stone_slab").unwrap();
+        let table = crate::core::BlockStateTable::global();
+        let mut props = table.properties(slab);
+        props
+            .iter_mut()
+            .find(|(k, _)| k == "waterlogged")
+            .unwrap()
+            .1 = "true".into();
+        let wet = table.state_id("minecraft:stone_slab", &props).unwrap();
+        let water = regs.block_state_id("minecraft:water").unwrap();
+        let lava = regs.block_state_id("minecraft:lava").unwrap();
+        for (hand, mode, dry, full, filled) in [
+            (0, GameMode::Survival, 0, water, "minecraft:water_bucket"),
+            (1, GameMode::Survival, 0, lava, "minecraft:lava_bucket"),
+            (0, GameMode::Survival, slab, wet, "minecraft:water_bucket"),
+            (0, GameMode::Creative, 0, lava, "minecraft:lava_bucket"),
+        ] {
+            let slot = if hand == 1 { OFFHAND_SLOT } else { 36 };
+            level.set_world_block(target, dry).await;
+            level
+                .with_player_mut(1, |p| {
+                    p.game_mode = mode;
+                    p.inventory.selected_hotbar = 0;
+                    p.inventory
+                        .set(slot, ItemStack::from_name(filled, 1).unwrap());
+                })
+                .unwrap();
+            for pouring in [true, false] {
+                if mode == GameMode::Creative && !pouring {
+                    level
+                        .with_player_mut(1, |p| {
+                            p.inventory
+                                .set(slot, ItemStack::from_name("minecraft:bucket", 1).unwrap())
+                        })
+                        .unwrap();
+                }
+                sequence += 1;
+                send(
+                    ids::PLAY_SB_USE_ITEM_ON,
+                    ServerboundUseItemOn {
+                        hand,
+                        pos: if dry == 0 { floor } else { target },
+                        direction: Direction::Up,
+                        click_x: 0.5,
+                        click_y: 1.,
+                        click_z: 0.5,
+                        inside: false,
+                        world_border: false,
+                        sequence,
+                    }
+                    .encode(),
+                );
+                // Both packets may arrive within a single tick or straddle a tick.
+                if hand == 1 {
+                    level.tick().await;
+                    assert_eq!(
+                        level.get_world_block(target).await,
+                        if pouring { dry } else { full }
+                    );
+                }
+                sequence += 1;
+                send(
+                    ids::PLAY_SB_USE_ITEM,
+                    ServerboundUseItem {
+                        hand,
+                        sequence,
+                        y_rot: 0.,
+                        x_rot: 90.,
+                    }
+                    .encode(),
+                );
+                level.tick().await;
+                assert_eq!(
+                    level.get_world_block(target).await,
+                    if pouring { full } else { dry },
+                    "{filled} pouring={pouring}"
+                );
+                let held = level
+                    .with_player(1, |p| p.inventory.get(slot).item_id)
+                    .unwrap();
+                assert_eq!(
+                    held,
+                    regs.item_id(if pouring == (mode == GameMode::Survival) {
+                        "minecraft:bucket"
+                    } else {
+                        filled
+                    })
+                    .unwrap()
+                );
+                let acks: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter(|p| p.id == ids::PLAY_CB_BLOCK_CHANGED_ACK)
+                    .map(|p| PacketReader::new(&p.body).read_varint().unwrap())
+                    .collect();
+                assert_eq!(acks, [sequence - 1, sequence]);
+            }
+        }
+    }
 
     #[test]
     fn position_order_resets_only_on_client_tick_end() {

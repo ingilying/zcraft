@@ -229,6 +229,12 @@ pub enum LevelAction {
         pos: BlockPos,
         sequence: i32,
     },
+    /// A client block interaction. Buckets act on the subsequent UseItem packet.
+    PlayerUseItemOn {
+        entity_id: EntityId,
+        packet: crate::protocol::packets::ServerboundUseItemOn,
+    },
+    /// Explicit placement requested by an in-process caller, without a follow-up packet.
     PlayerPlaceBlock {
         entity_id: EntityId,
         hand: i32,
@@ -363,6 +369,7 @@ impl LevelAction {
             | Self::PlayerContainerClick { entity_id, .. }
             | Self::PlayerDropItem { entity_id, .. }
             | Self::PlayerBreakBlock { entity_id, .. }
+            | Self::PlayerUseItemOn { entity_id, .. }
             | Self::PlayerPlaceBlock { entity_id, .. }
             | Self::PlayerUseItem { entity_id, .. }
             | Self::PlayerClientInfo { entity_id, .. }
@@ -1239,6 +1246,20 @@ impl ServerLevel {
                 self.handle_break_block(entity_id, action, pos, sequence)
                     .await;
             }
+            LevelAction::PlayerUseItemOn { entity_id, packet } => {
+                self.handle_place_block(
+                    entity_id,
+                    packet.hand,
+                    packet.pos,
+                    packet.direction,
+                    packet.click_x,
+                    packet.click_y,
+                    packet.click_z,
+                    true,
+                    packet.sequence,
+                )
+                .await;
+            }
             LevelAction::PlayerPlaceBlock {
                 entity_id,
                 hand,
@@ -1247,11 +1268,11 @@ impl ServerLevel {
                 click_x,
                 click_y,
                 click_z,
-                inside,
+                inside: _,
                 sequence,
             } => {
                 self.handle_place_block(
-                    entity_id, hand, pos, direction, click_x, click_y, click_z, inside, sequence,
+                    entity_id, hand, pos, direction, click_x, click_y, click_z, false, sequence,
                 )
                 .await;
             }

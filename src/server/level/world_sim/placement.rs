@@ -25,10 +25,9 @@ impl ServerLevel {
         click_x: f32,
         click_y: f32,
         click_z: f32,
-        inside: bool,
+        defer_bucket: bool,
         sequence: i32,
     ) {
-        let _ = inside;
         if !matches!(hand, 0 | 1)
             || !click_x.is_finite()
             || !click_y.is_finite()
@@ -433,6 +432,23 @@ impl ServerLevel {
                 .map(ToString::to_string)
                 .unwrap_or_default()
         };
+        // BucketItem implements use, not useOn. Let block interactions above
+        // run first, then acknowledge without swapping the stack under UseItem.
+        if defer_bucket
+            && matches!(
+                held_name.as_str(),
+                "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
+            )
+        {
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         let clicked_for_tool = self.get_world_block_in(&dim, pos).await;
         let clicked_for_tool_name = GameRegistries::global()
             .block_name_from_state(clicked_for_tool)

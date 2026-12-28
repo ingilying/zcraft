@@ -20,6 +20,29 @@ use crate::world::{TickKind, TickPriority};
 
 use super::super::{OutboundPacket, ServerLevel};
 
+fn bucket_pickup(state: u32, name: &str) -> Option<(u32, &'static str)> {
+    let table = BlockStateTable::global();
+    let mut props = table.properties(state);
+    if matches!(name, "minecraft:water" | "minecraft:lava") {
+        if props.iter().any(|(k, v)| k == "level" && v != "0") {
+            return None;
+        }
+        return Some((
+            0,
+            if name == "minecraft:water" {
+                "minecraft:water_bucket"
+            } else {
+                "minecraft:lava_bucket"
+            },
+        ));
+    }
+    if props.iter().any(|(k, v)| k == "waterlogged" && v == "true") {
+        set_prop(&mut props, "waterlogged", "false".to_owned());
+        return Some((table.state_id(name, &props)?, "minecraft:water_bucket"));
+    }
+    None
+}
+
 impl ServerLevel {
     /// Wind charge TRIGGER explosions use the normal explosion ray shell, but
     /// only blocks in blocks_wind_charge_explosions stop the rays.
@@ -269,47 +292,24 @@ impl ServerLevel {
 
         // 1. Empty bucket scooping water/lava source or waterlogged block.
         if held_name == "minecraft:bucket" {
-            let target_pos = if matches!(clicked_name, "minecraft:water" | "minecraft:lava") {
-                Some((pos, clicked_state, clicked_name.to_owned()))
+            let (target, pickup) = if let Some(result) = bucket_pickup(clicked_state, clicked_name)
+            {
+                (pos, Some(result))
+            } else if matches!(clicked_name, "minecraft:water" | "minecraft:lava") {
+                return false;
             } else {
-                let props = table.properties(clicked_state);
-                if props.iter().any(|(k, v)| k == "waterlogged" && v == "true") {
-                    let mut new_props = props;
-                    set_prop(&mut new_props, "waterlogged", "false".to_owned());
-                    if let Some(new_state) = table.state_id(clicked_name, &new_props) {
-                        self.set_world_block_in(dim, pos, new_state).await;
-                    }
-                    self.replace_bucket_item(
-                        entity_id,
-                        slot_idx,
-                        is_survival,
-                        "minecraft:water_bucket",
-                    );
-                    return true;
-                }
                 let adj = pos.relative(direction);
-                let adj_state = self.get_world_block_in(dim, adj).await;
-                regs.block_name_from_state(adj_state)
-                    .filter(|n| matches!(n.as_str(), "minecraft:water" | "minecraft:lava"))
-                    .map(|n| (adj, adj_state, n))
+                let state = self.get_world_block_in(dim, adj).await;
+                let pickup = regs
+                    .block_name_from_state(state)
+                    .filter(|name| matches!(name.as_str(), "minecraft:water" | "minecraft:lava"))
+                    .and_then(|name| bucket_pickup(state, &name));
+                (adj, pickup)
             };
-            if let Some((fpos, fstate, fname)) = target_pos {
-                let props = table.properties(fstate);
-                let level = props
-                    .iter()
-                    .find(|(k, _)| k == "level")
-                    .and_then(|(_, v)| v.parse::<u32>().ok())
-                    .unwrap_or(0);
-                if level == 0 {
-                    self.set_world_block_in(dim, fpos, 0).await;
-                    let filled = if fname == "minecraft:water" {
-                        "minecraft:water_bucket"
-                    } else {
-                        "minecraft:lava_bucket"
-                    };
-                    self.replace_bucket_item(entity_id, slot_idx, is_survival, filled);
-                    return true;
-                }
+            if let Some((new_state, filled)) = pickup {
+                self.set_world_block_in(dim, target, new_state).await;
+                self.replace_bucket_item(entity_id, slot_idx, is_survival, filled);
+                return true;
             }
             return false;
         }
@@ -731,6 +731,87 @@ impl ServerLevel {
                 }
             }
         }
+    }
+
+    /// Return the replacement stack only after the world change succeeds.
+    pub(in crate::server::level) async fn use_bucket(
+        &mut self,
+        entity_id: EntityId,
+        dim: &str,
+        bucket: &str,
+        eye: Vec3,
+        dir: Vec3,
+        survival: bool,
+    ) -> Option<&'static str> {
+        let regs = GameRegistries::global();
+        let shapes = crate::world::BlockCollisionTable::global();
+        let world = &self.dimensions.get(dim)?.dimension_type;
+        let (min_y, max_y) = (world.min_y, world.min_y + world.height);
+        let point = |t: f64| Vec3::new(eye.x + dir.x * t, eye.y + dir.y * t, eye.z + dir.z * t);
+        let steps = if survival { 45 } else { 50 };
+        let end = point(f64::from(steps) * 0.1);
+        let mut previous = None;
+        for step in 0..=steps {
+            let pos = point(f64::from(step) * 0.1).block_pos();
+            if previous == Some(pos) {
+                continue;
+            }
+            if !super::placement::is_in_world_bounds(pos, min_y, max_y) {
+                return None;
+            }
+            let state = self.get_world_block_in(dim, pos).await;
+            let hit = shapes.ray_intersects(state, pos, eye, end);
+            if bucket == "minecraft:bucket" {
+                let name = regs.block_name_from_state(state)?;
+                if let Some((new_state, filled)) = bucket_pickup(state, &name) {
+                    self.set_world_block_in(dim, pos, new_state).await;
+                    return Some(filled);
+                }
+                if hit {
+                    return None;
+                }
+            } else if hit {
+                let water = bucket == "minecraft:water_bucket";
+                let (target, previous_block, block_state_id) =
+                    if water && super::fluid_redstone::waterloggable(state) {
+                        (pos, state, super::fluid_redstone::waterlogged_state(state)?)
+                    } else {
+                        let target = previous?;
+                        let existing = self.get_world_block_in(dim, target).await;
+                        let fluid = if water {
+                            "minecraft:water"
+                        } else {
+                            "minecraft:lava"
+                        };
+                        if !crate::world::placement::can_be_replaced(
+                            existing,
+                            fluid,
+                            Direction::Up,
+                            0.5,
+                            false,
+                        ) {
+                            return None;
+                        }
+                        (target, existing, regs.block_state_id(fluid)?)
+                    };
+                let mut event = crate::api::BlockPlaceEvent {
+                    entity_id,
+                    pos: target,
+                    block_state_id,
+                    previous_block,
+                    cancelled: false,
+                };
+                self.events.dispatch(&mut event);
+                if event.cancelled {
+                    return None;
+                }
+                self.set_world_block_in(dim, target, event.block_state_id)
+                    .await;
+                return Some("minecraft:bucket");
+            }
+            previous = Some(pos);
+        }
+        None
     }
 
     pub(in crate::server::level) fn replace_bucket_item(

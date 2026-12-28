@@ -1140,7 +1140,7 @@ fn is_washable_block(state_id: u32) -> bool {
 }
 
 /// SimpleWaterloggedBlock.canPlaceLiquid: not already waterlogged and not a double slab.
-fn waterloggable(state_id: u32) -> bool {
+pub(super) fn waterloggable(state_id: u32) -> bool {
     if state_id == 0 {
         return false;
     }
@@ -1153,7 +1153,7 @@ fn waterloggable(state_id: u32) -> bool {
             .any(|(key, value)| key == "type" && value == "double")
 }
 
-fn waterlogged_state(state_id: u32) -> Option<u32> {
+pub(super) fn waterlogged_state(state_id: u32) -> Option<u32> {
     let name = GameRegistries::global().block_name_from_state(state_id)?;
     let mut props = crate::core::BlockStateTable::global().properties(state_id);
     super::interactions::set_prop(&mut props, "waterlogged", "true".to_owned());

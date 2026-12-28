@@ -31,6 +31,7 @@ impl ServerLevel {
             | LevelAction::PlayerContainerClose { .. }
             | LevelAction::PlayerAttack { .. }
             | LevelAction::PlayerInteract { .. }
+            | LevelAction::PlayerUseItemOn { .. }
             | LevelAction::PlayerPlaceBlock { .. }
             | LevelAction::PlayerSelectTrade { .. }
             | LevelAction::PlayerCommand { .. } => {}
