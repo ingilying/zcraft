@@ -129,14 +129,16 @@ impl ServerLevel {
             ids::PLAY_CB_SET_EQUIPMENT,
             encode_set_equipment(entity_id, &slots),
         );
-        self.broadcast_to_observers(&dim, entity_id, true, pkt);
+        // The client applies main-hand equipment to its *current* selected slot.
+        // Local inventory packets already carry absolute slot indices.
+        self.broadcast_to_observers(&dim, entity_id, false, pkt);
     }
 
     pub(super) fn broadcast_player_equipment_to_others(&mut self, entity_id: EntityId) {
         self.broadcast_player_equipment(entity_id);
     }
 
-    /// Sends the player's own entity metadata and equipment to their own client.
+    /// Sync local metadata and refresh equipment for observers.
     /// Vanilla tracks the player entity on their own connection, so own skin layers
     /// (`DATA_SKIN_PARTS`), pose and equipment must reach the local player as well.
     pub(super) fn sync_player_metadata_to_self(&mut self, entity_id: EntityId) {
