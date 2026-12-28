@@ -1,7 +1,7 @@
 //! Living-entity part of ServerExplosion. Evaluate rays against the intact terrain.
 use super::{ServerLevel, world_sim::OwnedChunkReadCache};
 use crate::api::DamageKind;
-use crate::core::{Aabb, Vec3};
+use crate::core::{Aabb, BlockPos, Vec3};
 use crate::entity::{
     Collider, EntityId, EntityIdentity, EntityKind, GameMode, LivingStats, MobCore, PlayerState,
     ProjectileData, Transform, VehicleData, Velocity,
@@ -9,7 +9,58 @@ use crate::entity::{
 use crate::world::BlockCollisionTable;
 use std::collections::HashMap;
 
-fn visible(cache: &mut OwnedChunkReadCache, from: Vec3, to: Vec3) -> bool {
+#[cfg(test)]
+mod benchmark;
+
+// All exposure samples in one blast see intact terrain. Keep only the central
+// 16³ cells and fall through to live reads outside it. Never reuse across blasts.
+struct BlastBlocks {
+    origin: BlockPos,
+    states: Vec<u32>,
+    chunks: OwnedChunkReadCache,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl BlastBlocks {
+    fn new(chunks: std::sync::Arc<crate::world::ChunkManager>, center: Vec3) -> Self {
+        Self {
+            origin: center.block_pos(),
+            states: Vec::new(),
+            chunks: OwnedChunkReadCache::new(chunks),
+            #[cfg(test)]
+            reads: 0,
+        }
+    }
+
+    fn get_block(&mut self, pos: BlockPos) -> u32 {
+        let offset = |v: i32, origin| v.wrapping_sub(origin).wrapping_add(8) as u32;
+        let x = offset(pos.x, self.origin.x);
+        let y = offset(pos.y, self.origin.y);
+        let z = offset(pos.z, self.origin.z);
+        if (x | y | z) >= 16 {
+            return self.read(pos);
+        }
+        if self.states.is_empty() {
+            self.states.resize(4096, u32::MAX);
+        }
+        let index = (x | (z << 4) | (y << 8)) as usize;
+        if self.states[index] == u32::MAX {
+            self.states[index] = self.read(pos);
+        }
+        self.states[index]
+    }
+
+    fn read(&mut self, pos: BlockPos) -> u32 {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        self.chunks.get_block(pos)
+    }
+}
+
+fn visible(cache: &mut BlastBlocks, from: Vec3, to: Vec3) -> bool {
     let shapes = BlockCollisionTable::global();
     // Walk voxel boundaries in increasing segment parameter, including the
     // origin and destination voxels. Test the actual collider in each voxel.
@@ -56,7 +107,7 @@ fn visible(cache: &mut OwnedChunkReadCache, from: Vec3, to: Vec3) -> bool {
     }
 }
 
-fn exposure(cache: &mut OwnedChunkReadCache, bb: Aabb, center: Vec3) -> f64 {
+fn exposure(cache: &mut BlastBlocks, bb: Aabb, center: Vec3) -> f64 {
     let step = |len: f64| 1. / (len * 2. + 1.);
     let offset = |s: f64| (1. - (1. / s).floor() * s) / 2.;
     let (w, h) = (bb.max_x - bb.min_x, bb.max_y - bb.min_y);
@@ -139,7 +190,7 @@ impl ServerLevel {
         let Some(world) = self.dimensions.get(dim) else {
             return players;
         };
-        let mut cache = OwnedChunkReadCache::new(world.chunks.clone());
+        let mut cache = BlastBlocks::new(world.chunks.clone(), center);
         let range = f64::from(radius) * 2.;
         let mut targets = Vec::new();
         for (ident, tf, col, living, player, mob, projectile, vehicle) in self
