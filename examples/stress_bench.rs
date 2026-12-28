@@ -1,6 +1,7 @@
 //! Release-mode stress & performance benchmark suite for ZCraft.
 //!
-//! Run with: `cargo run --release --example stress_bench`
+//! Run with `cargo run --release --example stress_bench`.
+//! Append `-- --physics-tcp [players] [seconds]` for the sustained loopback test.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
@@ -30,9 +31,21 @@ use zcraft::world::{
     chunk_to_nbt,
 };
 
+#[path = "stress_bench/physics_tcp.rs"]
+mod physics_tcp;
+
 #[tokio::main]
 async fn main() {
     println!("=== ZCraft Stress & Performance Benchmark (release) ===\n");
+
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--physics-tcp") {
+        let players = args.next().map_or(100, |v| v.parse().unwrap());
+        let seconds = args.next().map_or(120, |v| v.parse().unwrap());
+        assert!(args.next().is_none() && players > 0 && seconds >= 10);
+        physics_tcp::run(players, seconds).await;
+        return;
+    }
 
     if std::env::args().any(|arg| arg == "--actor-ecs") {
         bench_continuous_actions().await;
@@ -334,6 +347,80 @@ async fn bench_entity_activation_range(
     println!();
 }
 
+async fn login(addr: std::net::SocketAddr, name: String) -> (TcpStream, PacketFramer) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut framer = PacketFramer::new();
+
+    let hs = ClientIntentionPacket {
+        protocol_version: PROTOCOL_VERSION,
+        host_name: "localhost".to_owned(),
+        port: addr.port(),
+        intent: ClientIntent::Login,
+    };
+    framer
+        .write_packet(&mut stream, ids::HS_SB_INTENTION, &hs.encode())
+        .await
+        .unwrap();
+
+    let hello = ServerboundHelloPacket {
+        name,
+        profile_id: Uuid::new_v4(),
+    };
+    framer
+        .write_packet(&mut stream, ids::LOGIN_SB_HELLO, &hello.encode())
+        .await
+        .unwrap();
+
+    let (id, body) = framer.read_packet(&mut stream).await.unwrap();
+    assert_eq!(id, ids::LOGIN_CB_COMPRESSION);
+    let threshold = PacketReader::new(&body).read_varint().unwrap() as usize;
+    framer.set_compression(Some(threshold));
+
+    let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+    assert_eq!(id, ids::LOGIN_CB_FINISHED);
+    framer
+        .write_packet(&mut stream, ids::LOGIN_SB_ACKNOWLEDGED, &[])
+        .await
+        .unwrap();
+
+    loop {
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert!(!matches!(
+            id,
+            ids::CONFIG_CB_DISCONNECT | ids::CONFIG_CB_FINISH
+        ));
+        if id == ids::CONFIG_CB_SELECT_KNOWN_PACKS {
+            break;
+        }
+    }
+    let packs = [KnownPack {
+        namespace: "minecraft".to_owned(),
+        id: "core".to_owned(),
+        version: MC_VERSION.to_owned(),
+    }];
+    framer
+        .write_packet(
+            &mut stream,
+            ids::CONFIG_SB_SELECT_KNOWN_PACKS,
+            &encode_select_known_packs(&packs),
+        )
+        .await
+        .unwrap();
+    loop {
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_ne!(id, ids::CONFIG_CB_DISCONNECT);
+        if id == ids::CONFIG_CB_FINISH {
+            break;
+        }
+    }
+    framer
+        .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
+        .await
+        .unwrap();
+
+    (stream, framer)
+}
+
 async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
     let cfg = ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -353,68 +440,7 @@ async fn bench_concurrent_tcp_joins(num_bots: usize, view_distance: i32) {
     let mut tasks = Vec::with_capacity(num_bots);
     for i in 0..num_bots {
         tasks.push(tokio::spawn(async move {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let mut framer = PacketFramer::new();
-
-            let hs = ClientIntentionPacket {
-                protocol_version: PROTOCOL_VERSION,
-                host_name: "localhost".to_owned(),
-                port: addr.port(),
-                intent: ClientIntent::Login,
-            };
-            framer
-                .write_packet(&mut stream, ids::HS_SB_INTENTION, &hs.encode())
-                .await
-                .unwrap();
-
-            let hello = ServerboundHelloPacket {
-                name: format!("StressBot{i}"),
-                profile_id: Uuid::new_v4(),
-            };
-            framer
-                .write_packet(&mut stream, ids::LOGIN_SB_HELLO, &hello.encode())
-                .await
-                .unwrap();
-
-            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
-            assert_eq!(id, ids::LOGIN_CB_COMPRESSION);
-            let threshold = PacketReader::new(&body).read_varint().unwrap() as usize;
-            framer.set_compression(Some(threshold));
-
-            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-            assert_eq!(id, ids::LOGIN_CB_FINISHED);
-            framer
-                .write_packet(&mut stream, ids::LOGIN_SB_ACKNOWLEDGED, &[])
-                .await
-                .unwrap();
-
-            let _ = framer.read_packet(&mut stream).await.unwrap(); // brand
-            let _ = framer.read_packet(&mut stream).await.unwrap(); // enabled features
-            let _ = framer.read_packet(&mut stream).await.unwrap(); // known packs
-            let packs = [KnownPack {
-                namespace: "minecraft".to_owned(),
-                id: "core".to_owned(),
-                version: MC_VERSION.to_owned(),
-            }];
-            framer
-                .write_packet(
-                    &mut stream,
-                    ids::CONFIG_SB_SELECT_KNOWN_PACKS,
-                    &encode_select_known_packs(&packs),
-                )
-                .await
-                .unwrap();
-            loop {
-                let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-                if id == ids::CONFIG_CB_FINISH {
-                    break;
-                }
-            }
-            framer
-                .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
-                .await
-                .unwrap();
-
+            let (mut stream, mut framer) = login(addr, format!("StressBot{i}")).await;
             // Receive PlayLogin + DefaultSpawnPos + SpawnPos + GameEvent + Center + ChunkBatchStart + chunks + BatchFinished
             for _ in 0..(6 + expected_chunks + 1) {
                 let _ = framer.read_packet(&mut stream).await.unwrap();
@@ -871,62 +897,7 @@ async fn bench_phase7_500_tcp_bots_broadcast(num_bots: usize, view_distance: i32
     let mut tasks = Vec::with_capacity(num_bots);
     for i in 0..num_bots {
         tasks.push(tokio::spawn(async move {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let mut framer = PacketFramer::new();
-            let hs = ClientIntentionPacket {
-                protocol_version: PROTOCOL_VERSION,
-                host_name: "localhost".to_owned(),
-                port: addr.port(),
-                intent: ClientIntent::Login,
-            };
-            framer
-                .write_packet(&mut stream, ids::HS_SB_INTENTION, &hs.encode())
-                .await
-                .unwrap();
-            let hello = ServerboundHelloPacket {
-                name: format!("TcpBot{i}"),
-                profile_id: Uuid::new_v4(),
-            };
-            framer
-                .write_packet(&mut stream, ids::LOGIN_SB_HELLO, &hello.encode())
-                .await
-                .unwrap();
-            let (id, body) = framer.read_packet(&mut stream).await.unwrap();
-            assert_eq!(id, ids::LOGIN_CB_COMPRESSION);
-            let threshold = PacketReader::new(&body).read_varint().unwrap() as usize;
-            framer.set_compression(Some(threshold));
-            let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-            assert_eq!(id, ids::LOGIN_CB_FINISHED);
-            framer
-                .write_packet(&mut stream, ids::LOGIN_SB_ACKNOWLEDGED, &[])
-                .await
-                .unwrap();
-            let _ = framer.read_packet(&mut stream).await.unwrap();
-            let _ = framer.read_packet(&mut stream).await.unwrap();
-            let _ = framer.read_packet(&mut stream).await.unwrap();
-            let packs = [KnownPack {
-                namespace: "minecraft".to_owned(),
-                id: "core".to_owned(),
-                version: MC_VERSION.to_owned(),
-            }];
-            framer
-                .write_packet(
-                    &mut stream,
-                    ids::CONFIG_SB_SELECT_KNOWN_PACKS,
-                    &encode_select_known_packs(&packs),
-                )
-                .await
-                .unwrap();
-            loop {
-                let (id, _) = framer.read_packet(&mut stream).await.unwrap();
-                if id == ids::CONFIG_CB_FINISH {
-                    break;
-                }
-            }
-            framer
-                .write_packet(&mut stream, ids::CONFIG_SB_FINISH, &[])
-                .await
-                .unwrap();
+            let (mut stream, mut framer) = login(addr, format!("TcpBot{i}")).await;
             for _ in 0..(6 + expected_chunks + 1) {
                 let _ = framer.read_packet(&mut stream).await.unwrap();
             }

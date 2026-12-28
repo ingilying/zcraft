@@ -558,6 +558,13 @@ impl ZCraftServer {
         Arc::clone(&self.metrics)
     }
 
+    /// Read the overworld's resident chunk count while the server runs, without
+    /// keeping the world alive after shutdown or exposing mutable chunk handles.
+    pub fn overworld_chunk_monitor(&self) -> impl Fn() -> Option<usize> + use<> {
+        let chunks = Arc::downgrade(&self.shared.chunks);
+        move || chunks.upgrade().map(|c| c.loaded_chunk_count_sync())
+    }
+
     /// Mutable access to the Overworld actor's synchronous `EventBus` for registering listeners before `run`.
     pub fn events_mut(&mut self) -> &mut crate::api::EventBus {
         self.overworld_actor.level_mut().events_mut()
