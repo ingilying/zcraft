@@ -1151,7 +1151,7 @@ fn post_process_piece(w: &mut GridWriter<'_>, p: &mut Piece, chunk_bb: &BBox, b:
             }
         }
         PieceKind::CastleCorridorStairs => {
-            let s_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::South)];
+            let s_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::North)];
             for step in 0..=9 {
                 let floor = (7 - step).max(1);
                 let roof = (floor + 5).max(14 - step).min(13);
@@ -1239,7 +1239,7 @@ fn post_process_piece(w: &mut GridWriter<'_>, p: &mut Piece, chunk_bb: &BBox, b:
                 w.gen_box(p, chunk_bb, 1, 7, z, 1, 8, z, nsw);
                 w.gen_box(p, chunk_bb, 11, 7, z, 11, 8, z, nse);
             }
-            let n_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::North)];
+            let n_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::South)];
             let e_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::East)];
             let w_st = b.stairs[FortressBlocks::oriented_dir(p.dir, Dir::West)];
             for i in 0..=6 {
