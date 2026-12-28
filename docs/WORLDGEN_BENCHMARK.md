@@ -1,6 +1,6 @@
 # 世界与区块生成性能基准报告（W0–W5、W7–W10）
 
-本报告记录 `docs/WORLDGEN_PERF_PLAN.md` 中 **W0 → W5** 六个阶段的同机实测对比、硬件退休指令数（`instructions retired`）、内存峰值以及 64 位 FNV-1a 确定性哈希审计。
+本报告记录[世界生成性能计划存档](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/WORLDGEN_PERF_PLAN.md)中 **W0 → W5** 六个阶段的同机实测对比、硬件退休指令数（`instructions retired`）、内存峰值以及 64 位 FNV-1a 确定性哈希审计。
 
 ## 测试环境与基准说明
 
@@ -93,7 +93,7 @@
 
 ### 扩大正确性对照后的哈希变更（2026-12-26）
 
-上面的性能对照保留测量时的版本。新增[批量生成及实服光照对照](WORLDGEN_PERF_PLAN.md#w7w10-正确性验收2026-12-26)后发现并修复了以下差异，未放宽方块状态 ID 的精确匹配条件。
+上面的性能对照保留测量时的版本。新增[批量生成及实服光照对照](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/WORLDGEN_PERF_PLAN.md#w7w10-正确性验收2026-12-26)后发现并修复了以下差异，未放宽方块状态 ID 的精确匹配条件。
 
 | Seed 42 基准项 | 修正前 | 修正后 | 差异来源 |
 |---|---|---|---|

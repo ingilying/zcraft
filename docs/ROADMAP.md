@@ -39,9 +39,11 @@ flowchart LR
 
 ## 3. 分阶段详细实施计划
 
+> 下列分阶段计划与审计记录链接到删除前的历史版本。物理引擎的最新进度见[物理对齐计划](PHYSICS_PARITY_PLAN.md)。
+
 ### Phase 5：协议表现层补全与基础生存玩法闭环（已完成）
 
-> 工程级执行计划见 [`docs/PHASE5_PLAN.md`](PHASE5_PLAN.md)。
+> 工程级执行计划见 [`docs/PHASE5_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE5_PLAN.md)。
 
 - 已完成 `DataComponents` 基础编解码、`SynchedEntityData` 实体表现、工作台/箱子/熔炉/附魔台/告示牌容器 GUI、生存挖掘与上下文放置、基础战斗/饥饿/投射物/附魔/药水。
 
@@ -49,7 +51,7 @@ flowchart LR
 
 ### Phase 6：世界引擎深化——Starlight 天空光、原版地形与自然生态（已完成）
 
-> 工程级执行计划见 [`docs/PHASE6_PLAN.md`](PHASE6_PLAN.md)，审计修复记录见 [`docs/PHASE6_AUDIT.md`](PHASE6_AUDIT.md)。
+> 工程级执行计划见 [`docs/PHASE6_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE6_PLAN.md)，审计修复记录见 [`docs/PHASE6_AUDIT.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE6_AUDIT.md)。
 
 - 已完成 Starlight 双通道光照与 Anvil 光照持久化、6D 气候 `ClimateRTree`（67 群系）、扁平 AST `DensityFunction` + `Aquifer` + `MaterialRule` 3D 地形、Jigsaw 多部件结构与 `Beardifier`、自然刷怪循环与 16 种生物、末影龙 Boss 战闭环。
 
@@ -57,7 +59,7 @@ flowchart LR
 
 ### Phase 7：Moonrise 级多核并发架构与零拷贝网络引擎（核心完成）
 
-> 工程级执行计划见 [`docs/PHASE7_PLAN.md`](PHASE7_PLAN.md)。
+> 工程级执行计划见 [`docs/PHASE7_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE7_PLAN.md)。
 
 - 已推进 `OutboundPacket` 零拷贝 `Bytes`、`PacketFramer` 读写拆分与批量写、`TicketManager` 票据状态机、`TickChunkCache` 同步区块视图、`SpatialEntityTracker` + MC 26.3 `VecDelta` 差分移动与 `BundleDelimiter`、多维度并行 `DimensionActor` / `ServerCoordinator` 与同维度 `RegionScheduler`。
 
@@ -65,7 +67,7 @@ flowchart LR
 
 ### Phase 7.5（前置收口）：MC 26.3（Protocol 777）协议一致性全量对齐
 
-> 工程级原子执行计划见 [`docs/PROTOCOL_PARITY_PLAN.md`](PROTOCOL_PARITY_PLAN.md)。
+> 工程级原子执行计划见 [`docs/PROTOCOL_PARITY_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PROTOCOL_PARITY_PLAN.md)。
 
 - **阶段目标**：在开展大规模原版玩法扩充前，彻底消除当前 9 项与 Paper 26.3 `STREAM_CODEC` 的真实协议不一致，建立 `packets.json` 自动防漂移单测与真实 26.3 客户端 `"protocol_parity"` 回归门禁。
 - **核心交付**：
@@ -80,7 +82,7 @@ flowchart LR
 
 ### Phase 8（当前核心重点）：原版生存玩法深度完善（Vanilla Gameplay Parity）（预计 5–8 周）
 
-> 工程级原子执行计划见 [`docs/PHASE8_PLAN.md`](PHASE8_PLAN.md)。下一批交付按 [生存通关计划](PHASE8_END_PROGRESSION_PLAN.md)推进入口激活、自然要塞和末影龙通关验收。
+> 工程级原子执行计划见 [`docs/PHASE8_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE8_PLAN.md)。下一批交付按 [生存通关计划](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE8_END_PROGRESSION_PLAN.md)推进入口激活、自然要塞和末影龙通关验收。
 
 - **阶段目标**：补齐真实原版 26.3 生存服中最影响体感与红石/建筑/探索深度的玩法缺失与行为偏差，让 ZCraft 在生存还原度上达到可日常长期开服的水准。
 - **细分里程碑**：
@@ -112,7 +114,7 @@ flowchart LR
 
 ### Phase 9（原 Phase 8 延后）：群组网络、生产级运维与安全加固（预计 3–4 周）
 
-> 工程级原子执行计划已沉淀于 [`docs/PHASE9_PLAN.md`](PHASE9_PLAN.md)。
+> 工程级原子执行计划已沉淀于 [`docs/PHASE9_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PHASE9_PLAN.md)。
 
 - **阶段目标**：具备接入 Velocity 群组网关与 7×24 小时无人值守生产环境运行能力。
 - **细分里程碑**：
@@ -137,6 +139,6 @@ flowchart LR
 
 ## 4. 当前推荐执行顺序
 
-1. **立即执行**：先按 [`docs/PROTOCOL_PARITY_PLAN.md`](PROTOCOL_PARITY_PLAN.md) 收口 **Phase 7.5（MC 26.3 协议一致性）**，消除全部 9 项已知协议不一致并锁定 `packets.json` 自动化校验；
+1. **立即执行**：先按 [`docs/PROTOCOL_PARITY_PLAN.md`](https://github.com/ingilying/zcraft/blob/30b6bacd303f1e2a0b2be706f97436319a427e04/docs/PROTOCOL_PARITY_PLAN.md) 收口 **Phase 7.5（MC 26.3 协议一致性）**，消除全部 9 项已知协议不一致并锁定 `packets.json` 自动化校验；
 2. **核心主线**：全面推进 **新 Phase 8（8.1 → 8.2 → 8.3 → 8.4 → 8.5 → 8.6）**，按 6 个通用机制引擎补齐原版生存玩法与物理还原度；
 3. **上线收口**：随后执行 **Phase 9（群组代理/RCON/监控/防损坏/反作弊）** 与 **Phase 10（Workspace 拆分与双模插件）**，进入生产级对外发布。

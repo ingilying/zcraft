@@ -57,7 +57,7 @@ seed = 0                    # omit to auto-generate a random seed
 
 ### Known Limitations (`0.0.1`)
 
-- Proxy forwarding (Velocity Modern Forwarding / BungeeCord / HAProxy PROXY v2), Source RCON, Prometheus `/metrics`, and `ops.json` / `whitelist.json` / `banned-*.json` are scheduled for **Phase 9** ([`docs/PHASE9_PLAN.md`](docs/PHASE9_PLAN.md)).
+- Proxy forwarding (Velocity Modern Forwarding / BungeeCord / HAProxy PROXY v2), Source RCON, Prometheus `/metrics`, and `ops.json` / `whitelist.json` / `banned-*.json` are scheduled for [Phase 9](docs/ROADMAP.md).
 - Dynamic plugin loading (Cargo Workspace SDK & WASM sandbox plugins) is scheduled for **Phase 10**.
 
 ---
@@ -90,5 +90,6 @@ Vanilla Minecraft `26.3` data lives under `assets/` (see [`assets/NOTICE.md`](as
 ## Roadmap
 
 - Overall roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md)
-- Phase 5–8 & Protocol Parity plans: [`docs/PHASE5_PLAN.md`](docs/PHASE5_PLAN.md), [`docs/PHASE6_PLAN.md`](docs/PHASE6_PLAN.md), [`docs/PHASE7_PLAN.md`](docs/PHASE7_PLAN.md), [`docs/PROTOCOL_PARITY_PLAN.md`](docs/PROTOCOL_PARITY_PLAN.md), [`docs/PHASE8_PLAN.md`](docs/PHASE8_PLAN.md)
-- Upcoming Phase 9 (Proxy, RCON, Observability & Security): [`docs/PHASE9_PLAN.md`](docs/PHASE9_PLAN.md)
+- [Physics parity and performance](docs/PHYSICS_PARITY_PLAN.md)
+- [Dimension actor stress tests](docs/ACTOR_STRESS.md)
+- [World generation benchmarks](docs/WORLDGEN_BENCHMARK.md)
