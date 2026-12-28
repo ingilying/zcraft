@@ -77,3 +77,38 @@ the dedicated Paper environment described above.
 ```sh
 python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures/physics/living.json
 ```
+
+## Coupled entity dynamics
+
+`dynamics.json` places 11 probes in a single frozen Paper 26.3 world. The
+reference was captured from Paper `98df9e0251` with the following command
+after accepting the Minecraft EULA in the dedicated server environment.
+
+```sh
+python3 tools/paper_server_behavior.py "$ZCRAFT_PAPER_SERVER_JAR" tests/fixtures/physics/dynamics.json
+```
+
+`dynamics_paper.json` contains the initial frame followed by 100 single steps.
+Each named array holds X, Y, Z, velocity X, Y, Z, on-ground, health (null for
+nonliving entities) and a glide flag for the mannequin. A null array means the
+wind charge has been removed. Piston values 0, 1 and 2 denote air, a moving
+block and stone at the destination. Position and velocity tolerance is 1e-5,
+health tolerance is 1e-4, and flags, removal and piston timing must match.
+
+Run `cargo test --test paper_server_behavior dynamics_100_ticks` offline. Set
+`ZCRAFT_REQUIRE_PAPER_SERVER=1`, `ZCRAFT_PAPER_SERVER_JAR` and the EULA variable
+as described above to run `cargo test --test paper_server_behavior dynamics`
+with an independent live capture. The comparison reports the first differing
+tick for each probe.
+
+- The pigs use zero movement speed in Paper and no navigation in ZCraft so
+  collisions and momentum remain active. NoAI would suppress travel.
+- The TNT probe compares the target's damage and impulse. ZCraft triggers a
+  radius-two explosion at the measured fuse endpoint after entity travel.
+- The glider is an elytra-equipped mannequin. Its positions are input to
+  ZCraft's player movement validator. The test derives the horizontal contact
+  flag from the sudden stop, checks acceptance and damage, and checks velocity
+  only between live and recorded Paper frames. This does not measure a real
+  client's prediction.
+- ZCraft's unridden horse is a vehicle with no health component. The test
+  checks its motion and verifies that Paper reports 20 HP throughout.

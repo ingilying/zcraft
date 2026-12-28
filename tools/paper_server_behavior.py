@@ -400,6 +400,69 @@ def fluid_scene(console, case):
     return snapshots
 
 
+def dynamics_scene(console, case):
+    """One frozen world, a single step per row and explicit removal markers."""
+    console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
+    console.command("tick freeze", "gamerule minecraft:spawn_mobs false",
+                    "forceload add -16 0 31 31")
+    for x in [-1, 0, 16]:
+        for z in [0, 16]:
+            for _ in range(100):
+                if "[Server] READY" in console.command(f"execute if loaded {x} 80 {z} run say READY"):
+                    break
+            else:
+                raise RuntimeError(f"Unloaded probe chunk at {x}, {z}")
+    commands = [f"fill {pos(a)} {pos(b)} {state}" for a, b, state in case["blocks"]]
+    for tag, kind, start, velocity, extra in case["probes"]:
+        motion = ",".join(f"{v}d" for v in velocity)
+        commands.append(f'summon minecraft:{kind} {pos(start)} '
+                        f'{{Tags:["{tag}"],Motion:[{motion}],{extra}}}')
+    commands.extend(["setblock 1 80 14 redstone_block",
+                     "summon tnt 19.5 80 2.5 {fuse:1,explosion_power:2f,NoGravity:1b}"])
+    setup = console.command(*commands)
+    names = [p[0] for p in case["probes"]]
+    frames = []
+    for tick in range(case["ticks"] + 1):
+        if tick:
+            console.step(1)
+        output = console.command(*(f"data get entity @e[tag={tag},limit=1]" for tag in names),
+                                 "execute if block 4 80 14 moving_piston run time query gametime",
+                                 "execute if block 4 80 14 stone run list",
+                                 "execute if block 4 80 14 air run seed")
+        states = [i for i, label in enumerate(("Seed:", "The game time is", "There are 0 of"))
+                  if label in output]
+        if len(states) != 1:
+            raise RuntimeError(f"Unknown piston state at {tick}: {output[-700:]}")
+        frame = {"piston": states[0]}
+        for tag in names:
+            raw = next((line for line in output.splitlines()
+                        if f'"{tag}"' in line and "entity data:" in line), "")
+            if not raw:
+                if tag != "gust" or tick < 3 or "No entity was found" not in output:
+                    raise RuntimeError(f"Missing {tag} tick {tick}: {setup} {output}")
+                frame[tag] = None
+                continue
+
+            def vector(key):
+                match = re.search(r'\b' + key + r'"?:\s*\[([^\]]+)\]', raw)
+                if not match:
+                    raise RuntimeError(f"Missing {key}: {raw}")
+                return [float(v.strip().rstrip("dD")) for v in match[1].split(",")]
+
+            def flag(key):
+                match = re.search(r'\b' + key + r'"?:\s*(0b|1b|true|false)', raw)
+                if not match:
+                    raise RuntimeError(f"Missing {key}: {raw}")
+                return match[1] in ("1b", "true")
+
+            health = re.search(r'\bHealth"?:\s*([0-9.]+)', raw)
+            frame[tag] = [*vector("Pos"), *vector("Motion"), flag("OnGround"),
+                          float(health[1]) if health else None,
+                          flag("FallFlying") if tag == "glide" else False]
+        frames.append(frame)
+    return frames
+
+
 def physics_scene(console, case):
     console.read_until(lambda line: "Done (" in line and 'For help, type "help"' in line, 180)
     console.command("tick freeze", "forceload add -16 0 16 16", "forceload add 1024 0")
@@ -535,13 +598,17 @@ def main():
     jar, fixture = map(Path, sys.argv[1:])
     case = json.loads(fixture.read_text(encoding="utf-8"))
     with TemporaryDirectory(prefix="zcraft-paper-server-") as temp:
-        moving_entities = "items" in case or "stands" in case
+        moving_entities = "items" in case or "stands" in case or "probes" in case
         if moving_entities:
             # Keep dropped items and armor stands ticking without a connected player.
             (Path(temp) / "spigot.yml").write_text(
-                "world-settings:\n  default:\n    entity-activation-range:\n      misc: 0\n", encoding="utf-8")
+                "world-settings:\n  default:\n    entity-activation-range:\n      misc: 0\n"
+                + ("      animals: 0\n      monsters: 0\n" if "probes" in case else ""),
+                encoding="utf-8")
         with paper_server(jar, Path(temp), "server-port=0\n") as console:
             driver = fluid_scene if "channels" in case else physics_scene if moving_entities else scene
+            if "probes" in case:
+                driver = dynamics_scene
             snapshots = driver(console, case)
         print(json.dumps(snapshots))
 

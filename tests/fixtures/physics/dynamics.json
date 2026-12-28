@@ -1,0 +1,25 @@
+{
+  "ticks": 100,
+  "blocks": [
+    [[-4,79,0],[31,79,23],"obsidian"],
+    [[0,79,6],[20,79,8],"ice"],
+    [[0,80,11],[24,80,11],"rail[shape=east_west]"],
+    [[2,80,14],[2,80,14],"piston[facing=east]"],
+    [[3,80,14],[3,80,14],"stone"],
+    [[4,80,17],[4,80,17],"stone"],
+    [[10,80,20],[10,100,20],"stone"]
+  ],
+  "probes": [
+    ["left","pig",[-0.125,80,2.5],[0,-0.0784,0],"attributes:[{id:\"minecraft:movement_speed\",base:0.0d}],OnGround:1b"],
+    ["right","pig",[0.125,80,2.5],[0,-0.0784,0],"attributes:[{id:\"minecraft:movement_speed\",base:0.0d}],OnGround:1b"],
+    ["blast","pig",[22.5,80,2.5],[0,-0.0784,0],"attributes:[{id:\"minecraft:movement_speed\",base:0.0d}],OnGround:1b,Health:10f"],
+    ["boat","oak_boat",[2.5,80,7.5],[0.25,0,0],"OnGround:1b"],
+    ["cart","minecart",[2.5,80.0625,11.5],[0.25,0,0],"OnGround:1b"],
+    ["horse","horse",[24.5,83,8.5],[0,0,0],"attributes:[{id:\"minecraft:movement_speed\",base:0.0d}],OnGround:0b,Health:20f"],
+    ["pushed","pig",[4.5,80,14.5],[0,-0.0784,0],"attributes:[{id:\"minecraft:movement_speed\",base:0.0d}],OnGround:1b"],
+    ["gust","wind_charge",[1.5,80.5,17.5],[1,0,0],"acceleration_power:0.0d"],
+    ["arrow","arrow",[2.5,300,4.5],[0.2,0,0],"pickup:0b"],
+    ["trident","trident",[2.5,300,13.5],[0.2,0,0],"pickup:0b"],
+    ["glide","mannequin",[2.5,95,20.5],[1.5,0,0],"immovable:0b,FallFlying:1b,Rotation:[-90f,0f],equipment:{chest:{id:\"minecraft:elytra\",count:1}}"]
+  ]
+}
