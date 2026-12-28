@@ -57,6 +57,18 @@ async fn blast_cache_matches_live_rays_and_expires_before_the_next_blast() {
     assert_eq!(level.chunks.loaded_chunk_count_sync(), 4);
 }
 
+#[tokio::test]
+async fn crystal_range_samples_reuse_the_outer_voxels() {
+    let level = scene().await;
+    let center = Vec3::new(0.5, 90., 0.5);
+    let body = Aabb::new(11., 90., 0.2, 11.6, 91.8, 0.8);
+    let mut cache = BlastBlocks::new(level.chunks.clone(), center);
+    assert_eq!(exposure(&mut cache, body, center), 1.);
+    let reads = cache.reads;
+    assert_eq!(exposure(&mut cache, body, center), 1.);
+    assert_eq!(cache.reads, reads);
+}
+
 fn report(label: &str, mut samples: Vec<f64>) {
     samples.sort_by(f64::total_cmp);
     let p = |n: usize| samples[(samples.len() * n).div_ceil(100) - 1];

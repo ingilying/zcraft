@@ -13,10 +13,11 @@ use std::collections::HashMap;
 mod benchmark;
 
 // All exposure samples in one blast see intact terrain. Keep only the central
-// 16³ cells and fall through to live reads outside it. Never reuse across blasts.
+// 32³ cells (a crystal reaches 12 blocks plus the target's hitbox).
+// Allocate horizontal slices on demand. Never reuse across blasts.
 struct BlastBlocks {
     origin: BlockPos,
-    states: Vec<u32>,
+    states: [Vec<u32>; 32],
     chunks: OwnedChunkReadCache,
     #[cfg(test)]
     reads: usize,
@@ -26,7 +27,7 @@ impl BlastBlocks {
     fn new(chunks: std::sync::Arc<crate::world::ChunkManager>, center: Vec3) -> Self {
         Self {
             origin: center.block_pos(),
-            states: Vec::new(),
+            states: Default::default(),
             chunks: OwnedChunkReadCache::new(chunks),
             #[cfg(test)]
             reads: 0,
@@ -34,21 +35,22 @@ impl BlastBlocks {
     }
 
     fn get_block(&mut self, pos: BlockPos) -> u32 {
-        let offset = |v: i32, origin| v.wrapping_sub(origin).wrapping_add(8) as u32;
+        let offset = |v: i32, origin| v.wrapping_sub(origin).wrapping_add(16) as u32;
         let x = offset(pos.x, self.origin.x);
         let y = offset(pos.y, self.origin.y);
         let z = offset(pos.z, self.origin.z);
-        if (x | y | z) >= 16 {
+        if (x | y | z) >= 32 {
             return self.read(pos);
         }
-        if self.states.is_empty() {
-            self.states.resize(4096, u32::MAX);
+        let y = y as usize;
+        if self.states[y].is_empty() {
+            self.states[y].resize(1024, u32::MAX);
         }
-        let index = (x | (z << 4) | (y << 8)) as usize;
-        if self.states[index] == u32::MAX {
-            self.states[index] = self.read(pos);
+        let index = (x | (z << 5)) as usize;
+        if self.states[y][index] == u32::MAX {
+            self.states[y][index] = self.read(pos);
         }
-        self.states[index]
+        self.states[y][index]
     }
 
     fn read(&mut self, pos: BlockPos) -> u32 {
@@ -79,7 +81,8 @@ fn visible(cache: &mut BlastBlocks, from: Vec3, to: Vec3) -> bool {
     let (sy, mut y, dy) = axis(from.y, to.y);
     let (sz, mut z, dz) = axis(from.z, to.z);
     loop {
-        if shapes.ray_intersects(cache.get_block(block), block, from, to) {
+        let state = cache.get_block(block);
+        if state != 0 && shapes.ray_intersects(state, block, from, to) {
             return false;
         }
         if block == end {
@@ -112,6 +115,27 @@ fn exposure(cache: &mut BlastBlocks, bb: Aabb, center: Vec3) -> f64 {
     let offset = |s: f64| (1. - (1. / s).floor() * s) / 2.;
     let (w, h) = (bb.max_x - bb.min_x, bb.max_y - bb.min_y);
     let (xs, ys, zs) = (step(w), step(h), step(bb.max_z - bb.min_z));
+    // Most pillar-top blasts have open sky between the crystal and player.
+    // If every voxel in the sample envelope is air, all rays are clear.
+    let bounds = |a: f64, b: f64, c: f64| a.min(c).floor() as i32..=b.max(c).floor() as i32;
+    let xr = bounds(bb.min_x, bb.max_x + offset(xs), center.x);
+    let yr = bounds(bb.min_y, bb.max_y, center.y);
+    let zr = bounds(bb.min_z, bb.max_z + offset(zs), center.z);
+    if xr
+        .size_hint()
+        .0
+        .saturating_mul(yr.size_hint().0)
+        .saturating_mul(zr.size_hint().0)
+        <= 128
+        && yr.clone().all(|y| {
+            zr.clone().all(|z| {
+                xr.clone()
+                    .all(|x| cache.get_block(BlockPos::new(x, y, z)) == 0)
+            })
+        })
+    {
+        return 1.;
+    }
     let mut hits = 0;
     let mut count = 0;
     let mut x = 0.;
