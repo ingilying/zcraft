@@ -837,6 +837,14 @@ impl LootTableRegistry {
         seed: u64,
     ) -> Vec<ItemStack> {
         let short = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
+        // Wall variants share their standing block's loot table.
+        let short = match short {
+            "wall_torch" => "torch",
+            "soul_wall_torch" => "soul_torch",
+            "redstone_wall_torch" => "redstone_torch",
+            "copper_wall_torch" => "copper_torch",
+            other => other,
+        };
         let key = format!("minecraft:blocks/{short}");
         self.tables
             .get(&key)
@@ -1077,6 +1085,19 @@ mod tests {
     }
 
     #[test]
+    fn wall_torches_drop_standing_items() {
+        let reg = LootTableRegistry::embedded();
+        for prefix in ["", "redstone_", "soul_", "copper_"] {
+            let id = format!("minecraft:{prefix}torch");
+            let wall = format!("minecraft:{prefix}wall_torch");
+            assert_eq!(
+                reg.roll_block_drop(&wall, 1),
+                vec![ItemStack::from_name(&id, 1).unwrap()]
+            );
+        }
+    }
+
+    #[test]
     fn gravel_short_grass_and_cobweb_match_vanilla() {
         let reg = LootTableRegistry::embedded();
         let regs = crate::core::GameRegistries::global();
@@ -1086,7 +1107,11 @@ mod tests {
         let gravel_id = regs.item_id("minecraft:gravel").unwrap();
         let (mut flint, mut gravel) = (0u32, 0u32);
         for seed in 0..2000 {
-            let drops = reg.roll_block_drop("minecraft:gravel", seed);
+            let drops = reg.roll_block_drop_with_tool(
+                "minecraft:gravel",
+                &ItemStack::default(),
+                crate::world::noise::coord_hash(seed, 23, 67, 45),
+            );
             assert_eq!(drops.len(), 1);
             if drops[0].item_id == flint_id {
                 flint += 1;
