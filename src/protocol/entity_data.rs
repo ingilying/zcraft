@@ -61,6 +61,7 @@ pub enum EntityDataValue {
         profession: i32,
         level: i32,
     },
+    FrogVariant(i32),
     Pose(u8),
     HumanoidArm(u8),
 }
@@ -75,6 +76,7 @@ pub(crate) fn aquatic_metadata(
         entries.push((DATA_CUSTOM_NAME, OptionalComponent(fish.name.clone())));
     }
     if kind.entity_type_name() == "minecraft:frog" {
+        entries.push((18, EntityDataValue::FrogVariant(fish.variant)));
         return;
     }
     // AbstractFish starts after Mob. Axolotl inherits two AgeableMob fields
@@ -82,6 +84,7 @@ pub(crate) fn aquatic_metadata(
     if kind.entity_type_name() == "minecraft:axolotl" {
         entries.push((DATA_AGEABLE_AGE_LOCKED, Boolean(fish.age_locked)));
         entries.push((18, VarInt(fish.variant)));
+        entries.push((19, Boolean(fish.play_dead > 0)));
         entries.push((20, Boolean(fish.from_bucket)));
     } else {
         entries.push((16, Boolean(fish.from_bucket)));
@@ -109,6 +112,7 @@ impl EntityDataValue {
             Self::OptionalBlockState(_) => 15,
             Self::VillagerData { .. } => 18,
             Self::Pose(_) => 20,
+            Self::FrogVariant(_) => 27,
             Self::HumanoidArm(_) => 42,
         }
     }
@@ -117,7 +121,7 @@ impl EntityDataValue {
         w.write_varint(self.serializer_id());
         match self {
             Self::Byte(v) => w.write_u8(*v),
-            Self::VarInt(v) => w.write_varint(*v),
+            Self::VarInt(v) | Self::FrogVariant(v) => w.write_varint(*v),
             Self::Float(v) => w.write_f32(*v),
             Self::OptionalComponent(Some(text)) => {
                 w.write_bool(true);
@@ -184,6 +188,7 @@ impl EntityDataValue {
                 level: r.read_varint()?,
             },
             20 => Self::Pose(r.read_varint()?.clamp(0, 255) as u8),
+            27 => Self::FrogVariant(r.read_varint()?),
             42 => Self::HumanoidArm(r.read_varint()?.clamp(0, 255) as u8),
             other => {
                 return Err(crate::protocol::ProtocolError::InvalidData(format!(

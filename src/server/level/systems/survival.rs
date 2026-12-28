@@ -98,7 +98,8 @@ pub(in crate::server::level) fn advance(
                 {
                     // HungerMobEffect overrides shouldApplyEffectTickThisTick to every tick.
                     let every_tick = name == "minecraft:hunger";
-                    let interval = (50 >> effect.amplifier.clamp(0, 6)).max(1);
+                    let base = if name == "minecraft:poison" { 25 } else { 50 };
+                    let interval = (base >> effect.amplifier.clamp(0, 6)).max(1);
                     if every_tick || effect.duration % interval == 0 {
                         out.periodic_effects
                             .push((id, name.to_owned(), effect.amplifier));

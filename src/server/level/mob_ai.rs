@@ -714,8 +714,15 @@ impl ServerLevel {
     ) -> EntityId {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let uuid = Uuid::new_v4();
+        let frog_variant = (mob_kind.entity_type_name() == "minecraft:frog")
+            .then(|| self.frog_variant(dim_id, position.block_pos()));
         self.entities.with_spawn_builder(id, uuid, |builder| {
             build_mob_entity(builder, id, uuid, dim_id.to_owned(), mob_kind, position);
+            if let Some(variant) = frog_variant
+                && let Some(fish) = builder.get_mut::<&mut crate::entity::aquatic::AquaticMob>()
+            {
+                fish.variant = variant;
+            }
             initialize(builder);
         });
         self.track_spawned_entity(dim_id, id);
@@ -1116,6 +1123,17 @@ impl ServerLevel {
                 }
             }
 
+            if mob_kind.entity_type_name() == "minecraft:axolotl"
+                && self.tick_axolotl(
+                    mob_id,
+                    &dim_id,
+                    mob_pos,
+                    dim_cache.for_dim(&dim_id),
+                    &mut melee_attacks,
+                )
+            {
+                continue;
+            }
             let goals = goals_for_mob(mob_kind);
 
             // Enderman water-avoidance teleport (triggers in water even when idle/not aggroed)
@@ -2006,7 +2024,8 @@ impl ServerLevel {
                 bb.max_y + 2.,
                 bb.max_z + 2.,
             );
-            let scared = self
+            let mut nearby = Vec::new();
+            for (ident, tf, col, living, player, mob) in self
                 .entities
                 .query::<(
                     &EntityIdentity,
@@ -2017,34 +2036,73 @@ impl ServerLevel {
                     Option<&MobCore>,
                 )>()
                 .iter()
-                .any(|(ident, tf, collider, living, player, mob)| {
-                    ident.id != id
-                        && ident.dimension == dim
-                        && !living.dead
-                        && area.intersects(&collider.bounding_box(tf.position))
-                        && !player.is_some_and(|p| {
-                            matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-                        })
-                        && !mob.is_some_and(|m| {
-                            crate::core::TagRegistry::global().has_entity_tag(
-                                "minecraft:not_scary_for_pufferfish",
-                                m.mob_kind.entity_type_name(),
-                            )
-                        })
-                });
-            if let Some((fish, core, collider)) = self.entities.query_one_mut::<(
+            {
+                if ident.id == id
+                    || ident.dimension != dim
+                    || living.dead
+                    || player.is_some_and(|p| {
+                        matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                    })
+                {
+                    continue;
+                }
+                let target = col.bounding_box(tf.position);
+                if area.intersects(&target)
+                    && !mob.is_some_and(|m| {
+                        crate::core::TagRegistry::global().has_entity_tag(
+                            "minecraft:not_scary_for_pufferfish",
+                            m.mob_kind.entity_type_name(),
+                        )
+                    })
+                {
+                    nearby.push((ident.id, target, player.is_some()));
+                }
+            }
+            let Some((fish, core, collider, tf)) = self.entities.query_one_mut::<(
                 &mut crate::entity::aquatic::AquaticMob,
                 &MobCore,
                 &mut Collider,
-            )>(id)
-                && fish.tick_puff(scared)
-            {
+                &Transform,
+            )>(id) else {
+                continue;
+            };
+            if fish.tick_puff(!nearby.is_empty()) {
                 *collider = fish.collider(core.mob_kind, false);
                 metadata_broadcasts.push((
                     dim,
                     id,
                     vec![(17, EntityDataValue::VarInt(fish.puff.into()))],
                 ));
+            }
+            let puff = fish.puff;
+            if puff == 0 {
+                continue;
+            }
+            let body = collider.bounding_box(tf.position);
+            for (target, bb, player) in nearby {
+                let (x, y) = if player { (1., 0.5) } else { (0.3, 0.3) };
+                let contact = crate::core::Aabb::new(
+                    body.min_x - x,
+                    body.min_y - y,
+                    body.min_z - x,
+                    body.max_x + x,
+                    body.max_y + y,
+                    body.max_z + x,
+                );
+                if contact.intersects(&bb)
+                    && self.hurt(target, Some(id), DamageKind::Melee, 1. + f32::from(puff))
+                {
+                    self.apply_effect(target, "minecraft:poison", 60 * i32::from(puff), 0);
+                    if player {
+                        self.send_to(
+                            target,
+                            OutboundPacket::new(
+                                ids::PLAY_CB_GAME_EVENT,
+                                crate::protocol::packets::encode_game_event(9, 0.),
+                            ),
+                        );
+                    }
+                }
             }
         }
         // Apply deferred side effects
@@ -2456,6 +2514,156 @@ impl ServerLevel {
                 false,
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
+        }
+    }
+
+    pub(super) fn sync_play_dead(&self, id: EntityId, dim: &str, active: bool) {
+        if let Ok(body) = encode_set_entity_data(id, &[(19, EntityDataValue::Boolean(active))]) {
+            self.broadcast_to_observers(
+                dim,
+                id,
+                false,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
+        }
+    }
+
+    fn tick_axolotl(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        cache: &mut OwnedChunkReadCache,
+        attacks: &mut Vec<(EntityId, EntityId, f32)>,
+    ) -> bool {
+        use crate::entity::{aquatic::AquaticMob, physics::body_fluid};
+        let Some((fish, combat, age, col)) =
+            self.entities
+                .query_one_mut::<(&mut AquaticMob, &mut MobCombatTarget, &Ageable, &Collider)>(id)
+        else {
+            return false;
+        };
+        if fish.play_dead > 0 {
+            if age.love_ticks > 0
+                || !body_fluid(col.bounding_box(pos), |b| cache.get_block(b)).water()
+            {
+                fish.play_dead = 0;
+            } else {
+                fish.play_dead -= 1;
+            }
+            if fish.play_dead > 0 {
+                return true;
+            }
+            self.sync_play_dead(id, dim, false);
+            return true;
+        }
+        let previous = combat.target_entity;
+        let can_hunt = fish.hunting_cooldown == 0;
+        let breeding = age.love_ticks > 0;
+        let tags = crate::core::TagRegistry::global();
+        let mut nearest = None;
+        let mut best = 64.;
+        if !breeding {
+            for (ident, tf, col, core, living) in self
+                .entities
+                .query::<(
+                    &EntityIdentity,
+                    &Transform,
+                    &Collider,
+                    &MobCore,
+                    &LivingStats,
+                )>()
+                .iter()
+            {
+                if ident.dimension != dim || living.dead {
+                    continue;
+                }
+                let distance = pos.distance_squared(tf.position);
+                if distance > best {
+                    continue;
+                }
+                let name = core.mob_kind.entity_type_name();
+                if !(tags.has_entity_tag("minecraft:axolotl_always_hostiles", name)
+                    || can_hunt && tags.has_entity_tag("minecraft:axolotl_hunt_targets", name))
+                {
+                    continue;
+                }
+                if !body_fluid(col.bounding_box(tf.position), |b| cache.get_block(b)).water()
+                    || !mob_has_line_of_sight_cached(cache, pos, tf.position)
+                {
+                    continue;
+                }
+                nearest = Some((ident.id, tf.position));
+                best = distance;
+            }
+        }
+        let Some((fish, combat, core, intent)) = self.entities.query_one_mut::<(
+            &mut AquaticMob,
+            &mut MobCombatTarget,
+            &mut MobCore,
+            &mut MoveIntent,
+        )>(id) else {
+            return false;
+        };
+        combat.target_entity = nearest.map(|(eid, _)| eid);
+        let Some((target, to)) = nearest else {
+            if previous.is_some() {
+                fish.hunting_cooldown = 2400;
+            }
+            return false;
+        };
+        if best <= 2.25 {
+            if core.attack_cooldown == 0 {
+                core.attack_cooldown = 20;
+                attacks.push((id, target, 2.));
+            }
+        } else {
+            let scale = core.mob_kind.move_speed() * 0.6 / best.sqrt();
+            intent.velocity = Vec3::new(
+                (to.x - pos.x) * scale,
+                (to.y - pos.y) * scale,
+                (to.z - pos.z) * scale,
+            );
+            intent.jump = to.y > pos.y + 0.25;
+        }
+        true
+    }
+
+    fn frog_variant(&self, dim: &str, pos: BlockPos) -> i32 {
+        let Some(chunk) = self
+            .chunks_for_dimension(dim)
+            .get_loaded_sync(pos.chunk_pos())
+        else {
+            return 1;
+        };
+        let chunk = chunk.read().expect("chunk lock poisoned");
+        let y = (pos.y - chunk.min_y()) as usize;
+        let Some(section) = chunk.sections().get(y >> 4) else {
+            return 1;
+        };
+        let id = section.get_biome(
+            (pos.x & 15) as usize >> 2,
+            (y & 15) >> 2,
+            (pos.z & 15) as usize >> 2,
+        );
+        let Some(biome) = GameRegistries::global().biome_name_static(id) else {
+            return 1;
+        };
+        let tags = crate::core::TagRegistry::global();
+        if tags.has_tag(
+            "worldgen/biome",
+            "minecraft:spawns_cold_variant_frogs",
+            biome,
+        ) {
+            0
+        } else if tags.has_tag(
+            "worldgen/biome",
+            "minecraft:spawns_warm_variant_frogs",
+            biome,
+        ) {
+            2
+        } else {
+            1
         }
     }
 

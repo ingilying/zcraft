@@ -1130,3 +1130,109 @@ async fn pufferfish_ignore_creative_and_inflate_near_survival_players() {
         );
     }
 }
+
+#[tokio::test]
+async fn frog_variant_uses_spawn_biome_and_survives_reload() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Frog");
+    level.tick().await;
+    level
+        .set_world_block(OUTPUT, block("minecraft:stone"))
+        .await;
+    let kind = MobKind::from_spawn_egg("minecraft:frog_spawn_egg").unwrap();
+    for (i, (biome, variant)) in [
+        ("minecraft:plains", "minecraft:temperate"),
+        ("minecraft:desert", "minecraft:warm"),
+        ("minecraft:snowy_plains", "minecraft:cold"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chunk = level.chunks.get_loaded_sync(OUTPUT.chunk_pos()).unwrap();
+        {
+            let mut guard = chunk.write().unwrap();
+            let index = ((OUTPUT.y - guard.min_y()) >> 4) as usize;
+            guard.sections_mut()[index]
+                .set_uniform_biome(GameRegistries::global().biome_id(biome).unwrap());
+        }
+        let id = level.spawn_mob(kind, Vec3::new(1.5, 71., 0.5)).unwrap();
+        let tag = level.entity_to_nbt(id).unwrap();
+        assert_eq!(tag.get_string("variant"), Some(variant));
+        level.remove_entity(id);
+        let restored = 900 + i as i32;
+        assert!(level.spawn_entity_from_nbt(restored, &tag));
+        assert_eq!(
+            level.entity_to_nbt(restored).unwrap().get_string("variant"),
+            Some(variant)
+        );
+    }
+}
+
+#[tokio::test]
+async fn pufferfish_sting_applies_poison_only_after_successful_damage() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Sting");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let kind = MobKind::from_spawn_egg("minecraft:pufferfish_spawn_egg").unwrap();
+    level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
+    level.with_living_mut(1, |l| l.invulnerable_ticks = 5);
+    level.tick().await;
+    assert!(level.with_player(1, |p| p.effects.is_empty()).unwrap());
+    level.with_living_mut(1, |l| l.invulnerable_ticks = 0);
+    level.tick().await;
+    assert_eq!(level.entity_health(1), Some(18.));
+    assert!(
+        level
+            .with_player(1, |p| zcraft::entity::has_effect(
+                &p.effects,
+                "minecraft:poison"
+            ))
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn axolotl_hunts_in_water_and_plays_dead_after_nonlethal_hit() {
+    use zcraft::world::noise::coord_hash;
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Hunt");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    level
+        .set_world_block(OUTPUT, block("minecraft:water"))
+        .await;
+    let ax = level
+        .spawn_mob(
+            MobKind::from_spawn_egg("minecraft:axolotl_spawn_egg").unwrap(),
+            Vec3::new(1.5, 70., 0.5),
+        )
+        .unwrap();
+    let cod = level
+        .spawn_mob(
+            MobKind::from_spawn_egg("minecraft:cod_spawn_egg").unwrap(),
+            Vec3::new(1.75, 70., 0.5),
+        )
+        .unwrap();
+    let before = level.entity_health(cod).unwrap();
+    level.tick().await;
+    assert_eq!(level.entity_health(cod), Some(before - 2.));
+    assert_eq!(level.mob_target(ax), Some(Some(cod)));
+    level.current_tick = (2..1000)
+        .find(|&tick| coord_hash(tick, ax, 1, 17).is_multiple_of(3))
+        .unwrap() as u64;
+    assert!(level.hurt(ax, Some(1), zcraft::api::DamageKind::Melee, 3.));
+    let hurt = level.entity_health(ax).unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(ax), Some(None));
+    assert_eq!(level.entity_health(ax), Some(hurt + 1.));
+    assert!(
+        level
+            .entity_to_nbt(ax)
+            .unwrap()
+            .get_long("ZCraftHuntingCooldown")
+            .unwrap()
+            > 0
+    );
+}

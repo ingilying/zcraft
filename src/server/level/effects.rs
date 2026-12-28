@@ -10,7 +10,7 @@ use crate::protocol::packets::{
 
 use super::{OutboundPacket, ServerLevel};
 
-/// Attached only while a server-simulated mob has movement effects.
+/// Attached only while a server-simulated mob has active effects.
 #[derive(Default)]
 pub(super) struct MobMotionEffects(pub Vec<ActiveEffect>);
 
@@ -39,7 +39,11 @@ impl ServerLevel {
         if self.mob_kind(entity_id).is_some() {
             if !matches!(
                 effect_name,
-                "minecraft:levitation" | "minecraft:slow_falling" | "minecraft:dolphins_grace"
+                "minecraft:levitation"
+                    | "minecraft:slow_falling"
+                    | "minecraft:dolphins_grace"
+                    | "minecraft:poison"
+                    | "minecraft:regeneration"
             ) {
                 return;
             }

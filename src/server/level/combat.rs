@@ -916,6 +916,43 @@ impl ServerLevel {
                 .ok()
                 .map(|(ident, m)| (m.mob_kind, ident.dimension.clone()));
             if let Some((mob_kind, dim)) = mob_info {
+                if mob_kind.entity_type_name() == "minecraft:axolotl" && !totem_used {
+                    let roll = coord_hash(
+                        self.current_tick as i64,
+                        victim_id,
+                        attacker_id.unwrap_or_default(),
+                        17,
+                    );
+                    let previous = new_health + ev_amount;
+                    if roll.is_multiple_of(3)
+                        && self.entities.living(victim_id).is_some_and(|l| {
+                            (((roll >> 32) % 3) as f32) < ev_amount || previous < l.max_health * 0.5
+                        })
+                        && self
+                            .entities
+                            .get_comp::<Collider>(victim_id)
+                            .is_some_and(|col| {
+                                crate::entity::physics::body_fluid(
+                                    col.bounding_box(victim_pos),
+                                    |bp| self.get_world_block_sync(&dim, bp),
+                                )
+                                .water()
+                            })
+                        && let Some((fish, combat)) =
+                            self.entities.query_one_mut::<(
+                                &mut crate::entity::aquatic::AquaticMob,
+                                &mut MobCombatTarget,
+                            )>(victim_id)
+                        && fish.play_dead == 0
+                    {
+                        fish.play_dead = 200;
+                        if combat.target_entity.take().is_some() {
+                            fish.hunting_cooldown = 2400;
+                        }
+                        self.sync_play_dead(victim_id, &dim, true);
+                        self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
+                    }
+                }
                 if matches!(
                     mob_kind,
                     MobKind::Zombie

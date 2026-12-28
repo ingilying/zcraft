@@ -64,6 +64,26 @@ impl ServerLevel {
                         };
                         let effects = if let Some(effects) = effects {
                             effects.0.retain_mut(|effect| {
+                                if !living.dead && effect.duration > 0 {
+                                    let amp = effect.amplifier.clamp(0, 6);
+                                    match crate::core::GameplayTables::global()
+                                        .mob_effect_name(effect.effect_id)
+                                    {
+                                        Some("minecraft:poison")
+                                            if living.health > 1.
+                                                && effect.duration % (25 >> amp).max(1) == 0 =>
+                                        {
+                                            living.health = (living.health - 1.).max(1.)
+                                        }
+                                        Some("minecraft:regeneration")
+                                            if effect.duration % (50 >> amp).max(1) == 0 =>
+                                        {
+                                            living.health =
+                                                (living.health + 1.).min(living.max_health)
+                                        }
+                                        _ => {}
+                                    }
+                                }
                                 if effect.duration < 0 || effect.tick() {
                                     return true;
                                 }

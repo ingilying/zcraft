@@ -1,6 +1,7 @@
 //! Paper bucket component values and their entity metadata representation.
 use crate::nbt::{NbtCompound, NbtTag};
 
+pub(crate) const FROGS: [&str; 3] = ["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
 pub(crate) const SIZE: &str = "minecraft:salmon/size";
 pub(crate) const AXOLOTL: &str = "minecraft:axolotl/variant";
 pub(crate) const PATTERN: &str = "minecraft:tropical_fish/pattern";
@@ -102,7 +103,7 @@ impl AquaticVariants {
 
 use super::{Ageable, Collider, ItemStack, LivingStats, MobCore, MobKind};
 
-/// Only bucketable species mount this component. Axolotls use the normal
+/// Bucketable species and frogs share appearance data. Axolotls use the normal
 /// Ageable clock, while tadpoles count ticks upwards from hatching.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AquaticMob {
@@ -112,6 +113,7 @@ pub(crate) struct AquaticMob {
     pub age_locked: bool,
     pub tadpole_ticks: i32,
     pub hunting_cooldown: i64,
+    pub play_dead: u16,
     pub puff: u8,
     inflate: u8,
     deflate: u8,
@@ -120,7 +122,10 @@ pub(crate) struct AquaticMob {
 impl AquaticMob {
     pub fn new(kind: MobKind) -> Self {
         Self {
-            variant: i32::from(kind.entity_type_name() == "minecraft:salmon"),
+            variant: i32::from(matches!(
+                kind.entity_type_name(),
+                "minecraft:salmon" | "minecraft:frog"
+            )),
             ..Self::default()
         }
     }
@@ -258,6 +263,10 @@ impl AquaticMob {
             tag.insert("CustomName", NbtTag::String(name.clone()));
         }
         if kind.entity_type_name() == "minecraft:frog" {
+            tag.insert(
+                "variant",
+                NbtTag::String(FROGS[self.variant as usize].into()),
+            );
             return;
         }
         if kind.entity_type_name() == "minecraft:pufferfish" {
@@ -294,6 +303,12 @@ impl AquaticMob {
             .get_long("ZCraftHuntingCooldown")
             .unwrap_or_default()
             .max(0);
+        if kind.entity_type_name() == "minecraft:frog" {
+            fish.variant = FROGS
+                .iter()
+                .position(|name| Some(*name) == tag.get_string("variant"))
+                .unwrap_or(1) as i32;
+        }
         fish.puff = tag.get_int("PuffState").unwrap_or_default().clamp(0, 2) as u8;
         fish.age_locked = tag.get_byte("AgeLocked").unwrap_or(0) != 0;
         fish.from_bucket = tag.get_byte("FromBucket").unwrap_or(0) != 0;
