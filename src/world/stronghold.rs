@@ -208,12 +208,35 @@ fn stamp_start(chunk: &mut Chunk, start: ChunkPos, seed: i64) {
             }
         }
     }
-    // Three-block-wide staircase, with matched doorway cuts through intersecting shells.
+    let shelves = regs.block_state_id("minecraft:bookshelf").unwrap();
+    for x in [-5, 5] {
+        for z in -5..=4 {
+            for y in 9..=12 {
+                set(world(x, y, z), shelves);
+            }
+        }
+    }
+    // Both branches need a level landing at y=4 regardless of passage length.
+    // Keep the outside walls intact at z=9 and z=15.
+    let stairs = crate::core::BlockStateTable::global().with_property(
+        regs.block_state_id("minecraft:stone_brick_stairs").unwrap(),
+        "facing",
+        ["north", "east", "south", "west"][turns as usize],
+    );
+    let height = |z: i32| {
+        if z <= 9 {
+            (13 - z).min(8)
+        } else {
+            (19 - z).clamp(0, 4)
+        }
+    };
     for z in 4..=length + 2 {
-        let step = (8 - ((z - 4) * 8 / (length - 8))).max(0);
+        let step = height(z);
         for x in -2i32..=2 {
             for y in step..=step + 4 {
-                if x.abs() == 2 && (9..=15).contains(&z) && y > step {
+                if x.abs() < 2 && y == step + 1 && height(z - 1) > step {
+                    set(world(x, y, z), stairs);
+                } else if x.abs() == 2 && (10..=14).contains(&z) && y > step {
                     set(world(x, y, z), air);
                 } else if y == step || y == step + 4 || x.abs() == 2 {
                     set(world(x, y, z), bricks);
@@ -227,6 +250,12 @@ fn stamp_start(chunk: &mut Chunk, start: ChunkPos, seed: i64) {
     for x in -2..=2 {
         for z in length + 5..=length + 9 {
             set(world(x, 1, z), bricks);
+        }
+    }
+    let lava = regs.block_state_id("minecraft:lava").unwrap();
+    for x in -1..=1 {
+        for z in length + 6..=length + 8 {
+            set(world(x, 1, z), lava);
         }
     }
     let a = world(-1, 2, length + 6);
@@ -340,6 +369,11 @@ mod tests {
                     && get(&forward, p.offset(0, -1, 0)) != air
             };
             assert!(walkable(entry));
+            assert_eq!(
+                GameRegistries::global()
+                    .block_name_static_from_state(get(&forward, center.offset(0, -1, 0))),
+                Some("minecraft:lava")
+            );
             let mut seen = HashSet::from([entry]);
             let mut todo = VecDeque::from([entry]);
             while let Some(pos) = todo.pop_front() {
@@ -357,6 +391,8 @@ mod tests {
                     }
                 }
             }
+            assert!(seen.iter().any(|pos| pos.y == start_bounds.min_y + 5
+                && ((pos.x - entry.x).abs() == 12 && (pos.z - entry.z).abs() == 12)));
             assert!(
                 seen.iter().any(|pos| {
                     pos.y == center.y - 1
