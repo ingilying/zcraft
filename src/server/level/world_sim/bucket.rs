@@ -10,6 +10,7 @@ pub(in crate::server::level) enum Bucket<'a> {
     Empty,
     Water,
     Lava,
+    PowderSnow,
     Mob(MobKind, &'a ItemStack),
 }
 
@@ -23,6 +24,15 @@ impl<'a> Bucket<'a> {
         })
     }
 
+    // SolidBucketItem uses normal block placement for players.
+    pub(super) fn for_dispenser(name: &str, stack: &'a ItemStack) -> Option<Self> {
+        if name == "minecraft:powder_snow_bucket" {
+            Some(Self::PowderSnow)
+        } else {
+            Self::from_item(name, stack)
+        }
+    }
+
     fn is_water(self) -> bool {
         matches!(self, Self::Water | Self::Mob(..))
     }
@@ -30,6 +40,9 @@ impl<'a> Bucket<'a> {
 
 pub(super) fn bucket_pickup(state: u32, name: &str) -> Option<(u32, &'static str)> {
     let table = BlockStateTable::global();
+    if name == "minecraft:powder_snow" {
+        return Some((0, "minecraft:powder_snow_bucket"));
+    }
     let mut props = table.properties(state);
     if matches!(name, "minecraft:water" | "minecraft:lava") {
         if props.iter().any(|(k, v)| k == "level" && v != "0") {
@@ -49,6 +62,59 @@ pub(super) fn bucket_pickup(state: u32, name: &str) -> Option<(u32, &'static str
         return Some((table.state_id(name, &props)?, "minecraft:water_bucket"));
     }
     None
+}
+
+pub(super) fn cauldron_exchange(
+    state: u32,
+    block: &str,
+    item: &str,
+    stack: &ItemStack,
+) -> Option<(u32, ItemStack)> {
+    let table = BlockStateTable::global();
+    let level = table.get_property(state, "level").unwrap_or("0");
+    let empty = "minecraft:cauldron";
+    let water = "minecraft:water_cauldron";
+    let snow = "minecraft:powder_snow_cauldron";
+    let lava = "minecraft:lava_cauldron";
+    let (next, fill, output) = match item {
+        "minecraft:water_bucket" => (water, "3", "minecraft:bucket"),
+        "minecraft:powder_snow_bucket" => (snow, "3", "minecraft:bucket"),
+        "minecraft:lava_bucket" => (lava, "", "minecraft:bucket"),
+        "minecraft:bucket" if block == lava => (empty, "", "minecraft:lava_bucket"),
+        "minecraft:bucket" if block == water && level == "3" => {
+            (empty, "", "minecraft:water_bucket")
+        }
+        "minecraft:bucket" if block == snow && level == "3" => {
+            (empty, "", "minecraft:powder_snow_bucket")
+        }
+        "minecraft:glass_bottle" if block == water => match level {
+            "1" => (empty, "", "minecraft:potion"),
+            "2" => (water, "1", "minecraft:potion"),
+            "3" => (water, "2", "minecraft:potion"),
+            _ => return None,
+        },
+        "minecraft:potion"
+            if stack.components().potion_id.as_deref() == Some("minecraft:water") =>
+        {
+            match (block, level) {
+                ("minecraft:cauldron", _) => (water, "1", "minecraft:glass_bottle"),
+                ("minecraft:water_cauldron", "1") => (water, "2", "minecraft:glass_bottle"),
+                ("minecraft:water_cauldron", "2") => (water, "3", "minecraft:glass_bottle"),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let next = if fill.is_empty() {
+        GameRegistries::global().block_state_id(next)?
+    } else {
+        table.state_id_from_str_pairs(next, &[("level", fill)])?
+    };
+    let mut result = ItemStack::from_name(output, 1)?;
+    if output == "minecraft:potion" {
+        result.components_mut().potion_id = Some("minecraft:water".into());
+    }
+    Some((next, result))
 }
 
 impl ServerLevel {
@@ -115,6 +181,14 @@ impl ServerLevel {
             let (new_state, filled) = bucket_pickup(previous_block, name)?;
             self.set_world_block_in(dim, target, new_state).await;
             return Some(filled);
+        }
+        if matches!(bucket, Bucket::PowderSnow) {
+            if previous_block != 0 {
+                return None;
+            }
+            self.set_world_block_in(dim, target, regs.block_state_id("minecraft:powder_snow")?)
+                .await;
+            return Some("minecraft:bucket");
         }
         let water = bucket.is_water();
         let fluid = if water {

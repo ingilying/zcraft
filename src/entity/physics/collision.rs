@@ -388,8 +388,15 @@ pub(crate) fn first_block_face(
             } else {
                 None
             };
-            let colliders = table
-                .boxes(s)
+            let shapes = if include_sources
+                && GameRegistries::global().block_name_static_from_state(s)
+                    == Some("minecraft:powder_snow")
+            {
+                &FULL_BLOCK[..]
+            } else {
+                table.boxes(s)
+            };
+            let colliders = shapes
                 .iter()
                 .map(|&shape| table.world_box_at(s, shape, pos));
             for bb in colliders.chain(source) {

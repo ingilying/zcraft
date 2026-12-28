@@ -433,6 +433,48 @@ impl ServerLevel {
                 .map(ToString::to_string)
                 .unwrap_or_default()
         };
+        let clicked_for_tool = self.get_world_block_in(&dim, pos).await;
+        let clicked_for_tool_name = GameRegistries::global()
+            .block_name_from_state(clicked_for_tool)
+            .unwrap_or_else(|| "minecraft:air".to_owned());
+        if !sneaking
+            && clicked_for_tool_name.ends_with("cauldron")
+            && let Some((next, output)) = super::bucket::cauldron_exchange(
+                clicked_for_tool,
+                &clicked_for_tool_name,
+                &held_name,
+                &held_stack,
+            )
+        {
+            use crate::entity::physics::{Liquid, fluid_cell};
+            let blocked = matches!(
+                held_name.as_str(),
+                "minecraft:lava_bucket" | "minecraft:powder_snow_bucket"
+            ) && fluid_cell(self.get_world_block_sync(&dim, pos.offset(0, 1, 0)))
+                .is_some_and(|c| c.kind == Liquid::Water);
+            if !blocked {
+                self.set_world_block_in(&dim, pos, next).await;
+                let consume = game_mode == GameMode::Survival;
+                if consume
+                    || self.with_player(entity_id, |p| {
+                        !p.inventory
+                            .slots()
+                            .iter()
+                            .any(|s| s.can_stack_with(&output))
+                    }) == Some(true)
+                {
+                    self.exchange_bucket(entity_id, held_slot, output, consume);
+                }
+            }
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         // BucketItem implements use, not useOn. Let block interactions above
         // run first, then acknowledge without swapping the stack under UseItem.
         if let Some(bucket) = super::Bucket::from_item(&held_name, &held_stack)
@@ -465,10 +507,6 @@ impl ServerLevel {
             );
             return;
         }
-        let clicked_for_tool = self.get_world_block_in(&dim, pos).await;
-        let clicked_for_tool_name = GameRegistries::global()
-            .block_name_from_state(clicked_for_tool)
-            .unwrap_or_else(|| "minecraft:air".to_owned());
         if let Some(kind) = crate::entity::MobKind::from_spawn_egg(&held_name) {
             let collision = crate::world::placement::block_collision_aabb(
                 &clicked_for_tool_name,
@@ -572,6 +610,7 @@ impl ServerLevel {
         let bucket_fluid = match held_name.as_str() {
             "minecraft:water_bucket" => Some("minecraft:water"),
             "minecraft:lava_bucket" => Some("minecraft:lava"),
+            "minecraft:powder_snow_bucket" => Some("minecraft:powder_snow"),
             _ => None,
         };
         let Some(default_state) = bucket_fluid

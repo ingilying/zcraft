@@ -994,7 +994,7 @@ impl ServerLevel {
             .unwrap_or_default();
 
         let result = if is_dispenser
-            && let Some(bucket) = super::Bucket::from_item(&item_name, &dispensed)
+            && let Some(bucket) = super::Bucket::for_dispenser(&item_name, &dispensed)
         {
             self.apply_bucket(None, dim, bucket, target_bp, dir).await
         } else {

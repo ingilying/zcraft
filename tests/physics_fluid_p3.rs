@@ -585,10 +585,11 @@ async fn power(level: &mut ServerLevel, on: bool) {
 }
 
 #[tokio::test]
-async fn dispenser_pours_and_recovers_both_sources_once_per_pulse() {
+async fn dispenser_pours_and_recovers_fluids_and_powder_snow_once_per_pulse() {
     for (bucket, fluid) in [
         ("minecraft:water_bucket", "minecraft:water"),
         ("minecraft:lava_bucket", "minecraft:lava"),
+        ("minecraft:powder_snow_bucket", "minecraft:powder_snow"),
     ] {
         let mut level = machine("minecraft:dispenser", bucket, 1).await;
         power(&mut level, true).await;
@@ -833,4 +834,106 @@ async fn fish_bucket_requires_reach_and_water_and_preserves_creative_offhand() {
             );
         })
         .unwrap();
+}
+
+async fn click_top(level: &mut ServerLevel, handle: &LevelHandle, pos: BlockPos) -> ItemStack {
+    handle.send(LevelAction::PlayerPlaceBlock {
+        entity_id: 1,
+        hand: 0,
+        pos,
+        direction: zcraft::core::Direction::Up,
+        click_x: 0.5,
+        click_y: 1.,
+        click_z: 0.5,
+        inside: false,
+        sequence: 10,
+    });
+    level.tick().await;
+    level
+        .with_player(1, |p| p.inventory.get(36).clone())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn powder_snow_places_on_click_and_is_picked_up_by_ray() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Snow");
+    level.tick().await;
+    let floor = OUTPUT.offset(0, -1, 0);
+    level.set_world_block(floor, block("minecraft:stone")).await;
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    equip_bucket(&mut level, "minecraft:powder_snow_bucket");
+    assert_eq!(
+        Some(click_top(&mut level, &handle, floor).await),
+        ItemStack::from_name("minecraft:bucket", 1)
+    );
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        block("minecraft:powder_snow")
+    );
+    level.set_entity_position(1, Vec3::new(1.5, 71., 0.5));
+    use_bucket(&handle, 11, 0., 90.);
+    level.tick().await;
+    assert_eq!(level.get_world_block(OUTPUT).await, 0);
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).clone()),
+        ItemStack::from_name("minecraft:powder_snow_bucket", 1)
+    );
+}
+
+#[tokio::test]
+async fn cauldrons_swap_full_buckets_and_bottles_one_level_at_a_time() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Cauldron");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    let empty = block("minecraft:cauldron");
+    level.set_world_block(OUTPUT, empty).await;
+    for (item, name) in [
+        ("minecraft:lava_bucket", "minecraft:lava_cauldron"),
+        (
+            "minecraft:powder_snow_bucket",
+            "minecraft:powder_snow_cauldron",
+        ),
+        ("minecraft:water_bucket", "minecraft:water_cauldron"),
+    ] {
+        equip_bucket(&mut level, item);
+        assert_eq!(
+            Some(click_top(&mut level, &handle, OUTPUT).await),
+            ItemStack::from_name("minecraft:bucket", 1)
+        );
+        let full = level.get_world_block(OUTPUT).await;
+        assert_eq!(
+            GameRegistries::global().block_name_static_from_state(full),
+            Some(name)
+        );
+        if item == "minecraft:water_bucket" {
+            equip_bucket(&mut level, "minecraft:glass_bottle");
+            let potion = click_top(&mut level, &handle, OUTPUT).await;
+            assert_eq!(
+                potion.components().potion_id.as_deref(),
+                Some("minecraft:water")
+            );
+            let partial = level.get_world_block(OUTPUT).await;
+            assert!(BlockStateTable::global().has_property(partial, "level", "2"));
+            equip_bucket(&mut level, "minecraft:bucket");
+            assert_eq!(
+                Some(click_top(&mut level, &handle, OUTPUT).await),
+                ItemStack::from_name("minecraft:bucket", 1)
+            );
+            assert_eq!(level.get_world_block(OUTPUT).await, partial);
+            level.with_player_mut(1, |p| p.inventory.set(36, potion));
+            assert_eq!(
+                Some(click_top(&mut level, &handle, OUTPUT).await),
+                ItemStack::from_name("minecraft:glass_bottle", 1)
+            );
+            assert_eq!(level.get_world_block(OUTPUT).await, full);
+            equip_bucket(&mut level, "minecraft:bucket");
+        }
+        assert_eq!(
+            Some(click_top(&mut level, &handle, OUTPUT).await),
+            ItemStack::from_name(item, 1)
+        );
+        assert_eq!(level.get_world_block(OUTPUT).await, empty);
+    }
 }
