@@ -918,6 +918,58 @@ impl ServerLevel {
         }
     }
 
+    /// `ServerPlayer.checkMovementStatistics` plus `Player.jumpFromGround`. Movement
+    /// accepted since the previous tick is charged once here, so packet frequency
+    /// cannot change the drain rate.
+    fn tick_movement_exhaustion(&mut self) {
+        use crate::entity::hunger;
+        use crate::entity::physics::{body_fluid, contact, eyes_in_water, is_water};
+        let mut caches = super::world_sim::DimChunkCache::new(&self.dimensions, &self.chunks);
+        for (ident, tf, col, p, living) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &crate::entity::Collider,
+            &mut PlayerState,
+            &mut LivingStats,
+        )>() {
+            let delta = std::mem::take(&mut p.move_delta);
+            let jump = std::mem::replace(&mut p.jump_exhaustion, 0.0);
+            // `Player.causeFoodExhaustion` skips players with invulnerable abilities.
+            if !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) {
+                continue;
+            }
+            let mut exhaustion = jump;
+            let moved = delta.x != 0.0 || delta.y != 0.0 || delta.z != 0.0;
+            if moved && p.riding_vehicle_id.is_none() {
+                let cache = caches.for_dim(&ident.dimension);
+                let pos = tf.position;
+                // Vanilla rounds travelled distance to centimetres before charging.
+                let centimetres = |squared: f64| ((squared.sqrt() as f32) * 100.0).round();
+                let distance =
+                    centimetres(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+                let horizontal = centimetres(delta.x * delta.x + delta.z * delta.z);
+                let eye_y = pos.y + p.eye_height();
+                let eye = crate::core::Vec3::new(pos.x, eye_y, pos.z).block_pos();
+                let eye_in_water = is_water(cache.get_block(eye))
+                    && eyes_in_water(eye_y, eye, cache.get_block(eye), || {
+                        cache.get_block(eye.offset(0, 1, 0))
+                    });
+                if p.swimming || eye_in_water {
+                    exhaustion += hunger::EXHAUSTION_SWIM * distance * 0.01;
+                } else if body_fluid(col.bounding_box(pos), |bp| cache.get_block(bp)).water() {
+                    exhaustion += hunger::EXHAUSTION_SWIM * horizontal * 0.01;
+                } else if contact::climbable(cache.get_block(pos.block_pos())) {
+                    // Climbing and walking/crouching carry no exhaustion.
+                } else if tf.on_ground && p.sprinting {
+                    exhaustion += hunger::EXHAUSTION_SPRINT * horizontal * 0.01;
+                }
+            }
+            if exhaustion > 0.0 {
+                hunger::add_exhaustion(living, exhaustion);
+            }
+        }
+    }
+
     /// Attached rockets accelerate toward the current look direction every tick.
     /// The rider's client still supplies positions through validated movement packets.
     pub(super) fn tick_glide_rockets(&mut self) {
@@ -1130,6 +1182,7 @@ impl ServerLevel {
             self.current_tick,
         );
         self.update_swimming(&mut pose_updates);
+        self.tick_movement_exhaustion();
         self.profile.count(super::TickPhase::Survival, players);
 
         // Structural changes are safe once the survival query has ended.

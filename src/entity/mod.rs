@@ -252,8 +252,13 @@ pub struct PlayerData {
     pub xp_progress: f32,
     pub total_xp: i32,
     pub xp_seed: i32,
+    /// `FoodData.tickTimer` split into its mutually exclusive regen and starvation uses.
     pub regen_timer: u32,
     pub starve_timer: u32,
+    /// Movement accepted since the last survival tick (`ServerPlayer.checkMovementStatistics`).
+    pub move_delta: Vec3,
+    /// Exhaustion from ground jumps started since the last survival tick (`Player.jumpFromGround`).
+    pub jump_exhaustion: f32,
     pub shield_cooldown_ticks: u16,
     /// Per-cooldown-group remaining ticks (`ServerItemCooldowns`). Group names are
     /// identifiers such as `"minecraft:ender_pearl"`.

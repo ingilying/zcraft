@@ -206,6 +206,8 @@ impl PlayerBundle {
                 xp_seed: 0,
                 regen_timer: 0,
                 starve_timer: 0,
+                move_delta: Vec3::ZERO,
+                jump_exhaustion: 0.0,
                 shield_cooldown_ticks: 0,
                 item_cooldowns: Vec::new(),
                 respawn_point: None,

@@ -1637,6 +1637,9 @@ impl ServerLevel {
             return;
         };
         let on_ground = contact.grounded;
+        let was_on_ground = self
+            .entity_transform(entity_id)
+            .is_some_and(|tf| tf.on_ground);
         self.handle_player_move(entity_id, ev.to, yaw, pitch, on_ground);
         self.check_glide_impact(
             entity_id,
@@ -1645,33 +1648,24 @@ impl ServerLevel {
             horizontal_collision && ev.to == position,
         );
 
-        let (sprinting, is_survival) = self
-            .with_player(entity_id, |p| {
-                (
-                    p.sprinting,
-                    matches!(
-                        p.game_mode,
-                        crate::entity::GameMode::Survival | crate::entity::GameMode::Adventure
-                    ),
-                )
-            })
-            .unwrap_or((false, false));
-        let in_water = contact.water;
-        let fall_damage = if let Some(living) = self.entities.living_mut(entity_id) {
-            if is_survival {
-                let horiz_dist = ((ev.to.x - from.x).powi(2) + (ev.to.z - from.z).powi(2)).sqrt();
-                if sprinting && horiz_dist > 0.01 {
-                    crate::entity::hunger::add_exhaustion(living, 0.1 * horiz_dist as f32);
-                } else if in_water && horiz_dist > 0.01 {
-                    crate::entity::hunger::add_exhaustion(living, 0.01 * horiz_dist as f32);
-                }
-                if ev.to.y - from.y > 0.2 && !on_ground {
-                    crate::entity::hunger::add_exhaustion(
-                        living,
-                        if sprinting { 0.2 } else { 0.05 },
-                    );
-                }
+        // Movement is summed here and charged once per survival tick. A ground jump is
+        // detected as leaving the ground while rising; water and vehicle moves never jump.
+        let sprinting = self
+            .with_player(entity_id, |p| p.sprinting)
+            .unwrap_or(false);
+        if let Some(player) = self.entities.player_mut(entity_id) {
+            player.move_delta.x += ev.to.x - from.x;
+            player.move_delta.y += ev.to.y - from.y;
+            player.move_delta.z += ev.to.z - from.z;
+            if was_on_ground && !on_ground && ev.to.y > from.y && !contact.water {
+                player.jump_exhaustion += if sprinting {
+                    crate::entity::hunger::EXHAUSTION_SPRINT_JUMP
+                } else {
+                    crate::entity::hunger::EXHAUSTION_JUMP
+                };
             }
+        }
+        let fall_damage = if let Some(living) = self.entities.living_mut(entity_id) {
             crate::entity::physics::track_fall(
                 &mut living.fall_distance,
                 ev.to.y - from.y,
