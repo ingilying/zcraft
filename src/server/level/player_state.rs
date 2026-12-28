@@ -1463,6 +1463,13 @@ impl ServerLevel {
             };
             let mut data = crate::nbt::NbtCompound::new();
             data.insert("Health", crate::nbt::NbtTag::Float(living.health));
+            if let Some(fish) = self
+                .entities
+                .get_comp::<crate::entity::aquatic::AquaticMob>(target_id)
+            {
+                let age = self.entities.get_comp::<crate::entity::Ageable>(target_id);
+                fish.capture(mob_kind, age.as_deref(), &mut bucket, &mut data);
+            }
             bucket.components_mut().bucket_entity_data = Some(Box::new(data));
             let leashed = self
                 .entities

@@ -937,3 +937,108 @@ async fn cauldrons_swap_full_buckets_and_bottles_one_level_at_a_time() {
         assert_eq!(level.get_world_block(OUTPUT).await, empty);
     }
 }
+
+#[tokio::test]
+async fn aquatic_buckets_keep_name_variants_and_locked_age_on_recapture() {
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    for (species, age, variants) in [
+        ("salmon", None, vec![("minecraft:salmon/size", 2)]),
+        (
+            "axolotl",
+            Some(-1234),
+            vec![("minecraft:axolotl/variant", 4)],
+        ),
+        ("tadpole", Some(456), vec![]),
+        (
+            "tropical_fish",
+            None,
+            vec![
+                ("minecraft:tropical_fish/pattern", 0x501),
+                ("minecraft:tropical_fish/base_color", 12),
+                ("minecraft:tropical_fish/pattern_color", 4),
+            ],
+        ),
+    ] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&handle, 1, "Fish");
+        level.tick().await;
+        level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+        level
+            .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+            .await;
+        let item = format!("minecraft:{species}_bucket");
+        equip_bucket(&mut level, &item);
+        level.with_player_mut(1, |p| {
+            let c = p.inventory.get_mut(36).unwrap().components_mut();
+            c.custom_name = Some("泡泡".into());
+            if let Some(ticks) = age {
+                let mut data = NbtCompound::new();
+                data.insert("Age", NbtTag::Int(ticks));
+                data.insert("AgeLocked", NbtTag::Byte(1));
+                c.bucket_entity_data = Some(Box::new(data));
+            }
+            for &(key, id) in &variants {
+                assert!(c.aquatic_variants.set(key, id));
+            }
+        });
+        use_bucket(&handle, 1, 0., 90.);
+        level.tick().await;
+        let kind = MobKind::from_spawn_egg(&format!("minecraft:{species}_spawn_egg")).unwrap();
+        let fish = level.find_mobs_by_kind(kind)[0];
+        if species == "axolotl" {
+            assert_eq!(level.mob_is_baby(fish), Some(true));
+        }
+        equip_bucket(&mut level, "minecraft:water_bucket");
+        handle.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: fish,
+            hand: 0,
+        });
+        level.tick().await;
+        assert!(!level.has_entity(fish));
+        let captured = level
+            .with_player(1, |p| p.inventory.get(36).clone())
+            .unwrap();
+        let c = captured.components();
+        assert_eq!(c.custom_name.as_deref(), Some("泡泡"));
+        for (key, id) in variants {
+            assert_eq!(c.aquatic_variants.get(key), Some(id));
+        }
+        let data = c.bucket_entity_data.as_ref().unwrap();
+        assert_eq!(data.get_int("Age"), age);
+        if age.is_some() {
+            assert_eq!(data.get_byte("AgeLocked"), Some(1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn unlocked_axolotl_grows_after_release() {
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Grow");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    level
+        .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+        .await;
+    equip_bucket(&mut level, "minecraft:axolotl_bucket");
+    level.with_player_mut(1, |p| {
+        let mut data = NbtCompound::new();
+        data.insert("Age", NbtTag::Int(-3));
+        p.inventory
+            .get_mut(36)
+            .unwrap()
+            .components_mut()
+            .bucket_entity_data = Some(Box::new(data));
+    });
+    use_bucket(&handle, 1, 0., 90.);
+    level.tick().await;
+    let kind = MobKind::from_spawn_egg("minecraft:axolotl_spawn_egg").unwrap();
+    let fish = level.find_mobs_by_kind(kind)[0];
+    assert_eq!(level.mob_is_baby(fish), Some(true));
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_is_baby(fish), Some(false));
+}

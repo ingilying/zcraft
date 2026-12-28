@@ -1994,6 +1994,13 @@ impl ServerLevel {
         }
         let mut mob_metadata = Vec::new();
         if let Some(mob) = mob_opt
+            && let Some(fish) = self
+                .entities
+                .get_comp::<crate::entity::aquatic::AquaticMob>(target_id)
+        {
+            crate::protocol::entity_data::aquatic_metadata(&mut mob_metadata, mob.mob_kind, &fish);
+        }
+        if let Some(mob) = mob_opt
             && matches!(mob.mob_kind, MobKind::Villager | MobKind::ZombieVillager)
         {
             let (profession, level) = villager_opt

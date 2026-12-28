@@ -688,6 +688,16 @@ impl ServerLevel {
         mob_kind: MobKind,
         position: Vec3,
     ) -> Option<EntityId> {
+        self.spawn_mob_initialized(dim_id, mob_kind, position, |_| {})
+    }
+
+    pub(super) fn spawn_mob_initialized(
+        &mut self,
+        dim_id: &str,
+        mob_kind: MobKind,
+        position: Vec3,
+        initialize: impl FnOnce(&mut hecs::EntityBuilder),
+    ) -> Option<EntityId> {
         if !self.can_spawn_at(dim_id, position) {
             return None;
         }
@@ -695,6 +705,7 @@ impl ServerLevel {
         let uuid = Uuid::new_v4();
         self.entities.with_spawn_builder(id, uuid, |builder| {
             build_mob_entity(builder, id, uuid, dim_id.to_owned(), mob_kind, position);
+            initialize(builder);
         });
         self.track_spawned_entity(dim_id, id);
         Some(id)
@@ -941,6 +952,7 @@ impl ServerLevel {
 
         self.path_queue.begin(self.ai_budget.max_path_searches);
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
+        let mut grown_axolotls = Vec::new();
         for (mob_id, mob_handle) in active_mobs {
             let (
                 mob_kind,
@@ -967,11 +979,12 @@ impl ServerLevel {
                     intent,
                     nav,
                     combat,
-                    age,
+                    mut age,
                     ranged,
                     tame,
                     leash,
                     hand,
+                    aquatic,
                 )) = self.entities.query_handle_mut::<(
                     &EntityIdentity,
                     &Transform,
@@ -985,6 +998,7 @@ impl ServerLevel {
                     Option<&Tameable>,
                     Option<&Leashable>,
                     Option<&HandEquipment>,
+                    Option<&mut crate::entity::aquatic::AquaticMob>,
                 )>(mob_handle)
                 else {
                     continue;
@@ -998,6 +1012,18 @@ impl ServerLevel {
                 combat.hurt_by_ticks = combat.hurt_by_ticks.saturating_sub(1);
                 if combat.hurt_by_ticks == 0 {
                     combat.hurt_by_target = None;
+                }
+                if let Some(fish) = aquatic
+                    && !fish.age_locked
+                {
+                    if let Some(age) = age.as_deref_mut() {
+                        age.age_ticks -= age.age_ticks.signum();
+                        if age.is_baby && age.age_ticks == 0 {
+                            grown_axolotls.push(mob_id);
+                        }
+                    } else if core.mob_kind.entity_type_name() == "minecraft:tadpole" {
+                        fish.tadpole_ticks = fish.tadpole_ticks.saturating_add(1);
+                    }
                 }
                 let panic_ticks = if let Some(age) = age {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
@@ -1938,6 +1964,9 @@ impl ServerLevel {
             self.ai_work.oldest_stroll_ticks,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
+        for id in grown_axolotls {
+            self.set_mob_baby(id, false);
+        }
 
         // Apply deferred side effects
         for (dim, eid, entries) in metadata_broadcasts {

@@ -3,6 +3,7 @@
 //! Entities are owned directly by `ServerLevel` and ticked lock-free in the 20 TPS main loop.
 
 pub mod ai;
+pub mod aquatic;
 pub mod combat;
 pub mod components;
 pub mod dragon;

@@ -7,6 +7,7 @@ use super::codec::{PacketReader, PacketWriter};
 use super::error::Result;
 
 pub const DATA_SHARED_FLAGS: u8 = 0;
+pub const DATA_CUSTOM_NAME: u8 = 2;
 pub const DATA_AIR_SUPPLY_ID: u8 = 1;
 pub const DATA_POSE: u8 = 6;
 pub const DATA_TICKS_FROZEN: u8 = 7;
@@ -62,6 +63,33 @@ pub enum EntityDataValue {
     },
     Pose(u8),
     HumanoidArm(u8),
+}
+
+pub(crate) fn aquatic_metadata(
+    entries: &mut Vec<(u8, EntityDataValue)>,
+    kind: crate::entity::MobKind,
+    fish: &crate::entity::aquatic::AquaticMob,
+) {
+    use EntityDataValue::{Boolean, OptionalComponent, VarInt};
+    if fish.name.is_some() {
+        entries.push((DATA_CUSTOM_NAME, OptionalComponent(fish.name.clone())));
+    }
+    // AbstractFish starts after Mob. Axolotl inherits two AgeableMob fields
+    // and has a playing-dead flag between variant and from-bucket.
+    if kind.entity_type_name() == "minecraft:axolotl" {
+        entries.push((DATA_AGEABLE_AGE_LOCKED, Boolean(fish.age_locked)));
+        entries.push((18, VarInt(fish.variant)));
+        entries.push((20, Boolean(fish.from_bucket)));
+    } else {
+        entries.push((16, Boolean(fish.from_bucket)));
+        match kind.entity_type_name() {
+            "minecraft:salmon" | "minecraft:tropical_fish" => {
+                entries.push((17, VarInt(fish.variant)))
+            }
+            "minecraft:tadpole" => entries.push((17, Boolean(fish.age_locked))),
+            _ => {}
+        }
+    }
 }
 
 impl EntityDataValue {

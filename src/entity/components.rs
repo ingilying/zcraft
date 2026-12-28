@@ -565,7 +565,7 @@ impl Default for VillagerState {
 
 /// Whether `kind` mounts [`Ageable`].
 #[inline]
-pub const fn mob_has_ageable(kind: MobKind) -> bool {
+pub fn mob_has_ageable(kind: MobKind) -> bool {
     matches!(
         kind,
         MobKind::Pig
@@ -580,7 +580,7 @@ pub const fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Drowned
             | MobKind::ZombifiedPiglin
             | MobKind::Piglin
-    )
+    ) || kind.entity_type_name() == "minecraft:axolotl"
 }
 
 /// Whether `kind` mounts [`Tameable`].
@@ -679,6 +679,9 @@ pub fn build_mob_entity(
             main_hand,
             off_hand: ItemStack::empty(),
         });
+    }
+    if mob_kind.water_bucket_item().is_some() {
+        builder.add(super::aquatic::AquaticMob::new(mob_kind));
     }
     if mob_has_ageable(mob_kind) {
         builder.add(Ageable::default());

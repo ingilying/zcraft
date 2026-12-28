@@ -143,6 +143,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         );
     }
     if let Some(core) = entity.get::<&MobCore>() {
+        if let Some(fish) = entity.get::<&super::aquatic::AquaticMob>() {
+            fish.save(core.mob_kind, &mut tag);
+        }
         tag.insert(
             "ZCraftAttackCooldown",
             NbtTag::Short(core.attack_cooldown.min(i16::MAX as u16) as i16),
@@ -268,6 +271,9 @@ pub fn entity_from_nbt(
     if is_baby && let Some(collider) = out.get_mut::<&mut Collider>() {
         *collider = Collider::for_mob(mob_kind, true);
     }
+    if mob_kind.water_bucket_item().is_some() {
+        super::aquatic::AquaticMob::load(out, mob_kind, tag);
+    }
     if let Some(tame) = out.get_mut::<&mut Tameable>() {
         if let Some(NbtTag::IntArray(values)) = tag.get("Owner") {
             tame.owner_uuid = uuid_from_int_array(values);
@@ -340,6 +346,39 @@ mod tests {
     use super::*;
     use crate::entity::EntityStore;
     use crate::world::DIM_OVERWORLD;
+
+    #[test]
+    fn aquatic_nbt_restores_name_variant_and_collision_size() {
+        use crate::entity::aquatic::AquaticMob;
+        let kind = MobKind::from_water_bucket("minecraft:salmon_bucket").unwrap();
+        let mut store = EntityStore::new();
+        let uuid = Uuid::new_v4();
+        let mut stack = ItemStack::from_name("minecraft:salmon_bucket", 1).unwrap();
+        stack.components_mut().custom_name = Some("Fin".into());
+        assert!(
+            stack
+                .components_mut()
+                .aquatic_variants
+                .set("minecraft:salmon/size", 2)
+        );
+        store.with_spawn_builder(1, uuid, |b| {
+            build_mob_entity(b, 1, uuid, DIM_OVERWORLD.into(), kind, Vec3::ZERO);
+            AquaticMob::release(b, kind, &stack);
+        });
+        let tag = entity_to_nbt(store.entity_ref(1).unwrap());
+        assert_eq!(tag.get_string("type"), Some("large"));
+        let mut builder = hecs::EntityBuilder::new();
+        let uuid = entity_from_nbt(2, DIM_OVERWORLD, &tag, &mut builder).unwrap();
+        store.spawn_builder(2, uuid, &mut builder);
+        let fish = store.get_comp::<AquaticMob>(2).unwrap();
+        assert!(fish.from_bucket);
+        assert_eq!(fish.name.as_deref(), Some("Fin"));
+        assert_eq!(fish.variant, 2);
+        assert_eq!(
+            store.get_comp::<Collider>(2).unwrap().height,
+            kind.dimensions().1 * 1.5
+        );
+    }
 
     #[test]
     fn baby_nbt_restores_species_specific_colliders() {

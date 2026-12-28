@@ -31,6 +31,7 @@ fn decode_custom_name(r: &mut PacketReader<'_>) -> Result<Option<String>> {
     }))
 }
 
+use crate::entity::aquatic;
 const KNOWN_COMPONENTS: &[&str] = &[
     "minecraft:damage",
     "minecraft:max_damage",
@@ -43,6 +44,11 @@ const KNOWN_COMPONENTS: &[&str] = &[
     "minecraft:dyed_color",
     "minecraft:custom_data",
     "minecraft:bucket_entity_data",
+    aquatic::SIZE,
+    aquatic::AXOLOTL,
+    aquatic::PATTERN,
+    aquatic::BASE,
+    aquatic::COLOR,
     "minecraft:max_stack_size",
     "minecraft:repair_cost",
     "minecraft:fireworks",
@@ -147,7 +153,7 @@ impl ItemComponents {
             "minecraft:max_stack_size" => self.max_stack_size.is_some(),
             "minecraft:repair_cost" => self.repair_cost.is_some(),
             "minecraft:fireworks" => self.fireworks.is_some(),
-            _ => false,
+            _ => self.aquatic_variants.get(name).is_some(),
         }
     }
 
@@ -277,7 +283,14 @@ impl ItemComponents {
                     Ok(false)
                 }
             }
-            _ => Ok(false),
+            _ => {
+                if let Some(id) = self.aquatic_variants.get(name) {
+                    w.write_varint(id);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
         }
     }
 
@@ -396,6 +409,9 @@ impl ItemComponents {
                 self.repair_cost = Some(r.read_varint()?);
             }
             "minecraft:fireworks" => self.fireworks = Some(Box::new(read_fireworks(r)?)),
+            _ if aquatic::AquaticVariants::known(name) => {
+                self.aquatic_variants.set(name, r.read_varint()?);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -669,6 +685,20 @@ mod tests {
         let mut fish = NbtCompound::new();
         fish.insert("Health", NbtTag::Float(2.5));
         comp.bucket_entity_data = Some(Box::new(fish));
+        for (name, value) in [
+            (aquatic::SIZE, 2),
+            (aquatic::AXOLOTL, 4),
+            (aquatic::PATTERN, 0x501),
+            (aquatic::BASE, 14),
+            (aquatic::COLOR, 8),
+        ] {
+            assert!(comp.aquatic_variants.set(name, value));
+        }
+        assert!(!comp.aquatic_variants.set(aquatic::PATTERN, 2));
+        assert_eq!(
+            comp.to_nbt().unwrap().get_string(aquatic::PATTERN),
+            Some("clayfish")
+        );
         comp.max_stack_size = Some(16);
         comp.repair_cost = Some(3);
         comp.removed_components = vec![component_id("minecraft:attribute_modifiers")];

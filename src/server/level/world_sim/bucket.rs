@@ -2,7 +2,7 @@
 use super::super::{OutboundPacket, ServerLevel};
 use super::interactions::set_prop;
 use crate::core::{BlockPos, BlockStateTable, Direction, GameRegistries, GameplayTables, Vec3};
-use crate::entity::{EntityId, ItemStack, LivingStats, MobCore, MobKind};
+use crate::entity::{EntityId, ItemStack, MobKind};
 use crate::protocol::packets::{encode_sound, ids};
 
 #[derive(Clone, Copy)]
@@ -231,23 +231,9 @@ impl ServerLevel {
             self.set_world_block_in(dim, target, placed).await;
         }
         if let Bucket::Mob(kind, stack) = bucket {
-            let id = self.spawn_mob_in(dim, kind, spawn)?;
-            if let Some((mob, living)) = self
-                .entities
-                .query_one_mut::<(&mut MobCore, &mut LivingStats)>(id)
-            {
-                mob.persistence_required = true;
-                if let Some(health) = stack
-                    .components()
-                    .bucket_entity_data
-                    .as_ref()
-                    .and_then(|data| data.get_float("Health"))
-                    && health.is_finite()
-                    && health > 0.
-                {
-                    living.health = health.min(living.max_health);
-                }
-            }
+            self.spawn_mob_initialized(dim, kind, spawn, |builder| {
+                crate::entity::aquatic::AquaticMob::release(builder, kind, stack)
+            })?;
         }
         Some("minecraft:bucket")
     }

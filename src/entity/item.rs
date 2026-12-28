@@ -1,6 +1,7 @@
 #![allow(clippy::collapsible_if)]
 //! Item stacks and lightweight data components (`net.minecraft.world.item.ItemStack`).
 
+use super::aquatic::AquaticVariants;
 use crate::core::{GameRegistries, GameplayTables};
 use crate::nbt::{NbtCompound, NbtTag};
 
@@ -28,6 +29,7 @@ pub struct ItemComponents {
     pub custom_data: Option<NbtCompound>,
     /// Data carried by a captured mob, separate from generic item custom data.
     pub bucket_entity_data: Option<Box<NbtCompound>>,
+    pub aquatic_variants: AquaticVariants,
     /// Overridden max stack size (`minecraft:max_stack_size`, 1..=99).
     pub max_stack_size: Option<i32>,
     /// Anvil repair cost (`minecraft:repair_cost`).
@@ -57,6 +59,7 @@ impl ItemComponents {
             dyed_color: None,
             custom_data: None,
             bucket_entity_data: None,
+            aquatic_variants: AquaticVariants::EMPTY,
             max_stack_size: None,
             repair_cost: None,
             fireworks: None,
@@ -77,6 +80,7 @@ impl ItemComponents {
             && self.dyed_color.is_none()
             && self.custom_data.is_none()
             && self.bucket_entity_data.is_none()
+            && self.aquatic_variants == AquaticVariants::EMPTY
             && self.max_stack_size.is_none()
             && self.repair_cost.is_none()
             && self.fireworks.is_none()
@@ -163,6 +167,7 @@ impl ItemComponents {
         if let Some(rgb) = self.dyed_color {
             tag.insert("minecraft:dyed_color", NbtTag::Int(rgb));
         }
+        self.aquatic_variants.write(&mut tag);
         if let Some(data) = &self.bucket_entity_data {
             tag.insert(
                 "minecraft:bucket_entity_data",
@@ -280,6 +285,7 @@ impl ItemComponents {
             stored_enchantments,
             dyed_color,
             custom_data,
+            aquatic_variants: AquaticVariants::read(tag),
             bucket_entity_data: tag
                 .get_compound("minecraft:bucket_entity_data")
                 .cloned()
