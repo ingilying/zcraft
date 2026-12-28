@@ -205,6 +205,9 @@ impl ServerLevel {
             for tick in due {
                 match tick.kind {
                     TickKind::Redstone => self.process_redstone_tick(&dim, tick.pos).await,
+                    TickKind::CauldronDrip { was_water } => {
+                        self.receive_drip(&dim, tick.pos, was_water).await
+                    }
                     TickKind::Block => self.process_block_tick(&dim, tick.pos).await,
                     TickKind::Water | TickKind::Lava | TickKind::Fluid => {}
                 }

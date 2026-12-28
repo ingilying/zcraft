@@ -516,6 +516,19 @@ fn gen_biome_parameters(path: &Path, registries_path: &Path, out_path: &str) {
         .collect();
 
     let mut out = String::with_capacity(512 * 1024);
+    let dir = Path::new("assets/vanilla/26.3/data/minecraft/worldgen/biome");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    out.push_str("pub static BIOME_WEATHER: &[(bool,f32)] = &[\n");
+    for id in str_list(&regs["biomes"]) {
+        let file = dir.join(format!("{}.json", id.trim_start_matches("minecraft:")));
+        let biome = read_json(&file);
+        let wet = biome["has_precipitation"]
+            .as_bool()
+            .expect("biome precipitation");
+        let temp = biome["temperature"].as_f64().expect("biome temperature");
+        let _ = writeln!(out, "({wet},{temp:?}f32),");
+    }
+    out.push_str("];\n");
     for (const_name, json_key) in [
         ("OVERWORLD_BIOME_PARAMS", "overworld"),
         ("NETHER_BIOME_PARAMS", "nether"),

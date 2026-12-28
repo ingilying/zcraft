@@ -315,3 +315,96 @@ async fn unsupported_stalagmite_breaks_after_scheduled_tick() {
     }
     assert_eq!(level.get_world_block(stalagmite).await, 0);
 }
+
+#[tokio::test]
+async fn cauldron_drips_wait_for_fall_and_recheck_the_path() {
+    use zcraft::world::noise::coord_hash;
+    for (fluid, expected, obstruct) in [
+        ("minecraft:water", "minecraft:water_cauldron", false),
+        ("minecraft:lava", "minecraft:lava_cauldron", false),
+        ("minecraft:water", "minecraft:cauldron", true),
+    ] {
+        let (mut level, _handle, _rx) = create_test_level();
+        level.tick().await;
+        let tip = BlockPos::new(8, 70, 8);
+        let pot = tip.offset(0, -3, 0);
+        let empty = block("minecraft:cauldron");
+        level.set_world_block(pot, empty).await;
+        level
+            .set_world_block(tip.offset(0, 1, 0), block("minecraft:stone"))
+            .await;
+        level
+            .set_world_block(tip.offset(0, 2, 0), block(fluid))
+            .await;
+        level
+            .set_world_block(tip, pointed(Direction::Down, "tip", false))
+            .await;
+        let start = (2..1000)
+            .find(|&tick| coord_hash(tick, tip.x, tip.y, tip.z) & 0xffffff < 983040)
+            .unwrap();
+        level.current_tick = start as u64;
+        level.random_tick_block(DIM_OVERWORLD, tip).await;
+        level.current_tick += 51;
+        level.tick().await;
+        assert_eq!(level.get_world_block(pot).await, empty);
+        if obstruct {
+            level
+                .set_world_block(tip.offset(0, -1, 0), block("minecraft:stone"))
+                .await;
+        }
+        level.tick().await;
+        assert_eq!(
+            block_name(level.get_world_block(pot).await).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn precipitation_fills_exposed_cauldron_by_biome_only() {
+    use zcraft::world::noise::coord_hash;
+    let (mut level, _handle, _rx) = create_test_level();
+    level.tick().await;
+    let empty = block("minecraft:cauldron");
+    let pot = BlockPos::new(8, 70, 8);
+    level.set_world_block(pot, empty).await;
+    let mut samples = (2..5_000_000).filter(|&tick| {
+        (4096..4099).any(|i| {
+            let h = coord_hash(tick, 0, i, 0);
+            h.is_multiple_of(48) && (h >> 8) & 255 == 0x88 && (h >> 16) & 0xffffff < 838860
+        })
+    });
+    for (biome, covered, expected) in [
+        ("minecraft:plains", true, "minecraft:cauldron"),
+        ("minecraft:desert", false, "minecraft:cauldron"),
+        ("minecraft:plains", false, "minecraft:water_cauldron"),
+        (
+            "minecraft:snowy_plains",
+            false,
+            "minecraft:powder_snow_cauldron",
+        ),
+    ] {
+        level.set_world_block(pot, empty).await;
+        level
+            .set_world_block(
+                pot.offset(0, 2, 0),
+                if covered { block("minecraft:stone") } else { 0 },
+            )
+            .await;
+        let chunk = level.chunks.get_loaded_sync(pot.chunk_pos()).unwrap();
+        {
+            let mut guard = chunk.write().unwrap();
+            let idx = ((pot.y - guard.min_y()) >> 4) as usize;
+            guard.sections_mut()[idx]
+                .set_uniform_biome(GameRegistries::global().biome_id(biome).unwrap());
+        }
+        level.set_weather(true, false, 500);
+        level.current_tick = samples.next().unwrap() as u64 - 1;
+        level.tick().await;
+        assert_eq!(
+            block_name(level.get_world_block(pot).await).as_deref(),
+            Some(expected),
+            "{biome} covered={covered}"
+        );
+    }
+}

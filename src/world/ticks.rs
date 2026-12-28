@@ -19,6 +19,10 @@ pub enum TickKind {
     Lava,
     Redstone,
     Block,
+    /// Match the scheduled cauldron block type even if its level changes.
+    CauldronDrip {
+        was_water: bool,
+    },
 }
 
 /// Vanilla tick priority (`net.minecraft.world.ticks.TickPriority`, lower value runs first).

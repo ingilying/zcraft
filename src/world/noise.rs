@@ -1452,7 +1452,10 @@ impl BlendedNoise {
 
 /// Exact Paper 26.3 2D `SimplexNoise` + `EndIslandFunction` for `minecraft:end_outer_islands`.
 #[derive(Debug, Clone)]
-pub struct EndIslandNoise {
+pub struct EndIslandNoise(SimplexNoise2d);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SimplexNoise2d {
     perm: [u8; 256],
 }
 
@@ -1460,6 +1463,12 @@ impl EndIslandNoise {
     pub fn new(seed: i64) -> Self {
         let mut rng = LegacyRandomSource::new(seed);
         rng.consume_count(17292);
+        Self(SimplexNoise2d::new(rng))
+    }
+}
+
+impl SimplexNoise2d {
+    pub(crate) fn new(mut rng: LegacyRandomSource) -> Self {
         // SimplexNoise(random, discardNoiseOffset = true) consumes 3 doubles (offsetX/Y/Z * 0.0) + 256 swaps
         let _ = rng.next_f64();
         let _ = rng.next_f64();
@@ -1481,7 +1490,7 @@ impl EndIslandNoise {
     }
 
     /// Exact Paper `SimplexNoise.get(double, double)` with zero offset.
-    fn simplex_2d(&self, xin: f64, yin: f64) -> f32 {
+    pub(crate) fn sample(&self, xin: f64, yin: f64) -> f32 {
         let sqrt_3 = 3.0_f64.sqrt();
         let f2 = 0.5 * (sqrt_3 - 1.0);
         let g2 = (3.0 - sqrt_3) / 6.0;
@@ -1518,7 +1527,8 @@ impl EndIslandNoise {
 
         (70.0 * (corner(gi0, x0, y0) + corner(gi1, x1, y1) + corner(gi2, x2, y2))) as f32
     }
-
+}
+impl EndIslandNoise {
     /// Exact Paper 26.3 `EndIslandFunction.Sampler.sampleValue(blockX, 0, blockZ)`.
     pub fn sample(&self, block_x: i32, block_z: i32) -> f64 {
         let sx = block_x / 8;
@@ -1534,7 +1544,7 @@ impl EndIslandNoise {
                 let total_x = i64::from(chunk_x + xo);
                 let total_z = i64::from(chunk_z + zo);
                 if total_x * total_x + total_z * total_z > 4096
-                    && self.simplex_2d(total_x as f64, total_z as f64) < -0.9_f32
+                    && self.0.sample(total_x as f64, total_z as f64) < -0.9_f32
                 {
                     let island_size =
                         ((total_x as f32).abs() * 3439.0 + (total_z as f32).abs() * 147.0) % 13.0

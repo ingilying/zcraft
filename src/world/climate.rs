@@ -9,6 +9,22 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/biome_parameters.rs"));
 }
 
+/// None in dry biomes. Overworld snow line starts at sea level + 17.
+pub(crate) fn precipitation_temperature(biome: u32, pos: crate::core::BlockPos) -> Option<f32> {
+    let &(wet, temp) = generated::BIOME_WEATHER.get(biome as usize)?;
+    if !wet {
+        return None;
+    }
+    if pos.y <= 80 {
+        return Some(temp);
+    }
+    use super::noise::{LegacyRandomSource, SimplexNoise2d};
+    static NOISE: OnceLock<SimplexNoise2d> = OnceLock::new();
+    let noise = NOISE.get_or_init(|| SimplexNoise2d::new(LegacyRandomSource::new(1234)));
+    let offset = noise.sample((pos.x as f32 / 8.) as f64, (pos.z as f32 / 8.) as f64) * 8.;
+    Some(temp - (offset + pos.y as f32 - 80.) * 0.05 / 40.)
+}
+
 /// Quantization factor matching vanilla `Climate.QUANTIZATION_FACTOR`.
 pub const QUANTIZATION_FACTOR: f32 = 10_000.0;
 

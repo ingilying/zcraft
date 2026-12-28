@@ -21,6 +21,7 @@ impl ServerLevel {
         let dims: Vec<String> = self.dimensions.keys().cloned().collect();
         let tick = self.current_tick as i64;
         let mut work: Vec<(String, BlockPos)> = Vec::new();
+        let mut precipitation = Vec::new();
 
         for dim in dims {
             let Some(dim_world) = self.dimensions.get(&dim) else {
@@ -32,6 +33,19 @@ impl ServerLevel {
             let loaded = dim_world.chunks.loaded_positions_sync();
             // Cap per-tick scan to keep tick time fast even in huge test worlds.
             for chunk_pos in loaded.into_iter().take(64) {
+                if dim == crate::world::DIM_OVERWORLD && self.level_data.raining {
+                    for i in 0..DEFAULT_RANDOM_TICK_SPEED {
+                        let h = coord_hash(tick, chunk_pos.x, i as i32 + 4096, chunk_pos.z);
+                        if h.is_multiple_of(48) {
+                            let pos = BlockPos::new(
+                                chunk_pos.x * 16 + ((h >> 8) & 15) as i32,
+                                0,
+                                chunk_pos.z * 16 + ((h >> 12) & 15) as i32,
+                            );
+                            precipitation.push((pos, ((h >> 16) & 0xff_ffff) as f32 / 16_777_216.));
+                        }
+                    }
+                }
                 for sec in 0..sections {
                     let base_y = min_y + sec * 16;
                     for i in 0..DEFAULT_RANDOM_TICK_SPEED {
@@ -60,8 +74,47 @@ impl ServerLevel {
 
         self.profile
             .count(crate::server::level::TickPhase::WorldSimulation, work.len());
+        for (pos, roll) in precipitation {
+            self.cauldron_precipitation(pos, roll).await;
+        }
         for (dim, pos) in work {
             self.random_tick_block(&dim, pos).await;
+        }
+    }
+
+    async fn cauldron_precipitation(&mut self, pos: BlockPos, roll: f32) {
+        if roll >= 0.1 {
+            return;
+        }
+        let Some(chunk) = self.chunks.get_loaded_sync(pos.chunk_pos()) else {
+            return;
+        };
+        let sample = chunk
+            .read()
+            .expect("chunk lock poisoned")
+            .precipitation_surface((pos.x & 15) as usize, (pos.z & 15) as usize);
+        let Some((y, state, biome)) = sample else {
+            return;
+        };
+        let Some(temp) =
+            crate::world::climate::precipitation_temperature(biome, BlockPos::new(pos.x, y, pos.z))
+        else {
+            return;
+        };
+        let target = if temp < 0.15 {
+            "minecraft:powder_snow_cauldron"
+        } else if roll < 0.05 {
+            "minecraft:water_cauldron"
+        } else {
+            return;
+        };
+        if let Some(next) = Self::cauldron_increment(state, target) {
+            self.set_world_block_in(
+                crate::world::DIM_OVERWORLD,
+                BlockPos::new(pos.x, y, pos.z),
+                next,
+            )
+            .await;
         }
     }
 
@@ -323,6 +376,9 @@ impl ServerLevel {
         let above_name = GameRegistries::global().block_name_from_state(above);
         let is_stalactite_start = tip_direction == Some(Direction::Down)
             && above_name.as_deref() != Some("minecraft:pointed_dripstone");
+        if is_stalactite_start && random_value < 0.17578125 {
+            self.try_cauldron_drip(dim, pos, state, random_value).await;
+        }
         if random_value >= 0.011_377_778_f32 || !is_stalactite_start {
             return;
         }
@@ -344,6 +400,129 @@ impl ServerLevel {
         } else {
             self.grow_stalagmite_below_pointed_tip(dim, tip_pos).await;
         }
+    }
+
+    async fn try_cauldron_drip(&mut self, dim: &str, pos: BlockPos, state: u32, roll: f32) {
+        use crate::entity::physics::{Liquid, fluid_cell};
+        use crate::world::{TickKind, TickPriority};
+        let source = pos.offset(0, 2, 0);
+        let src = self.get_world_block_sync(dim, source);
+        let regs = GameRegistries::global();
+        let mud = regs.block_name_static_from_state(src) == Some("minecraft:mud")
+            && self
+                .dimensions
+                .get(dim)
+                .is_some_and(|d| !d.dimension_type.water_evaporates);
+        let water = if mud {
+            true
+        } else {
+            let Some(cell) = fluid_cell(src).filter(|c| c.level == 0) else {
+                return;
+            };
+            if cell.kind == Liquid::Lava && roll >= 0.05859375 {
+                return;
+            }
+            cell.kind == Liquid::Water
+        };
+        let Some(tip) = self.pointed_dripstone_find_tip(state, dim, pos, 11, false) else {
+            return;
+        };
+        if !self.is_free_hanging_stalactite(self.get_world_block_sync(dim, tip)) {
+            return;
+        }
+        if mud {
+            if let Some(clay) = regs.block_state_id("minecraft:clay") {
+                self.set_world_block_in(dim, source, clay).await;
+            }
+            return;
+        }
+        for distance in 1..11 {
+            let target = tip.offset(0, -distance, 0);
+            let st = self.get_world_block_sync(dim, target);
+            let name = regs.block_name_static_from_state(st);
+            let was_water = name == Some("minecraft:water_cauldron");
+            if name == Some("minecraft:cauldron") || (water && was_water) {
+                self.schedule_dim_tick(
+                    dim,
+                    target,
+                    TickKind::CauldronDrip { was_water },
+                    50 + distance as u64,
+                    TickPriority::Normal,
+                );
+                return;
+            }
+            if !self.can_drip_through_pointed(dim, target, st) {
+                return;
+            }
+        }
+    }
+
+    pub(super) async fn receive_drip(&mut self, dim: &str, pos: BlockPos, was_water: bool) {
+        use crate::entity::physics::{Liquid, fluid_cell};
+        let regs = GameRegistries::global();
+        let state = self.get_world_block_sync(dim, pos);
+        let expected = if was_water {
+            "minecraft:water_cauldron"
+        } else {
+            "minecraft:cauldron"
+        };
+        if regs.block_name_static_from_state(state) != Some(expected) {
+            return;
+        }
+        for distance in 1..11 {
+            let tip = pos.offset(0, distance, 0);
+            let st = self.get_world_block_sync(dim, tip);
+            if self.is_free_hanging_stalactite(st) {
+                for height in 1..11 {
+                    let root = tip.offset(0, height, 0);
+                    let block = self.get_world_block_sync(dim, root);
+                    if crate::world::placement::pointed_dripstone_direction(block)
+                        == Some(Direction::Down)
+                    {
+                        continue;
+                    }
+                    if regs.block_name_static_from_state(block)
+                        == Some("minecraft:pointed_dripstone")
+                    {
+                        return;
+                    }
+                    let source = self.get_world_block_sync(dim, root.offset(0, 1, 0));
+                    if let Some(cell) = fluid_cell(source).filter(|c| c.level == 0) {
+                        let target = if cell.kind == Liquid::Water {
+                            "minecraft:water_cauldron"
+                        } else {
+                            "minecraft:lava_cauldron"
+                        };
+                        if let Some(next) = Self::cauldron_increment(state, target) {
+                            self.set_world_block_in(dim, pos, next).await;
+                        }
+                    }
+                    return;
+                }
+                return;
+            }
+            if !self.can_drip_through_pointed(dim, tip, st) {
+                return;
+            }
+        }
+    }
+
+    pub(in crate::server::level) fn cauldron_increment(state: u32, target: &str) -> Option<u32> {
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let name = regs.block_name_static_from_state(state)?;
+        if name == "minecraft:cauldron" {
+            return regs.block_state_id(target);
+        }
+        if name != target {
+            return None;
+        }
+        let next = match table.get_property(state, "level")? {
+            "1" => "2",
+            "2" => "3",
+            _ => return None,
+        };
+        Some(table.with_property(state, "level", next))
     }
 
     fn pointed_dripstone_can_grow(&self, dim: &str, pos: BlockPos) -> bool {

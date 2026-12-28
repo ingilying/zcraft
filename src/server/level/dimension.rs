@@ -293,7 +293,9 @@ impl ServerLevel {
         if let Some(dim) = self.dimensions.get_mut(dim_id) {
             let queue = match kind {
                 TickKind::Fluid | TickKind::Water | TickKind::Lava => &mut dim.runtime.fluid_ticks,
-                TickKind::Redstone | TickKind::Block => &mut dim.runtime.block_ticks,
+                TickKind::Redstone | TickKind::Block | TickKind::CauldronDrip { .. } => {
+                    &mut dim.runtime.block_ticks
+                }
             };
             queue.schedule(pos, kind, self.current_tick, delay, priority);
         }

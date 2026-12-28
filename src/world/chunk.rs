@@ -561,6 +561,27 @@ impl Chunk {
         arr
     }
 
+    /// Motion-blocking surface and biome for a precipitation sample.
+    pub(crate) fn precipitation_surface(&self, x: usize, z: usize) -> Option<(i32, u32, u32)> {
+        let flags = HeightmapFlags::global();
+        for (idx, section) in self.sections.iter().enumerate().rev() {
+            if section.is_empty() {
+                continue;
+            }
+            for y in (0..16).rev() {
+                let state = section.get_block(x, y, z);
+                if flags.get(state) & (HM_MOTION_IN_HEIGHTMAP | HM_FLUID) != 0 {
+                    return Some((
+                        self.min_y + (idx * 16 + y) as i32,
+                        state,
+                        section.get_biome(x >> 2, y >> 2, z >> 2),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// Vanilla `PlayerSpawnFinder.getLevelRespawnPos` for one column: primes the live
     /// `WORLD_SURFACE` / `MOTION_BLOCKING` / `OCEAN_FLOOR` heightmaps for `(local_x, local_z)`
     /// on the fly and scans for a fluid-free block whose collision shape has a full top face.
