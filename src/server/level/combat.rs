@@ -1187,8 +1187,9 @@ impl ServerLevel {
                     for stack in drops {
                         self.spawn_item_entity_in(&victim_dim, stack, victim_pos, 10);
                     }
-                    // Drop real ExperienceOrb entities on mob death.
-                    self.spawn_experience_orbs(&victim_dim, victim_pos, 5);
+                    if attacker_id.is_some_and(|id| self.entities.player(id).is_some()) {
+                        self.spawn_experience_orbs(&victim_dim, victim_pos, 5);
+                    }
                 }
             }
         }
