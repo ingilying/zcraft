@@ -801,9 +801,59 @@ impl ServerLevel {
         if event.cancelled {
             return None;
         }
-        self.set_world_block_in(dim, target, event.block_state_id)
-            .await;
+        // Evaporation also applies when the intended change is a waterlogged state.
+        if !(water && event.block_state_id == block_state_id && self.evaporate_water(dim, target)) {
+            self.set_world_block_in(dim, target, event.block_state_id)
+                .await;
+        }
         Some("minecraft:bucket")
+    }
+
+    pub(super) fn evaporate_water(&self, dim: &str, pos: BlockPos) -> bool {
+        if !self
+            .dimensions
+            .get(dim)
+            .is_some_and(|d| d.dimension_type.water_evaporates)
+        {
+            return false;
+        }
+        use crate::protocol::packets::{
+            ParticleRandomization, encode_level_particles_with_randomization,
+        };
+        let tables = GameplayTables::global();
+        let origin = Vec3::new(pos.x.into(), pos.y.into(), pos.z.into());
+        if let Some(id) = tables.sound_event_id("minecraft:block.fire.extinguish") {
+            let pitch = 2.6 + (rand::random::<f32>() - rand::random::<f32>()) * 0.8;
+            let center = Vec3::new(origin.x + 0.5, origin.y + 0.5, origin.z + 0.5);
+            let body = encode_sound(id, 4, center, 0.5, pitch, self.current_tick as i64);
+            self.broadcast_within_range_in_dimension(
+                dim,
+                center,
+                -1,
+                16. * 16.,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
+        }
+        if let Some(id) = tables.particle_type_id("minecraft:large_smoke") {
+            let body = encode_level_particles_with_randomization(
+                false,
+                false,
+                origin,
+                [1.; 3],
+                0.,
+                8,
+                id as i32,
+                ParticleRandomization::Alternative,
+            );
+            self.broadcast_within_range_in_dimension(
+                dim,
+                origin,
+                -1,
+                32. * 32.,
+                OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
+            );
+        }
+        true
     }
 
     pub(in crate::server::level) fn replace_bucket_item(

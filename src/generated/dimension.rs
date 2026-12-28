@@ -2,10 +2,10 @@
 // Do not edit by hand.
 
 pub static DIMENSION_TYPES: &[DimensionTypeStatic] = &[
-    DimensionTypeStatic { id: "minecraft:overworld", min_y: -64, height: 384, logical_height: 384, has_skylight: true, has_ceiling: false, coordinate_scale: 1.0, ambient_light: 0.0, default_clock: Some("minecraft:overworld") },
-    DimensionTypeStatic { id: "minecraft:overworld_caves", min_y: -64, height: 384, logical_height: 384, has_skylight: true, has_ceiling: true, coordinate_scale: 1.0, ambient_light: 0.0, default_clock: Some("minecraft:overworld") },
-    DimensionTypeStatic { id: "minecraft:the_end", min_y: 0, height: 256, logical_height: 256, has_skylight: true, has_ceiling: false, coordinate_scale: 1.0, ambient_light: 0.25, default_clock: Some("minecraft:the_end") },
-    DimensionTypeStatic { id: "minecraft:the_nether", min_y: 0, height: 256, logical_height: 128, has_skylight: false, has_ceiling: true, coordinate_scale: 8.0, ambient_light: 0.1, default_clock: None },
+    DimensionTypeStatic { id: "minecraft:overworld", min_y: -64, height: 384, logical_height: 384, has_skylight: true, has_ceiling: false, water_evaporates: false, coordinate_scale: 1.0, ambient_light: 0.0, default_clock: Some("minecraft:overworld") },
+    DimensionTypeStatic { id: "minecraft:overworld_caves", min_y: -64, height: 384, logical_height: 384, has_skylight: true, has_ceiling: true, water_evaporates: false, coordinate_scale: 1.0, ambient_light: 0.0, default_clock: Some("minecraft:overworld") },
+    DimensionTypeStatic { id: "minecraft:the_end", min_y: 0, height: 256, logical_height: 256, has_skylight: true, has_ceiling: false, water_evaporates: false, coordinate_scale: 1.0, ambient_light: 0.25, default_clock: Some("minecraft:the_end") },
+    DimensionTypeStatic { id: "minecraft:the_nether", min_y: 0, height: 256, logical_height: 128, has_skylight: false, has_ceiling: true, water_evaporates: true, coordinate_scale: 8.0, ambient_light: 0.1, default_clock: None },
 ];
 
 pub static DIMENSION_NOISE_SETTINGS: &[DimensionNoiseSettingsStatic] = &[

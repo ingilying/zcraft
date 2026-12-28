@@ -2236,6 +2236,35 @@ pub fn encode_level_particles(
     count: i32,
     particle_type_id: i32,
 ) -> Vec<u8> {
+    encode_level_particles_with_randomization(
+        override_limiter,
+        always_show,
+        pos,
+        offset,
+        max_speed,
+        count,
+        particle_type_id,
+        ParticleRandomization::Default,
+    )
+}
+
+#[repr(i32)]
+pub(crate) enum ParticleRandomization {
+    Default = 0,
+    Alternative = 1,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_level_particles_with_randomization(
+    override_limiter: bool,
+    always_show: bool,
+    pos: Vec3,
+    offset: [f32; 3],
+    max_speed: f32,
+    count: i32,
+    particle_type_id: i32,
+    randomization: ParticleRandomization,
+) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(64);
     w.write_varint(particle_type_id);
     w.write_bool(override_limiter);
@@ -2250,7 +2279,7 @@ pub fn encode_level_particles(
     w.write_f32(max_speed);
     w.write_f32(max_speed);
     w.write_varint(count);
-    w.write_varint(0); // RandomizationType::DEFAULT
+    w.write_varint(randomization as i32);
     w.into_bytes().to_vec()
 }
 

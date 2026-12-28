@@ -460,6 +460,71 @@ async fn bucket_uses_the_hit_face_even_when_the_ray_barely_crosses_a_cell() {
 }
 
 #[tokio::test]
+async fn bucket_evaporates_water_but_pours_lava_in_the_nether() {
+    use zcraft::server::level::DimensionWorld;
+    use zcraft::world::{DIM_THE_NETHER, DimensionTypeDef};
+    let (mut level, handle) = make_level();
+    level.register_dimension(DimensionWorld {
+        id: DIM_THE_NETHER.into(),
+        dimension_type: DimensionTypeDef::nether_default(),
+        dimension_type_id: 1,
+        sea_level: 32,
+        is_flat: false,
+        spawn_pos: Vec3::new(0.5, 70., 0.5),
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        ))),
+        entity_activation: Default::default(),
+        chunk_unload_delay_secs: 60,
+        runtime: Default::default(),
+    });
+    let mut rx = join(&handle, 1, "Steam");
+    level.tick().await;
+    level.set_entity_dimension(1, DIM_THE_NETHER);
+    level.set_entity_position(1, Vec3::new(0.5, 70., 0.5));
+    let target = BlockPos::new(0, 70, 0);
+    level
+        .set_world_block_in(
+            DIM_THE_NETHER,
+            target.offset(0, -1, 0),
+            block("minecraft:stone"),
+        )
+        .await;
+    let slab = block("minecraft:stone_slab");
+    for (seq, item, initial, expected) in [
+        (1, "minecraft:water_bucket", 0, 0),
+        (2, "minecraft:water_bucket", slab, slab),
+        (3, "minecraft:lava_bucket", 0, block("minecraft:lava")),
+    ] {
+        level
+            .set_world_block_in(DIM_THE_NETHER, target, initial)
+            .await;
+        while rx.try_recv().is_ok() {}
+        equip_bucket(&mut level, item);
+        use_bucket(&handle, seq, 0., 90.);
+        level.tick().await;
+        let packets: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        if item == "minecraft:water_bucket" {
+            use zcraft::protocol::packets::ids;
+            assert!(packets.iter().any(|p| p.id == ids::PLAY_CB_SOUND));
+            let smoke = packets
+                .iter()
+                .find(|p| p.id == ids::PLAY_CB_LEVEL_PARTICLES)
+                .unwrap();
+            assert!(smoke.body.ends_with(&[8, 1]));
+        }
+        assert_eq!(
+            level.get_world_block_in(DIM_THE_NETHER, target).await,
+            expected
+        );
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.get(36).item_id),
+            GameRegistries::global().item_id("minecraft:bucket")
+        );
+    }
+}
+
+#[tokio::test]
 async fn bucket_ignores_flowing_liquid_and_rays_above_a_source_surface() {
     let (mut level, handle) = make_level();
     let _rx = join(&handle, 1, "Surface");

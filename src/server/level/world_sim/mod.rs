@@ -356,25 +356,10 @@ impl ServerLevel {
         block_state_id: u32,
         piston: Option<crate::world::chunk::PistonMove>,
     ) {
-        if dim_id == "minecraft:the_nether"
-            && GameRegistries::global()
-                .block_name_from_state(block_state_id)
-                .as_deref()
-                == Some("minecraft:water")
+        if GameRegistries::global().block_name_static_from_state(block_state_id)
+            == Some("minecraft:water")
+            && self.evaporate_water(dim_id, pos)
         {
-            self.broadcast_chunk_in_dimension(
-                dim_id,
-                pos.chunk_pos(),
-                OutboundPacket::new(
-                    ids::PLAY_CB_LEVEL_EVENT,
-                    crate::protocol::packets::encode_level_event(
-                        2001,
-                        pos,
-                        block_state_id as i32,
-                        false,
-                    ),
-                ),
-            );
             return;
         }
         let chunks = self.chunks_for_dimension(dim_id);

@@ -934,13 +934,14 @@ fn gen_dimension(dims: &zcraft::world::dimension::DimensionTypeRegistry, data: &
         };
         let _ = writeln!(
             out,
-            "    DimensionTypeStatic {{ id: {}, min_y: {}, height: {}, logical_height: {}, has_skylight: {}, has_ceiling: {}, coordinate_scale: {:?}, ambient_light: {:?}, default_clock: {} }},",
+            "    DimensionTypeStatic {{ id: {}, min_y: {}, height: {}, logical_height: {}, has_skylight: {}, has_ceiling: {}, water_evaporates: {}, coordinate_scale: {:?}, ambient_light: {:?}, default_clock: {} }},",
             quote(&d.id),
             d.min_y,
             d.height,
             d.logical_height,
             d.has_skylight,
             d.has_ceiling,
+            d.water_evaporates,
             d.coordinate_scale,
             d.ambient_light,
             clock,

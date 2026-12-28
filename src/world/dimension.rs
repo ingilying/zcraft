@@ -52,6 +52,7 @@ pub struct DimensionTypeStatic {
     pub logical_height: i32,
     pub has_skylight: bool,
     pub has_ceiling: bool,
+    pub water_evaporates: bool,
     pub coordinate_scale: f64,
     pub ambient_light: f32,
     pub default_clock: Option<&'static str>,
@@ -152,13 +153,22 @@ pub struct DimensionTypeDef {
     pub logical_height: i32,
     pub has_skylight: bool,
     pub has_ceiling: bool,
+    pub water_evaporates: bool,
     pub coordinate_scale: f64,
     pub ambient_light: f32,
     pub default_clock: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DimensionAttributes {
+    #[serde(default, rename = "minecraft:gameplay/water_evaporates")]
+    water_evaporates: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawDimensionType {
+    #[serde(default)]
+    attributes: DimensionAttributes,
     min_y: i32,
     height: i32,
     logical_height: i32,
@@ -179,6 +189,7 @@ impl DimensionTypeDef {
             logical_height: (OVERWORLD_SECTIONS as i32) * 16,
             has_skylight: true,
             has_ceiling: false,
+            water_evaporates: false,
             coordinate_scale: 1.0,
             ambient_light: 0.0,
             default_clock: Some("minecraft:overworld".to_owned()),
@@ -193,6 +204,7 @@ impl DimensionTypeDef {
             logical_height: 128,
             has_skylight: false,
             has_ceiling: true,
+            water_evaporates: true,
             coordinate_scale: 8.0,
             ambient_light: 0.1,
             default_clock: None,
@@ -207,6 +219,7 @@ impl DimensionTypeDef {
             logical_height: 256,
             has_skylight: true,
             has_ceiling: false,
+            water_evaporates: false,
             coordinate_scale: 1.0,
             ambient_light: 0.25,
             default_clock: None,
@@ -222,6 +235,7 @@ impl DimensionTypeDef {
             logical_height: raw.logical_height,
             has_skylight: raw.has_skylight,
             has_ceiling: raw.has_ceiling,
+            water_evaporates: raw.attributes.water_evaporates,
             coordinate_scale: raw.coordinate_scale,
             ambient_light: raw.ambient_light,
             default_clock: raw.default_clock,
@@ -261,6 +275,7 @@ impl DimensionTypeRegistry {
                         logical_height: d.logical_height,
                         has_skylight: d.has_skylight,
                         has_ceiling: d.has_ceiling,
+                        water_evaporates: d.water_evaporates,
                         coordinate_scale: d.coordinate_scale,
                         ambient_light: d.ambient_light,
                         default_clock: d.default_clock.map(ToOwned::to_owned),
@@ -350,6 +365,9 @@ mod tests {
             );
         }
         assert!(reg.len() >= 3);
+        assert!(reg.nether().water_evaporates);
+        assert!(!reg.overworld().water_evaporates);
+        assert!(!reg.the_end().water_evaporates);
 
         let overworld = reg.get("minecraft:overworld").unwrap();
         assert_eq!(overworld.min_y, -64);
