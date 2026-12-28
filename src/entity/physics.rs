@@ -35,8 +35,8 @@ pub use contact::Stuck;
 mod environment;
 pub use collision::resolve_aabb_movement;
 pub(crate) use collision::{
-    CollisionContext, first_block_contact, first_block_hit, has_new_block_collision, offset_aabb,
-    resolve_block_movement,
+    CollisionContext, first_block_contact, first_block_face, first_block_hit,
+    has_new_block_collision, offset_aabb, resolve_block_movement,
 };
 pub(crate) use environment::{
     Fluid, FluidCell, Liquid, body_fluid, eyes_in_water, fluid_cell, fluid_positions,

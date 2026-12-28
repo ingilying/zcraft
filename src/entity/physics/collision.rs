@@ -1,6 +1,6 @@
 //! Block collision queries shared by server-driven entities.
 use super::CollisionResult;
-use crate::core::{Aabb, BlockPos, BlockStateTable, GameRegistries, TagRegistry, Vec3};
+use crate::core::{Aabb, BlockPos, BlockStateTable, Direction, GameRegistries, TagRegistry, Vec3};
 use crate::entity::{MobKind, PlayerData};
 use crate::world::BlockCollisionTable;
 use smallvec::SmallVec;
@@ -348,8 +348,21 @@ pub(crate) fn first_block_hit(
 pub(crate) fn first_block_contact(
     from: Vec3,
     to: Vec3,
-    mut state: impl FnMut(BlockPos) -> u32,
+    state: impl FnMut(BlockPos) -> u32,
 ) -> Option<(f64, Vec3)> {
+    let (t, _, face) = first_block_face(from, to, false, state)?;
+    let (x, y, z) = face.step();
+    Some((t, Vec3::new(x.into(), y.into(), z.into())))
+}
+
+/// Buckets need the owning block and the face actually struck. Empty buckets
+/// also clip against source fluid up to its local surface, never flowing cells.
+pub(crate) fn first_block_face(
+    from: Vec3,
+    to: Vec3,
+    include_sources: bool,
+    mut state: impl FnMut(BlockPos) -> u32,
+) -> Option<(f64, BlockPos, Direction)> {
     let table = BlockCollisionTable::global();
     let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     let parts = (delta.length_squared().sqrt() / 3.).ceil().max(1.) as u32;
@@ -362,37 +375,50 @@ pub(crate) fn first_block_contact(
             from.z + t * delta.z,
         );
         let bounds = Aabb::new(start.x, start.y, start.z, end.x, end.y, end.z);
-        let mut nearest: Option<(f64, Vec3)> = None;
+        let mut nearest: Option<(f64, BlockPos, Direction)> = None;
         for pos in candidate_blocks(bounds) {
             let s = state(pos);
-            for &shape in table.boxes(s) {
-                let bb = table.world_box_at(s, shape, pos);
+            let source = if include_sources
+                && let Some(cell) = super::fluid_cell(s).filter(|c| c.level == 0)
+            {
+                let surface = super::fluid_surface(cell, pos, state(pos.offset(0, 1, 0)));
+                let x = f64::from(pos.x);
+                let z = f64::from(pos.z);
+                Some(Aabb::new(x, f64::from(pos.y), z, x + 1., surface, z + 1.))
+            } else {
+                None
+            };
+            let colliders = table
+                .boxes(s)
+                .iter()
+                .map(|&shape| table.world_box_at(s, shape, pos));
+            for bb in colliders.chain(source) {
                 if let Some(hit) = crate::entity::segment_aabb_intersect(start, end, bb, 0.)
-                    && nearest.is_none_or(|(t, _)| hit < t)
+                    && nearest.is_none_or(|(t, _, _)| hit < t)
                 {
                     let point = Vec3::new(
                         start.x + (end.x - start.x) * hit,
                         start.y + (end.y - start.y) * hit,
                         start.z + (end.z - start.z) * hit,
                     );
-                    let normal = [
-                        ((point.x - bb.min_x).abs(), Vec3::new(-1., 0., 0.)),
-                        ((point.x - bb.max_x).abs(), Vec3::new(1., 0., 0.)),
-                        ((point.y - bb.min_y).abs(), Vec3::new(0., -1., 0.)),
-                        ((point.y - bb.max_y).abs(), Vec3::new(0., 1., 0.)),
-                        ((point.z - bb.min_z).abs(), Vec3::new(0., 0., -1.)),
-                        ((point.z - bb.max_z).abs(), Vec3::new(0., 0., 1.)),
+                    let face = [
+                        ((point.x - bb.min_x).abs(), Direction::West),
+                        ((point.x - bb.max_x).abs(), Direction::East),
+                        ((point.y - bb.min_y).abs(), Direction::Down),
+                        ((point.y - bb.max_y).abs(), Direction::Up),
+                        ((point.z - bb.min_z).abs(), Direction::North),
+                        ((point.z - bb.max_z).abs(), Direction::South),
                     ]
                     .into_iter()
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .unwrap()
                     .1;
-                    nearest = Some((hit, normal));
+                    nearest = Some((hit, pos, face));
                 }
             }
         }
-        if let Some((hit, normal)) = nearest {
-            return Some(((f64::from(part - 1) + hit) / f64::from(parts), normal));
+        if let Some((hit, pos, face)) = nearest {
+            return Some(((f64::from(part - 1) + hit) / f64::from(parts), pos, face));
         }
         start = end;
     }

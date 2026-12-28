@@ -423,3 +423,56 @@ async fn breaking_waterlogged_blocks_leaves_the_water_source() {
     );
     assert_eq!(prop(state, "level").as_deref(), Some("0"));
 }
+
+fn use_bucket(handle: &LevelHandle, sequence: i32, yaw: f32, pitch: f32) {
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand: 0,
+        sequence,
+        y_rot: yaw,
+        x_rot: pitch,
+    });
+}
+
+fn equip_bucket(level: &mut ServerLevel, name: &str) {
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.selected_hotbar = 0;
+            p.inventory.set(36, ItemStack::from_name(name, 1).unwrap());
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn bucket_uses_the_hit_face_even_when_the_ray_barely_crosses_a_cell() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Diagonal");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(0.5, 69., 0.49));
+    set(&mut level, 1, 70, 1, block("minecraft:stone")).await;
+    equip_bucket(&mut level, "minecraft:water_bucket");
+    // +X crosses first. The ray spends only 0.014 blocks in the north neighbor.
+    use_bucket(&handle, 1, -45., 0.);
+    level.tick().await;
+    assert_eq!(get(&mut level, 1, 70, 0).await, block("minecraft:water"));
+    assert_eq!(get(&mut level, 0, 70, 0).await, 0);
+}
+
+#[tokio::test]
+async fn bucket_ignores_flowing_liquid_and_rays_above_a_source_surface() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Surface");
+    level.tick().await;
+    equip_bucket(&mut level, "minecraft:bucket");
+    let flowing = BlockStateTable::global()
+        .state_id_from_str_pairs("minecraft:water", &[("level", "1")])
+        .unwrap();
+    for (seq, state, y) in [(1, flowing, 69.), (2, block("minecraft:lava"), 69.32)] {
+        level.set_entity_position(1, Vec3::new(0.5, y, 0.5));
+        set(&mut level, 0, 70, 1, state).await;
+        use_bucket(&handle, seq, 0., 0.);
+        level.tick().await;
+        assert_eq!(get(&mut level, 0, 70, 1).await, state);
+    }
+}
