@@ -974,16 +974,13 @@ impl ServerLevel {
                 as usize)
                 % non_empty.len();
         let slot_key = non_empty[pick_idx];
-        let mut dispensed = items
+        let dispensed = items
             .get_mut(&slot_key)
             .map(|s| s.split(1))
             .unwrap_or_default();
         if items.get(&slot_key).is_some_and(|s| s.is_empty()) {
             items.remove(&slot_key);
         }
-        self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
-            .await;
-
         let target_bp = pos.relative(dir);
         let spawn_pos = crate::core::Vec3::new(
             f64::from(target_bp.x) + 0.5,
@@ -996,40 +993,37 @@ impl ServerLevel {
             .map(ToString::to_string)
             .unwrap_or_default();
 
+        if is_dispenser
+            && matches!(
+                item_name.as_str(),
+                "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
+            )
+            && let Some(name) = self
+                .apply_bucket(None, dim, &item_name, target_bp, dir)
+                .await
+        {
+            let stack = crate::entity::ItemStack::from_name(name, 1).expect("registered bucket");
+            // Replace the source slot when exhausted. With stacked empty buckets
+            // insert the filled result into the first free slot or eject it.
+            let dest = std::iter::once(slot_key)
+                .chain(0..9)
+                .find(|k| !items.contains_key(k));
+            if let Some(dest) = dest {
+                items.insert(dest, stack);
+            } else {
+                self.spawn_item_entity_in(dim, stack, spawn_pos, 10);
+            }
+            self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
+                .await;
+            return;
+        }
+        self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
+            .await;
         if is_dispenser {
             match item_name.as_str() {
                 "minecraft:tnt" => {
                     self.prime_tnt(dim, target_bp, None, 80).await;
                     return;
-                }
-                "minecraft:water_bucket" => {
-                    if self.get_world_block_sync(dim, target_bp) == 0
-                        && let Some(wst) =
-                            GameRegistries::global().block_state_id("minecraft:water")
-                    {
-                        self.set_world_block_in(dim, target_bp, wst).await;
-                        if let Some(empty) =
-                            crate::entity::ItemStack::from_name("minecraft:bucket", 1)
-                        {
-                            dispensed = empty;
-                        } else {
-                            return;
-                        }
-                    }
-                }
-                "minecraft:lava_bucket" => {
-                    if self.get_world_block_sync(dim, target_bp) == 0
-                        && let Some(lst) = GameRegistries::global().block_state_id("minecraft:lava")
-                    {
-                        self.set_world_block_in(dim, target_bp, lst).await;
-                        if let Some(empty) =
-                            crate::entity::ItemStack::from_name("minecraft:bucket", 1)
-                        {
-                            dispensed = empty;
-                        } else {
-                            return;
-                        }
-                    }
                 }
                 "minecraft:arrow" => {
                     let (sx, sy, sz) = dir.step();

@@ -541,3 +541,140 @@ async fn bucket_ignores_flowing_liquid_and_rays_above_a_source_surface() {
         assert_eq!(get(&mut level, 0, 70, 1).await, state);
     }
 }
+
+const DISPENSER: BlockPos = BlockPos::new(1, 70, 1);
+const OUTPUT: BlockPos = BlockPos::new(1, 70, 0);
+
+async fn machine(kind: &str, name: &str, count: u8) -> ServerLevel {
+    let (mut level, _handle) = make_level();
+    let state = BlockStateTable::global()
+        .state_id_from_str_pairs(kind, &[("facing", "north"), ("triggered", "false")])
+        .unwrap();
+    level.set_world_block(DISPENSER, state).await;
+    let chunk = level.chunks.get_loaded_sync(DISPENSER.chunk_pos()).unwrap();
+    chunk.write().unwrap().set_block_entity(
+        DISPENSER,
+        zcraft::world::BlockEntity::Chest {
+            items: [(5, ItemStack::from_name(name, count).unwrap())].into(),
+        },
+    );
+    level
+}
+
+fn machine_slot(level: &ServerLevel, slot: u8) -> Option<ItemStack> {
+    let chunk = level.chunks.get_loaded_sync(DISPENSER.chunk_pos()).unwrap();
+    let chunk = chunk.read().unwrap();
+    let Some(zcraft::world::BlockEntity::Chest { items }) = chunk.block_entity(DISPENSER) else {
+        panic!("machine lost its inventory");
+    };
+    items.get(&slot).cloned()
+}
+
+async fn power(level: &mut ServerLevel, on: bool) {
+    level
+        .set_world_block(
+            DISPENSER.offset(1, 0, 0),
+            if on {
+                block("minecraft:redstone_block")
+            } else {
+                0
+            },
+        )
+        .await;
+    level.tick().await;
+}
+
+#[tokio::test]
+async fn dispenser_pours_and_recovers_both_sources_once_per_pulse() {
+    for (bucket, fluid) in [
+        ("minecraft:water_bucket", "minecraft:water"),
+        ("minecraft:lava_bucket", "minecraft:lava"),
+    ] {
+        let mut level = machine("minecraft:dispenser", bucket, 1).await;
+        power(&mut level, true).await;
+        level.tick().await;
+        assert_eq!(
+            machine_slot(&level, 5),
+            ItemStack::from_name("minecraft:bucket", 1)
+        );
+        assert_eq!(level.get_world_block(OUTPUT).await, block(fluid));
+        power(&mut level, false).await;
+        power(&mut level, true).await;
+        assert_eq!(machine_slot(&level, 5), ItemStack::from_name(bucket, 1));
+        assert_eq!(level.get_world_block(OUTPUT).await, 0);
+        assert!(!level.any_item_entity(|_| true));
+    }
+}
+
+#[tokio::test]
+async fn dispenser_stacked_buckets_drain_waterlogged_slab_and_keep_remainder() {
+    let mut level = machine("minecraft:dispenser", "minecraft:bucket", 2).await;
+    let wet = BlockStateTable::global()
+        .state_id_from_str_pairs(
+            "minecraft:stone_slab",
+            &[("type", "bottom"), ("waterlogged", "true")],
+        )
+        .unwrap();
+    level.set_world_block(OUTPUT, wet).await;
+    power(&mut level, true).await;
+    assert_eq!(
+        machine_slot(&level, 5),
+        ItemStack::from_name("minecraft:bucket", 1)
+    );
+    assert_eq!(
+        machine_slot(&level, 0),
+        ItemStack::from_name("minecraft:water_bucket", 1)
+    );
+    assert_eq!(
+        prop(level.get_world_block(OUTPUT).await, "waterlogged").as_deref(),
+        Some("false")
+    );
+}
+
+#[tokio::test]
+async fn dispenser_blocked_and_dropper_eject_the_original_bucket() {
+    for (kind, state) in [
+        ("minecraft:dispenser", block("minecraft:stone")),
+        ("minecraft:dropper", 0),
+    ] {
+        let mut level = machine(kind, "minecraft:water_bucket", 1).await;
+        level.set_world_block(OUTPUT, state).await;
+        power(&mut level, true).await;
+        assert!(machine_slot(&level, 5).is_none());
+        assert_eq!(level.get_world_block(OUTPUT).await, state);
+        assert_eq!(
+            level.count_item_entities(
+                |i| i.stack == ItemStack::from_name("minecraft:water_bucket", 1).unwrap()
+            ),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn dispenser_full_inventory_ejects_only_the_filled_bucket() {
+    let mut level = machine("minecraft:dispenser", "minecraft:bucket", 2).await;
+    let chunk = level.chunks.get_loaded_sync(DISPENSER.chunk_pos()).unwrap();
+    let items = (0..9)
+        .map(|k| (k, ItemStack::from_name("minecraft:bucket", 2).unwrap()))
+        .collect();
+    chunk
+        .write()
+        .unwrap()
+        .set_block_entity(DISPENSER, zcraft::world::BlockEntity::Chest { items });
+    level.set_world_block(OUTPUT, block("minecraft:lava")).await;
+    power(&mut level, true).await;
+    assert_eq!(level.get_world_block(OUTPUT).await, 0);
+    assert_eq!(
+        (0..9)
+            .map(|k| machine_slot(&level, k).unwrap().count)
+            .sum::<u8>(),
+        17
+    );
+    assert_eq!(
+        level.count_item_entities(
+            |i| i.stack == ItemStack::from_name("minecraft:lava_bucket", 1).unwrap()
+        ),
+        1
+    );
+}

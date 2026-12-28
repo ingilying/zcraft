@@ -743,7 +743,6 @@ impl ServerLevel {
         dir: Vec3,
         survival: bool,
     ) -> Option<&'static str> {
-        let regs = GameRegistries::global();
         let world = self.dimensions.get(dim)?;
         let min_y = world.dimension_type.min_y;
         let max_y = min_y + world.dimension_type.height;
@@ -761,50 +760,74 @@ impl ServerLevel {
             return None;
         }
         let state = cache.get_block(pos);
-        if empty {
-            let name = regs.block_name_static_from_state(state)?;
-            let (new_state, filled) = bucket_pickup(state, name)?;
-            self.set_world_block_in(dim, pos, new_state).await;
-            return Some(filled);
-        }
-        let water = bucket == "minecraft:water_bucket";
-        let sneaking = self.with_player(entity_id, |p| p.sneaking).unwrap_or(false);
-        let (target, previous_block, block_state_id) =
-            if water && !sneaking && super::fluid_redstone::waterloggable(state) {
-                (pos, state, super::fluid_redstone::waterlogged_state(state)?)
-            } else {
-                let target = pos.relative(face);
-                if !super::placement::is_in_world_bounds(target, min_y, max_y)
-                    || !cache.is_loaded(target.chunk_pos())
-                {
-                    return None;
-                }
-                let existing = cache.get_block(target);
-                let fluid = if water {
-                    "minecraft:water"
-                } else {
-                    "minecraft:lava"
-                };
-                if !crate::world::placement::can_be_replaced(existing, fluid, face, 0.5, false) {
-                    return None;
-                }
-                (target, existing, regs.block_state_id(fluid)?)
-            };
-        let mut event = crate::api::BlockPlaceEvent {
-            entity_id,
-            pos: target,
-            block_state_id,
-            previous_block,
-            cancelled: false,
+        let target = if empty
+            || (bucket == "minecraft:water_bucket"
+                && super::fluid_redstone::waterloggable(state)
+                && !self.with_player(entity_id, |p| p.sneaking).unwrap_or(false))
+        {
+            pos
+        } else {
+            pos.relative(face)
         };
-        self.events.dispatch(&mut event);
-        if event.cancelled {
+        self.apply_bucket(Some(entity_id), dim, bucket, target, face)
+            .await
+    }
+
+    /// A dispenser supplies its front cell directly. Players first raycast the clicked face.
+    pub(super) async fn apply_bucket(
+        &mut self,
+        player: Option<EntityId>,
+        dim: &str,
+        bucket: &str,
+        target: BlockPos,
+        face: Direction,
+    ) -> Option<&'static str> {
+        let regs = GameRegistries::global();
+        let world = self.dimensions.get(dim)?;
+        let min_y = world.dimension_type.min_y;
+        if !super::placement::is_in_world_bounds(target, min_y, min_y + world.dimension_type.height)
+            || world.chunks.get_loaded_sync(target.chunk_pos()).is_none()
+        {
             return None;
         }
-        // Evaporation also applies when the intended change is a waterlogged state.
-        if !(water && event.block_state_id == block_state_id && self.evaporate_water(dim, target)) {
-            self.set_world_block_in(dim, target, event.block_state_id)
-                .await;
+        let previous_block = self.get_world_block_sync(dim, target);
+        if bucket == "minecraft:bucket" {
+            let name = regs.block_name_static_from_state(previous_block)?;
+            let (new_state, filled) = bucket_pickup(previous_block, name)?;
+            self.set_world_block_in(dim, target, new_state).await;
+            return Some(filled);
+        }
+        let fluid = match bucket {
+            "minecraft:water_bucket" => "minecraft:water",
+            "minecraft:lava_bucket" => "minecraft:lava",
+            _ => return None,
+        };
+        let water = fluid == "minecraft:water";
+        let block_state_id = if water && super::fluid_redstone::waterloggable(previous_block) {
+            super::fluid_redstone::waterlogged_state(previous_block)?
+        } else {
+            if !crate::world::placement::can_be_replaced(previous_block, fluid, face, 0.5, false) {
+                return None;
+            }
+            regs.block_state_id(fluid)?
+        };
+        let mut placed = block_state_id;
+        if let Some(entity_id) = player {
+            let mut event = crate::api::BlockPlaceEvent {
+                entity_id,
+                pos: target,
+                block_state_id,
+                previous_block,
+                cancelled: false,
+            };
+            self.events.dispatch(&mut event);
+            if event.cancelled {
+                return None;
+            }
+            placed = event.block_state_id;
+        }
+        if !(water && placed == block_state_id && self.evaporate_water(dim, target)) {
+            self.set_world_block_in(dim, target, placed).await;
         }
         Some("minecraft:bucket")
     }

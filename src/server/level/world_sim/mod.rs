@@ -628,7 +628,11 @@ fn sync_block_entity_for_block(
         name.ends_with("_sign")
     };
     match name.as_str() {
-        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => {
+        "minecraft:chest"
+        | "minecraft:trapped_chest"
+        | "minecraft:barrel"
+        | "minecraft:dispenser"
+        | "minecraft:dropper" => {
             if !matches!(chunk.block_entity(pos), Some(BlockEntity::Chest { .. })) {
                 chunk.set_block_entity(pos, BlockEntity::new_chest());
             }
