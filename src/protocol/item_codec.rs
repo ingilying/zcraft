@@ -42,6 +42,7 @@ const KNOWN_COMPONENTS: &[&str] = &[
     "minecraft:stored_enchantments",
     "minecraft:dyed_color",
     "minecraft:custom_data",
+    "minecraft:bucket_entity_data",
     "minecraft:max_stack_size",
     "minecraft:repair_cost",
     "minecraft:fireworks",
@@ -142,6 +143,7 @@ impl ItemComponents {
             "minecraft:stored_enchantments" => !self.stored_enchantments.is_empty(),
             "minecraft:dyed_color" => self.dyed_color.is_some(),
             "minecraft:custom_data" => self.custom_data.is_some(),
+            "minecraft:bucket_entity_data" => self.bucket_entity_data.is_some(),
             "minecraft:max_stack_size" => self.max_stack_size.is_some(),
             "minecraft:repair_cost" => self.repair_cost.is_some(),
             "minecraft:fireworks" => self.fireworks.is_some(),
@@ -238,8 +240,13 @@ impl ItemComponents {
                     Ok(false)
                 }
             }
-            "minecraft:custom_data" => {
-                if let Some(custom) = &self.custom_data {
+            "minecraft:custom_data" | "minecraft:bucket_entity_data" => {
+                let value = if name == "minecraft:bucket_entity_data" {
+                    self.bucket_entity_data.as_deref()
+                } else {
+                    self.custom_data.as_ref()
+                };
+                if let Some(custom) = value {
                     w.write_network_nbt(Some(&NbtTag::Compound(custom.clone())))?;
                     Ok(true)
                 } else {
@@ -373,9 +380,13 @@ impl ItemComponents {
             "minecraft:dyed_color" => {
                 self.dyed_color = Some(r.read_i32()?);
             }
-            "minecraft:custom_data" => {
+            "minecraft:custom_data" | "minecraft:bucket_entity_data" => {
                 if let Some(NbtTag::Compound(comp)) = r.read_network_nbt()? {
-                    self.custom_data = Some(comp);
+                    if name == "minecraft:bucket_entity_data" {
+                        self.bucket_entity_data = Some(Box::new(comp));
+                    } else {
+                        self.custom_data = Some(comp);
+                    }
                 }
             }
             "minecraft:max_stack_size" => {
@@ -655,6 +666,9 @@ mod tests {
         let mut custom = NbtCompound::new();
         custom.insert("zcraft_tag", NbtTag::Int(777));
         comp.custom_data = Some(custom);
+        let mut fish = NbtCompound::new();
+        fish.insert("Health", NbtTag::Float(2.5));
+        comp.bucket_entity_data = Some(Box::new(fish));
         comp.max_stack_size = Some(16);
         comp.repair_cost = Some(3);
         comp.removed_components = vec![component_id("minecraft:attribute_modifiers")];

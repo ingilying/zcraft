@@ -26,6 +26,8 @@ pub struct ItemComponents {
     pub dyed_color: Option<i32>,
     /// Arbitrary custom NBT compound (`minecraft:custom_data`).
     pub custom_data: Option<NbtCompound>,
+    /// Data carried by a captured mob, separate from generic item custom data.
+    pub bucket_entity_data: Option<Box<NbtCompound>>,
     /// Overridden max stack size (`minecraft:max_stack_size`, 1..=99).
     pub max_stack_size: Option<i32>,
     /// Anvil repair cost (`minecraft:repair_cost`).
@@ -54,6 +56,7 @@ impl ItemComponents {
             stored_enchantments: Vec::new(),
             dyed_color: None,
             custom_data: None,
+            bucket_entity_data: None,
             max_stack_size: None,
             repair_cost: None,
             fireworks: None,
@@ -73,6 +76,7 @@ impl ItemComponents {
             && self.stored_enchantments.is_empty()
             && self.dyed_color.is_none()
             && self.custom_data.is_none()
+            && self.bucket_entity_data.is_none()
             && self.max_stack_size.is_none()
             && self.repair_cost.is_none()
             && self.fireworks.is_none()
@@ -158,6 +162,12 @@ impl ItemComponents {
         }
         if let Some(rgb) = self.dyed_color {
             tag.insert("minecraft:dyed_color", NbtTag::Int(rgb));
+        }
+        if let Some(data) = &self.bucket_entity_data {
+            tag.insert(
+                "minecraft:bucket_entity_data",
+                NbtTag::Compound((**data).clone()),
+            );
         }
         if let Some(custom) = &self.custom_data {
             tag.insert("minecraft:custom_data", NbtTag::Compound(custom.clone()));
@@ -270,6 +280,10 @@ impl ItemComponents {
             stored_enchantments,
             dyed_color,
             custom_data,
+            bucket_entity_data: tag
+                .get_compound("minecraft:bucket_entity_data")
+                .cloned()
+                .map(Box::new),
             max_stack_size,
             repair_cost,
             fireworks: tag
