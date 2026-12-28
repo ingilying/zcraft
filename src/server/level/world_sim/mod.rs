@@ -122,7 +122,8 @@ impl<'a> DimChunkCache<'a> {
 /// block mutation (e.g. doors opened mid-tick) is observed immediately.
 pub(in crate::server::level) struct OwnedChunkReadCache {
     chunks: std::sync::Arc<crate::world::ChunkManager>,
-    last: Option<(crate::core::ChunkPos, crate::world::ChunkHandle)>,
+    // Four adjacent chunks occupy distinct slots even across negative coordinates.
+    hot: [Option<(crate::core::ChunkPos, crate::world::ChunkHandle)>; 4],
     handles: std::collections::HashMap<crate::core::ChunkPos, crate::world::ChunkHandle>,
 }
 
@@ -132,26 +133,26 @@ impl OwnedChunkReadCache {
     ) -> Self {
         Self {
             chunks,
-            last: None,
+            hot: Default::default(),
             handles: std::collections::HashMap::new(),
         }
     }
 
     #[inline]
     fn chunk_handle(&mut self, cpos: crate::core::ChunkPos) -> Option<&crate::world::ChunkHandle> {
-        if let Some((last_pos, _)) = &self.last
-            && *last_pos == cpos
-        {
-            return self.last.as_ref().map(|(_, h)| h);
+        let slot = &mut self.hot[((cpos.x & 1) | ((cpos.z & 1) << 1)) as usize];
+        if !matches!(slot, Some((pos, _)) if *pos == cpos) {
+            let handle = match self.handles.get(&cpos) {
+                Some(handle) => handle.clone(),
+                None => {
+                    let handle = self.chunks.get_loaded_sync(cpos)?;
+                    self.handles.insert(cpos, handle.clone());
+                    handle
+                }
+            };
+            *slot = Some((cpos, handle));
         }
-        if let Some(handle) = self.handles.get(&cpos) {
-            self.last = Some((cpos, handle.clone()));
-            return self.last.as_ref().map(|(_, h)| h);
-        }
-        let handle = self.chunks.get_loaded_sync(cpos)?;
-        self.handles.insert(cpos, handle.clone());
-        self.last = Some((cpos, handle));
-        self.last.as_ref().map(|(_, h)| h)
+        slot.as_ref().map(|(_, handle)| handle)
     }
 
     #[inline]
@@ -709,6 +710,35 @@ mod tests {
     use crate::server::level::outbound_channel;
     use crate::server::tick::TickMetrics;
     use crate::world::{AntiXrayConfig, AntiXrayEngine, ChunkManager, SuperflatGenerator};
+
+    #[tokio::test]
+    async fn owned_cache_seams_stay_live_and_missing_chunks_are_not_loaded() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let mut cache = OwnedChunkReadCache::new(chunks.clone());
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        let west = BlockPos::new(-1, 90, 0);
+        let east = BlockPos::new(16, 90, 0);
+        let handle = chunks.get_or_load_chunk(west.chunk_pos()).await.unwrap();
+        handle.write().unwrap().set_block(15, 90, 0, stone);
+        assert_eq!(cache.get_block(west), stone);
+        assert_eq!(cache.get_block(east), 0);
+        assert!(!cache.is_loaded(east.chunk_pos()));
+        assert_eq!(chunks.loaded_chunk_count_sync(), 1);
+        chunks.get_or_load_chunk(east.chunk_pos()).await.unwrap();
+        assert!(cache.is_loaded(east.chunk_pos()));
+        // East and west share a slot. Neither handle may alias the other.
+        for _ in 0..3 {
+            assert_eq!(cache.get_block(west), stone);
+            assert_eq!(cache.get_block(east), 0);
+        }
+        assert_eq!(cache.get_block(west), stone);
+        handle.write().unwrap().set_block(15, 90, 0, 0);
+        assert_eq!(cache.get_block(west), 0);
+    }
 
     #[tokio::test]
     async fn block_change_pushes_light_update_and_reveals_hidden_ore() {
