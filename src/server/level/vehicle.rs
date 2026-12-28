@@ -732,6 +732,7 @@ impl ServerLevel {
             let mut vel = velocity.0;
             let mut on_ground = tf.on_ground;
             let next_pos;
+            let mut horse_drag = None;
             if vehicle.kind == VehicleKind::Minecart {
                 let mut rail_bp = None;
                 for candidate in [bp, bp.offset(0, -1, 0)] {
@@ -883,13 +884,13 @@ impl ServerLevel {
                         }
                     }
                     next_pos = Vec3::new(nx, ny, nz);
-                    on_ground = true;
+                    on_ground = hit.on_ground;
                     velocity.0 = vel;
                     if next_pos.distance_squared(pos) > 1e-12 || tf.on_ground != on_ground {
-                        tf.set_transform(next_pos, None, None, true);
+                        tf.set_transform(next_pos, None, None, on_ground);
                     }
                     if let Some(pid) = vehicle.passenger_id {
-                        passenger_moves.push((pid, next_pos, true));
+                        passenger_moves.push((pid, next_pos, on_ground));
                     }
                     minecart_moves.push((ident.id, ident.dimension.clone(), next_pos, vel));
                     continue;
@@ -919,8 +920,9 @@ impl ServerLevel {
                     VehicleKind::Boat => water.integrate(&mut vel, body, entering, land_drag),
                     VehicleKind::Minecart => unreachable!(),
                     VehicleKind::Horse => {
-                        vel.y = (vel.y - LIVING_GRAVITY) * VERTICAL_DRAG;
-                        HORIZONTAL_DRAG * if tf.on_ground { friction } else { 1. }
+                        horse_drag =
+                            Some(HORIZONTAL_DRAG * if tf.on_ground { friction } else { 1. });
+                        1.
                     }
                 };
                 vel.x *= drag;
@@ -952,8 +954,25 @@ impl ServerLevel {
                 if hit.vertical_collision || entering {
                     vel.y = 0.;
                 }
+                // LivingEntity.travel moves first, then applies gravity and drag.
+                if let Some(drag) = horse_drag {
+                    vel.y = (vel.y - LIVING_GRAVITY) * VERTICAL_DRAG;
+                    vel.x *= drag;
+                    vel.z *= drag;
+                }
                 velocity.0 = vel;
-                on_ground = hit.on_ground;
+                on_ground = hit.on_ground
+                    || (horse_drag.is_some()
+                        && tf.on_ground
+                        && hit.delta.y == 0.
+                        && resolve_block_movement(
+                            collider.bounding_box(next_pos),
+                            Vec3::new(0., -1e-6, 0.),
+                            0.,
+                            false,
+                            |p| cache.get_block(p),
+                        )
+                        .on_ground);
             }
             if next_pos == pos && on_ground == tf.on_ground {
                 continue;
