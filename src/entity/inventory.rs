@@ -126,6 +126,37 @@ impl Inventory {
         true
     }
 
+    /// Swap a held wearable into its armor slot without losing stacked head items.
+    pub fn equip_from_hand(&mut self, slot: usize, creative: bool) -> bool {
+        let mut held = self.get(slot).clone();
+        let Some(kind) = armor_slot_for_item(&held) else {
+            return false;
+        };
+        let target = match kind {
+            ArmorSlotKind::Helmet => 5,
+            ArmorSlotKind::Chestplate => 6,
+            ArmorSlotKind::Leggings => 7,
+            ArmorSlotKind::Boots => 8,
+        };
+        let old = self.get(target).clone();
+        if !creative
+            && crate::entity::mining::enchantment_level(&old, "minecraft:binding_curse")
+                .unwrap_or(0)
+                > 0
+        {
+            return false;
+        }
+        let equipped = held.split(1);
+        if held.is_empty() {
+            held = old;
+        } else if !old.is_empty() {
+            return false;
+        }
+        self.set(target, equipped);
+        self.set(slot, held);
+        true
+    }
+
     pub fn selected_slot_index(&self) -> usize {
         HOTBAR_START + usize::from(self.selected_hotbar.min(8))
     }
@@ -339,6 +370,28 @@ mod tests {
         assert!(inv.add_item(stone).is_empty());
         assert_eq!(inv.get(HOTBAR_START).count, 64);
         assert_eq!(inv.get(HOTBAR_START + 1).count, 36);
+    }
+
+    #[test]
+    fn equip_swaps_with_hand_and_splits_stacked_heads() {
+        let mut inv = Inventory::new();
+        let boots = ItemStack::from_name("minecraft:diamond_boots", 1).unwrap();
+        inv.set(HOTBAR_START, boots.clone());
+        assert!(inv.equip_from_hand(HOTBAR_START, false));
+        assert_eq!(inv.get(8), &boots);
+        inv.set(
+            HOTBAR_START,
+            ItemStack::from_name("minecraft:iron_boots", 1).unwrap(),
+        );
+        assert!(inv.equip_from_hand(HOTBAR_START, false));
+        assert_eq!(inv.held_item(), &boots);
+        inv.set(
+            OFFHAND_SLOT,
+            ItemStack::from_name("minecraft:carved_pumpkin", 3).unwrap(),
+        );
+        assert!(inv.equip_from_hand(OFFHAND_SLOT, false));
+        assert_eq!(inv.get(OFFHAND_SLOT).count, 2);
+        assert_eq!(inv.get(5).count, 1);
     }
 
     #[test]

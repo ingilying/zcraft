@@ -604,6 +604,21 @@ impl ServerLevel {
         else {
             return;
         };
+        if player
+            .inventory
+            .equip_from_hand(slot, game_mode == GameMode::Creative)
+        {
+            self.sync_inventory(entity_id);
+            self.broadcast_player_equipment(entity_id);
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         // Loaded crossbow fires immediately on right-click and clears charged state.
         if name == "minecraft:crossbow"
             && stack
