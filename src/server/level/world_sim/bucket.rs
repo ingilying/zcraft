@@ -64,6 +64,21 @@ pub(super) fn bucket_pickup(state: u32, name: &str) -> Option<(u32, &'static str
     None
 }
 
+pub(super) fn washed_item(item: &str, stack: &ItemStack) -> Option<ItemStack> {
+    let mut cleaned = stack.clone();
+    cleaned.count = 1;
+    if crate::core::TagRegistry::global().has_item_tag("minecraft:cauldron_can_remove_dye", item) {
+        cleaned.components_mut().dyed_color.take()?;
+    } else if item.ends_with("_banner") {
+        cleaned.components_mut().banner_patterns.pop()?;
+    } else if item.ends_with("_shulker_box") {
+        cleaned.item_id = GameRegistries::global().item_id("minecraft:shulker_box")?;
+    } else {
+        return None;
+    }
+    Some(cleaned)
+}
+
 pub(super) fn cauldron_exchange(
     state: u32,
     block: &str,
@@ -118,6 +133,25 @@ pub(super) fn cauldron_exchange(
 }
 
 impl ServerLevel {
+    /// Extinguishing also melts any remaining powder snow into water.
+    pub(in crate::server::level) fn lower_cauldron(state: u32) -> Option<u32> {
+        let table = BlockStateTable::global();
+        let regs = GameRegistries::global();
+        if !matches!(
+            regs.block_name_static_from_state(state)?,
+            "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron"
+        ) {
+            return None;
+        }
+        let level = match table.get_property(state, "level")? {
+            "1" => return regs.block_state_id("minecraft:cauldron"),
+            "2" => "1",
+            "3" => "2",
+            _ => return None,
+        };
+        table.state_id_from_str_pairs("minecraft:water_cauldron", &[("level", level)])
+    }
+
     /// Return the replacement stack only after the world change succeeds.
     pub(in crate::server::level) async fn use_bucket(
         &mut self,

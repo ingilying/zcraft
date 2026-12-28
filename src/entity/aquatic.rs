@@ -7,24 +7,7 @@ pub(crate) const AXOLOTL: &str = "minecraft:axolotl/variant";
 pub(crate) const PATTERN: &str = "minecraft:tropical_fish/pattern";
 pub(crate) const BASE: &str = "minecraft:tropical_fish/base_color";
 pub(crate) const COLOR: &str = "minecraft:tropical_fish/pattern_color";
-const DYES: &[&str] = &[
-    "white",
-    "orange",
-    "magenta",
-    "light_blue",
-    "yellow",
-    "lime",
-    "pink",
-    "gray",
-    "light_gray",
-    "cyan",
-    "purple",
-    "blue",
-    "brown",
-    "green",
-    "red",
-    "black",
-];
+use super::item::DYES;
 const SIZES: &[&str] = &["small", "medium", "large"];
 const TYPES: [(&str, &[&str]); 5] = [
     (SIZE, SIZES),

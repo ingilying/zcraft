@@ -5,6 +5,85 @@ use super::aquatic::AquaticVariants;
 use crate::core::{GameRegistries, GameplayTables};
 use crate::nbt::{NbtCompound, NbtTag};
 
+pub(crate) const DYES: &[&str] = &[
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BannerLayer {
+    pub(crate) pattern: BannerPattern,
+    pub(crate) color: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BannerPattern {
+    Registered(u32),
+    Direct { asset: String, translation: String },
+}
+
+impl BannerLayer {
+    pub(crate) fn registry() -> &'static [crate::core::Identifier] {
+        GameRegistries::global()
+            .synchronized_registries()
+            .iter()
+            .find(|r| r.registry.path() == "banner_pattern")
+            .map_or(&[], |r| r.entries.as_slice())
+    }
+
+    fn read(layer: &NbtTag) -> Option<Self> {
+        let NbtTag::Compound(layer) = layer else {
+            return None;
+        };
+        let color = layer.get_string("color")?;
+        let color = DYES.iter().position(|c| *c == color)? as u8;
+        let pattern = match layer.get("pattern")? {
+            NbtTag::String(name) => {
+                let key = crate::core::Identifier::parse(name).ok()?;
+                BannerPattern::Registered(Self::registry().iter().position(|id| *id == key)? as u32)
+            }
+            NbtTag::Compound(data) => BannerPattern::Direct {
+                asset: data.get_string("asset_id")?.into(),
+                translation: data.get_string("translation_key")?.into(),
+            },
+            _ => return None,
+        };
+        Some(Self { pattern, color })
+    }
+
+    fn write(&self) -> NbtTag {
+        let mut layer = NbtCompound::new();
+        layer.insert("color", NbtTag::String(DYES[self.color as usize].into()));
+        let pattern = match &self.pattern {
+            BannerPattern::Registered(id) => {
+                NbtTag::String(Self::registry()[*id as usize].to_string())
+            }
+            BannerPattern::Direct { asset, translation } => {
+                let mut tag = NbtCompound::new();
+                tag.insert("asset_id", NbtTag::String(asset.clone()));
+                tag.insert("translation_key", NbtTag::String(translation.clone()));
+                NbtTag::Compound(tag)
+            }
+        };
+        layer.insert("pattern", pattern);
+        NbtTag::Compound(layer)
+    }
+}
+
 /// Default maximum stack size for standard Minecraft items.
 pub const DEFAULT_MAX_STACK: u8 = 64;
 
@@ -25,6 +104,7 @@ pub struct ItemComponents {
     pub stored_enchantments: Vec<(u16, u8)>,
     /// Dyed leather armor RGB color (`minecraft:dyed_color`).
     pub dyed_color: Option<i32>,
+    pub banner_patterns: Vec<BannerLayer>,
     /// Arbitrary custom NBT compound (`minecraft:custom_data`).
     pub custom_data: Option<NbtCompound>,
     /// Data carried by a captured mob, separate from generic item custom data.
@@ -57,6 +137,7 @@ impl ItemComponents {
             lore: Vec::new(),
             stored_enchantments: Vec::new(),
             dyed_color: None,
+            banner_patterns: Vec::new(),
             custom_data: None,
             bucket_entity_data: None,
             aquatic_variants: AquaticVariants::EMPTY,
@@ -78,6 +159,7 @@ impl ItemComponents {
             && self.lore.is_empty()
             && self.stored_enchantments.is_empty()
             && self.dyed_color.is_none()
+            && self.banner_patterns.is_empty()
             && self.custom_data.is_none()
             && self.bucket_entity_data.is_none()
             && self.aquatic_variants == AquaticVariants::EMPTY
@@ -163,6 +245,17 @@ impl ItemComponents {
                 }
             }
             tag.insert("minecraft:stored_enchantments", NbtTag::Compound(levels));
+        }
+        if !self.banner_patterns.is_empty() {
+            tag.insert(
+                "minecraft:banner_patterns",
+                NbtTag::List(
+                    self.banner_patterns
+                        .iter()
+                        .map(BannerLayer::write)
+                        .collect(),
+                ),
+            );
         }
         if let Some(rgb) = self.dyed_color {
             tag.insert("minecraft:dyed_color", NbtTag::Int(rgb));
@@ -284,6 +377,12 @@ impl ItemComponents {
             lore,
             stored_enchantments,
             dyed_color,
+            banner_patterns: tag
+                .get_list("minecraft:banner_patterns")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(BannerLayer::read)
+                .collect(),
             custom_data,
             aquatic_variants: AquaticVariants::read(tag),
             bucket_entity_data: tag

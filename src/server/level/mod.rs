@@ -1087,7 +1087,7 @@ impl ServerLevel {
             self.tick_player_survival();
             self.tick_glide_rockets();
             self.profile.mark(TickPhase::Survival);
-            self.tick_environment();
+            self.tick_environment().await;
             self.profile.mark(TickPhase::Environment);
             let pushed = systems::movement::push_by_fluids(
                 &mut self.entities,

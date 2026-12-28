@@ -438,6 +438,26 @@ impl ServerLevel {
             .block_name_from_state(clicked_for_tool)
             .unwrap_or_else(|| "minecraft:air".to_owned());
         if !sneaking
+            && clicked_for_tool_name == "minecraft:water_cauldron"
+            && let Some(cleaned) = super::bucket::washed_item(&held_name, &held_stack)
+            && let Some(next) = Self::lower_cauldron(clicked_for_tool)
+        {
+            self.set_world_block_in(&dim, pos, next).await;
+            // Dye is removed in place. Banners and boxes produce a separate stack in creative.
+            let consume = game_mode == GameMode::Survival
+                || held_stack.components().dyed_color.is_some()
+                    && cleaned.components().dyed_color.is_none();
+            self.exchange_bucket(entity_id, held_slot, cleaned, consume);
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
+        if !sneaking
             && clicked_for_tool_name.ends_with("cauldron")
             && let Some((next, output)) = super::bucket::cauldron_exchange(
                 clicked_for_tool,

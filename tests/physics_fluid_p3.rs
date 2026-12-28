@@ -1236,3 +1236,112 @@ async fn axolotl_hunts_in_water_and_plays_dead_after_nonlethal_hit() {
             > 0
     );
 }
+
+fn filled_pot(name: &str, level: &str) -> u32 {
+    BlockStateTable::global()
+        .state_id_from_str_pairs(name, &[("level", level)])
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cauldrons_extinguish_only_on_contact_and_melt_remaining_snow() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Fire");
+    level.tick().await;
+    level.set_weather(false, false, 400);
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let snow = filled_pot("minecraft:powder_snow_cauldron", "2");
+    level.set_world_block(OUTPUT, snow).await;
+    level.set_entity_position(1, Vec3::new(1.5, 70.95, 0.5));
+    level.with_living_mut(1, |l| l.fire_ticks = 99);
+    level.tick().await;
+    assert!(level.entity_living(1).unwrap().fire_ticks > 0);
+    assert_eq!(level.get_world_block(OUTPUT).await, snow);
+    for expected in [
+        filled_pot("minecraft:water_cauldron", "1"),
+        block("minecraft:cauldron"),
+    ] {
+        level.set_entity_position(1, Vec3::new(1.5, 70.25, 0.5));
+        level.with_living_mut(1, |l| l.fire_ticks = 99);
+        level.tick().await;
+        assert_eq!(level.entity_living(1).unwrap().fire_ticks, 0);
+        assert_eq!(level.get_world_block(OUTPUT).await, expected);
+    }
+    level
+        .set_world_block(OUTPUT, block("minecraft:lava_cauldron"))
+        .await;
+    level.tick().await;
+    assert!(level.entity_living(1).unwrap().fire_ticks > 0);
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        block("minecraft:lava_cauldron")
+    );
+}
+
+#[tokio::test]
+async fn wash_dye_banner_and_shulker_preserves_other_components() {
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Wash");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    let full = filled_pot("minecraft:water_cauldron", "3");
+    level.set_world_block(OUTPUT, full).await;
+    equip_bucket(&mut level, "minecraft:leather_helmet");
+    click_top(&mut level, &handle, OUTPUT).await;
+    assert_eq!(level.get_world_block(OUTPUT).await, full);
+    level.with_player_mut(1, |p| {
+        p.inventory.get_mut(36).unwrap().components_mut().dyed_color = Some(0xabcdef)
+    });
+    let helmet = click_top(&mut level, &handle, OUTPUT).await;
+    assert_eq!(helmet.components().dyed_color, None);
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        filled_pot("minecraft:water_cauldron", "2")
+    );
+    equip_bucket(&mut level, "minecraft:white_banner");
+    let mut tag = NbtCompound::new();
+    let layers = ["minecraft:cross", "minecraft:circle"].map(|pattern| {
+        let mut layer = NbtCompound::new();
+        layer.insert("pattern", NbtTag::String(pattern.into()));
+        layer.insert("color", NbtTag::String("red".into()));
+        NbtTag::Compound(layer)
+    });
+    tag.insert("minecraft:banner_patterns", NbtTag::List(layers.to_vec()));
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .get_mut(36)
+            .unwrap()
+            .set_components(zcraft::entity::ItemComponents::from_nbt(&tag))
+    });
+    let banner = click_top(&mut level, &handle, OUTPUT).await;
+    let saved = banner.components().to_nbt().unwrap();
+    assert_eq!(
+        saved.get_list("minecraft:banner_patterns").unwrap(),
+        &layers[..1]
+    );
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        filled_pot("minecraft:water_cauldron", "1")
+    );
+    equip_bucket(&mut level, "minecraft:red_shulker_box");
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .get_mut(36)
+            .unwrap()
+            .components_mut()
+            .custom_name = Some("Kit".into())
+    });
+    let box_item = click_top(&mut level, &handle, OUTPUT).await;
+    assert_eq!(
+        box_item.item_id,
+        GameRegistries::global()
+            .item_id("minecraft:shulker_box")
+            .unwrap()
+    );
+    assert_eq!(box_item.components().custom_name.as_deref(), Some("Kit"));
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        block("minecraft:cauldron")
+    );
+}

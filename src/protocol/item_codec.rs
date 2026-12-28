@@ -2,6 +2,7 @@
 //! (`ItemStack.OPTIONAL_STREAM_CODEC` / `DELIMITED_STREAM_CODEC`).
 
 use crate::core::GameplayTables;
+use crate::entity::item::{BannerLayer, BannerPattern, DYES};
 use crate::entity::{ItemComponents, ItemStack};
 use crate::nbt::{NbtCompound, NbtTag};
 
@@ -42,6 +43,7 @@ const KNOWN_COMPONENTS: &[&str] = &[
     "minecraft:lore",
     "minecraft:stored_enchantments",
     "minecraft:dyed_color",
+    "minecraft:banner_patterns",
     "minecraft:custom_data",
     "minecraft:bucket_entity_data",
     aquatic::SIZE,
@@ -148,6 +150,7 @@ impl ItemComponents {
             "minecraft:lore" => !self.lore.is_empty(),
             "minecraft:stored_enchantments" => !self.stored_enchantments.is_empty(),
             "minecraft:dyed_color" => self.dyed_color.is_some(),
+            "minecraft:banner_patterns" => !self.banner_patterns.is_empty(),
             "minecraft:custom_data" => self.custom_data.is_some(),
             "minecraft:bucket_entity_data" => self.bucket_entity_data.is_some(),
             "minecraft:max_stack_size" => self.max_stack_size.is_some(),
@@ -237,6 +240,21 @@ impl ItemComponents {
                     }
                     Ok(true)
                 }
+            }
+            "minecraft:banner_patterns" => {
+                w.write_varint(self.banner_patterns.len() as i32);
+                for layer in &self.banner_patterns {
+                    match &layer.pattern {
+                        BannerPattern::Registered(id) => w.write_varint(*id as i32 + 1),
+                        BannerPattern::Direct { asset, translation } => {
+                            w.write_varint(0);
+                            w.write_string(asset);
+                            w.write_string(translation);
+                        }
+                    }
+                    w.write_varint(layer.color.into());
+                }
+                Ok(true)
             }
             "minecraft:dyed_color" => {
                 if let Some(rgb) = self.dyed_color {
@@ -389,6 +407,37 @@ impl ItemComponents {
                 }
                 list.sort_by_key(|(id, _)| *id);
                 self.stored_enchantments = list;
+            }
+            "minecraft:banner_patterns" => {
+                let count = r.read_varint()?;
+                if !(0..=256).contains(&count) {
+                    return Err(ProtocolError::InvalidData(
+                        "invalid banner layer count".into(),
+                    ));
+                }
+                let mut layers = Vec::new();
+                for _ in 0..count {
+                    let id = r.read_varint()?;
+                    let pattern = if id == 0 {
+                        BannerPattern::Direct {
+                            asset: r.read_string(32767)?,
+                            translation: r.read_string(32767)?,
+                        }
+                    } else if id > 0 && id as usize <= BannerLayer::registry().len() {
+                        BannerPattern::Registered((id - 1) as u32)
+                    } else {
+                        return Err(ProtocolError::InvalidData("invalid banner pattern".into()));
+                    };
+                    let color = r.read_varint()?;
+                    if color as usize >= DYES.len() {
+                        return Err(ProtocolError::InvalidData("invalid banner dye".into()));
+                    }
+                    layers.push(BannerLayer {
+                        pattern,
+                        color: color as u8,
+                    });
+                }
+                self.banner_patterns = layers;
             }
             "minecraft:dyed_color" => {
                 self.dyed_color = Some(r.read_i32()?);
@@ -679,6 +728,19 @@ mod tests {
         comp.lore = vec!["Forged in ZCraft".to_owned(), "MC 26.3".to_owned()];
         comp.stored_enchantments = vec![(mending, 1)];
         comp.dyed_color = Some(0x3366CC);
+        comp.banner_patterns = vec![
+            BannerLayer {
+                pattern: BannerPattern::Registered(2),
+                color: 5,
+            },
+            BannerLayer {
+                pattern: BannerPattern::Direct {
+                    asset: "minecraft:stripe".into(),
+                    translation: "stripe".into(),
+                },
+                color: 12,
+            },
+        ];
         let mut custom = NbtCompound::new();
         custom.insert("zcraft_tag", NbtTag::Int(777));
         comp.custom_data = Some(custom);

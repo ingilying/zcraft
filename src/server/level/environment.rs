@@ -11,7 +11,6 @@
 use std::sync::OnceLock;
 
 use crate::api::DamageKind;
-#[cfg(test)]
 use crate::core::BlockStateTable;
 use crate::core::{BlockPos, GameRegistries, TagRegistry};
 use crate::entity::physics::{eyes_in_water, fluid_cell, fluid_positions, fluid_surface, is_water};
@@ -40,6 +39,7 @@ const ENV_BERRY: u16 = 1 << 5;
 const ENV_POWDER_SNOW: u16 = 1 << 6;
 const ENV_MAGMA: u16 = 1 << 7;
 const ENV_SUFFOCATING: u16 = 1 << 8;
+const ENV_CAULDRON: u16 = 1 << 9;
 
 /// Dense per-`BlockState` hazard/fluid/suffocation flags avoiding per-tick string and property allocations.
 fn env_block_flags(state_id: u32) -> u16 {
@@ -65,6 +65,9 @@ fn env_block_flags(state_id: u32) -> u16 {
                 "minecraft:sweet_berry_bush" => base |= ENV_BERRY,
                 "minecraft:powder_snow" => base |= ENV_POWDER_SNOW,
                 "minecraft:magma_block" => base |= ENV_MAGMA,
+                "minecraft:water_cauldron"
+                | "minecraft:powder_snow_cauldron"
+                | "minecraft:lava_cauldron" => base |= ENV_CAULDRON,
                 _ => {}
             }
             if is_suffocating_block(&name) {
@@ -89,11 +92,14 @@ type MetadataUpdate = (EntityId, String, Vec<(u8, EntityDataValue)>);
 
 impl ServerLevel {
     /// Runs one tick of environmental contact checks for all living entities.
-    pub(super) fn tick_environment(&mut self) {
+    pub(super) async fn tick_environment(&mut self) {
         let regs = GameRegistries::global();
         let mut damages: Vec<(EntityId, DamageKind, f32)> = Vec::new();
         let mut metadata_updates: Vec<MetadataUpdate> = Vec::new();
         let mut checked = 0usize;
+        // Track the remaining levels during the ECS borrow so two entities
+        // cannot both extinguish themselves with the last level.
+        let mut pots = std::collections::HashMap::new();
 
         {
             let dimensions = &self.dimensions;
@@ -108,7 +114,7 @@ impl ServerLevel {
                 &Collider,
                 &mut LivingStats,
                 Option<&PlayerState>,
-                Option<&MobCore>,
+                Option<&mut MobCore>,
             )>() {
                 if living.dead
                     || (player_opt.is_none() && !act.active)
@@ -126,7 +132,7 @@ impl ServerLevel {
                     .unwrap_or(-64);
                 let pos = tf.position;
                 let height = col.height;
-                let mob_eye_height = mob_opt.map_or(height * 0.85, |core| {
+                let mob_eye_height = mob_opt.as_ref().map_or(height * 0.85, |core| {
                     let base = core.mob_kind.dimensions().1;
                     if base > 0.0 {
                         core.mob_kind.eye_height() * (height / base)
@@ -167,12 +173,46 @@ impl ServerLevel {
                 let eye_flags = env_block_flags(eye_state);
 
                 let mut body_flags = 0;
+                let mut extinguish = false;
+                let burning =
+                    living.fire_ticks > 0 || mob_opt.as_ref().is_some_and(|m| m.fire_ticks > 0);
                 for bp in fluid_positions(body) {
                     let st = cache.get_block(bp);
                     if st == 0 {
                         continue;
                     }
                     let mut flags = env_block_flags(st);
+                    if flags & ENV_CAULDRON != 0 {
+                        let key = (dim.to_owned(), bp);
+                        let current = *pots.get(&key).unwrap_or(&st);
+                        let level = match BlockStateTable::global().get_property(current, "level") {
+                            Some("1") => 1.,
+                            Some("2") => 2.,
+                            _ => 3.,
+                        };
+                        let (x, y, z) = (f64::from(bp.x), f64::from(bp.y), f64::from(bp.z));
+                        let contents = crate::core::Aabb::new(
+                            x + 0.125,
+                            y + 0.25,
+                            z + 0.125,
+                            x + 0.875,
+                            y + (6. + 3. * level) / 16.,
+                            z + 0.875,
+                        );
+                        if body.intersects(&contents) {
+                            if GameRegistries::global().block_name_static_from_state(current)
+                                == Some("minecraft:lava_cauldron")
+                            {
+                                flags |= ENV_LAVA;
+                            } else if burning
+                                && !extinguish
+                                && let Some(next) = Self::lower_cauldron(current)
+                            {
+                                pots.insert(key, next);
+                                extinguish = true;
+                            }
+                        }
+                    }
                     if let Some(cell) = fluid_cell(st)
                         && fluid_surface(cell, bp, cache.get_block(bp.offset(0, 1, 0)))
                             < body.min_y + 0.001
@@ -263,8 +303,11 @@ impl ServerLevel {
                 }
 
                 // 3. Fire & Lava
-                let was_on_fire = living.fire_ticks > 0;
-                if in_water {
+                let was_on_fire = living.fire_ticks > 0 || extinguish;
+                if extinguish && let Some(core) = mob_opt {
+                    core.fire_ticks = 0;
+                }
+                if in_water || extinguish {
                     living.fire_ticks = 0;
                 } else {
                     if in_lava {
@@ -373,6 +416,9 @@ impl ServerLevel {
         self.profile
             .count(crate::server::level::TickPhase::Environment, checked);
 
+        for ((dim, pos), state) in pots {
+            self.set_world_block_in(&dim, pos, state).await;
+        }
         for (eid, dim, entries) in metadata_updates {
             if let Ok(body) = encode_set_entity_data(eid, &entries) {
                 self.broadcast_to_observers(
@@ -506,6 +552,9 @@ mod tests {
                 "minecraft:sweet_berry_bush" => expected |= ENV_BERRY,
                 "minecraft:powder_snow" => expected |= ENV_POWDER_SNOW,
                 "minecraft:magma_block" => expected |= ENV_MAGMA,
+                "minecraft:water_cauldron"
+                | "minecraft:powder_snow_cauldron"
+                | "minecraft:lava_cauldron" => expected |= ENV_CAULDRON,
                 _ => {}
             }
             if is_suffocating_block(&name) {
