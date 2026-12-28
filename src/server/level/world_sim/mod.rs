@@ -521,6 +521,16 @@ impl ServerLevel {
         }
         let regs = GameRegistries::global();
         let new_name = regs.block_name_static_from_state(block_state_id);
+        if new_name == Some("minecraft:fire") {
+            self.schedule_dim_tick(
+                dim,
+                pos,
+                TickKind::Block,
+                30 + crate::world::noise::coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
+                    % 10,
+                TickPriority::Normal,
+            );
+        }
         let lava = new_name == Some("minecraft:lava");
         let coolant = crate::entity::physics::is_water(block_state_id)
             || matches!(new_name, Some("minecraft:blue_ice" | "minecraft:soul_soil"));

@@ -843,6 +843,10 @@ impl ServerLevel {
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
+        if name == "minecraft:fire" {
+            self.random_tick_block(dim, pos).await;
+            return;
+        }
         if column_cell(state) {
             self.update_bubble_column(dim, pos, state).await;
             return;

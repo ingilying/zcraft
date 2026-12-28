@@ -526,3 +526,32 @@ async fn level_profile_separates_frozen_and_normal_work_and_bounds_history() {
     level.set_tick_profiling(false);
     assert!(level.tick_profile().is_empty());
 }
+
+#[tokio::test]
+async fn scheduled_fire_spreads_east_into_planks() {
+    let (mut level, _handle) = make_in_memory_level();
+    let regs = GameRegistries::global();
+    let pos = BlockPos::new(8, -48, 8);
+    let east = pos.offset(1, 0, 0);
+    level
+        .set_world_block(
+            pos.offset(0, -1, 0),
+            regs.block_state_id("minecraft:netherrack").unwrap(),
+        )
+        .await;
+    level
+        .set_world_block(east, regs.block_state_id("minecraft:oak_planks").unwrap())
+        .await;
+    level
+        .set_world_block(pos, regs.block_state_id("minecraft:fire").unwrap())
+        .await;
+    for _ in 0..295 {
+        level.tick().await;
+        if regs.block_name_static_from_state(level.get_world_block_sync(DIM_OVERWORLD, east))
+            == Some("minecraft:fire")
+        {
+            return;
+        }
+    }
+    panic!("fire did not reach adjacent planks");
+}

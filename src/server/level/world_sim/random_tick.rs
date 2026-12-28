@@ -324,28 +324,50 @@ impl ServerLevel {
                 .find(|(k, _)| k == "age")
                 .and_then(|(_, v)| v.parse::<u32>().ok())
                 .unwrap_or(0);
-            if age >= 15 {
+            let below = self.get_world_block_sync(dim, pos.offset(0, -1, 0));
+            let eternal = regs.block_name_static_from_state(below) == Some("minecraft:netherrack");
+            if !eternal
+                && (age >= 15
+                    || (self.level_data.raining
+                        && dim == crate::world::DIM_OVERWORLD
+                        && super::ChunkReadCache::new(&self.chunks).exposed_to_rain(pos)))
+            {
                 self.set_world_block_in(dim, pos, 0).await;
-            } else {
-                // Attempt to spread fire to an adjacent flammable block.
-                if hash.is_multiple_of(3) {
-                    let spread_target = pos.offset(
-                        (hash % 3) as i32 - 1,
-                        ((hash >> 3) % 3) as i32 - 1,
-                        ((hash >> 6) % 3) as i32 - 1,
-                    );
-                    if spread_target != pos
-                        && self.get_world_block_sync(dim, spread_target) == 0
-                        && self.has_flammable_neighbor(dim, spread_target)
-                        && let Some(fire_st) = regs.block_state_id("minecraft:fire")
+                return;
+            }
+            // Choose among actual fuel and air next to fuel. Use independent
+            // bits for chance and direction so every side can ignite.
+            if hash.is_multiple_of(3) {
+                let mut candidates = Vec::new();
+                for dir in Direction::ALL {
+                    let next = pos.relative(dir);
+                    let block = self.get_world_block_sync(dim, next);
+                    if flammable(block)
+                        || (state_is_air(block) && self.has_flammable_neighbor(dim, next))
                     {
-                        self.set_world_block_in(dim, spread_target, fire_st).await;
+                        candidates.push(next);
                     }
                 }
-                set_prop(&mut props, "age", (age + 1).to_string());
-                if let Some(new_state) = table.state_id(&name, &props) {
-                    self.set_world_block_in(dim, pos, new_state).await;
+                if !candidates.is_empty() {
+                    let next = candidates[(hash >> 8) as usize % candidates.len()];
+                    let fire = regs.block_state_id("minecraft:fire").unwrap();
+                    self.set_world_block_in(dim, next, fire).await;
                 }
+            }
+            let next_age = (age + 1).min(15);
+            set_prop(&mut props, "age", next_age.to_string());
+            if let Some(new_state) = table.state_id(&name, &props)
+                && new_state != state
+            {
+                self.set_world_block_in(dim, pos, new_state).await;
+            } else {
+                self.schedule_dim_tick(
+                    dim,
+                    pos,
+                    crate::world::TickKind::Block,
+                    30 + hash % 10,
+                    crate::world::TickPriority::Normal,
+                );
             }
             return;
         }
@@ -735,22 +757,24 @@ impl ServerLevel {
     }
 
     fn has_flammable_neighbor(&self, dim: &str, pos: BlockPos) -> bool {
-        let regs = GameRegistries::global();
-        for dir in crate::core::Direction::ALL {
-            let st = self.get_world_block_sync(dim, pos.relative(dir));
-            if let Some(n) = regs.block_name_from_state(st)
-                && (n.ends_with("_planks")
-                    || n.ends_with("_log")
-                    || n.ends_with("_wood")
-                    || n.ends_with("_leaves")
-                    || n.ends_with("_wool")
-                    || matches!(n.as_str(), "minecraft:hay_block" | "minecraft:tnt"))
-            {
-                return true;
-            }
-        }
-        false
+        Direction::ALL
+            .into_iter()
+            .any(|dir| flammable(self.get_world_block_sync(dim, pos.relative(dir))))
     }
+}
+
+fn flammable(state: u32) -> bool {
+    GameRegistries::global()
+        .block_name_static_from_state(state)
+        .is_some_and(|name| {
+            !name.starts_with("minecraft:warped_")
+                && !name.starts_with("minecraft:crimson_")
+                && !BlockStateTable::global().has_property(state, "waterlogged", "true")
+                && (["_planks", "_log", "_wood", "_leaves", "_wool"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+                    || matches!(name, "minecraft:hay_block" | "minecraft:bookshelf"))
+        })
 }
 
 fn state_is_air(state_id: u32) -> bool {
