@@ -73,6 +73,12 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     }
     if let Some(living) = entity.get::<&LivingStats>() {
         tag.insert("Health", NbtTag::Float(living.health));
+        if entity
+            .get::<&MobCore>()
+            .is_some_and(|m| m.mob_kind.aquatic_air().is_some())
+        {
+            tag.insert("Air", NbtTag::Short(living.air_supply as i16));
+        }
     }
     if let Some(item) = entity.get::<&ItemEntityData>() {
         tag.insert("Item", NbtTag::Compound(item.stack.to_nbt()));
@@ -216,6 +222,12 @@ pub fn entity_from_nbt(
     }
     if let Some(vel) = out.get_mut::<&mut Velocity>() {
         vel.0 = velocity;
+    }
+    if let Some(max) = mob_kind.aquatic_air()
+        && let Some(air) = tag.get_short("Air")
+        && let Some(living) = out.get_mut::<&mut LivingStats>()
+    {
+        living.air_supply = i32::from(air).clamp(-19, max);
     }
     if let Some(NbtTag::Float(h)) = tag.get("Health")
         && let Some(living) = out.get_mut::<&mut LivingStats>()

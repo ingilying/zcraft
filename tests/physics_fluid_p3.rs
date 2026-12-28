@@ -1345,3 +1345,124 @@ async fn wash_dye_banner_and_shulker_preserves_other_components() {
         block("minecraft:cauldron")
     );
 }
+
+#[tokio::test]
+async fn tadpole_feeding_uses_whole_seconds_and_respects_age_lock() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Feed");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    let kind = MobKind::from_spawn_egg("minecraft:tadpole_spawn_egg").unwrap();
+    let id = level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    level.remove_entity(id);
+    for (id, locked, expected) in [(900, 0, 4194), (901, 1, 2013)] {
+        tag.insert("Age", NbtTag::Int(2013));
+        tag.insert("AgeLocked", NbtTag::Byte(locked));
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        equip_bucket(&mut level, "minecraft:slime_ball");
+        handle.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_int("Age"),
+            Some(expected)
+        );
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.get(36).is_empty()),
+            Some(locked == 0)
+        );
+        level.remove_entity(id);
+    }
+}
+
+#[tokio::test]
+async fn fish_dry_out_and_restore_air_while_axolotls_can_use_rain() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Air");
+    level.tick().await;
+    level.set_weather(false, false, 1000);
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    level
+        .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+        .await;
+    let kind = MobKind::from_spawn_egg("minecraft:cod_spawn_egg").unwrap();
+    let cod = level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
+    level.with_living_mut(cod, |l| l.air_supply = -19);
+    let tag = level.entity_to_nbt(cod).unwrap();
+    level.remove_entity(cod);
+    assert!(level.spawn_entity_from_nbt(900, &tag));
+    let hp = level.entity_health(900).unwrap();
+    level.tick().await;
+    assert_eq!(level.entity_health(900), Some(hp - 2.));
+    assert_eq!(level.entity_living(900).unwrap().air_supply, 0);
+    level
+        .set_world_block(OUTPUT, block("minecraft:water"))
+        .await;
+    level.tick().await;
+    assert_eq!(level.entity_living(900).unwrap().air_supply, 300);
+    level.remove_entity(900);
+    level.set_weather(true, false, 500);
+    let ax = level
+        .spawn_mob(
+            MobKind::from_spawn_egg("minecraft:axolotl_spawn_egg").unwrap(),
+            Vec3::new(4.5, 70., 0.5),
+        )
+        .unwrap();
+    assert_eq!(level.entity_living(ax).unwrap().air_supply, 6000);
+    level.with_living_mut(ax, |l| l.air_supply = 10);
+    level.tick().await;
+    assert_eq!(level.entity_living(ax).unwrap().air_supply, 6000);
+    level
+        .set_world_block(BlockPos::new(4, 73, 0), block("minecraft:stone"))
+        .await;
+    level.tick().await;
+    assert_eq!(level.entity_living(ax).unwrap().air_supply, 5999);
+}
+
+#[tokio::test]
+async fn axolotl_assist_rewards_only_nearby_player_and_caps_regeneration() {
+    for nearby in [true, false] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&handle, 1, "Help");
+        level.tick().await;
+        level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+        level
+            .set_world_block(OUTPUT, block("minecraft:water"))
+            .await;
+        let ax = level
+            .spawn_mob(
+                MobKind::from_spawn_egg("minecraft:axolotl_spawn_egg").unwrap(),
+                Vec3::new(1.5, 70., 0.5),
+            )
+            .unwrap();
+        let cod = level
+            .spawn_mob(
+                MobKind::from_spawn_egg("minecraft:cod_spawn_egg").unwrap(),
+                Vec3::new(1.75, 70., 0.5),
+            )
+            .unwrap();
+        level.tick().await;
+        assert_eq!(level.mob_target(ax), Some(Some(cod)));
+        if !nearby {
+            level.set_entity_position(1, Vec3::new(30., 70., 0.5));
+        }
+        level.apply_effect(1, "minecraft:regeneration", 2350, 0);
+        level.apply_effect(1, "minecraft:mining_fatigue", 300, 1);
+        level.with_living_mut(cod, |l| l.invulnerable_ticks = 0);
+        assert!(level.hurt(cod, Some(1), zcraft::api::DamageKind::Melee, 10.));
+        level
+            .with_player(1, |p| {
+                assert_eq!(
+                    zcraft::entity::has_effect(&p.effects, "minecraft:mining_fatigue"),
+                    !nearby
+                );
+                assert_eq!(p.effects[0].duration, if nearby { 2400 } else { 2350 });
+            })
+            .unwrap();
+    }
+}

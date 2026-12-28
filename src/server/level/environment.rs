@@ -259,7 +259,23 @@ impl ServerLevel {
 
                 // 2. Underwater drowning
                 let prev_air = living.air_supply;
-                if eye_submerged {
+                if let Some(max_air) = mob_opt.as_ref().and_then(|m| m.mob_kind.aquatic_air()) {
+                    if in_water
+                        || (max_air == 6000
+                            && dim == crate::world::DIM_OVERWORLD
+                            && self.level_data.raining
+                            && (cache.exposed_to_rain(pos.block_pos())
+                                || cache.exposed_to_rain(eye_bp)))
+                    {
+                        living.air_supply = max_air;
+                    } else {
+                        living.air_supply -= 1;
+                        if living.air_supply <= -20 {
+                            living.air_supply = 0;
+                            damages.push((eid, DamageKind::Drown, 2.));
+                        }
+                    }
+                } else if eye_submerged {
                     let has_water_breathing = player_opt.is_some_and(|p| {
                         crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
                             || crate::entity::has_effect(&p.effects, "minecraft:conduit_power")

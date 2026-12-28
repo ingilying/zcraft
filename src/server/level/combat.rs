@@ -1117,6 +1117,11 @@ impl ServerLevel {
                         ) % 100
                             < u64::from(infection_chance)
                 });
+                if let Some(player) = attacker_id
+                    && self.entities.player(player).is_some()
+                {
+                    self.axolotl_support(player, victim_id, &victim_dim);
+                }
                 self.entities.despawn(victim_id);
                 self.untrack_and_notify_removed(&victim_dim, &[victim_id]);
                 if infected
@@ -1185,6 +1190,70 @@ impl ServerLevel {
         }
 
         DamageOutcome::Applied
+    }
+
+    fn axolotl_support(&mut self, player: EntityId, victim: EntityId, dim: &str) {
+        let Some((ident, tf, col)) = self
+            .entities
+            .query_one_mut::<(&EntityIdentity, &Transform, &Collider)>(player)
+        else {
+            return;
+        };
+        if ident.dimension != dim {
+            return;
+        }
+        let body = col.bounding_box(tf.position);
+        let area = crate::core::Aabb::new(
+            body.min_x - 20.,
+            body.min_y - 20.,
+            body.min_z - 20.,
+            body.max_x + 20.,
+            body.max_y + 20.,
+            body.max_z + 20.,
+        );
+        let mut helpers = 0;
+        for (ident, tf, col, core, combat, fish) in self.entities.query_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &Collider,
+            &MobCore,
+            &mut MobCombatTarget,
+            &mut crate::entity::aquatic::AquaticMob,
+        )>() {
+            if combat.target_entity == Some(victim)
+                && ident.dimension == dim
+                && core.mob_kind.entity_type_name() == "minecraft:axolotl"
+            {
+                combat.target_entity = None;
+                fish.hunting_cooldown = 2400;
+                if area.intersects(&col.bounding_box(tf.position)) {
+                    helpers += 1;
+                }
+            }
+        }
+        if helpers == 0 {
+            return;
+        }
+        let Some(id) =
+            crate::core::GameplayTables::global().mob_effect_id("minecraft:regeneration")
+        else {
+            return;
+        };
+        let existing = self
+            .with_player(player, |p| {
+                p.effects.iter().find(|e| e.effect_id == id).cloned()
+            })
+            .flatten();
+        let duration = existing.as_ref().map_or(0, |e| e.duration);
+        if (0..2400).contains(&duration) && existing.is_none_or(|e| e.amplifier == 0) {
+            self.apply_effect(
+                player,
+                "minecraft:regeneration",
+                (duration + 100 * helpers).min(2400),
+                0,
+            );
+        }
+        self.remove_effect(player, "minecraft:mining_fatigue");
     }
 
     pub(super) async fn handle_player_respawn(&mut self, entity_id: EntityId) {

@@ -232,6 +232,22 @@ impl MobKind {
         }
     }
 
+    /// Species that spend their air supply out of water.
+    pub(crate) fn aquatic_air(self) -> Option<i32> {
+        match self.entity_type_name() {
+            "minecraft:axolotl" => Some(6000),
+            "minecraft:cod"
+            | "minecraft:salmon"
+            | "minecraft:tropical_fish"
+            | "minecraft:pufferfish"
+            | "minecraft:tadpole"
+            | "minecraft:squid"
+            | "minecraft:glow_squid"
+            | "minecraft:nautilus" => Some(300),
+            _ => None,
+        }
+    }
+
     pub fn max_health(self) -> f32 {
         match self {
             Self::Generic(species) => species.spec().health,

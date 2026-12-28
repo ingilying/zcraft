@@ -58,6 +58,23 @@ impl<'a> ChunkReadCache<'a> {
         self.last.as_ref().map(|(_, h)| h)
     }
 
+    pub(in crate::server::level) fn exposed_to_rain(&mut self, pos: BlockPos) -> bool {
+        let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {
+            return false;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
+        let y = (pos.y - chunk.min_y()) as usize;
+        let Some(section) = chunk.sections().get(y >> 4) else {
+            return false;
+        };
+        let biome = section.get_biome(x >> 2, (y & 15) >> 2, z >> 2);
+        crate::world::climate::precipitation_temperature(biome, pos).is_some_and(|t| t >= 0.15)
+            && chunk
+                .precipitation_surface(x, z)
+                .is_none_or(|(top, _, _)| top < pos.y)
+    }
+
     pub(in crate::server::level) fn is_loaded(&mut self, cpos: crate::core::ChunkPos) -> bool {
         self.chunk_handle(cpos).is_some()
     }

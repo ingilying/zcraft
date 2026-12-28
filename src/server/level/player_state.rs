@@ -1433,6 +1433,31 @@ impl ServerLevel {
             return;
         };
 
+        if mob_kind.entity_type_name() == "minecraft:tadpole"
+            && crate::core::TagRegistry::global().has_item_tag("minecraft:frog_food", item_name)
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+                || self.with_player(entity_id, |p| {
+                    super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(held_slot))
+                }) != Some(false)
+            {
+                return;
+            }
+            if let Some(fish) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::aquatic::AquaticMob>(target_id)
+                && !fish.age_locked
+            {
+                // AgeableMob truncates to whole seconds before applying the 10% boost.
+                let remaining = (24000 - fish.tadpole_ticks).max(0);
+                fish.tadpole_ticks += (remaining / 20 / 10) * 20;
+                self.consume_held_item(entity_id, held_slot);
+            }
+            return;
+        }
+
         if item_name == "minecraft:water_bucket"
             && let Some(bucket_name) = mob_kind.water_bucket_item()
         {

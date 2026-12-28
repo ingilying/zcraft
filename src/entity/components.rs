@@ -659,6 +659,7 @@ pub fn build_mob_entity(
         activation: ActivationState::default(),
     });
     builder.add(LivingStats {
+        air_supply: mob_kind.aquatic_air().unwrap_or(300),
         health: max_health,
         max_health,
         ..Default::default()
