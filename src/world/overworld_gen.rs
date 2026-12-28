@@ -2185,6 +2185,42 @@ impl NoiseChunkGenerator {
         }
     }
 
+    fn place_igloo(&self, chunk: &mut Chunk, anchor: BlockPos, rot: StructureRotation, hash: u64) {
+        // IglooPieces rotates every part about the same vertical ladder axis.
+        let place = |chunk: &mut Chunk, id: &str, x, z, dy| {
+            if let Some(t) = self.structures.template(id) {
+                let (rx, rz) = rot.transform(x, z, t.size[0], t.size[2]);
+                t.place_in_chunk(
+                    chunk,
+                    anchor.offset(-rx, dy, -rz),
+                    rot,
+                    self.seed,
+                    Some(self.structures.loot_tables()),
+                );
+            }
+        };
+        let depth = 4 + ((hash >> 1) & 7) as i32;
+        let basement = hash & 1 == 1 && anchor.y - 3 * (depth + 1) >= self.min_y;
+        if basement {
+            place(chunk, "minecraft:igloo/bottom", 3, 7, -3 * (depth + 1));
+            for i in 1..depth {
+                place(chunk, "minecraft:igloo/middle", 1, 1, -3 * i);
+            }
+        }
+        place(chunk, "minecraft:igloo/top", 3, 5, 0);
+        if !basement && anchor.chunk_pos() == chunk.pos() {
+            let (x, _, z) = anchor.section_local();
+            chunk.set_block(
+                x as usize,
+                anchor.y,
+                z as usize,
+                GameRegistries::global()
+                    .block_state_id("minecraft:snow_block")
+                    .unwrap(),
+            );
+        }
+    }
+
     fn place_structures(&self, chunk: &mut Chunk) {
         self.place_structures_filtered(chunk, None);
     }
@@ -2216,6 +2252,36 @@ impl NoiseChunkGenerator {
                     let struct_chunk = rule.chunk_in_cell(self.seed, grid_x + dx, grid_z + dz);
                     let cell_hash =
                         coord_hash(self.seed ^ rule.salt, struct_chunk.x, 0, struct_chunk.z);
+                    if rule.id == "minecraft:igloo" {
+                        if (struct_chunk.x - pos.x).abs() > 1 || (struct_chunk.z - pos.z).abs() > 1
+                        {
+                            continue;
+                        }
+                        let rot = StructureRotation::from_hash(cell_hash >> 8);
+                        let x = struct_chunk.x * 16 + 6;
+                        let z = struct_chunk.z * 16 + 8;
+                        let (dx, dz) = rot.transform(0, -5, 1, 1);
+                        let (wx, wz) = (x + dx, z + dz);
+                        let (y, biome) = if let Some(pipe) = &self.vanilla_pipeline {
+                            let mut ctx = ChunkDensityContext::new_point(
+                                &pipe.arena,
+                                self.min_y,
+                                (self.section_count * 16) as i32,
+                            );
+                            let y = self.sample_vanilla_surface_y_in(&mut ctx, pipe, wx, wz);
+                            (
+                                y,
+                                self.sample_vanilla_biome_name_in(&mut ctx, pipe, wx, y, wz),
+                            )
+                        } else {
+                            let (y, index) = self.sample_column(wx, wz);
+                            (y, self.biomes[index].id.clone())
+                        };
+                        if y >= self.sea_level && rule.matches_biome(&biome) {
+                            self.place_igloo(chunk, BlockPos::new(x, y, z), rot, cell_hash);
+                        }
+                        continue;
+                    }
                     let Some(tpl_id) = rule.pick_template(cell_hash) else {
                         continue;
                     };
@@ -2446,6 +2512,28 @@ mod tests {
         StructureBlock, StructureChest, StructureRule, StructureTemplate,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn igloo_ladder_connects_all_rotations() {
+        let generator =
+            NoiseChunkGenerator::with_structures(1, Arc::new(StructureRegistry::embedded()));
+        for i in 0..4 {
+            let mut chunk = Chunk::new_empty(ChunkPos::new(0, 0), 0, 6);
+            let anchor = BlockPos::new(8, 64, 8);
+            generator.place_igloo(&mut chunk, anchor, StructureRotation::from_hash(i), 1);
+            for y in 53..64 {
+                assert_eq!(
+                    GameRegistries::global().block_name_static_from_state(chunk.get_block(8, y, 8)),
+                    Some("minecraft:ladder")
+                );
+            }
+            generator.place_igloo(&mut chunk, anchor, StructureRotation::from_hash(i), 0);
+            assert_eq!(
+                GameRegistries::global().block_name_static_from_state(chunk.get_block(8, 64, 8)),
+                Some("minecraft:snow_block")
+            );
+        }
+    }
 
     #[test]
     fn quantize_spawn_coord_matches_vanilla_float_cast() {

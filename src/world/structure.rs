@@ -633,8 +633,13 @@ impl StructureTemplate {
             let wz = origin.z + rz;
             if wx >= min_wx && wx <= max_wx && wz >= min_wz && wz <= max_wz {
                 let mut be = BlockEntity::new_chest();
-                if let (Some(reg), Some(table_id)) = (loot_tables, chest.loot_table.as_deref())
-                    && let Some(table) = reg.get(table_id)
+                if let (Some(reg), Some(table_id)) = (
+                    loot_tables,
+                    chest.loot_table.as_deref().or_else(|| {
+                        (self.id == "minecraft:igloo/bottom")
+                            .then_some("minecraft:chests/igloo_chest")
+                    }),
+                ) && let Some(table) = reg.get(table_id)
                     && let BlockEntity::Chest { items } = &mut be
                 {
                     let seed = coord_hash(loot_seed, wx, wy, wz);
@@ -1144,7 +1149,11 @@ fn resolve_structure_templates(data_dir: &Path, struct_json: &serde_json::Value)
                 })
                 .collect();
             nbt_names.sort();
-            if let Some(first) = nbt_names.into_iter().next() {
+            if struct_type == "minecraft:igloo" {
+                result.extend(
+                    ["top", "middle", "bottom"].map(|part| format!("minecraft:igloo/{part}")),
+                );
+            } else if let Some(first) = nbt_names.into_iter().next() {
                 result.push(format!("{}:{}/{}", ident.namespace(), ident.path(), first));
             }
         }
