@@ -784,23 +784,15 @@ where
     // Snow layers (`SnowLayerBlock.canSurvive`).
     if block_name == "minecraft:snow" {
         let below = get_block(below_pos);
-        let Some(below_name) = GameRegistries::global().block_name_from_state(below) else {
+        let Some(name) = GameRegistries::global().block_name_static_from_state(below) else {
             return false;
         };
-        if matches!(
-            below_name.as_str(),
-            "minecraft:ice" | "minecraft:packed_ice" | "minecraft:barrier"
-        ) {
-            return false;
-        }
-        if below_name == "minecraft:snow" {
-            let props = BlockStateTable::global().properties(below);
-            let layers = prop_value(&props, "layers")
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(1);
-            return layers == 8;
-        }
-        return is_sturdy_support(below);
+        let tags = TagRegistry::global();
+        return !tags.has_block_tag("minecraft:cannot_support_snow_layer", name)
+            && (tags.has_block_tag("minecraft:support_override_snow_layer", name)
+                || crate::world::light::BlockLightTable::global().is_top_face_full(below)
+                || (name == "minecraft:snow"
+                    && BlockStateTable::global().has_property(below, "layers", "8")));
     }
 
     // Crops require farmland below.

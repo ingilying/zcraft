@@ -1858,6 +1858,7 @@ impl NoiseChunkGenerator {
         let mut chunk = ore_grid.swap_remove(12);
 
         self.place_structures_filtered(&mut chunk, Some(&pipe.jigsaw_pack));
+        Self::cover_cold_surfaces(&mut chunk);
         chunk
     }
 
@@ -2221,6 +2222,36 @@ impl NoiseChunkGenerator {
         }
     }
 
+    fn cover_cold_surfaces(chunk: &mut Chunk) {
+        let regs = GameRegistries::global();
+        let snow = regs.block_state_id("minecraft:snow").unwrap();
+        let table = crate::core::BlockStateTable::global();
+        for z in 0..16 {
+            for x in 0..16 {
+                let Some((y, below, biome)) = chunk.precipitation_surface(x, z) else {
+                    continue;
+                };
+                let pos = BlockPos::new(
+                    chunk.pos().x * 16 + x as i32,
+                    y + 1,
+                    chunk.pos().z * 16 + z as i32,
+                );
+                if pos.y >= chunk.max_y()
+                    || chunk.get_block(x, pos.y, z) != 0
+                    || !super::climate::precipitation_temperature(biome, pos)
+                        .is_some_and(|temp| temp < 0.15)
+                    || !super::placement::can_survive("minecraft:snow", snow, pos, |_| below)
+                {
+                    continue;
+                }
+                chunk.set_block(x, pos.y, z, snow);
+                if table.has_property_key(below, "snowy") {
+                    chunk.set_block(x, y, z, table.with_property(below, "snowy", "true"));
+                }
+            }
+        }
+    }
+
     fn place_structures(&self, chunk: &mut Chunk) {
         self.place_structures_filtered(chunk, None);
     }
@@ -2414,6 +2445,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
     fn finalize_full_chunk(&self, chunk: &mut Chunk) {
         if let Some(pipe) = &self.vanilla_pipeline {
             self.place_structures_filtered(chunk, Some(&pipe.jigsaw_pack));
+            Self::cover_cold_surfaces(chunk);
         }
     }
 
@@ -2499,6 +2531,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
 
         self.place_trees(&mut chunk, &heights, &biome_indices);
         self.place_structures(&mut chunk);
+        Self::cover_cold_surfaces(&mut chunk);
         chunk
     }
 }
@@ -2512,6 +2545,29 @@ mod tests {
         StructureBlock, StructureChest, StructureRule, StructureTemplate,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn snowy_plains_cover_grass_and_upper_slabs_only() {
+        let regs = GameRegistries::global();
+        let table = crate::core::BlockStateTable::global();
+        let mut chunk = Chunk::new_empty(ChunkPos::new(0, 0), 0, 1);
+        chunk.sections_mut()[0].set_uniform_biome(regs.biome_id("minecraft:snowy_plains").unwrap());
+        chunk.set_block(
+            0,
+            4,
+            0,
+            regs.block_state_id("minecraft:grass_block").unwrap(),
+        );
+        let slab = regs.block_state_id("minecraft:oak_slab").unwrap();
+        chunk.set_block(1, 4, 0, table.with_property(slab, "type", "top"));
+        chunk.set_block(2, 4, 0, table.with_property(slab, "type", "bottom"));
+        NoiseChunkGenerator::cover_cold_surfaces(&mut chunk);
+        let snow = regs.block_state_id("minecraft:snow").unwrap();
+        assert_eq!(chunk.get_block(0, 5, 0), snow);
+        assert!(table.has_property(chunk.get_block(0, 4, 0), "snowy", "true"));
+        assert_eq!(chunk.get_block(1, 5, 0), snow);
+        assert_eq!(chunk.get_block(2, 5, 0), 0);
+    }
 
     #[test]
     fn igloo_ladder_connects_all_rotations() {
