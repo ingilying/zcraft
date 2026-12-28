@@ -678,3 +678,159 @@ async fn dispenser_full_inventory_ejects_only_the_filled_bucket() {
         1
     );
 }
+
+#[tokio::test]
+async fn fish_bucket_captures_and_releases_one_persistent_fish_with_health() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Fish");
+    level.tick().await;
+    let kind = MobKind::from_spawn_egg("minecraft:cod_spawn_egg").unwrap();
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    let fish = level.spawn_mob(kind, Vec3::new(2.5, 70., 0.5)).unwrap();
+    level.with_living_mut(fish, |l| l.health = 1.5);
+    equip_bucket(&mut level, "minecraft:water_bucket");
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: fish,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(!level.has_entity(fish));
+    let bucket = level
+        .with_player(1, |p| p.inventory.get(36).clone())
+        .unwrap();
+    assert_eq!(
+        bucket.item_id,
+        GameRegistries::global()
+            .item_id("minecraft:cod_bucket")
+            .unwrap()
+    );
+    assert_eq!(
+        bucket
+            .components()
+            .bucket_entity_data
+            .as_ref()
+            .unwrap()
+            .get_float("Health"),
+        Some(1.5)
+    );
+    level
+        .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+        .await;
+    use_bucket(&handle, 1, 0., 90.);
+    level.tick().await;
+    assert_eq!(
+        level.get_world_block(OUTPUT).await,
+        block("minecraft:water")
+    );
+    let released = level.find_mobs_by_kind(kind);
+    assert_eq!(released.len(), 1);
+    assert_eq!(level.entity_health(released[0]), Some(1.5));
+    level.set_entity_position(1, Vec3::new(200., 70., 0.));
+    level.tick_despawn_sphere();
+    assert!(level.has_entity(released[0]));
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).clone()),
+        ItemStack::from_name("minecraft:bucket", 1)
+    );
+}
+
+#[tokio::test]
+async fn dispenser_fish_buckets_release_once_and_do_not_spawn_through_walls() {
+    for species in [
+        "cod",
+        "salmon",
+        "pufferfish",
+        "tropical_fish",
+        "axolotl",
+        "tadpole",
+    ] {
+        let name = format!("minecraft:{species}_bucket");
+        let kind = MobKind::from_spawn_egg(&format!("minecraft:{species}_spawn_egg")).unwrap();
+        let mut level = machine("minecraft:dispenser", &name, 1).await;
+        power(&mut level, true).await;
+        level.tick().await;
+        assert_eq!(level.find_mobs_by_kind(kind).len(), 1, "{species}");
+        assert_eq!(
+            level.get_world_block(OUTPUT).await,
+            block("minecraft:water")
+        );
+        assert_eq!(
+            machine_slot(&level, 5),
+            ItemStack::from_name("minecraft:bucket", 1)
+        );
+    }
+    let mut level = machine("minecraft:dispenser", "minecraft:cod_bucket", 1).await;
+    level
+        .set_world_block(OUTPUT, block("minecraft:stone"))
+        .await;
+    power(&mut level, true).await;
+    assert!(
+        level
+            .find_mobs_by_kind(MobKind::from_spawn_egg("minecraft:cod_spawn_egg").unwrap())
+            .is_empty()
+    );
+    assert_eq!(
+        level.count_item_entities(
+            |i| i.stack == ItemStack::from_name("minecraft:cod_bucket", 1).unwrap()
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn fish_bucket_requires_reach_and_water_and_preserves_creative_offhand() {
+    use zcraft::entity::OFFHAND_SLOT;
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Catch");
+    level.tick().await;
+    let kind = MobKind::from_spawn_egg("minecraft:salmon_spawn_egg").unwrap();
+    let fish = level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
+    let interact = || {
+        handle.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: fish,
+            hand: 1,
+        })
+    };
+    let water = ItemStack::from_name("minecraft:water_bucket", 1).unwrap();
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Creative;
+        p.inventory.set(OFFHAND_SLOT, water.clone());
+    });
+    level.set_entity_position(1, Vec3::new(14.5, 70., 0.5));
+    interact();
+    level.tick().await;
+    assert!(level.has_entity(fish));
+    level.set_entity_position(1, Vec3::new(2.5, 70., 0.5));
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            OFFHAND_SLOT,
+            ItemStack::from_name("minecraft:bucket", 1).unwrap(),
+        )
+    });
+    interact();
+    level.tick().await;
+    assert!(level.has_entity(fish));
+    level.with_player_mut(1, |p| p.inventory.set(OFFHAND_SLOT, water.clone()));
+    interact();
+    interact();
+    level.tick().await;
+    assert!(!level.has_entity(fish));
+    let id = GameRegistries::global()
+        .item_id("minecraft:salmon_bucket")
+        .unwrap();
+    level
+        .with_player(1, |p| {
+            assert_eq!(p.inventory.get(OFFHAND_SLOT), &water);
+            assert_eq!(
+                p.inventory
+                    .slots()
+                    .iter()
+                    .filter(|s| s.item_id == id)
+                    .count(),
+                1
+            );
+        })
+        .unwrap();
+}

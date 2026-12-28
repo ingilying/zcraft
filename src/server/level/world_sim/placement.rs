@@ -414,15 +414,16 @@ impl ServerLevel {
             .await;
             return;
         }
-        let held_stack = self
-            .with_player(entity_id, |p| {
-                if hand == 1 {
-                    p.inventory.get(crate::entity::OFFHAND_SLOT).clone()
-                } else {
-                    p.inventory.held_item().clone()
-                }
-            })
-            .unwrap_or_default();
+        let Some((held_slot, held_stack)) = self.with_player(entity_id, |p| {
+            let slot = if hand == 1 {
+                crate::entity::OFFHAND_SLOT
+            } else {
+                p.inventory.selected_slot_index()
+            };
+            (slot, p.inventory.get(slot).clone())
+        }) else {
+            return;
+        };
         let held_name = if held_stack.is_empty() {
             String::new()
         } else {
@@ -434,12 +435,27 @@ impl ServerLevel {
         };
         // BucketItem implements use, not useOn. Let block interactions above
         // run first, then acknowledge without swapping the stack under UseItem.
-        if defer_bucket
-            && matches!(
-                held_name.as_str(),
-                "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
-            )
+        if let Some(bucket) = super::Bucket::from_item(&held_name, &held_stack)
+            && (defer_bucket || matches!(bucket, super::Bucket::Mob(..)))
         {
+            if !defer_bucket
+                && let Some(result) = self
+                    .apply_bucket(
+                        Some(entity_id),
+                        &dim,
+                        bucket,
+                        pos.relative(direction),
+                        direction,
+                    )
+                    .await
+            {
+                self.replace_bucket_item(
+                    entity_id,
+                    held_slot,
+                    game_mode == GameMode::Survival,
+                    result,
+                );
+            }
             self.send_to(
                 entity_id,
                 OutboundPacket::new(

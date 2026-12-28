@@ -571,15 +571,12 @@ impl ServerLevel {
             return;
         }
 
-        if matches!(
-            name.as_str(),
-            "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
-        ) {
+        if let Some(bucket) = super::world_sim::Bucket::from_item(&name, &stack) {
             if matches!(game_mode, GameMode::Survival | GameMode::Creative) {
                 let eye = crate::core::Vec3::new(pos.x, pos.y + eye_height, pos.z);
                 let direction = crate::entity::launch_velocity(yaw, pitch, 1.);
                 if let Some(result) = self
-                    .use_bucket(entity_id, &dim, &name, eye, direction, is_survival)
+                    .use_bucket(entity_id, &dim, bucket, eye, direction, is_survival)
                     .await
                 {
                     self.replace_bucket_item(entity_id, slot, is_survival, result);
@@ -1323,6 +1320,52 @@ impl ServerLevel {
         }
     }
 
+    fn in_interaction_range(&self, entity_id: EntityId, target_id: EntityId) -> bool {
+        if self.entities.dimension(entity_id) != self.entities.dimension(target_id) {
+            return false;
+        }
+        // Match Paper's eye-to-AABB interaction range, including the default
+        // three-block client allowance. Scripted mounts do not use this path.
+        let Some((eye, range)) = self
+            .entities
+            .query_one::<(&Transform, &PlayerState, &LivingStats)>(entity_id)
+            .get()
+            .ok()
+            .and_then(|(tf, p, living)| {
+                if living.dead || p.game_mode == GameMode::Spectator {
+                    return None;
+                }
+                let mut eye = tf.position;
+                eye.y += p.eye_height();
+                Some((
+                    eye,
+                    if p.game_mode == GameMode::Creative {
+                        8.
+                    } else {
+                        6.
+                    },
+                ))
+            })
+        else {
+            return false;
+        };
+
+        let Some(bounds) = self
+            .entities
+            .collider(target_id)
+            .zip(self.entities.position(target_id))
+            .map(|(c, pos)| c.bounding_box(pos))
+        else {
+            return false;
+        };
+        let closest = crate::core::Vec3::new(
+            eye.x.clamp(bounds.min_x, bounds.max_x),
+            eye.y.clamp(bounds.min_y, bounds.max_y),
+            eye.z.clamp(bounds.min_z, bounds.max_z),
+        );
+        eye.distance_squared(closest) < range * range
+    }
+
     pub(super) async fn handle_player_interact(
         &mut self,
         entity_id: EntityId,
@@ -1334,46 +1377,7 @@ impl ServerLevel {
 
         // 0a. Right-clicking a rideable vehicle mounts it.
         if self.entities.kind(target_id) == Some(EntityKind::Vehicle) {
-            // Match Paper's eye-to-AABB interaction range, including the default
-            // three-block client allowance. Scripted mounts do not use this path.
-            let Some((eye, range)) = self
-                .entities
-                .query_one::<(&Transform, &PlayerState, &LivingStats)>(entity_id)
-                .get()
-                .ok()
-                .and_then(|(tf, p, living)| {
-                    if living.dead || p.game_mode == GameMode::Spectator {
-                        return None;
-                    }
-                    let mut eye = tf.position;
-                    eye.y += p.eye_height();
-                    Some((
-                        eye,
-                        if p.game_mode == GameMode::Creative {
-                            8.
-                        } else {
-                            6.
-                        },
-                    ))
-                })
-            else {
-                return;
-            };
-
-            let Some(bounds) = self
-                .entities
-                .collider(target_id)
-                .zip(self.entities.position(target_id))
-                .map(|(c, pos)| c.bounding_box(pos))
-            else {
-                return;
-            };
-            let closest = crate::core::Vec3::new(
-                eye.x.clamp(bounds.min_x, bounds.max_x),
-                eye.y.clamp(bounds.min_y, bounds.max_y),
-                eye.z.clamp(bounds.min_z, bounds.max_z),
-            );
-            if eye.distance_squared(closest) < range * range {
+            if self.in_interaction_range(entity_id, target_id) {
                 self.mount_vehicle(entity_id, target_id);
             }
             return;
@@ -1428,6 +1432,51 @@ impl ServerLevel {
         else {
             return;
         };
+
+        if item_name == "minecraft:water_bucket"
+            && let Some(bucket_name) = mob_kind.water_bucket_item()
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            let Some(consume) = self
+                .with_player(entity_id, |p| {
+                    (!super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(held_slot)))
+                        .then_some(p.game_mode != GameMode::Creative)
+                })
+                .flatten()
+            else {
+                return;
+            };
+            let Some(living) = self
+                .entities
+                .living(target_id)
+                .filter(|l| !l.dead && l.health > 0.)
+            else {
+                return;
+            };
+            let Some(mut bucket) = ItemStack::from_name(bucket_name, 1) else {
+                return;
+            };
+            let mut data = crate::nbt::NbtCompound::new();
+            data.insert("Health", crate::nbt::NbtTag::Float(living.health));
+            bucket.components_mut().bucket_entity_data = Some(Box::new(data));
+            let leashed = self
+                .entities
+                .get_comp::<Leashable>(target_id)
+                .is_some_and(|l| l.leashed_to.is_some());
+            if self.entities.despawn(target_id) {
+                self.untrack_and_notify_removed(&target_dim, &[target_id]);
+                if leashed && let Some(lead) = ItemStack::from_name("minecraft:lead", 1) {
+                    self.spawn_item_entity_in(&target_dim, lead, target_pos, 10);
+                }
+                self.exchange_bucket(entity_id, held_slot, bucket, consume);
+            }
+            return;
+        }
 
         // 0c. Tamed Wolf/Cat sitting toggle (empty hand or non-taming item by owner).
         let player_uuid = self.entities.uuid(entity_id);

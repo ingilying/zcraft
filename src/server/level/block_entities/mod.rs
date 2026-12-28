@@ -127,7 +127,11 @@ impl ServerLevel {
         !ev.cancelled
     }
 
-    async fn viewer_container_ids(&self, dim: &str, pos: BlockPos) -> Vec<(EntityId, i32)> {
+    pub(in crate::server::level) async fn viewer_container_ids(
+        &self,
+        dim: &str,
+        pos: BlockPos,
+    ) -> Vec<(EntityId, i32)> {
         let mut out = Vec::new();
         for (ident, player) in self
             .entities

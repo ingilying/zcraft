@@ -77,7 +77,31 @@ pub enum MobKind {
     Generic(EggSpecies),
 }
 
+const WATER_BUCKET_MOBS: &[(&str, &str)] = &[
+    ("minecraft:cod", "minecraft:cod_bucket"),
+    ("minecraft:salmon", "minecraft:salmon_bucket"),
+    ("minecraft:tropical_fish", "minecraft:tropical_fish_bucket"),
+    ("minecraft:pufferfish", "minecraft:pufferfish_bucket"),
+    ("minecraft:axolotl", "minecraft:axolotl_bucket"),
+    ("minecraft:tadpole", "minecraft:tadpole_bucket"),
+];
+
 impl MobKind {
+    pub(crate) fn from_water_bucket(item: &str) -> Option<Self> {
+        let (entity, _) = WATER_BUCKET_MOBS
+            .iter()
+            .find(|(_, bucket)| *bucket == item)?;
+        Self::from_saved_name(entity)
+    }
+
+    pub(crate) fn water_bucket_item(self) -> Option<&'static str> {
+        let name = self.entity_type_name();
+        WATER_BUCKET_MOBS
+            .iter()
+            .find(|(entity, _)| *entity == name)
+            .map(|(_, item)| *item)
+    }
+
     pub fn from_spawn_egg(item: &str) -> Option<Self> {
         if !item.ends_with("_spawn_egg") {
             return None;

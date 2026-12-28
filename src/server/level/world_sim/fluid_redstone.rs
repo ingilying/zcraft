@@ -993,15 +993,14 @@ impl ServerLevel {
             .map(ToString::to_string)
             .unwrap_or_default();
 
-        if is_dispenser
-            && matches!(
-                item_name.as_str(),
-                "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
-            )
-            && let Some(name) = self
-                .apply_bucket(None, dim, &item_name, target_bp, dir)
-                .await
+        let result = if is_dispenser
+            && let Some(bucket) = super::Bucket::from_item(&item_name, &dispensed)
         {
+            self.apply_bucket(None, dim, bucket, target_bp, dir).await
+        } else {
+            None
+        };
+        if let Some(name) = result {
             let stack = crate::entity::ItemStack::from_name(name, 1).expect("registered bucket");
             // Replace the source slot when exhausted. With stacked empty buckets
             // insert the filled result into the first free slot or eject it.
@@ -1013,12 +1012,15 @@ impl ServerLevel {
             } else {
                 self.spawn_item_entity_in(dim, stack, spawn_pos, 10);
             }
-            self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
-                .await;
-            return;
         }
         self.write_block_entity(dim, pos, crate::world::BlockEntity::Chest { items })
             .await;
+        for (id, _) in self.viewer_container_ids(dim, pos).await {
+            self.sync_menu_content(id).await;
+        }
+        if result.is_some() {
+            return;
+        }
         if is_dispenser {
             match item_name.as_str() {
                 "minecraft:tnt" => {

@@ -2,6 +2,8 @@
 //! World block access, neighbor tick scheduling, block entity sync, mining, placement,
 //! and fluid/redstone simulation for `ServerLevel`.
 
+mod bucket;
+pub(super) use bucket::Bucket;
 mod end_portal;
 mod falling;
 mod fluid_redstone;
