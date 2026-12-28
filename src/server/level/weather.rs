@@ -108,12 +108,26 @@ impl ServerLevel {
                     ((coord_hash(self.current_tick as i64, 1, 2, 3) % 32) as i32 - 16) as f64;
                 let offset_z =
                     ((coord_hash(self.current_tick as i64, 4, 5, 6) % 32) as i32 - 16) as f64;
-                self.strike_lightning(
-                    DIM_OVERWORLD,
-                    Vec3::new(pos.x + offset_x, pos.y, pos.z + offset_z),
-                );
+                let mut strike = Vec3::new(pos.x + offset_x, pos.y, pos.z + offset_z);
+                if let Some(y) = self.weather_surface(DIM_OVERWORLD, strike) {
+                    strike.y = f64::from(y + 1);
+                    self.strike_lightning(DIM_OVERWORLD, strike);
+                }
             }
         }
+    }
+
+    fn weather_surface(&self, dim: &str, pos: Vec3) -> Option<i32> {
+        let block = pos.block_pos();
+        let handle = self
+            .dimensions
+            .get(dim)?
+            .chunks
+            .get_loaded_sync(block.chunk_pos())?;
+        let chunk = handle.read().expect("chunk lock poisoned");
+        chunk
+            .precipitation_surface((block.x & 15) as usize, (block.z & 15) as usize)
+            .map(|(y, _, _)| y)
     }
 
     /// Strikes lightning at `pos`: spawns a `minecraft:lightning_bolt`, plays thunder, deals
@@ -127,39 +141,48 @@ impl ServerLevel {
             .ok()
             .and_then(|id| regs.entity_types.id_of(&id))
             .unwrap_or(0);
-        self.broadcast_within_range_in_dimension(
-            dim,
-            pos,
-            -1,
-            128.0 * 128.0,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity_full(
-                    eid,
-                    Uuid::new_v4(),
-                    bolt_type as i32,
-                    pos,
-                    Vec3::ZERO,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0,
-                ),
+        // The client also plays thunder when it receives a lightning entity.
+        let bolt = OutboundPacket::new(
+            ids::PLAY_CB_ADD_ENTITY,
+            encode_add_entity_full(
+                eid,
+                Uuid::new_v4(),
+                bolt_type as i32,
+                pos,
+                Vec3::ZERO,
+                0.,
+                0.,
+                0.,
+                0,
             ),
         );
-        if let Some(sound_id) =
-            GameplayTables::global().sound_event_id("minecraft:entity.lightning_bolt.thunder")
-        {
-            self.broadcast_within_range_in_dimension(
-                dim,
-                pos,
-                -1,
-                160.0 * 160.0,
+        let sound = GameplayTables::global()
+            .sound_event_id("minecraft:entity.lightning_bolt.thunder")
+            .map(|id| {
                 OutboundPacket::new(
                     ids::PLAY_CB_SOUND,
-                    encode_sound(sound_id, 0, pos, 10.0, 0.9, self.current_tick as i64),
-                ),
-            );
+                    encode_sound(id, 0, pos, 10., 0.9, self.current_tick as i64),
+                )
+            });
+        for (ident, tf) in self
+            .entities
+            .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
+            .iter()
+        {
+            let distance = tf.position.distance_squared(pos);
+            if ident.dimension != dim
+                || distance > 160. * 160.
+                || self
+                    .weather_surface(dim, tf.position)
+                    .is_some_and(|y| tf.position.y < f64::from(y))
+            {
+                continue;
+            }
+            if distance <= 128. * 128. {
+                self.send_to(ident.id, bolt.clone());
+            } else if let Some(packet) = &sound {
+                self.send_to(ident.id, packet.clone());
+            }
         }
 
         let nearby: Vec<(EntityId, Option<MobKind>, Vec3)> = self
