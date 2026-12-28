@@ -385,6 +385,7 @@ fn apply_nether_vegetation_with_radius(
     let present = super::overworld_decor::BiomeMask::from_grid(grid);
     let mut world = NetherGrid::new(seed, center_pos, min_y, height, grid);
 
+    let warped = biome_id("minecraft:warped_forest");
     let has_crimson = present.contains(b.crimson_forest_biome);
     let has_fire_biome = has_crimson || present.contains(b.nether_wastes_biome);
 
@@ -481,7 +482,7 @@ fn apply_nether_vegetation_with_radius(
                 }
             }
 
-            if !has_crimson {
+            if !has_crimson && !present.contains(warped) {
                 continue;
             }
 
@@ -527,8 +528,9 @@ fn apply_nether_vegetation_with_radius(
                 }
             }
             for (x, y, z) in fungi_positions {
-                if world.get_biome(x, y, z) == b.crimson_forest_biome {
-                    place_huge_crimson_fungus(&mut world, &mut rng, b, x, y, z, height);
+                let biome = world.get_biome(x, y, z);
+                if biome == b.crimson_forest_biome || biome == warped {
+                    place_huge_fungus(&mut world, &mut rng, b, x, y, z, height);
                 }
             }
 
@@ -744,7 +746,7 @@ fn try_place_hat_vines(
     }
 }
 
-fn place_huge_crimson_fungus(
+fn place_huge_fungus(
     world: &mut NetherGrid<'_>,
     rng: &mut WorldgenRandom,
     b: &NetherBlocks,
@@ -753,7 +755,17 @@ fn place_huge_crimson_fungus(
     oz: i32,
     gen_depth: i32,
 ) {
-    if world.get(ox, oy - 1, oz) != b.crimson_nylium {
+    let warped = world.get_biome(ox, oy, oz) == biome_id("minecraft:warped_forest");
+    let (soil, stem, hat) = if warped {
+        (
+            b.warped_nylium,
+            st("minecraft:warped_stem"),
+            st("minecraft:warped_wart_block"),
+        )
+    } else {
+        (b.crimson_nylium, b.crimson_stem, b.nether_wart_block)
+    };
+    if world.get(ox, oy - 1, oz) != soil {
         return;
     }
     let mut total_height = next_inclusive(rng, 4, 13);
@@ -778,10 +790,10 @@ fn place_huge_crimson_fungus(
                 if b.can_fungus_replace_non_plant(world.get(px, py, pz)) {
                     if corner {
                         if rng.next_f32() < 0.1 {
-                            world.set(px, py, pz, b.crimson_stem);
+                            world.set(px, py, pz, stem);
                         }
                     } else {
-                        world.set(px, py, pz, b.crimson_stem);
+                        world.set(px, py, pz, stem);
                     }
                 }
             }
@@ -819,11 +831,11 @@ fn place_huge_crimson_fungus(
                 }
                 if is_hat_bottom {
                     if !inside {
-                        if world.get(px, py - 1, pz) == b.nether_wart_block {
-                            world.set(px, py, pz, b.nether_wart_block);
+                        if world.get(px, py - 1, pz) == hat {
+                            world.set(px, py, pz, hat);
                         } else if rng.next_f32() < 0.15 {
-                            world.set(px, py, pz, b.nether_wart_block);
-                            if rng.next_u32_bounded(11) == 0 {
+                            world.set(px, py, pz, hat);
+                            if !warped && rng.next_u32_bounded(11) == 0 {
                                 try_place_hat_vines(world, rng, b, px, py, pz);
                             }
                         }
@@ -839,8 +851,8 @@ fn place_huge_crimson_fungus(
                     if rng.next_f32() < decor_p {
                         world.set(px, py, pz, b.shroomlight);
                     } else if rng.next_f32() < hat_p {
-                        world.set(px, py, pz, b.nether_wart_block);
-                        if rng.next_f32() < vine_p {
+                        world.set(px, py, pz, hat);
+                        if !warped && rng.next_f32() < vine_p {
                             try_place_hat_vines(world, rng, b, px, py, pz);
                         }
                     }
