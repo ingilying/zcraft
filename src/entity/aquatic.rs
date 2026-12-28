@@ -111,6 +111,10 @@ pub(crate) struct AquaticMob {
     pub variant: i32,
     pub age_locked: bool,
     pub tadpole_ticks: i32,
+    pub hunting_cooldown: i64,
+    pub puff: u8,
+    inflate: u8,
+    deflate: u8,
 }
 
 impl AquaticMob {
@@ -119,6 +123,44 @@ impl AquaticMob {
             variant: i32::from(kind.entity_type_name() == "minecraft:salmon"),
             ..Self::default()
         }
+    }
+
+    pub fn supports(kind: MobKind) -> bool {
+        kind.water_bucket_item().is_some() || kind.entity_type_name() == "minecraft:frog"
+    }
+
+    pub fn tick_puff(&mut self, scared: bool) -> bool {
+        let old = self.puff;
+        if scared {
+            self.deflate = 0;
+            self.inflate = self.inflate.saturating_add(1);
+            if self.puff == 0 {
+                self.puff = 1;
+            } else if self.inflate > 40 {
+                self.puff = 2;
+            }
+        } else {
+            self.inflate = 0;
+            if self.puff == 2 && self.deflate > 60 {
+                self.puff = 1;
+            } else if self.puff == 1 && self.deflate > 100 {
+                self.puff = 0;
+            }
+            self.deflate = self.deflate.saturating_add(1);
+        }
+        old != self.puff
+    }
+
+    pub fn collider(&self, kind: MobKind, baby: bool) -> Collider {
+        let mut collider = Collider::for_mob(kind, baby);
+        let scale = match kind.entity_type_name() {
+            "minecraft:salmon" => (self.variant + 1) as f64 * 0.5,
+            "minecraft:pufferfish" => [0.5, 0.7, 1.0][self.puff as usize],
+            _ => 1.,
+        };
+        collider.half_width *= scale;
+        collider.height *= scale;
+        collider
     }
 
     pub fn capture(
@@ -142,6 +184,9 @@ impl AquaticMob {
             }
             "minecraft:axolotl" => {
                 variants.set(AXOLOTL, self.variant);
+                if self.hunting_cooldown > 0 {
+                    tag.insert("HuntingCooldown", NbtTag::Long(self.hunting_cooldown));
+                }
             }
             _ => {}
         }
@@ -176,6 +221,10 @@ impl AquaticMob {
                     | (variants.get(COLOR).unwrap_or_default() << 24)
             }
             "minecraft:axolotl" => {
+                fish.hunting_cooldown = data
+                    .and_then(|d| d.get_long("HuntingCooldown"))
+                    .unwrap_or_default()
+                    .max(0);
                 fish.variant = variants.get(AXOLOTL).unwrap_or_default();
                 if let Some(age) = builder.get_mut::<&mut Ageable>() {
                     age.age_ticks = ticks;
@@ -200,19 +249,22 @@ impl AquaticMob {
 
     fn install(self, builder: &mut hecs::EntityBuilder, kind: MobKind) {
         let baby = builder.get::<&Ageable>().is_some_and(|age| age.is_baby);
-        let mut collider = Collider::for_mob(kind, baby);
-        if kind.entity_type_name() == "minecraft:salmon" {
-            let scale = (self.variant + 1) as f64 * 0.5;
-            collider.half_width *= scale;
-            collider.height *= scale;
-        }
-        builder.add(collider);
+        builder.add(self.collider(kind, baby));
         builder.add(self);
     }
 
     pub fn save(&self, kind: MobKind, tag: &mut NbtCompound) {
         if let Some(name) = &self.name {
             tag.insert("CustomName", NbtTag::String(name.clone()));
+        }
+        if kind.entity_type_name() == "minecraft:frog" {
+            return;
+        }
+        if kind.entity_type_name() == "minecraft:pufferfish" {
+            tag.insert("PuffState", NbtTag::Int(self.puff.into()));
+        }
+        if self.hunting_cooldown > 0 {
+            tag.insert("ZCraftHuntingCooldown", NbtTag::Long(self.hunting_cooldown));
         }
         tag.insert("FromBucket", NbtTag::Byte(self.from_bucket.into()));
         match kind.entity_type_name() {
@@ -238,6 +290,11 @@ impl AquaticMob {
             .get_string("CustomName")
             .or_else(|| tag.get_compound("CustomName")?.get_string("text"))
             .map(str::to_owned);
+        fish.hunting_cooldown = tag
+            .get_long("ZCraftHuntingCooldown")
+            .unwrap_or_default()
+            .max(0);
+        fish.puff = tag.get_int("PuffState").unwrap_or_default().clamp(0, 2) as u8;
         fish.age_locked = tag.get_byte("AgeLocked").unwrap_or(0) != 0;
         fish.from_bucket = tag.get_byte("FromBucket").unwrap_or(0) != 0;
         match kind.entity_type_name() {
@@ -261,4 +318,25 @@ impl AquaticMob {
         }
         fish.install(builder, kind);
     }
+}
+
+#[test]
+fn pufferfish_thresholds_match_paper() {
+    let mut fish = AquaticMob::default();
+    assert!(fish.tick_puff(true));
+    for _ in 1..40 {
+        assert!(!fish.tick_puff(true));
+    }
+    assert!(fish.tick_puff(true));
+    assert_eq!(fish.puff, 2);
+    for _ in 0..61 {
+        assert!(!fish.tick_puff(false));
+    }
+    assert!(fish.tick_puff(false));
+    assert_eq!(fish.puff, 1);
+    for _ in 62..101 {
+        assert!(!fish.tick_puff(false));
+    }
+    assert!(fish.tick_puff(false));
+    assert_eq!(fish.puff, 0);
 }

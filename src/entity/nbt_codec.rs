@@ -271,7 +271,7 @@ pub fn entity_from_nbt(
     if is_baby && let Some(collider) = out.get_mut::<&mut Collider>() {
         *collider = Collider::for_mob(mob_kind, true);
     }
-    if mob_kind.water_bucket_item().is_some() {
+    if super::aquatic::AquaticMob::supports(mob_kind) {
         super::aquatic::AquaticMob::load(out, mob_kind, tag);
     }
     if let Some(tame) = out.get_mut::<&mut Tameable>() {

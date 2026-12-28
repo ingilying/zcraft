@@ -74,6 +74,9 @@ pub(crate) fn aquatic_metadata(
     if fish.name.is_some() {
         entries.push((DATA_CUSTOM_NAME, OptionalComponent(fish.name.clone())));
     }
+    if kind.entity_type_name() == "minecraft:frog" {
+        return;
+    }
     // AbstractFish starts after Mob. Axolotl inherits two AgeableMob fields
     // and has a playing-dead flag between variant and from-bucket.
     if kind.entity_type_name() == "minecraft:axolotl" {
@@ -86,6 +89,7 @@ pub(crate) fn aquatic_metadata(
             "minecraft:salmon" | "minecraft:tropical_fish" => {
                 entries.push((17, VarInt(fish.variant)))
             }
+            "minecraft:pufferfish" => entries.push((17, VarInt(fish.puff.into()))),
             "minecraft:tadpole" => entries.push((17, Boolean(fish.age_locked))),
             _ => {}
         }

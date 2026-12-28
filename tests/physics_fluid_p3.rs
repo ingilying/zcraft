@@ -1042,3 +1042,91 @@ async fn unlocked_axolotl_grows_after_release() {
     }
     assert_eq!(level.mob_is_baby(fish), Some(false));
 }
+
+#[tokio::test]
+async fn tadpole_becomes_one_persistent_named_frog() {
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Grow");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    level
+        .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+        .await;
+    equip_bucket(&mut level, "minecraft:tadpole_bucket");
+    level.with_player_mut(1, |p| {
+        let mut data = NbtCompound::new();
+        data.insert("Age", NbtTag::Int(23998));
+        let comp = p.inventory.get_mut(36).unwrap().components_mut();
+        comp.bucket_entity_data = Some(Box::new(data));
+        comp.custom_name = Some("Bean".into());
+    });
+    use_bucket(&handle, 1, 0., 90.);
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .find_mobs_by_kind(MobKind::from_spawn_egg("minecraft:tadpole_spawn_egg").unwrap())
+            .is_empty()
+    );
+    let frogs =
+        level.find_mobs_by_kind(MobKind::from_spawn_egg("minecraft:frog_spawn_egg").unwrap());
+    assert_eq!(frogs.len(), 1);
+    let tag = level.entity_to_nbt(frogs[0]).unwrap();
+    assert_eq!(tag.get_string("CustomName"), Some("Bean"));
+    assert_eq!(tag.get_byte("PersistenceRequired"), Some(1));
+}
+
+#[tokio::test]
+async fn axolotls_return_water_buckets_and_cannot_breed_on_cooldown() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Breed");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    let kind = MobKind::from_spawn_egg("minecraft:axolotl_spawn_egg").unwrap();
+    let a = level.spawn_mob(kind, Vec3::new(2., 70., 0.5)).unwrap();
+    let b = level.spawn_mob(kind, Vec3::new(3., 70., 0.5)).unwrap();
+    for (target_id, expected) in [
+        (a, "minecraft:water_bucket"),
+        (b, "minecraft:water_bucket"),
+        (a, "minecraft:tropical_fish_bucket"),
+    ] {
+        equip_bucket(&mut level, "minecraft:tropical_fish_bucket");
+        handle.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id,
+            hand: 0,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.with_player(1, |p| p.inventory.get(36).clone()),
+            ItemStack::from_name(expected, 1)
+        );
+    }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 3);
+    for id in [a, b] {
+        assert!((5997..=6000).contains(&level.entity_to_nbt(id).unwrap().get_int("Age").unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn pufferfish_ignore_creative_and_inflate_near_survival_players() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Puff");
+    level.tick().await;
+    level
+        .set_world_block(OUTPUT.offset(0, -1, 0), block("minecraft:stone"))
+        .await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    let kind = MobKind::from_spawn_egg("minecraft:pufferfish_spawn_egg").unwrap();
+    let id = level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
+    for (mode, expected) in [(GameMode::Creative, 0), (GameMode::Survival, 1)] {
+        level.with_player_mut(1, |p| p.game_mode = mode);
+        level.tick().await;
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_int("PuffState"),
+            Some(expected)
+        );
+    }
+}

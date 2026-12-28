@@ -701,6 +701,17 @@ impl ServerLevel {
         if !self.can_spawn_at(dim_id, position) {
             return None;
         }
+        Some(self.insert_mob(dim_id, mob_kind, position, initialize))
+    }
+
+    // New spawns check the cap first. A conversion already owns a chunk slot.
+    fn insert_mob(
+        &mut self,
+        dim_id: &str,
+        mob_kind: MobKind,
+        position: Vec3,
+        initialize: impl FnOnce(&mut hecs::EntityBuilder),
+    ) -> EntityId {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let uuid = Uuid::new_v4();
         self.entities.with_spawn_builder(id, uuid, |builder| {
@@ -708,7 +719,7 @@ impl ServerLevel {
             initialize(builder);
         });
         self.track_spawned_entity(dim_id, id);
-        Some(id)
+        id
     }
 
     /// Equips a mob and immediately switches a skeleton between bow and melee behavior.
@@ -953,6 +964,8 @@ impl ServerLevel {
         self.path_queue.begin(self.ai_budget.max_path_searches);
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
         let mut grown_axolotls = Vec::new();
+        let mut tadpoles = Vec::new();
+        let mut puffers = Vec::new();
         for (mob_id, mob_handle) in active_mobs {
             let (
                 mob_kind,
@@ -1013,16 +1026,29 @@ impl ServerLevel {
                 if combat.hurt_by_ticks == 0 {
                     combat.hurt_by_target = None;
                 }
-                if let Some(fish) = aquatic
-                    && !fish.age_locked
-                {
-                    if let Some(age) = age.as_deref_mut() {
-                        age.age_ticks -= age.age_ticks.signum();
-                        if age.is_baby && age.age_ticks == 0 {
-                            grown_axolotls.push(mob_id);
+                if let Some(fish) = aquatic {
+                    if core.mob_kind.entity_type_name() == "minecraft:pufferfish" {
+                        puffers.push((
+                            mob_id,
+                            ident.dimension.clone(),
+                            collider.bounding_box(tf.position),
+                        ));
+                    }
+                    if fish.hunting_cooldown > 0 {
+                        fish.hunting_cooldown -= 1;
+                    }
+                    if !fish.age_locked {
+                        if let Some(age) = age.as_deref_mut() {
+                            age.age_ticks -= age.age_ticks.signum();
+                            if age.is_baby && age.age_ticks == 0 {
+                                grown_axolotls.push(mob_id);
+                            }
+                        } else if core.mob_kind.entity_type_name() == "minecraft:tadpole" {
+                            fish.tadpole_ticks = fish.tadpole_ticks.saturating_add(1);
+                            if fish.tadpole_ticks >= 24000 {
+                                tadpoles.push(mob_id);
+                            }
                         }
-                    } else if core.mob_kind.entity_type_name() == "minecraft:tadpole" {
-                        fish.tadpole_ticks = fish.tadpole_ticks.saturating_add(1);
                     }
                 }
                 let panic_ticks = if let Some(age) = age {
@@ -1968,6 +1994,59 @@ impl ServerLevel {
             self.set_mob_baby(id, false);
         }
 
+        for id in tadpoles {
+            self.grow_tadpole(id);
+        }
+        for (id, dim, bb) in puffers {
+            let area = crate::core::Aabb::new(
+                bb.min_x - 2.,
+                bb.min_y - 2.,
+                bb.min_z - 2.,
+                bb.max_x + 2.,
+                bb.max_y + 2.,
+                bb.max_z + 2.,
+            );
+            let scared = self
+                .entities
+                .query::<(
+                    &EntityIdentity,
+                    &Transform,
+                    &Collider,
+                    &LivingStats,
+                    Option<&PlayerState>,
+                    Option<&MobCore>,
+                )>()
+                .iter()
+                .any(|(ident, tf, collider, living, player, mob)| {
+                    ident.id != id
+                        && ident.dimension == dim
+                        && !living.dead
+                        && area.intersects(&collider.bounding_box(tf.position))
+                        && !player.is_some_and(|p| {
+                            matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                        })
+                        && !mob.is_some_and(|m| {
+                            crate::core::TagRegistry::global().has_entity_tag(
+                                "minecraft:not_scary_for_pufferfish",
+                                m.mob_kind.entity_type_name(),
+                            )
+                        })
+                });
+            if let Some((fish, core, collider)) = self.entities.query_one_mut::<(
+                &mut crate::entity::aquatic::AquaticMob,
+                &MobCore,
+                &mut Collider,
+            )>(id)
+                && fish.tick_puff(scared)
+            {
+                *collider = fish.collider(core.mob_kind, false);
+                metadata_broadcasts.push((
+                    dim,
+                    id,
+                    vec![(17, EntityDataValue::VarInt(fish.puff.into()))],
+                ));
+            }
+        }
         // Apply deferred side effects
         for (dim, eid, entries) in metadata_broadcasts {
             if let Ok(body) = encode_set_entity_data(eid, &entries) {
@@ -2377,6 +2456,43 @@ impl ServerLevel {
                 false,
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
+        }
+    }
+
+    fn grow_tadpole(&mut self, id: EntityId) {
+        use crate::entity::aquatic::AquaticMob;
+        let Some(kind) = MobKind::from_spawn_egg("minecraft:frog_spawn_egg") else {
+            return;
+        };
+        let Some((ident, tf, fish, velocity, living)) = self.entities.query_one_mut::<(
+            &EntityIdentity,
+            &Transform,
+            &AquaticMob,
+            &Velocity,
+            &LivingStats,
+        )>(id) else {
+            return;
+        };
+        if living.dead {
+            return;
+        }
+        let (dim, pos, name, motion) = (
+            ident.dimension.clone(),
+            tf.position,
+            fish.name.clone(),
+            velocity.0,
+        );
+        // Release the old entity's chunk slot before creating the replacement.
+        if self.entities.despawn(id) {
+            self.untrack_and_notify_removed(&dim, &[id]);
+            self.insert_mob(&dim, kind, pos, |builder| {
+                builder
+                    .get_mut::<&mut MobCore>()
+                    .unwrap()
+                    .persistence_required = true;
+                builder.get_mut::<&mut AquaticMob>().unwrap().name = name;
+                builder.add(Velocity(motion));
+            });
         }
     }
 

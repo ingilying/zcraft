@@ -1563,8 +1563,29 @@ impl ServerLevel {
         }
 
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
-        if !is_baby && mob_kind.tempt_item_names().contains(&item_name) {
-            self.consume_held_item(entity_id, held_slot);
+        let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
+            && item_name == "minecraft:tropical_fish_bucket";
+        if !is_baby && (axolotl_food || mob_kind.tempt_item_names().contains(&item_name)) {
+            if axolotl_food {
+                if !matches!(hand, 0 | 1)
+                    || !self.can_act(entity_id)
+                    || !self.in_interaction_range(entity_id, target_id)
+                    || !self
+                        .entities
+                        .get_comp::<Ageable>(target_id)
+                        .is_some_and(|age| age.age_ticks == 0 && age.love_ticks == 0)
+                    || self.with_player(entity_id, |p| {
+                        super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(held_slot))
+                    }) != Some(false)
+                {
+                    return;
+                }
+                let survival = self.with_player(entity_id, |p| p.game_mode != GameMode::Creative)
+                    == Some(true);
+                self.replace_bucket_item(entity_id, held_slot, survival, "minecraft:water_bucket");
+            } else {
+                self.consume_held_item(entity_id, held_slot);
+            }
             if let Some((core, age)) = self
                 .entities
                 .query_one_mut::<(&mut MobCore, &mut Ageable)>(target_id)
@@ -1583,15 +1604,22 @@ impl ServerLevel {
                         && tf.position.distance_squared(target_pos) <= 64.0
                         && core.mob_kind == mob_kind
                         && !age.is_baby
+                        && (!axolotl_food || age.age_ticks == 0)
                         && age.love_ticks > 0
                 })
                 .map(|(ident, _, _, _)| ident.id);
             if let Some(pid) = partner_id {
                 if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(pid) {
                     age.love_ticks = 0;
+                    if axolotl_food {
+                        age.age_ticks = 6000;
+                    }
                 }
                 if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id) {
                     age.love_ticks = 0;
+                    if axolotl_food {
+                        age.age_ticks = 6000;
+                    }
                 }
                 self.spawn_baby_mob(&target_dim, mob_kind, target_pos);
                 self.spawn_experience_orbs(&target_dim, target_pos, 3);

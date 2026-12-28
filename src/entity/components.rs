@@ -680,8 +680,10 @@ pub fn build_mob_entity(
             off_hand: ItemStack::empty(),
         });
     }
-    if mob_kind.water_bucket_item().is_some() {
-        builder.add(super::aquatic::AquaticMob::new(mob_kind));
+    if super::aquatic::AquaticMob::supports(mob_kind) {
+        let fish = super::aquatic::AquaticMob::new(mob_kind);
+        builder.add(fish.collider(mob_kind, false));
+        builder.add(fish);
     }
     if mob_has_ageable(mob_kind) {
         builder.add(Ageable::default());
