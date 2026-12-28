@@ -589,7 +589,10 @@ impl ServerLevel {
 
         if survival && previous_block != 0 {
             if let Some(living) = self.entities.living_mut(entity_id) {
-                let _ = crate::entity::hunger::add_exhaustion(living, 0.005);
+                crate::entity::hunger::add_exhaustion(
+                    living,
+                    crate::entity::hunger::EXHAUSTION_MINE,
+                );
             }
             if let Some(block_name) = GameRegistries::global().block_name_from_state(previous_block)
             {

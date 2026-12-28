@@ -71,7 +71,7 @@ mod tests {
         let living = entities.living_mut(1).unwrap();
         living.food = 0;
         let health = living.health;
-        let effects = survival::advance(&mut entities);
+        let effects = survival::advance(&mut entities, 2, 0);
         assert_eq!(effects.players, 2);
         assert_eq!(
             (effects.overworld_players, effects.overworld_sleeping_ready),
@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(effects.sleeping_ids, [1]);
         assert_eq!(effects.starve_ids, [1]);
         assert_eq!(entities.living_mut(1).unwrap().health, health);
-        assert!(survival::advance(&mut entities).starve_ids.is_empty());
+        assert!(survival::advance(&mut entities, 2, 0).starve_ids.is_empty());
     }
 
     #[test]

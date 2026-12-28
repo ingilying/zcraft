@@ -23,7 +23,13 @@ pub(in crate::server::level) struct SurvivalEffects {
     pub players: usize,
 }
 
-pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalEffects {
+/// `difficulty` is the vanilla difficulty ID and `tick` the level tick, both needed by
+/// `FoodData.tick` (peaceful drops, starvation thresholds) and `ServerPlayer.tickRegeneration`.
+pub(in crate::server::level) fn advance(
+    entities: &mut EntityStore,
+    difficulty: u8,
+    tick: u64,
+) -> SurvivalEffects {
     let mut out = SurvivalEffects::default();
     for (ident, tf, living, player, using) in entities.query_mut::<(
         &EntityIdentity,
@@ -90,8 +96,10 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
                     && let Some(name) =
                         crate::core::GameplayTables::global().mob_effect_name(effect.effect_id)
                 {
+                    // HungerMobEffect overrides shouldApplyEffectTickThisTick to every tick.
+                    let every_tick = name == "minecraft:hunger";
                     let interval = (50 >> effect.amplifier.clamp(0, 6)).max(1);
-                    if effect.duration % interval == 0 {
+                    if every_tick || effect.duration % interval == 0 {
                         out.periodic_effects
                             .push((id, name.to_owned(), effect.amplifier));
                     }
@@ -176,28 +184,21 @@ pub(in crate::server::level) fn advance(entities: &mut EntityStore) -> SurvivalE
             }
         }
 
-        let mut health_changed = false;
-        while living.exhaustion >= hunger::EXHAUSTION_THRESHOLD {
-            hunger::add_exhaustion(living, 0.0);
+        // FoodData.tick: one exhaustion drop, then regen or starvation.
+        let mut health_changed = hunger::tick_exhaustion(living, difficulty);
+        if difficulty == hunger::DIFFICULTY_PEACEFUL
+            && tick.is_multiple_of(20)
+            && hunger::tick_peaceful_regen(living)
+        {
             health_changed = true;
         }
-        if let Some(interval) = hunger::regen_interval(living.food, living.saturation) {
-            player.regen_timer = player.regen_timer.saturating_add(1);
-            if player.regen_timer >= interval {
-                player.regen_timer = 0;
-                if living.health < living.max_health && living.health > 0.0 {
-                    living.health = (living.health + 1.0).min(living.max_health);
-                    hunger::add_exhaustion(living, 6.0);
-                    health_changed = true;
-                }
-            }
-        } else {
-            player.regen_timer = 0;
+        if hunger::tick_regen(living, &mut player.regen_timer) {
+            health_changed = true;
         }
-        if hunger::should_starve(living, &mut player.starve_timer) && living.health > 1.0 {
+        if hunger::tick_starvation(living, &mut player.starve_timer, difficulty) {
             out.starve_ids.push(id);
         }
-        if living.food <= 6 && player.sprinting {
+        if living.food <= hunger::SPRINT_LEVEL && player.sprinting {
             player.sprinting = false;
             out.pose_updates.push(id);
         }

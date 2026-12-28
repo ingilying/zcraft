@@ -204,6 +204,7 @@ pub enum DamageKind {
     Fall,
     Melee,
     Generic,
+    Starve,
     Drown,
     Lava,
     InFire,

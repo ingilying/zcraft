@@ -1124,7 +1124,11 @@ impl ServerLevel {
             overworld_players,
             overworld_sleeping_ready,
             players,
-        } = advance(&mut self.entities);
+        } = advance(
+            &mut self.entities,
+            self.level_data.difficulty,
+            self.current_tick,
+        );
         self.update_swimming(&mut pose_updates);
         self.profile.count(super::TickPhase::Survival, players);
 
@@ -1197,8 +1201,15 @@ impl ServerLevel {
                 }
                 "minecraft:wither" => wither_targets.push((id, amplifier)),
                 "minecraft:hunger" => {
-                    if let Some(living) = self.entities.living_mut(id) {
-                        crate::entity::hunger::add_exhaustion(living, 0.5);
+                    let exhausts = self.entities.player(id).is_some_and(|p| {
+                        matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                    });
+                    if exhausts && let Some(living) = self.entities.living_mut(id) {
+                        crate::entity::hunger::add_exhaustion(
+                            living,
+                            crate::entity::hunger::EXHAUSTION_HUNGER_EFFECT
+                                * (amplifier + 1) as f32,
+                        );
                     }
                 }
                 _ => {}
@@ -1259,7 +1270,7 @@ impl ServerLevel {
             self.broadcast_player_equipment(id);
         }
         for id in starve_ids {
-            self.hurt(id, None, crate::api::DamageKind::Generic, 1.0);
+            self.hurt(id, None, crate::api::DamageKind::Starve, 1.0);
         }
         for id in pose_updates {
             if let Some(entries) = self.player_pose_entries(id) {

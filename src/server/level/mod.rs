@@ -1661,12 +1661,12 @@ impl ServerLevel {
             if is_survival {
                 let horiz_dist = ((ev.to.x - from.x).powi(2) + (ev.to.z - from.z).powi(2)).sqrt();
                 if sprinting && horiz_dist > 0.01 {
-                    let _ = crate::entity::hunger::add_exhaustion(living, 0.1 * horiz_dist as f32);
+                    crate::entity::hunger::add_exhaustion(living, 0.1 * horiz_dist as f32);
                 } else if in_water && horiz_dist > 0.01 {
-                    let _ = crate::entity::hunger::add_exhaustion(living, 0.01 * horiz_dist as f32);
+                    crate::entity::hunger::add_exhaustion(living, 0.01 * horiz_dist as f32);
                 }
                 if ev.to.y - from.y > 0.2 && !on_ground {
-                    let _ = crate::entity::hunger::add_exhaustion(
+                    crate::entity::hunger::add_exhaustion(
                         living,
                         if sprinting { 0.2 } else { 0.05 },
                     );

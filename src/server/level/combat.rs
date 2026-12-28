@@ -307,7 +307,7 @@ impl ServerLevel {
         };
         let smash = held_name == "minecraft:mace" && fall_distance > 1.5 && !player.fall_flying;
         if let Some(living) = living {
-            let _ = crate::entity::hunger::add_exhaustion(living, 0.1);
+            crate::entity::hunger::add_exhaustion(living, 0.1);
         }
         if crit {
             let _ = strength;
@@ -684,6 +684,7 @@ impl ServerLevel {
                 }
             }
             DamageKind::Generic
+            | DamageKind::Starve
             | DamageKind::Cramming
             | DamageKind::Drown
             | DamageKind::OnFire
@@ -717,6 +718,7 @@ impl ServerLevel {
                 }
             }
             DamageKind::Generic => "minecraft:generic",
+            DamageKind::Starve => "minecraft:starve",
             DamageKind::Cramming => "minecraft:cramming",
             DamageKind::Drown => "minecraft:drown",
             DamageKind::Lava => "minecraft:lava",
@@ -744,7 +746,7 @@ impl ServerLevel {
         };
         let apply_damage = |living: &mut LivingStats| -> (f32, i32, f32, bool) {
             living.health = (living.health - ev_amount).max(0.0);
-            let _ = crate::entity::hunger::add_exhaustion(living, 0.1);
+            crate::entity::hunger::add_exhaustion(living, 0.1);
             if exhaustion > 0.0 {
                 living.saturation = (living.saturation - exhaustion).max(0.0);
             }
