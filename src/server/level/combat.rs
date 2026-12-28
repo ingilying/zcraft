@@ -306,9 +306,8 @@ impl ServerLevel {
                 .unwrap_or_default()
         };
         let smash = held_name == "minecraft:mace" && fall_distance > 1.5 && !player.fall_flying;
-        if let Some(living) = living {
-            crate::entity::hunger::add_exhaustion(living, 0.1);
-        }
+        let attacker_exhausts =
+            matches!(player.game_mode, GameMode::Survival | GameMode::Adventure);
         if crit {
             let _ = strength;
             self.broadcast_to_observers(
@@ -328,6 +327,13 @@ impl ServerLevel {
             .player(attacker_id)
             .is_some_and(|p| p.sprinting);
         let did_hurt = self.hurt(target_id, Some(attacker_id), DamageKind::Melee, damage);
+        // `Player.attack` charges combat exhaustion only when the strike landed.
+        if did_hurt
+            && attacker_exhausts
+            && let Some(living) = self.entities.living_mut(attacker_id)
+        {
+            crate::entity::hunger::add_exhaustion(living, crate::entity::hunger::EXHAUSTION_ATTACK);
+        }
         // Player.attack: hurt applies the default 0.4 knockback; then
         // causeExtraKnockback applies getKnockback (Knockback enchantment / 2)
         // plus 0.5 for a full-strength sprint hit along the attacker's facing.
@@ -734,22 +740,23 @@ impl ServerLevel {
             DamageKind::Explosion => "minecraft:explosion",
             DamageKind::LightningBolt => "minecraft:lightning_bolt",
         };
-        let exhaustion = self
-            .gameplay_data
-            .damage_types
-            .get(damage_type_id)
-            .map(|d| d.exhaustion)
-            .unwrap_or(0.0);
+        // `Player.actuallyHurt` adds the damage type's exhaustion for players only.
+        let exhaustion = if self.entities.player(victim_id).is_some() {
+            self.gameplay_data
+                .damage_types
+                .get(damage_type_id)
+                .map(|d| d.exhaustion)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
 
         let Some(entity_type_id) = self.entities.entity_type_id(victim_id) else {
             return DamageOutcome::Ignored;
         };
         let apply_damage = |living: &mut LivingStats| -> (f32, i32, f32, bool) {
             living.health = (living.health - ev_amount).max(0.0);
-            crate::entity::hunger::add_exhaustion(living, 0.1);
-            if exhaustion > 0.0 {
-                living.saturation = (living.saturation - exhaustion).max(0.0);
-            }
+            crate::entity::hunger::add_exhaustion(living, exhaustion);
             living.invulnerable_ticks = 10;
             (
                 living.health,
