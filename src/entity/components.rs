@@ -347,6 +347,10 @@ pub fn entity_blocks_building(
     }
 }
 
+/// Slimes and magma cubes store their actual size minus one on disk.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CubeSize(pub u8);
+
 /// Layer 2 core mob AI state present on every mob entity.
 #[derive(Debug, Clone)]
 pub struct MobCore {
@@ -664,6 +668,12 @@ pub fn build_mob_entity(
         max_health,
         ..Default::default()
     });
+    if matches!(
+        mob_kind.entity_type_name(),
+        "minecraft:slime" | "minecraft:magma_cube"
+    ) {
+        builder.add(CubeSize(1));
+    }
     builder.add(MobCore::new(mob_kind));
     builder.add(MoveIntent::default());
     builder.add(MobNavigation::default());

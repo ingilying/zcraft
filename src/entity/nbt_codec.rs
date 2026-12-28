@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::core::{BlockPos, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
+use super::components::CubeSize;
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
     ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -148,6 +149,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             NbtTag::Short(nav.repath_cooldown.min(i16::MAX as u16) as i16),
         );
     }
+    if let Some(size) = entity.get::<&CubeSize>() {
+        tag.insert("Size", NbtTag::Int(i32::from(size.0) - 1));
+    }
     if let Some(core) = entity.get::<&MobCore>() {
         if let Some(fish) = entity.get::<&super::aquatic::AquaticMob>() {
             fish.save(core.mob_kind, &mut tag);
@@ -215,6 +219,18 @@ pub fn entity_from_nbt(
     let mob_kind = MobKind::from_saved_name(type_name)?;
     build_mob_entity(out, id, uuid, dimension.to_owned(), mob_kind, pos);
 
+    if let Some(size) = out.get_mut::<&mut CubeSize>() {
+        size.0 = (tag.get_int("Size").unwrap_or_default().clamp(0, 126) + 1) as u8;
+        let scale = f64::from(size.0);
+        if let Some(col) = out.get_mut::<&mut Collider>() {
+            col.half_width *= scale;
+            col.height *= scale;
+        }
+        if let Some(living) = out.get_mut::<&mut LivingStats>() {
+            living.max_health = (scale * scale) as f32;
+            living.health = living.max_health;
+        }
+    }
     if let Some(tf) = out.get_mut::<&mut Transform>() {
         tf.yaw = yaw;
         tf.pitch = pitch;

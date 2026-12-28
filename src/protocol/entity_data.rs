@@ -61,6 +61,7 @@ pub enum EntityDataValue {
         profession: i32,
         level: i32,
     },
+    OptionalUnsignedInt(Option<i32>),
     FrogVariant(i32),
     Pose(u8),
     HumanoidArm(u8),
@@ -77,6 +78,10 @@ pub(crate) fn aquatic_metadata(
     }
     if kind.entity_type_name() == "minecraft:frog" {
         entries.push((18, EntityDataValue::FrogVariant(fish.variant)));
+        if fish.tongue_ticks > 0 {
+            entries.push((19, EntityDataValue::OptionalUnsignedInt(fish.tongue_target)));
+            entries.push((DATA_POSE, EntityDataValue::Pose(9)));
+        }
         return;
     }
     // AbstractFish starts after Mob. Axolotl inherits two AgeableMob fields
@@ -111,6 +116,7 @@ impl EntityDataValue {
             Self::OptionalBlockPos(_) => 11,
             Self::OptionalBlockState(_) => 15,
             Self::VillagerData { .. } => 18,
+            Self::OptionalUnsignedInt(_) => 19,
             Self::Pose(_) => 20,
             Self::FrogVariant(_) => 27,
             Self::HumanoidArm(_) => 42,
@@ -147,6 +153,7 @@ impl EntityDataValue {
                 w.write_varint(*profession);
                 w.write_varint(*level);
             }
+            Self::OptionalUnsignedInt(id) => w.write_varint(id.map_or(0, |v| v.wrapping_add(1))),
             Self::Pose(v) => w.write_varint(i32::from(*v)),
             Self::HumanoidArm(v) => w.write_varint(i32::from(*v)),
         }
@@ -187,6 +194,10 @@ impl EntityDataValue {
                 profession: r.read_varint()?,
                 level: r.read_varint()?,
             },
+            19 => Self::OptionalUnsignedInt(match r.read_varint()? {
+                0 => None,
+                n => Some(n.wrapping_sub(1)),
+            }),
             20 => Self::Pose(r.read_varint()?.clamp(0, 255) as u8),
             27 => Self::FrogVariant(r.read_varint()?),
             42 => Self::HumanoidArm(r.read_varint()?.clamp(0, 255) as u8),

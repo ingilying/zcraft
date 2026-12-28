@@ -1993,6 +1993,15 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if let Some(size) = self
+            .entities
+            .get_comp::<crate::entity::components::CubeSize>(target_id)
+        {
+            mob_metadata.push((
+                16,
+                crate::protocol::entity_data::EntityDataValue::VarInt(size.0.into()),
+            ));
+        }
         if let Some(mob) = mob_opt
             && let Some(fish) = self
                 .entities

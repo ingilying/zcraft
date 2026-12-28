@@ -1122,6 +1122,7 @@ impl ServerLevel {
                 {
                     self.axolotl_support(player, victim_id, &victim_dim);
                 }
+                let frog_drop = attacker_id.and_then(|id| self.frog_kill_drop(id, victim_id));
                 self.entities.despawn(victim_id);
                 self.untrack_and_notify_removed(&victim_dim, &[victim_id]);
                 if infected
@@ -1176,10 +1177,13 @@ impl ServerLevel {
                         victim_pos.x as i32,
                         victim_pos.z as i32,
                     );
-                    let drops = self
-                        .gameplay_data
-                        .loot_tables
-                        .roll_entity_drop(&key.to_string(), seed);
+                    let drops = if let Some(stack) = frog_drop {
+                        vec![stack]
+                    } else {
+                        self.gameplay_data
+                            .loot_tables
+                            .roll_entity_drop(&key.to_string(), seed)
+                    };
                     for stack in drops {
                         self.spawn_item_entity_in(&victim_dim, stack, victim_pos, 10);
                     }
@@ -1190,6 +1194,33 @@ impl ServerLevel {
         }
 
         DamageOutcome::Applied
+    }
+
+    /// Resolve the attacker-dependent branch of the vanilla cube loot tables.
+    fn frog_kill_drop(&self, attacker: EntityId, victim: EntityId) -> Option<ItemStack> {
+        if self
+            .entities
+            .get_comp::<crate::entity::components::CubeSize>(victim)?
+            .0
+            != 1
+            || self.mob_kind(attacker)?.entity_type_name() != "minecraft:frog"
+        {
+            return None;
+        }
+        let name = match self.mob_kind(victim)?.entity_type_name() {
+            "minecraft:slime" => "minecraft:slime_ball",
+            "minecraft:magma_cube" => match self
+                .entities
+                .get_comp::<crate::entity::aquatic::AquaticMob>(attacker)?
+                .variant
+            {
+                0 => "minecraft:verdant_froglight",
+                2 => "minecraft:pearlescent_froglight",
+                _ => "minecraft:ochre_froglight",
+            },
+            _ => return None,
+        };
+        ItemStack::from_name(name, 1)
     }
 
     fn axolotl_support(&mut self, player: EntityId, victim: EntityId, dim: &str) {

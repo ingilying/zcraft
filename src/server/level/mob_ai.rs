@@ -1123,6 +1123,18 @@ impl ServerLevel {
                 }
             }
 
+            if mob_kind.entity_type_name() == "minecraft:frog"
+                && self.tick_frog_hunt(
+                    mob_id,
+                    &dim_id,
+                    mob_pos,
+                    dim_cache.for_dim(&dim_id),
+                    &mut melee_attacks,
+                    &mut metadata_broadcasts,
+                )
+            {
+                continue;
+            }
             if mob_kind.entity_type_name() == "minecraft:axolotl"
                 && self.tick_axolotl(
                     mob_id,
@@ -2627,6 +2639,137 @@ impl ServerLevel {
             intent.jump = to.y > pos.y + 0.25;
         }
         true
+    }
+
+    fn tick_frog_hunt(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        cache: &mut OwnedChunkReadCache,
+        attacks: &mut Vec<(EntityId, EntityId, f32)>,
+        updates: &mut Vec<MetadataBroadcast>,
+    ) -> bool {
+        use crate::entity::{aquatic::AquaticMob, components::CubeSize};
+        use crate::protocol::entity_data::DATA_POSE;
+        let Some((frog, combat)) = self
+            .entities
+            .query_one_mut::<(&mut AquaticMob, &mut MobCombatTarget)>(id)
+        else {
+            return false;
+        };
+        if frog.tongue_ticks > 0 {
+            frog.tongue_ticks -= 1;
+            // ShootTongue: seven catch ticks followed by four recovery ticks.
+            if frog.tongue_ticks == 4
+                && let Some(target) = frog.tongue_target
+            {
+                if self
+                    .entities
+                    .get_comp::<EntityIdentity>(target)
+                    .is_some_and(|i| i.dimension == dim)
+                {
+                    attacks.push((id, target, 10.));
+                    self.frog_sound(dim, pos, "minecraft:entity.frog.eat");
+                }
+            } else if frog.tongue_ticks == 0 {
+                frog.tongue_target = None;
+                combat.target_entity = None;
+                updates.push((
+                    dim.into(),
+                    id,
+                    vec![
+                        (19, EntityDataValue::OptionalUnsignedInt(None)),
+                        (DATA_POSE, EntityDataValue::Pose(0)),
+                    ],
+                ));
+            }
+            return true;
+        }
+
+        let mut nearest = None;
+        let mut best = 100.;
+        for (ident, tf, size, core, living) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &CubeSize,
+                &MobCore,
+                &LivingStats,
+            )>()
+            .iter()
+        {
+            if size.0 != 1 || ident.dimension != dim || living.dead {
+                continue;
+            }
+            let dist = pos.distance_squared(tf.position);
+            if dist < best
+                && crate::core::TagRegistry::global()
+                    .has_entity_tag("minecraft:frog_food", core.mob_kind.entity_type_name())
+                && mob_has_line_of_sight_cached(cache, pos, tf.position)
+            {
+                nearest = Some((ident.id, tf.position));
+                best = dist;
+            }
+        }
+        let Some((frog, combat, intent)) =
+            self.entities
+                .query_one_mut::<(&mut AquaticMob, &mut MobCombatTarget, &mut MoveIntent)>(id)
+        else {
+            return false;
+        };
+        combat.target_entity = nearest.map(|(target, _)| target);
+        let Some((target, to)) = nearest else {
+            return false;
+        };
+        let length = best.sqrt().max(1e-6);
+        let dir = Vec3::new(
+            (to.x - pos.x) / length,
+            (to.y - pos.y) / length,
+            (to.z - pos.z) / length,
+        );
+        if length >= 1.75 {
+            intent.velocity = Vec3::new(dir.x * 0.2, 0., dir.z * 0.2);
+            intent.jump = to.y > pos.y + 0.25;
+            return true;
+        }
+        frog.tongue_ticks = 11;
+        frog.tongue_target = Some(target);
+        self.entities.set_velocity(
+            target,
+            Vec3::new(-dir.x * 0.75, -dir.y * 0.75, -dir.z * 0.75),
+        );
+        updates.push((
+            dim.into(),
+            id,
+            vec![
+                (19, EntityDataValue::OptionalUnsignedInt(Some(target))),
+                (DATA_POSE, EntityDataValue::Pose(9)),
+            ],
+        ));
+        self.frog_sound(dim, pos, "minecraft:entity.frog.tongue");
+        true
+    }
+
+    fn frog_sound(&self, dim: &str, pos: Vec3, name: &str) {
+        if let Some(sound) = GameplayTables::global().sound_event_id(name) {
+            let body = crate::protocol::packets::encode_sound(
+                sound,
+                6,
+                pos,
+                2.,
+                1.,
+                self.current_tick as i64,
+            );
+            self.broadcast_within_range_in_dimension(
+                dim,
+                pos,
+                -1,
+                32. * 32.,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
+        }
     }
 
     fn frog_variant(&self, dim: &str, pos: BlockPos) -> i32 {

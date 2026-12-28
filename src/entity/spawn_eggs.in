@@ -66,7 +66,7 @@
     egg!("minecraft:guardian_spawn_egg", "minecraft:guardian", Monster, 0.85, 0.85, 30.0, 6.0),
     egg!("minecraft:phantom_spawn_egg", "minecraft:phantom", Monster, 0.9, 0.5, 20.0, 2.0),
     egg!("minecraft:silverfish_spawn_egg", "minecraft:silverfish", Monster, 0.4, 0.3, 8.0, 1.0),
-    egg!("minecraft:slime_spawn_egg", "minecraft:slime", Monster, 0.52, 0.52, 20.0, 2.0),
+    egg!("minecraft:slime_spawn_egg", "minecraft:slime", Monster, 0.52, 0.52, 1.0, 2.0),
     egg!("minecraft:warden_spawn_egg", "minecraft:warden", Monster, 0.9, 2.9, 500.0, 30.0),
     egg!("minecraft:witch_spawn_egg", "minecraft:witch", Monster, 0.6, 1.95, 26.0, 2.0),
     egg!("minecraft:evoker_spawn_egg", "minecraft:evoker", Monster, 0.6, 1.95, 24.0, 2.0),

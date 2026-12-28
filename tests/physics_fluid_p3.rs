@@ -1466,3 +1466,100 @@ async fn axolotl_assist_rewards_only_nearby_player_and_caps_regeneration() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn frog_tongue_delays_the_kill_and_selects_one_variant_drop() {
+    use zcraft::nbt::NbtTag;
+    for (variant, food, drop) in [
+        (
+            "minecraft:cold",
+            "magma_cube",
+            "minecraft:verdant_froglight",
+        ),
+        (
+            "minecraft:warm",
+            "magma_cube",
+            "minecraft:pearlescent_froglight",
+        ),
+        (
+            "minecraft:temperate",
+            "magma_cube",
+            "minecraft:ochre_froglight",
+        ),
+        ("minecraft:cold", "slime", "minecraft:slime_ball"),
+    ] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&handle, 1, "Tongue");
+        level.tick().await;
+        level.set_entity_position(1, Vec3::new(8.5, 70., 1.5));
+        for x in 0..7 {
+            set(&mut level, x, 69, 1, block("minecraft:stone")).await;
+        }
+        let frog = level
+            .spawn_mob(
+                MobKind::from_spawn_egg("minecraft:frog_spawn_egg").unwrap(),
+                Vec3::new(3.5, 70., 1.5),
+            )
+            .unwrap();
+        let mut tag = level.entity_to_nbt(frog).unwrap();
+        level.remove_entity(frog);
+        tag.insert("variant", NbtTag::String(variant.into()));
+        assert!(level.spawn_entity_from_nbt(900, &tag));
+        let prey = level
+            .spawn_mob(
+                MobKind::from_spawn_egg(&format!("minecraft:{food}_spawn_egg")).unwrap(),
+                Vec3::new(4.5, 70., 1.5),
+            )
+            .unwrap();
+        level.tick().await;
+        assert_eq!(level.mob_target(900), Some(Some(prey)));
+        assert!(level.entity_velocity(prey).unwrap().x < 0.);
+        for _ in 0..6 {
+            level.tick().await;
+        }
+        assert!(level.has_entity(prey));
+        level.tick().await;
+        assert!(!level.has_entity(prey));
+        let expected = GameRegistries::global().item_id(drop).unwrap();
+        assert!(
+            level.any_item_entity(|e| e.stack.item_id == expected && e.stack.count == 1),
+            "{drop}"
+        );
+        assert!(!level.any_item_entity(|e| e.stack.item_id != expected));
+        for _ in 0..4 {
+            level.tick().await;
+        }
+        assert_eq!(level.mob_target(900), Some(None));
+    }
+}
+
+#[tokio::test]
+async fn frog_ignores_large_cubes_and_food_behind_a_wall() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Large");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(8.5, 70., 1.5));
+    let frog = level
+        .spawn_mob(
+            MobKind::from_spawn_egg("minecraft:frog_spawn_egg").unwrap(),
+            Vec3::new(3.5, 70., 1.5),
+        )
+        .unwrap();
+    let prey = level
+        .spawn_mob(MobKind::MagmaCube, Vec3::new(4.5, 70., 1.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(prey).unwrap();
+    level.remove_entity(prey);
+    tag.insert("Size", NbtTag::Int(1));
+    assert!(level.spawn_entity_from_nbt(900, &tag));
+    assert_eq!(level.entity_to_nbt(900).unwrap().get_int("Size"), Some(1));
+    assert_eq!(level.entity_living(900).unwrap().max_health, 4.);
+    set(&mut level, 2, 70, 1, block("minecraft:stone")).await;
+    level
+        .spawn_mob(MobKind::MagmaCube, Vec3::new(1.5, 70., 1.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(frog), Some(None));
+    assert!(level.has_entity(900));
+}
