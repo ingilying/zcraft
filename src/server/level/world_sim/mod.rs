@@ -366,6 +366,90 @@ impl ServerLevel {
     pub async fn set_world_block_in(&mut self, dim_id: &str, pos: BlockPos, block_state_id: u32) {
         self.set_world_block_in_inner(dim_id, pos, block_state_id, None)
             .await;
+        if block_state_id == 0 || crate::entity::physics::is_water(block_state_id) {
+            self.update_attachments(dim_id, pos).await;
+        }
+    }
+
+    /// Process support loss iteratively so tall plants don't recurse through block writes.
+    async fn update_attachments(&mut self, dim: &str, origin: BlockPos) {
+        use crate::core::{BlockStateTable, Vec3};
+        let regs = GameRegistries::global();
+        let table = BlockStateTable::global();
+        let mut pending = vec![origin];
+        while let Some(changed) = pending.pop() {
+            for dir in Direction::ALL {
+                let pos = changed.relative(dir);
+                let state = self.get_world_block_sync(dim, pos);
+                if state == 0 {
+                    continue;
+                }
+                let Some(name) = regs.block_name_static_from_state(state) else {
+                    continue;
+                };
+                let multiface = matches!(
+                    name,
+                    "minecraft:glow_lichen" | "minecraft:sculk_vein" | "minecraft:resin_clump"
+                );
+                if multiface {
+                    let faces = ["down", "up", "north", "south", "west", "east"];
+                    let face = faces[dir.opposite() as usize];
+                    if !table.has_property(state, face, "true") {
+                        continue;
+                    }
+                    let next = table.with_property(state, face, "false");
+                    if faces
+                        .iter()
+                        .any(|key| table.has_property(next, key, "true"))
+                    {
+                        self.set_world_block_in_inner(dim, pos, next, None).await;
+                        continue;
+                    }
+                } else {
+                    // Doors, beds and pointed dripstone have dedicated companion/update logic.
+                    if name.ends_with("_door")
+                        || name.ends_with("_bed")
+                        || name == "minecraft:pointed_dripstone"
+                    {
+                        continue;
+                    }
+                    let mut checked = false;
+                    let survives = crate::world::placement::can_survive(name, state, pos, |p| {
+                        checked |= p == changed;
+                        self.get_world_block_sync(dim, p)
+                    });
+                    if survives || !checked {
+                        continue;
+                    }
+                }
+                let replacement = if table.has_property(state, "waterlogged", "true") {
+                    regs.block_state_id("minecraft:water").unwrap()
+                } else {
+                    0
+                };
+                self.set_world_block_in_inner(dim, pos, replacement, None)
+                    .await;
+                if self.get_world_block_sync(dim, pos) == state {
+                    continue;
+                }
+                pending.push(pos);
+                if !multiface {
+                    let seed = crate::world::noise::coord_hash(
+                        self.current_tick as i64,
+                        pos.x,
+                        pos.y,
+                        pos.z,
+                    );
+                    for stack in self.gameplay_data.loot_tables.roll_block_drop(name, seed) {
+                        self.spawn_block_drop(
+                            dim,
+                            stack,
+                            Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     async fn set_world_block_in_inner(

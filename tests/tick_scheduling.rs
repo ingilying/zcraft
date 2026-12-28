@@ -555,3 +555,27 @@ async fn scheduled_fire_spreads_east_into_planks() {
     }
     panic!("fire did not reach adjacent planks");
 }
+
+#[tokio::test]
+async fn removing_support_updates_only_the_affected_lichen_face() {
+    let (mut level, _handle) = make_in_memory_level();
+    let regs = GameRegistries::global();
+    let table = BlockStateTable::global();
+    let pos = BlockPos::new(15, 1, 8);
+    let east = pos.offset(1, 0, 0);
+    let floor = pos.offset(0, -1, 0);
+    for support in [east, floor] {
+        level
+            .set_world_block(support, regs.block_state_id("minecraft:stone").unwrap())
+            .await;
+    }
+    let lichen = regs.block_state_id("minecraft:glow_lichen").unwrap();
+    let down = table.with_property(lichen, "down", "true");
+    level
+        .set_world_block(pos, table.with_property(down, "east", "true"))
+        .await;
+    level.set_world_block(east, 0).await;
+    assert_eq!(level.get_world_block(pos).await, down);
+    level.set_world_block(floor, 0).await;
+    assert_eq!(level.get_world_block(pos).await, 0);
+}
