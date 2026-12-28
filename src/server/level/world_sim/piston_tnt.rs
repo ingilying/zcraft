@@ -354,6 +354,13 @@ impl ServerLevel {
                 else {
                     continue;
                 };
+                // The completed shape remains a moving piston until the next
+                // block entity tick. Never sweep it a third time.
+                if mv.progress >= 2 {
+                    self.set_world_block_in(&dim, destination, mv.moved_state)
+                        .await;
+                    continue;
+                }
                 let movement = if mv.extending {
                     mv.facing
                 } else {
@@ -476,8 +483,9 @@ impl ServerLevel {
                     }
                     let push = resolve_block_movement(body, push, 0., tf.on_ground, |p| {
                         super::block_sync_in(&self.dimensions, &self.chunks, &dim, p)
-                    })
-                    .delta;
+                    });
+                    tf.on_ground = push.on_ground;
+                    let push = push.delta;
                     tf.position = Vec3::new(
                         tf.position.x + push.x,
                         tf.position.y + push.y,
@@ -486,13 +494,8 @@ impl ServerLevel {
                     tf.dirty = true;
                 }
 
-                if mv.progress >= 1 {
-                    self.set_world_block_in(&dim, destination, mv.moved_state)
-                        .await;
-                } else {
-                    handle.write().unwrap().advance_piston(destination);
-                    chunks.queue_piston(destination);
-                }
+                handle.write().unwrap().advance_piston(destination);
+                chunks.queue_piston(destination);
             }
         }
     }

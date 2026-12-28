@@ -295,7 +295,7 @@ impl PistonMove {
 impl Chunk {
     pub(crate) fn advance_piston(&mut self, pos: BlockPos) {
         if let Some(mv) = self.piston_destinations.get_mut(&pos) {
-            mv.progress = 1;
+            mv.progress += 1;
             self.dirty = true;
         }
     }

@@ -119,7 +119,7 @@ fn decode_piston(
     let moved_state = mapper.block_state_from_nbt(tag.get_compound("blockState")?);
     let mut mv =
         super::chunk::PistonMove::new(moved_state, facing, tag.get_byte("extending")? != 0);
-    mv.progress = u8::from(tag.get_float("progress")? >= 0.5);
+    mv.progress = (tag.get_float("progress")?.clamp(0., 1.) * 2.) as u8;
     Some((pos, mv))
 }
 

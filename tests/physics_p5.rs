@@ -520,10 +520,13 @@ async fn slime_launch_preserves_tangential_speed_and_piston_push_stops_at_wall()
     set(&mut level, 1, -46, 7, block("minecraft:redstone_block")).await;
     set(&mut level, 1, -46, 2, block("minecraft:redstone_block")).await;
     level.tick().await;
-    // The mob travel step integrates the piston velocity before drag.
+    // Block entities push after mob travel. The launch applies next tick.
+    let launch = level.entity_velocity(launched).unwrap();
+    assert_eq!(launch.x, 1.);
+    assert!(launch.y > 0. && launch.z > 0.);
     let pos = level.entity_position(launched).unwrap();
     assert!(
-        (pos.x - 5.96).abs() < 1e-5 && (pos.y + 45.9).abs() < 1e-5 && (pos.z - 7.7).abs() < 1e-5,
+        (pos.x - 4.96).abs() < 1e-5 && (pos.y + 45.9).abs() < 1e-5 && (pos.z - 7.7).abs() < 1e-5,
         "launch {pos:?}"
     );
     let x = level.entity_position(pig).unwrap().x;
@@ -566,6 +569,12 @@ async fn reloaded_piston_finishes_only_its_remaining_half_step() {
             .get_or_load_chunk(dest.chunk_pos())
             .await
             .unwrap();
+        assert_eq!(
+            GameRegistries::global()
+                .block_name_static_from_state(level.get_world_block_sync(DIM_OVERWORLD, dest)),
+            Some("minecraft:moving_piston")
+        );
+        level.tick().await;
         assert_eq!(
             GameRegistries::global()
                 .block_name_static_from_state(level.get_world_block_sync(DIM_OVERWORLD, dest)),
