@@ -496,31 +496,32 @@ impl SpatialEntityTracker {
         &mut self,
         entity_id: EntityId,
         transform: Transform,
+        head_yaw: f32,
         out_packets: &mut Vec<OutboundPacket>,
     ) -> Option<&HashSet<EntityId>> {
         out_packets.clear();
         let tracked = self.tracked.get_mut(&entity_id)?;
         tracked.ticks_since_full_sync = tracked.ticks_since_full_sync.saturating_add(1);
 
+        let yaw = transform.yaw;
+        let pitch = transform.pitch;
+        let on_ground = transform.on_ground;
+        let yaw_b = pack_angle_byte(yaw);
+        let head_yaw_b = pack_angle_byte(head_yaw);
+        let pitch_b = pack_angle_byte(pitch);
+
         if tracked.observers.is_empty() {
             // Keep baseline synchronized even with 0 observers so future entrants are accurate.
             tracked.synced_base = transform.position;
-            let yaw_b = pack_angle_byte(transform.yaw);
-            let pitch_b = pack_angle_byte(transform.pitch);
             tracked.synced_yaw = yaw_b;
             tracked.synced_pitch = pitch_b;
-            tracked.synced_head_yaw = yaw_b;
-            tracked.synced_on_ground = transform.on_ground;
+            tracked.synced_head_yaw = head_yaw_b;
+            tracked.synced_on_ground = on_ground;
             tracked.ticks_since_full_sync = 0;
             return None;
         }
 
         let pos = transform.position;
-        let yaw = transform.yaw;
-        let pitch = transform.pitch;
-        let on_ground = transform.on_ground;
-        let yaw_b = pack_angle_byte(yaw);
-        let pitch_b = pack_angle_byte(pitch);
 
         let delta = VecDeltaCodec::try_delta(tracked.synced_base, pos);
         let force_full =
@@ -568,12 +569,12 @@ impl SpatialEntityTracker {
             }
         }
 
-        if yaw_b != tracked.synced_head_yaw || force_full {
+        if head_yaw_b != tracked.synced_head_yaw || force_full {
             out_packets.push(OutboundPacket::new(
                 ids::PLAY_CB_ROTATE_HEAD,
-                encode_rotate_head(entity_id, yaw),
+                encode_rotate_head(entity_id, head_yaw),
             ));
-            tracked.synced_head_yaw = yaw_b;
+            tracked.synced_head_yaw = head_yaw_b;
         }
 
         if out_packets.is_empty() {
@@ -591,7 +592,8 @@ impl SpatialEntityTracker {
         transform: Transform,
     ) -> Option<(Vec<EntityId>, Vec<OutboundPacket>)> {
         let mut pkts = Vec::with_capacity(2);
-        let observers = self.encode_transform_update_into(entity_id, transform, &mut pkts)?;
+        let observers =
+            self.encode_transform_update_into(entity_id, transform, transform.yaw, &mut pkts)?;
         Some((observers.iter().copied().collect(), pkts))
     }
 }

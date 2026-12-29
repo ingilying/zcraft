@@ -10,9 +10,10 @@ use uuid::Uuid;
 use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
-    AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, MAX_RUNNING_GOALS, MobGoal,
-    TargetClass, TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
-    reduced_tick_delay, target_goal_interval, target_goal_unseen_ticks,
+    AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, LookControl, MAX_RUNNING_GOALS,
+    MobControls, MobGoal, MobSensing, TargetClass, TargetGoal, active_mob_goal_definitions,
+    goals_for_mob, mob_goal_definitions, reduced_tick_delay, rotate_towards, target_goal_interval,
+    target_goal_unseen_ticks,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::components::Retaliation;
@@ -330,6 +331,7 @@ fn navigation_node(pos: Vec3, nav: NavigationKind) -> BlockPos {
 
 /// A grounded waypoint can be directly above or below the mob. Only normalize
 /// horizontal motion when there is distance left to travel on that plane.
+#[cfg(test)]
 fn waypoint_intent(
     delta: Vec3,
     speed: f64,
@@ -675,6 +677,7 @@ pub(super) struct NavigationScratch {
     cost_cache: HashMap<BlockPos, Option<i32>>,
     heights: HashMap<BlockPos, Option<f64>>,
     path_scratch: PathScratch,
+    sensing: MobSensing,
 }
 
 struct PathSearchCtx<'a> {
@@ -920,10 +923,11 @@ impl ServerLevel {
         if unchanged {
             return true;
         }
-        if let Some((core, nav, intent, ranged)) = self.entities.query_one_mut::<(
+        if let Some((core, nav, intent, controls, ranged)) = self.entities.query_one_mut::<(
             &mut MobCore,
             &mut MobNavigation,
             &mut MoveIntent,
+            Option<&mut MobControls>,
             Option<&mut SkeletonRangedState>,
         )>(id)
             && matches!(
@@ -932,7 +936,7 @@ impl ServerLevel {
             )
         {
             // reassessWeaponGoal removes the old registration immediately, stopping it once
-            // and clearing residual navigation/movement/ranged input.
+            // and clearing residual navigation/controller/ranged input.
             let defs = mob_goal_definitions(core.mob_kind);
             let mut stopped = false;
             core.goal_selector.remove_matching(
@@ -943,6 +947,9 @@ impl ServerLevel {
             if stopped {
                 nav.stop();
                 *intent = MoveIntent::default();
+                if let Some(controls) = controls {
+                    controls.reset_inputs();
+                }
                 core.aggressive = false;
                 core.attack_goal_ticks = 0;
                 if let Some(r) = ranged {
@@ -1073,14 +1080,16 @@ impl ServerLevel {
             return false;
         }
         let mut meta_updates: Vec<(u8, EntityDataValue)> = Vec::new();
-        if let Some((core, nav, intent, age, ranged, creeper)) = self.entities.query_one_mut::<(
-            &mut MobCore,
-            &mut MobNavigation,
-            &mut MoveIntent,
-            Option<&mut Ageable>,
-            Option<&mut SkeletonRangedState>,
-            Option<&mut CreeperState>,
-        )>(id)
+        if let Some((core, nav, intent, controls, age, ranged, creeper)) =
+            self.entities.query_one_mut::<(
+                &mut MobCore,
+                &mut MobNavigation,
+                &mut MoveIntent,
+                Option<&mut MobControls>,
+                Option<&mut Ageable>,
+                Option<&mut SkeletonRangedState>,
+                Option<&mut CreeperState>,
+            )>(id)
         {
             nav.removed_goal_slots |= mask;
             let mut stopped_any = false;
@@ -1112,6 +1121,9 @@ impl ServerLevel {
             if stopped_any {
                 nav.stop();
                 *intent = MoveIntent::default();
+                if let Some(controls) = controls {
+                    controls.reset_inputs();
+                }
                 if let Some(age) = age {
                     for (slot, stopped) in tempt_stopped.into_iter().enumerate() {
                         if stopped {
@@ -1268,10 +1280,13 @@ impl ServerLevel {
                     }
                 },
             );
-            if !changes.stopped.is_empty()
-                && let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id)
-            {
-                nav.stop();
+            if !changes.stopped.is_empty() {
+                if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
+                    nav.stop();
+                }
+                if let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(id) {
+                    controls.move_control.set_wait();
+                }
             }
             if stopped_ranged
                 && let Some(mut ranged) = self.entities.get_comp_mut::<SkeletonRangedState>(id)
@@ -1479,6 +1494,7 @@ impl ServerLevel {
             cost_cache,
             heights,
             path_scratch,
+            sensing,
         } = &mut scratch;
         let mut dim_id = String::new();
 
@@ -1506,7 +1522,7 @@ impl ServerLevel {
                 stroll_ready,
                 mut active_waypoint,
                 previous_target,
-                previous_input,
+                on_ground,
                 full_ai,
                 ai_enabled,
             ) = {
@@ -1589,7 +1605,6 @@ impl ServerLevel {
                     0
                 };
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
-                let previous_input = intent.velocity;
                 intent.velocity = Vec3::ZERO;
                 intent.jump = false;
                 let burning = core.fire_ticks > 0;
@@ -1614,7 +1629,7 @@ impl ServerLevel {
                     core.stroll_cooldown == 0,
                     nav.path.get(nav.path_index).copied(),
                     combat.target_entity,
-                    previous_input,
+                    tf.on_ground,
                     combat.advance_ai_tick(mob_id),
                     core.aware && !core.no_ai,
                 )
@@ -1722,7 +1737,9 @@ impl ServerLevel {
             let path_radius = range as i32 + 2;
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
-            let mut last_sight = None;
+
+            // Stage 1: Sensing.tick() — clear per-mob per-tick line-of-sight cache.
+            sensing.tick();
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
                 if self.ai_allies(mob_id, id) {
                     return false;
@@ -1744,15 +1761,11 @@ impl ServerLevel {
                 if !check_sight {
                     return true;
                 }
-                if let Some((seen_id, result)) = last_sight
-                    && seen_id == id
-                {
-                    return result;
-                }
-                let seen = mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, pos));
-                last_sight = Some((id, seen));
-                seen
+                let target_eye = self.target_eye(id, pos);
+                sensing
+                    .has_line_of_sight(id, || mob_has_line_of_sight_cached(cache, eye, target_eye))
             };
+            // Stage 2: targetSelector (full pass on first tick & even id+age; live check on odd ticks).
             let nearby = full_ai
                 .then(|| perception.players.get(&dim_id))
                 .flatten()
@@ -1889,64 +1902,51 @@ impl ServerLevel {
                         .query_handle_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(mob_handle)
                 {
                     combat.target_entity = target;
-                    nav.path.clear();
-                    nav.path_index = 0;
-                    nav.repath_cooldown = 0;
-                    nav.reset_navigation_progress();
+                    nav.stop();
                     active_waypoint = None;
                     needs_repath = true;
                 }
             }
-            if neutral {
-                let target = nearest.map(|(id, _)| id);
-                if mob_kind == MobKind::Enderman && target.is_some() != previous_target.is_some() {
-                    metadata_broadcasts.push((
-                        dim_id.clone(),
-                        mob_id,
-                        vec![(
-                            DATA_ENDERMAN_CREEPY,
-                            EntityDataValue::Boolean(target.is_some()),
-                        )],
-                    ));
-                }
-                if let Some(uuid) = target.and_then(|id| self.entity_uuid(id))
-                    && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
-                {
-                    combat.angry_at = Some(uuid);
-                    combat.anger_end_time =
-                        self.current_tick + 400 + u64::from(target_random.next_u32_bounded(381));
-                }
-            }
+
             if let Some(core) = self.entities.query_handle_mut::<&MobCore>(mob_handle)
                 && core.goal_selector.disabled_flags() & GOAL_MOVE != 0
             {
-                if let Some((core, nav)) = self
-                    .entities
-                    .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
-                    && core
+                if let Some((core, nav, controls)) = self.entities.query_handle_mut::<(
+                    &mut MobCore,
+                    &mut MobNavigation,
+                    Option<&mut MobControls>,
+                )>(mob_handle)
+                {
+                    if core
                         .goal_selector
                         .stop_disabled(mob_goal_definitions(mob_kind), |_| {})
-                {
-                    nav.stop();
+                    {
+                        nav.stop();
+                    }
+                    if let Some(controls) = controls {
+                        controls.reset_inputs();
+                    }
                 }
                 continue;
             }
 
+            // Stage 3: goalSelector (unified per-species definitions; odd ticks run requiresUpdateEveryTick only).
             let (can_swell, avoid_ocelot, avoid_cat) =
                 if mob_kind == crate::entity::MobKind::Creeper {
                     let was_swelling = self
                         .entities
                         .get_comp::<CreeperState>(mob_id)
                         .is_some_and(|c| c.swell_dir == 1);
-                    let can_swell = nearest.is_some_and(|(_, tpos)| {
+                    let can_swell = nearest.is_some_and(|(tid, tpos)| {
                         let distance = mob_pos.distance_squared(tpos);
-                        distance <= 49.0
-                            && (distance <= 9.0 || was_swelling)
-                            && mob_has_line_of_sight_cached(
-                                dim_cache.for_dim(&dim_id),
-                                Vec3::new(mob_pos.x, mob_pos.y + 1.4, mob_pos.z),
-                                Vec3::new(tpos.x, tpos.y + 1.1, tpos.z),
-                            )
+                        if distance > 49.0 || (distance > 9.0 && !was_swelling) {
+                            return false;
+                        }
+                        let target_eye = self.target_eye(tid, tpos);
+                        let cache = dim_cache.for_dim(&dim_id);
+                        sensing.has_line_of_sight(tid, || {
+                            mob_has_line_of_sight_cached(cache, eye, target_eye)
+                        })
                     });
                     let creeper_defs = mob_goal_definitions(mob_kind);
                     let (ocelot_running, cat_running) = self
@@ -1967,12 +1967,14 @@ impl ServerLevel {
                         })
                         .unwrap_or((false, false));
                     let mut feline_visible = |fid: EntityId, fpos: Vec3| {
-                        !self.ai_allies(mob_id, fid)
-                            && mob_has_line_of_sight_cached(
-                                dim_cache.for_dim(&dim_id),
-                                eye,
-                                self.target_eye(fid, fpos),
-                            )
+                        if self.ai_allies(mob_id, fid) {
+                            return false;
+                        }
+                        let target_eye = self.target_eye(fid, fpos);
+                        let cache = dim_cache.for_dim(&dim_id);
+                        sensing.has_line_of_sight(fid, || {
+                            mob_has_line_of_sight_cached(cache, eye, target_eye)
+                        })
                     };
                     let avoid_ocelot = perception.nearest_feline(
                         AvoidSpecies::Ocelot,
@@ -2006,7 +2008,7 @@ impl ServerLevel {
                             .filter(|(ident, _)| {
                                 ident.dimension == dim_id && ident.kind == EntityKind::Player
                             })
-                            .map(|(_, tf)| tf.position)
+                            .map(|(_, tf)| (owner_id, tf.position))
                     })
             } else {
                 None
@@ -2023,7 +2025,7 @@ impl ServerLevel {
                     holds_bow,
                     is_sitting,
                     panic: panic_ticks > 0 && nearest_visible.is_some(),
-                    owner_distance: owner_pos.map(|pos| mob_pos.distance_squared(pos)),
+                    owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                     can_swell,
                     avoid_ocelot,
                     avoid_cat,
@@ -2031,37 +2033,32 @@ impl ServerLevel {
                 full_ai,
             );
 
-            if mob_kind == crate::entity::MobKind::Creeper {
-                if self.tick_creeper_swell(
-                    mob_id,
-                    &dim_id,
-                    mob_pos,
-                    action_state
-                        .creeper_swell
-                        .then(|| nearest.map(|(_, p)| p))
-                        .flatten(),
-                    dim_cache.for_dim(&dim_id),
-                    &mut metadata_broadcasts,
-                    &mut explosions,
-                ) {
-                    if let Some(velocity) =
-                        self.entities.query_handle_mut::<&mut Velocity>(mob_handle)
-                    {
-                        velocity.0.x = 0.0;
-                        velocity.0.z = 0.0;
+            let skeleton_uses_bow = matches!(
+                mob_kind,
+                crate::entity::MobKind::Skeleton | crate::entity::MobKind::Illusioner
+            ) && holds_bow;
+            let combat_goal = action_state.combat_goal;
+            let mut skip_navigation = false;
+            let mut nav_speed_modifier = 1.0_f64;
+            let mut is_stroll_path = false;
+
+            if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell {
+                let target_eye = nearest.map(|(tid, tpos)| self.target_eye(tid, tpos));
+                if let Some((nav, controls)) = self
+                    .entities
+                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+                {
+                    nav.stop();
+                    controls.move_control.set_wait();
+                    if let Some(target_eye) = target_eye {
+                        controls.look_control.set_look_at(target_eye, 30.0, 30.0);
                     }
-                    continue;
                 }
-                if let Some(species) = action_state.avoid_species {
-                    if !full_ai {
-                        if let Some(intent) = self
-                            .entities
-                            .query_handle_mut::<&mut MoveIntent>(mob_handle)
-                        {
-                            intent.velocity = previous_input;
-                        }
-                        continue;
-                    }
+                skip_navigation = true;
+            } else if mob_kind == crate::entity::MobKind::Creeper
+                && let Some(species) = action_state.avoid_species
+            {
+                if full_ai {
                     let avoid_pos = match species {
                         AvoidSpecies::Ocelot => avoid_ocelot.map(|(_, p)| p),
                         AvoidSpecies::Cat => avoid_cat.map(|(_, p)| p),
@@ -2075,9 +2072,571 @@ impl ServerLevel {
                         let dist_sq = mob_pos.distance_squared(fpos);
                         let len = dx.hypot(dz);
                         let mult = if dist_sq < 49.0 { 1.2 } else { 1.0 };
-                        let speed = mob_kind.move_speed() * mult;
-                        let step = Vec3::new(dx / len * speed, 0.0, dz / len * speed);
-                        let probe = Vec3::new(mob_pos.x + step.x, mob_pos.y, mob_pos.z + step.z);
+                        let away = Vec3::new(
+                            mob_pos.x + dx / len * 3.0,
+                            mob_pos.y,
+                            mob_pos.z + dz / len * 3.0,
+                        );
+                        if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                            nav.direct_move = Some((away, mult));
+                        }
+                    }
+                }
+            } else if is_sitting {
+                if let Some((nav, controls)) = self
+                    .entities
+                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+                {
+                    nav.stop();
+                    controls.move_control.set_wait();
+                    controls.jump_control.clear();
+                }
+                skip_navigation = true;
+            } else if let Some(holder_id) = leashed_to
+                && let Some(hpos) = self.entities.position(holder_id)
+                && {
+                    let dsq = mob_pos.distance_squared(hpos);
+                    dsq > 16.0 && dsq < 100.0
+                }
+            {
+                let target_eye = self.target_eye(holder_id, hpos);
+                let speed_mult = 0.25 / mob_kind.move_speed().max(1e-4);
+                if let Some((nav, controls)) = self
+                    .entities
+                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+                {
+                    nav.path.clear();
+                    nav.path_index = 0;
+                    nav.direct_move = Some((hpos, speed_mult));
+                    controls.look_control.set_look_at_default(target_eye);
+                }
+            } else if combat_goal.is_some()
+                && let Some((target_id, target_pos)) = nearest
+            {
+                let target_eye = self.target_eye(target_id, target_pos);
+                if let Some(controls) = self
+                    .entities
+                    .query_handle_mut::<&mut MobControls>(mob_handle)
+                {
+                    controls.look_control.set_look_at(target_eye, 30.0, 30.0);
+                }
+                if let Some(nav) = self
+                    .entities
+                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                {
+                    nav.direct_move = None;
+                }
+                let handled_ranged = (skeleton_uses_bow
+                    || matches!(mob_kind, MobKind::Blaze | MobKind::Ghast | MobKind::Witch))
+                    && self.tick_ranged_attack(
+                        mob_id,
+                        body_spec,
+                        &dim_id,
+                        mob_pos,
+                        eye,
+                        Some((target_id, target_pos)),
+                        dim_cache.for_dim(&dim_id),
+                        sensing,
+                        &mut ranged_shots,
+                    );
+                if handled_ranged {
+                    skip_navigation = true;
+                } else if mob_pos.distance_squared(target_pos) <= 2.25
+                    && mob_kind.attack_damage() > 0.0
+                    && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
+                    && sensing.has_line_of_sight(target_id, || {
+                        mob_has_line_of_sight_cached(dim_cache.for_dim(&dim_id), eye, target_eye)
+                    })
+                {
+                    if let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
+                        && core.attack_cooldown == 0
+                    {
+                        core.attack_cooldown = 20;
+                        melee_attacks.push((mob_id, target_id, mob_kind.attack_damage()));
+                    }
+                    skip_navigation = true;
+                } else if needs_repath && !self.path_queue.admit(mob_handle) {
+                    if active_waypoint.is_none()
+                        || self.mob_target(mob_id).flatten() != Some(target_id)
+                    {
+                        skip_navigation = true;
+                    }
+                } else if needs_repath {
+                    let start_block = navigation_node(mob_pos, nav_kind);
+                    let goal_block = navigation_node(target_pos, nav_kind);
+                    cost_cache.clear();
+                    heights.clear();
+                    // Mid-jump or straddling a ledge, the block under the node center
+                    // may be air even though part of the actual collider has support.
+                    if matches!(
+                        nav_kind,
+                        NavigationKind::Ground | NavigationKind::Amphibious
+                    ) {
+                        heights.insert(start_block, Some(mob_pos.y));
+                    }
+                    let max_fall = self
+                        .entities
+                        .query_handle::<&LivingStats>(mob_handle)
+                        .get()
+                        .ok()
+                        .map(|living| {
+                            max_mob_fall_distance(
+                                mob_kind,
+                                living.health,
+                                living.max_health,
+                                self.level_data.difficulty,
+                                true,
+                            )
+                        })
+                        .unwrap_or(3);
+                    let vertical_limit = max_fall.max(5) + 2;
+                    let cache = dim_cache.for_dim(&dim_id);
+                    let on_rail =
+                        [start_block, start_block.offset(0, -1, 0)]
+                            .into_iter()
+                            .any(|p| {
+                                BlockPathTypeTable::global().type_id(cache.get_block(p))
+                                    == path_type::RAIL
+                            });
+                    let mut search_ctx = PathSearchCtx {
+                        cache,
+                        cost_cache,
+                        heights,
+                    };
+                    let path_start = self.profile.start_path();
+                    let path = find_path_with_context(
+                        start_block,
+                        goal_block,
+                        512,
+                        &mut search_ctx,
+                        path_scratch,
+                        |ctx, p| {
+                            if (p.x - start_block.x).abs() > path_radius
+                                || (p.z - start_block.z).abs() > path_radius
+                                || (p.y - start_block.y).abs() > vertical_limit
+                            {
+                                return None;
+                            }
+                            if let Some(&cached) = ctx.cost_cache.get(&p) {
+                                return cached;
+                            }
+                            let cost =
+                                mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
+                            ctx.cost_cache.insert(p, cost);
+                            cost
+                        },
+                        |ctx, current, out| {
+                            nav_kind.neighbors(current, out);
+                            if matches!(nav_kind, NavigationKind::Ground | NavigationKind::Climber)
+                                && max_fall > 3
+                            {
+                                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                                    for fall in 4..=max_fall {
+                                        let next = current.offset(dx, -fall, dz);
+                                        if mob_node_y_memoized(
+                                            ctx.cache,
+                                            body_spec,
+                                            next,
+                                            ctx.heights,
+                                        )
+                                        .is_some()
+                                        {
+                                            out.push(next);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if matches!(nav_kind, NavigationKind::Air | NavigationKind::Water) {
+                                out.retain(|&next| {
+                                    mob_transition_clear_cached(
+                                        ctx.cache,
+                                        body_spec,
+                                        current,
+                                        next,
+                                        ctx.heights,
+                                    )
+                                });
+                            } else if matches!(
+                                nav_kind,
+                                NavigationKind::Ground | NavigationKind::Climber
+                            ) {
+                                out.retain(|&next| {
+                                    mob_ground_edge_clear_cached(
+                                        ctx.cache,
+                                        body_spec,
+                                        current,
+                                        next,
+                                        max_fall,
+                                        ctx.heights,
+                                    )
+                                });
+                            }
+                        },
+                    );
+                    self.profile.end_path(path_start);
+                    if let Some(path) = path
+                        && let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    {
+                        nav.path = path;
+                        nav.path_index = 0;
+                        nav.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
+                    } else if let Some(nav) = self
+                        .entities
+                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    {
+                        nav.path.clear();
+                        nav.path_index = 0;
+                        nav.repath_cooldown = 10;
+                        nav.reset_navigation_progress();
+                    }
+                }
+            } else if nearest.is_none() || combat_goal.is_none() {
+                if skeleton_uses_bow {
+                    self.tick_ranged_attack(
+                        mob_id,
+                        body_spec,
+                        &dim_id,
+                        mob_pos,
+                        eye,
+                        None,
+                        dim_cache.for_dim(&dim_id),
+                        sensing,
+                        &mut ranged_shots,
+                    );
+                }
+                let active_goal = action_state.idle_goal;
+                let idle_target = action_state.idle_target;
+                if active_goal == Some(MobGoal::RandomStroll) {
+                    is_stroll_path = true;
+                    nav_speed_modifier = 0.75;
+                    if let Some(nav) = self
+                        .entities
+                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    {
+                        nav.direct_move = None;
+                    }
+                    if active_waypoint.is_none()
+                        && stroll_ready
+                        && self.stroll_queue.admit(mob_handle)
+                    {
+                        let h = crate::world::noise::coord_hash(
+                            self.current_tick as i64,
+                            mob_id,
+                            0,
+                            mob_pos.x as i32,
+                        );
+                        let angle = ((h & 0xFF) as f64 / 256.0) * std::f64::consts::TAU;
+                        let dist = 3.0 + (((h >> 8) & 0xFF) as f64 / 256.0) * 5.0;
+                        let wp = BlockPos::new(
+                            (mob_pos.x + angle.cos() * dist).floor() as i32,
+                            mob_pos.y.floor() as i32
+                                + if nav_kind == NavigationKind::Ground {
+                                    0
+                                } else {
+                                    ((h >> 24) & 3) as i32 - 1
+                                },
+                            (mob_pos.z + angle.sin() * dist).floor() as i32,
+                        );
+                        if let Some((core, nav)) = self
+                            .entities
+                            .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
+                        {
+                            nav.path = vec![wp];
+                            nav.path_index = 0;
+                            core.stroll_cooldown = 40 + ((h >> 16) & 0x3F) as u8;
+                        }
+                    }
+                } else if full_ai {
+                    if active_goal == Some(MobGoal::FollowOwner)
+                        && let Some((owner_id, owner)) = owner_pos
+                    {
+                        let owner_eye = self.target_eye(owner_id, owner);
+                        if let Some((nav, controls)) =
+                            self.entities
+                                .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
+                                    mob_handle,
+                                )
+                        {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                            nav.direct_move = Some((owner, 1.25));
+                            controls.look_control.set_look_at_default(owner_eye);
+                        }
+                    } else if active_goal == Some(MobGoal::Panic)
+                        && let Some((_, ppos)) = nearest_visible
+                    {
+                        let dx = mob_pos.x - ppos.x;
+                        let dz = mob_pos.z - ppos.z;
+                        let len = dx.hypot(dz).max(1e-4);
+                        let away = Vec3::new(
+                            mob_pos.x + dx / len * 3.0,
+                            mob_pos.y,
+                            mob_pos.z + dz / len * 3.0,
+                        );
+                        if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                            nav.direct_move = Some((away, 1.4));
+                        }
+                    } else if let Some((target, ppos)) = idle_target {
+                        let breeding = active_goal == Some(MobGoal::Breed);
+                        let target_eye = self.target_eye(target, ppos);
+                        let dist = mob_pos.distance_squared(ppos);
+                        if breeding && let Some(other) = self.entities.handle(target) {
+                            let mut parents = self.entities.view_mut::<&mut Ageable>();
+                            if let [Some(age), Some(mate)] =
+                                parents.get_disjoint_mut([mob_handle, other])
+                            {
+                                age.breed_checks = age.breed_checks.saturating_add(1);
+                                if u32::from(age.breed_checks) >= reduced_tick_delay(60)
+                                    && dist < 9.0
+                                    && mate.love_ticks > 0
+                                {
+                                    for parent in [age, mate] {
+                                        parent.age_ticks = 6000;
+                                        parent.love_ticks = 0;
+                                    }
+                                    births.push((dim_id.clone(), mob_kind, mob_pos));
+                                }
+                            }
+                        }
+                        let (y_rot_speed, x_rot_max) = if breeding {
+                            (
+                                LookControl::DEFAULT_HEAD_ROT_SPEED,
+                                LookControl::DEFAULT_MAX_HEAD_X_ROT,
+                            )
+                        } else {
+                            // Paper TemptGoal: `getMaxHeadYRot() + 20`, `getMaxHeadXRot()`.
+                            (
+                                LookControl::DEFAULT_MAX_HEAD_Y_ROT + 20.0,
+                                LookControl::DEFAULT_MAX_HEAD_X_ROT,
+                            )
+                        };
+                        let speed_mult = match (breeding, mob_kind) {
+                            (false, MobKind::Pig) => 1.2,
+                            (false, MobKind::Cow) => 1.25,
+                            (false, MobKind::Sheep) => 1.1,
+                            _ => 1.0,
+                        };
+                        if let Some((nav, controls)) =
+                            self.entities
+                                .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
+                                    mob_handle,
+                                )
+                        {
+                            controls
+                                .look_control
+                                .set_look_at(target_eye, y_rot_speed, x_rot_max);
+                            if dist >= if breeding { 1.0 } else { 6.25 } {
+                                nav.path.clear();
+                                nav.path_index = 0;
+                                nav.direct_move = Some((ppos, speed_mult));
+                            } else {
+                                nav.stop();
+                                controls.move_control.set_wait();
+                            }
+                        }
+                    } else if let Some(nav) = self
+                        .entities
+                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    {
+                        nav.direct_move = None;
+                    }
+                }
+            }
+
+            // Stage 4: navigation.tick() — runs every tick (even and odd), advancing paths and
+            // feeding desired waypoints into MoveControl.
+            let mut water_landing = false;
+            if !skip_navigation {
+                let next_waypoint = self
+                    .entities
+                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    .and_then(|nav| {
+                        let waypoint = nav.path.get(nav.path_index).copied();
+                        if waypoint.is_none() {
+                            nav.reset_navigation_progress();
+                        }
+                        waypoint
+                    });
+                if let Some(wp) = next_waypoint {
+                    if is_stroll_path {
+                        let tx = f64::from(wp.x) + 0.5;
+                        let tz = f64::from(wp.z) + 0.5;
+                        let dx = tx - mob_pos.x;
+                        let dz = tz - mob_pos.z;
+                        let dy = if nav_kind == NavigationKind::Ground {
+                            0.0
+                        } else {
+                            f64::from(wp.y) - mob_pos.y
+                        };
+                        let dist = dx.hypot(dz).hypot(dy);
+                        if dist <= 0.4 {
+                            if let Some(nav) = self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                            {
+                                nav.path.clear();
+                                nav.path_index = 0;
+                            }
+                        } else {
+                            let step_speed = (mob_kind.move_speed() * nav_speed_modifier).min(dist);
+                            let probe = Vec3::new(
+                                mob_pos.x + dx / dist * step_speed,
+                                mob_pos.y + dy / dist * step_speed,
+                                mob_pos.z + dz / dist * step_speed,
+                            );
+                            if mob_can_occupy_feet_cached(
+                                dim_cache.for_dim(&dim_id),
+                                body_spec,
+                                navigation_node(probe, nav_kind),
+                                None,
+                            )
+                            .is_some()
+                            {
+                                let wanted = Vec3::new(
+                                    tx,
+                                    if nav_kind == NavigationKind::Ground {
+                                        mob_pos.y
+                                    } else {
+                                        f64::from(wp.y)
+                                    },
+                                    tz,
+                                );
+                                if let Some(controls) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobControls>(mob_handle)
+                                {
+                                    controls
+                                        .move_control
+                                        .set_wanted_position(wanted, nav_speed_modifier);
+                                }
+                            } else if let Some(nav) = self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                            {
+                                nav.path.clear();
+                                nav.path_index = 0;
+                            }
+                        }
+                    } else {
+                        if can_open_wooden_door(mob_kind)
+                            && mob_pos.distance_squared(Vec3::new(
+                                f64::from(wp.x) + 0.5,
+                                f64::from(wp.y),
+                                f64::from(wp.z) + 0.5,
+                            )) <= 4.0
+                        {
+                            if let Some(door) = self.open_mob_door(&dim_id, mob_kind, wp).await
+                                && let Some(nav) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                && !nav.opened_doors.iter().any(|visit| visit.pos == door)
+                            {
+                                nav.opened_doors.push(DoorVisit {
+                                    pos: door,
+                                    approach: mob_pos,
+                                });
+                            }
+                        }
+                        if let Some(feet_state) = mob_can_occupy_feet_cached(
+                            dim_cache.for_dim(&dim_id),
+                            body_spec,
+                            wp,
+                            None,
+                        ) {
+                            water_landing = path_block(feet_state) == PathBlock::Water;
+                            let stuck = self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                .is_some_and(|nav| {
+                                    nav.navigation_stuck(mob_pos, mob_kind.move_speed(), wp)
+                                });
+                            if !stuck
+                                && let Some(wp_pos) = {
+                                    let cache = dim_cache.for_dim(&dim_id);
+                                    mob_node_y_cached(cache, body_spec, wp).map(|y| {
+                                        let mut center =
+                                            mob_node_center_cached(cache, body_spec, wp);
+                                        center.y = y;
+                                        center
+                                    })
+                                }
+                            {
+                                let dx = wp_pos.x - mob_pos.x;
+                                let dy = wp_pos.y - mob_pos.y;
+                                let dz = wp_pos.z - mob_pos.z;
+                                let grounded_nav = nav_kind == NavigationKind::Ground
+                                    || (nav_kind == NavigationKind::Amphibious
+                                        && !crate::entity::physics::is_water(
+                                            dim_cache
+                                                .for_dim(&dim_id)
+                                                .get_block(mob_pos.block_pos()),
+                                        ));
+                                let horiz = dx.hypot(dz);
+                                let dist = if grounded_nav { horiz } else { horiz.hypot(dy) };
+                                let speed = mob_kind.move_speed() * nav_speed_modifier;
+                                if dist <= (speed * 0.5).max(0.2)
+                                    && (!grounded_nav || dy.abs() <= 0.5)
+                                {
+                                    if let Some(nav) = self
+                                        .entities
+                                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                    {
+                                        nav.path_index += 1;
+                                    }
+                                } else if let Some(controls) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobControls>(mob_handle)
+                                {
+                                    controls
+                                        .move_control
+                                        .set_wanted_position(wp_pos, nav_speed_modifier);
+                                }
+                            }
+                        } else if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                            nav.repath_cooldown = 0;
+                            nav.reset_navigation_progress();
+                        }
+                    }
+                } else if let Some((target_pos, speed_mult)) = self
+                    .entities
+                    .get_comp::<MobNavigation>(mob_id)
+                    .and_then(|nav| nav.direct_move)
+                {
+                    let dx = target_pos.x - mob_pos.x;
+                    let dz = target_pos.z - mob_pos.z;
+                    let len = dx.hypot(dz);
+                    if len <= 0.25 {
+                        if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.direct_move = None;
+                        }
+                    } else {
+                        let step = mob_kind.move_speed() * speed_mult;
+                        let probe = Vec3::new(
+                            mob_pos.x + dx / len * step,
+                            mob_pos.y,
+                            mob_pos.z + dz / len * step,
+                        );
                         if mob_can_occupy_feet_cached(
                             dim_cache.for_dim(&dim_id),
                             body_spec,
@@ -2085,33 +2644,47 @@ impl ServerLevel {
                             None,
                         )
                         .is_some()
-                            && let Some((intent, tf)) =
-                                self.entities
-                                    .query_handle_mut::<(&mut MoveIntent, &mut Transform)>(
-                                        mob_handle,
-                                    )
                         {
-                            intent.velocity = step;
-                            tf.yaw = step.z.atan2(step.x).to_degrees() as f32 - 90.0;
-                            tf.pitch = 0.0;
-                            tf.dirty = true;
+                            if let Some(controls) = self
+                                .entities
+                                .query_handle_mut::<&mut MobControls>(mob_handle)
+                            {
+                                controls.move_control.set_wanted_position(
+                                    Vec3::new(target_pos.x, mob_pos.y, target_pos.z),
+                                    speed_mult,
+                                );
+                            }
+                        } else if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.direct_move = None;
                         }
                     }
-                    continue;
                 }
             }
 
-            let skeleton_uses_bow = matches!(
-                mob_kind,
-                crate::entity::MobKind::Skeleton | crate::entity::MobKind::Illusioner
-            ) && holds_bow;
-            let combat_goal = action_state.combat_goal;
-            if !full_ai
-                && nearest.is_some()
-                && combat_goal.is_none_or(|goal| !goal.requires_update_every_tick())
-            {
-                // A weapon swap or dynamic removal can drop the combat goal between selector passes.
-                continue;
+            // Stage 5: customServerAiStep — species hooks (persistent anger, aggressive flags,
+            // Creeper swell fuse, Guardian beam).
+            if neutral {
+                let target = nearest.map(|(id, _)| id);
+                if mob_kind == MobKind::Enderman && target.is_some() != previous_target.is_some() {
+                    metadata_broadcasts.push((
+                        dim_id.clone(),
+                        mob_id,
+                        vec![(
+                            DATA_ENDERMAN_CREEPY,
+                            EntityDataValue::Boolean(target.is_some()),
+                        )],
+                    ));
+                }
+                if let Some(uuid) = target.and_then(|id| self.entity_uuid(id))
+                    && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
+                {
+                    combat.angry_at = Some(uuid);
+                    combat.anger_end_time =
+                        self.current_tick + 400 + u64::from(target_random.next_u32_bounded(381));
+                }
             }
             if matches!(
                 mob_kind,
@@ -2144,499 +2717,127 @@ impl ServerLevel {
                     ));
                 }
             }
-
-            // 2b. Sitting pets stay put; leashed mobs follow their holder.
-            if is_sitting {
-                continue;
-            }
-            if let Some(holder_id) = leashed_to
-                && let Some(hpos) = self.entities.position(holder_id)
+            if mob_kind == crate::entity::MobKind::Creeper
+                && self.tick_creeper_swell(
+                    mob_id,
+                    &dim_id,
+                    mob_pos,
+                    eye,
+                    action_state.creeper_swell.then_some(nearest).flatten(),
+                    dim_cache.for_dim(&dim_id),
+                    sensing,
+                    &mut metadata_broadcasts,
+                    &mut explosions,
+                )
             {
-                let dsq = mob_pos.distance_squared(hpos);
-                if dsq > 16.0 && dsq < 100.0 {
-                    let dx = hpos.x - mob_pos.x;
-                    let dz = hpos.z - mob_pos.z;
-                    let len = dx.hypot(dz).max(1e-6);
-                    let speed = 0.25_f64.min(len);
-                    if let Some((intent, tf)) = self
-                        .entities
-                        .query_handle_mut::<(&mut MoveIntent, &mut Transform)>(mob_handle)
-                    {
-                        intent.velocity = Vec3::new(dx / len * speed, 0.0, dz / len * speed);
-                        let yaw = (dz).atan2(dx).to_degrees() as f32 - 90.0;
-                        if (tf.yaw - yaw).abs() > 0.01 {
-                            tf.yaw = yaw;
-                            tf.dirty = true;
-                        }
-                    }
-                    continue;
+                if let Some((velocity, controls)) = self
+                    .entities
+                    .query_handle_mut::<(&mut Velocity, &mut MobControls)>(mob_handle)
+                {
+                    velocity.0.x = 0.0;
+                    velocity.0.z = 0.0;
+                    controls.move_control.set_wait();
                 }
             }
-
             if mob_kind == MobKind::Guardian
                 && self.tick_guardian_beam(
                     mob_id,
                     &dim_id,
                     mob_pos,
+                    eye,
                     nearest,
                     dim_cache.for_dim(&dim_id),
+                    sensing,
                     &mut metadata_broadcasts,
                     &mut beam_attacks,
                 )
             {
-                continue;
-            }
-
-            // 3. RangedBowGoal (Skeleton, Blaze, Ghast, Witch)
-            if combat_goal.is_some()
-                && (skeleton_uses_bow
-                    || matches!(mob_kind, MobKind::Blaze | MobKind::Ghast | MobKind::Witch))
-                && self.tick_ranged_attack(
-                    mob_id,
-                    body_spec,
-                    &dim_id,
-                    mob_pos,
-                    nearest.map(|(_, pos)| pos),
-                    dim_cache.for_dim(&dim_id),
-                    &mut ranged_shots,
-                )
-            {
-                continue;
-            }
-
-            if nearest.is_none() || combat_goal.is_none() {
-                // Panic, temptation and follow-owner have no reduced-tick callback.
-                // Keep the last navigation input until the next full evaluation.
-                if !full_ai
-                    && matches!(
-                        action_state.idle_goal,
-                        Some(
-                            MobGoal::Panic
-                                | MobGoal::Breed
-                                | MobGoal::TemptStick
-                                | MobGoal::TemptFood
-                                | MobGoal::FollowOwner
-                        )
-                    )
-                    && let Some(intent) = self
-                        .entities
-                        .query_handle_mut::<&mut MoveIntent>(mob_handle)
-                {
-                    intent.velocity = previous_input;
-                    continue;
-                }
-                let active_goal = action_state.idle_goal;
-                let idle_target = action_state.idle_target;
-                let mut desired_step: Option<Vec3> = None;
-
-                if active_goal == Some(MobGoal::FollowOwner)
-                    && let Some(owner) = owner_pos
-                {
-                    let dx = owner.x - mob_pos.x;
-                    let dz = owner.z - mob_pos.z;
-                    let len = dx.hypot(dz).max(1e-4);
-                    let speed = mob_kind.move_speed() * 1.25;
-                    desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
-                } else if active_goal == Some(MobGoal::Panic)
-                    && let Some((_, ppos)) = nearest_visible
-                {
-                    let dx = mob_pos.x - ppos.x;
-                    let dz = mob_pos.z - ppos.z;
-                    let len = dx.hypot(dz).max(1e-4);
-                    let speed = mob_kind.move_speed() * 1.4;
-                    desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
-                } else if let Some((target, ppos)) = idle_target {
-                    let breeding = active_goal == Some(MobGoal::Breed);
-                    let dist = mob_pos.distance_squared(ppos);
-                    if breeding && let Some(other) = self.entities.handle(target) {
-                        let mut parents = self.entities.view_mut::<&mut Ageable>();
-                        if let [Some(age), Some(mate)] =
-                            parents.get_disjoint_mut([mob_handle, other])
-                        {
-                            age.breed_checks = age.breed_checks.saturating_add(1);
-                            if u32::from(age.breed_checks) >= reduced_tick_delay(60)
-                                && dist < 9.0
-                                && mate.love_ticks > 0
-                            {
-                                for parent in [age, mate] {
-                                    parent.age_ticks = 6000;
-                                    parent.love_ticks = 0;
-                                }
-                                births.push((dim_id.clone(), mob_kind, mob_pos));
-                            }
-                        }
-                    }
-                    if dist >= if breeding { 1.0 } else { 6.25 } {
-                        let dx = ppos.x - mob_pos.x;
-                        let dz = ppos.z - mob_pos.z;
-                        let len = dx.hypot(dz).max(1e-4);
-                        let speed = mob_kind.move_speed()
-                            * match (breeding, mob_kind) {
-                                (false, MobKind::Pig) => 1.2,
-                                (false, MobKind::Cow) => 1.25,
-                                (false, MobKind::Sheep) => 1.1,
-                                _ => 1.0,
-                            };
-                        desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
-                    }
-                } else if active_goal == Some(MobGoal::RandomStroll) {
-                    let target_wp = if let Some(wp) = active_waypoint {
-                        Some(wp)
-                    } else if stroll_ready && self.stroll_queue.admit(mob_handle) {
-                        let h = crate::world::noise::coord_hash(
-                            self.current_tick as i64,
-                            mob_id,
-                            0,
-                            mob_pos.x as i32,
-                        );
-                        let angle = ((h & 0xFF) as f64 / 256.0) * std::f64::consts::TAU;
-                        let dist = 3.0 + (((h >> 8) & 0xFF) as f64 / 256.0) * 5.0;
-                        let wp = BlockPos::new(
-                            (mob_pos.x + angle.cos() * dist).floor() as i32,
-                            mob_pos.y.floor() as i32
-                                + if nav_kind == NavigationKind::Ground {
-                                    0
-                                } else {
-                                    ((h >> 24) & 3) as i32 - 1
-                                },
-                            (mob_pos.z + angle.sin() * dist).floor() as i32,
-                        );
-                        if let Some((core, nav)) = self
-                            .entities
-                            .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
-                        {
-                            nav.path = vec![wp];
-                            nav.path_index = 0;
-                            core.stroll_cooldown = 40 + ((h >> 16) & 0x3F) as u8;
-                        }
-                        Some(wp)
-                    } else {
-                        None
-                    };
-
-                    if let Some(wp) = target_wp {
-                        let tx = f64::from(wp.x) + 0.5;
-                        let tz = f64::from(wp.z) + 0.5;
-                        let dx = tx - mob_pos.x;
-                        let dz = tz - mob_pos.z;
-                        let dy = if nav_kind == NavigationKind::Ground {
-                            0.0
-                        } else {
-                            f64::from(wp.y) - mob_pos.y
-                        };
-                        let dist = dx.hypot(dz).hypot(dy);
-                        if dist <= 0.4 {
-                            if let Some(nav) = self
-                                .entities
-                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                            {
-                                nav.path.clear();
-                                nav.path_index = 0;
-                            }
-                        } else {
-                            let speed = (mob_kind.move_speed() * 0.75).min(dist);
-                            desired_step = Some(Vec3::new(
-                                dx / dist * speed,
-                                dy / dist * speed,
-                                dz / dist * speed,
-                            ));
-                        }
-                    }
-                }
-
-                if let Some(desired_velocity) = desired_step {
-                    let probe = Vec3::new(
-                        mob_pos.x + desired_velocity.x,
-                        mob_pos.y + desired_velocity.y,
-                        mob_pos.z + desired_velocity.z,
-                    );
-                    let next_bp = navigation_node(probe, nav_kind);
-                    if mob_can_occupy_feet_cached(
-                        dim_cache.for_dim(&dim_id),
-                        body_spec,
-                        next_bp,
-                        None,
-                    )
-                    .is_some()
-                    {
-                        let yaw =
-                            desired_velocity.z.atan2(desired_velocity.x).to_degrees() as f32 - 90.0;
-                        if let Some((intent, tf)) = self
-                            .entities
-                            .query_handle_mut::<(&mut MoveIntent, &mut Transform)>(mob_handle)
-                        {
-                            intent.velocity = desired_velocity;
-                            tf.yaw = yaw;
-                            tf.pitch = 0.0;
-                            tf.dirty = true;
-                        }
-                    } else if let Some(nav) = self
-                        .entities
-                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                    {
-                        // Blocked by obstacle or drop-off: abandon current stroll waypoint.
-                        nav.path.clear();
-                        nav.path_index = 0;
-                    }
-                }
-                continue;
-            }
-
-            let Some((target_id, target_pos)) = nearest else {
-                continue;
-            };
-
-            // Melee attack range
-            if mob_pos.distance_squared(target_pos) <= 2.25
-                && mob_kind.attack_damage() > 0.0
-                && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
-                && mob_has_line_of_sight_cached(
-                    dim_cache.for_dim(&dim_id),
-                    eye,
-                    self.target_eye(target_id, target_pos),
-                )
-            {
-                if let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
-                    && core.attack_cooldown == 0
-                {
-                    core.attack_cooldown = 20;
-                    melee_attacks.push((mob_id, target_id, mob_kind.attack_damage()));
-                }
-                continue;
-            }
-
-            // 5. Bounded A* through the full target acquisition range. Cache nodes & heights lazily.
-            if needs_repath && !self.path_queue.admit(mob_handle) {
-                // Only follow the previous path while pursuing the same live target.
-                // The usual waypoint, collision and stuck checks below still apply.
-                if active_waypoint.is_none() || self.mob_target(mob_id).flatten() != Some(target_id)
-                {
-                    continue;
-                }
-            } else if needs_repath {
-                let start_block = navigation_node(mob_pos, nav_kind);
-                let goal_block = navigation_node(target_pos, nav_kind);
-                cost_cache.clear();
-                heights.clear();
-                // Mid-jump or straddling a ledge, the block under the node center
-                // may be air even though part of the actual collider has support.
-                if matches!(
-                    nav_kind,
-                    NavigationKind::Ground | NavigationKind::Amphibious
-                ) {
-                    heights.insert(start_block, Some(mob_pos.y));
-                }
-                let max_fall = self
+                let target_eye = nearest.map(|(tid, tpos)| self.target_eye(tid, tpos));
+                if let Some((nav, controls)) = self
                     .entities
-                    .query_handle::<&LivingStats>(mob_handle)
-                    .get()
-                    .ok()
-                    .map(|living| {
-                        max_mob_fall_distance(
-                            mob_kind,
-                            living.health,
-                            living.max_health,
-                            self.level_data.difficulty,
-                            true,
+                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+                {
+                    nav.stop();
+                    controls.move_control.set_wait();
+                    if let Some(target_eye) = target_eye {
+                        controls.look_control.set_look_at(target_eye, 90.0, 90.0);
+                    }
+                }
+            }
+
+            // Stage 6: Controls in Paper order — moveControl -> lookControl -> jumpControl.
+            let cache = dim_cache.for_dim(&dim_id);
+            let in_fluid =
+                crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
+                    cache.get_block(p)
+                }) != crate::entity::physics::Fluid::Dry;
+            let ground_mode = nav_kind == NavigationKind::Ground
+                || (nav_kind == NavigationKind::Amphibious
+                    && !crate::entity::physics::is_water(cache.get_block(mob_pos.block_pos())));
+            let feet_bp = mob_pos.block_pos();
+            let feet_state = cache.get_block(feet_bp);
+            let feet_pt = BlockPathTypeTable::global().type_id(feet_state);
+            let block_obstruction = !matches!(
+                feet_pt,
+                path_type::DOOR_OPEN
+                    | path_type::DOOR_WOOD_CLOSED
+                    | path_type::DOOR_IRON_CLOSED
+                    | path_type::FENCE
+            ) && BlockCollisionTable::global()
+                .boxes(feet_state)
+                .iter()
+                .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
+            if let Some((tf, nav, controls, intent)) = self.entities.query_handle_mut::<(
+                &mut Transform,
+                &MobNavigation,
+                &mut MobControls,
+                &mut MoveIntent,
+            )>(mob_handle)
+            {
+                let old_yaw = tf.yaw;
+                let old_pitch = tf.pitch;
+                let old_head_yaw = controls.head_yaw;
+                let bb_width = collider.half_width * 2.0;
+                let velocity = controls.move_control.tick(
+                    mob_pos,
+                    on_ground,
+                    in_fluid,
+                    mob_kind.move_speed(),
+                    0.6,
+                    bb_width,
+                    ground_mode,
+                    water_landing,
+                    block_obstruction,
+                    &mut tf.yaw,
+                    &mut controls.jump_control,
+                    |dx, dz| {
+                        let step = Vec3::new(mob_pos.x + dx, mob_pos.y, mob_pos.z + dz);
+                        mob_can_occupy_feet_cached(
+                            cache,
+                            body_spec,
+                            navigation_node(step, nav_kind),
+                            None,
                         )
-                    })
-                    .unwrap_or(3);
-                let vertical_limit = max_fall.max(5) + 2;
-                let cache = dim_cache.for_dim(&dim_id);
-                let on_rail = [start_block, start_block.offset(0, -1, 0)]
-                    .into_iter()
-                    .any(|p| {
-                        BlockPathTypeTable::global().type_id(cache.get_block(p)) == path_type::RAIL
-                    });
-                let mut search_ctx = PathSearchCtx {
-                    cache,
-                    cost_cache,
-                    heights,
-                };
-                let path_start = self.profile.start_path();
-                let path = find_path_with_context(
-                    start_block,
-                    goal_block,
-                    512,
-                    &mut search_ctx,
-                    path_scratch,
-                    |ctx, p| {
-                        if (p.x - start_block.x).abs() > path_radius
-                            || (p.z - start_block.z).abs() > path_radius
-                            || (p.y - start_block.y).abs() > vertical_limit
-                        {
-                            return None;
-                        }
-                        if let Some(&cached) = ctx.cost_cache.get(&p) {
-                            return cached;
-                        }
-                        let cost =
-                            mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
-                        ctx.cost_cache.insert(p, cost);
-                        cost
-                    },
-                    |ctx, current, out| {
-                        nav_kind.neighbors(current, out);
-                        if matches!(nav_kind, NavigationKind::Ground | NavigationKind::Climber)
-                            && max_fall > 3
-                        {
-                            for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                                for fall in 4..=max_fall {
-                                    let next = current.offset(dx, -fall, dz);
-                                    if mob_node_y_memoized(ctx.cache, body_spec, next, ctx.heights)
-                                        .is_some()
-                                    {
-                                        out.push(next);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if matches!(nav_kind, NavigationKind::Air | NavigationKind::Water) {
-                            out.retain(|&next| {
-                                mob_transition_clear_cached(
-                                    ctx.cache,
-                                    body_spec,
-                                    current,
-                                    next,
-                                    ctx.heights,
-                                )
-                            });
-                        } else if matches!(
-                            nav_kind,
-                            NavigationKind::Ground | NavigationKind::Climber
-                        ) {
-                            out.retain(|&next| {
-                                mob_ground_edge_clear_cached(
-                                    ctx.cache,
-                                    body_spec,
-                                    current,
-                                    next,
-                                    max_fall,
-                                    ctx.heights,
-                                )
-                            });
-                        }
+                        .is_some()
+                            && mob_body_clear_at_cached(cache, body_spec, step)
                     },
                 );
-                self.profile.end_path(path_start);
-                if let Some(path) = path
-                    && let Some(nav) = self
-                        .entities
-                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                controls.look_control.tick(
+                    mob_pos,
+                    eye.y,
+                    nav.is_done(),
+                    tf.yaw,
+                    &mut controls.head_yaw,
+                    &mut tf.pitch,
+                    LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                    true,
+                );
+                intent.velocity = velocity;
+                intent.jump = controls.jump_control.tick();
+                if (tf.yaw - old_yaw).abs() > 0.01
+                    || (tf.pitch - old_pitch).abs() > 0.01
+                    || (controls.head_yaw - old_head_yaw).abs() > 0.01
                 {
-                    nav.path = path;
-                    nav.path_index = 0;
-                    nav.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
-                } else if let Some(nav) = self
-                    .entities
-                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                {
-                    nav.path.clear();
-                    nav.path_index = 0;
-                    nav.repath_cooldown = 10;
-                    nav.reset_navigation_progress();
-                }
-            }
-
-            let next_waypoint = self
-                .entities
-                .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                .and_then(|nav| {
-                    let waypoint = nav.path.get(nav.path_index).copied();
-                    if waypoint.is_none() {
-                        nav.reset_navigation_progress();
-                    }
-                    waypoint
-                });
-            let mut waypoint_feet_state = None;
-            if let Some(wp) = next_waypoint {
-                if can_open_wooden_door(mob_kind)
-                    && mob_pos.distance_squared(Vec3::new(
-                        f64::from(wp.x) + 0.5,
-                        f64::from(wp.y),
-                        f64::from(wp.z) + 0.5,
-                    )) <= 4.0
-                {
-                    if let Some(door) = self.open_mob_door(&dim_id, mob_kind, wp).await
-                        && let Some(nav) = self
-                            .entities
-                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                        && !nav.opened_doors.iter().any(|visit| visit.pos == door)
-                    {
-                        nav.opened_doors.push(DoorVisit {
-                            pos: door,
-                            approach: mob_pos,
-                        });
-                    }
-                }
-                let Some(feet_state) =
-                    mob_can_occupy_feet_cached(dim_cache.for_dim(&dim_id), body_spec, wp, None)
-                else {
-                    if let Some(nav) = self
-                        .entities
-                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                    {
-                        nav.path.clear();
-                        nav.path_index = 0;
-                        nav.repath_cooldown = 0;
-                        nav.reset_navigation_progress();
-                    }
-                    continue;
-                };
-                waypoint_feet_state = Some(feet_state);
-            }
-            let waypoint_pos = next_waypoint.and_then(|wp| {
-                let cache = dim_cache.for_dim(&dim_id);
-                mob_node_y_cached(cache, body_spec, wp).map(|y| {
-                    let mut center = mob_node_center_cached(cache, body_spec, wp);
-                    center.y = y;
-                    center
-                })
-            });
-            let water_landing =
-                waypoint_feet_state.is_some_and(|st| path_block(st) == PathBlock::Water);
-            if let Some(wp) = next_waypoint
-                && let Some(nav) = self
-                    .entities
-                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                && nav.navigation_stuck(mob_pos, mob_kind.move_speed(), wp)
-            {
-                continue;
-            }
-            if let Some(wp_pos) = waypoint_pos
-                && let Some((tf, nav, intent)) =
-                    self.entities
-                        .query_handle_mut::<(&mut Transform, &mut MobNavigation, &mut MoveIntent)>(
-                            mob_handle,
-                        )
-            {
-                let dx = wp_pos.x - mob_pos.x;
-                let dy = wp_pos.y - mob_pos.y;
-                let dz = wp_pos.z - mob_pos.z;
-                let grounded_navigation = nav_kind == NavigationKind::Ground
-                    || (nav_kind == NavigationKind::Amphibious
-                        && !crate::entity::physics::is_water(
-                            dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos()),
-                        ));
-                if let Some(movement) = waypoint_intent(
-                    Vec3::new(dx, dy, dz),
-                    mob_kind.move_speed(),
-                    grounded_navigation,
-                    water_landing,
-                ) {
-                    *intent = movement;
-                } else {
-                    nav.path_index += 1;
-                }
-                let yaw = if dx.hypot(dz) > 1e-7 {
-                    (-dx).atan2(dz).to_degrees() as f32
-                } else {
-                    tf.yaw
-                };
-                if (tf.yaw - yaw).abs() > 0.01 || tf.pitch != 0.0 {
-                    tf.yaw = yaw;
-                    tf.pitch = 0.0;
                     tf.dirty = true;
                 }
             }
@@ -2994,8 +3195,10 @@ impl ServerLevel {
         mob_id: EntityId,
         dim_id: &str,
         mob_pos: Vec3,
-        target_pos: Option<Vec3>,
+        eye: Vec3,
+        target: Option<(EntityId, Vec3)>,
         cache: &mut OwnedChunkReadCache,
+        sensing: &mut MobSensing,
         metadata_broadcasts: &mut Vec<MetadataBroadcast>,
         explosions: &mut Vec<(String, EntityId, Vec3, f32)>,
     ) -> bool {
@@ -3003,15 +3206,15 @@ impl ServerLevel {
             .entities
             .get_comp::<CreeperState>(mob_id)
             .is_some_and(|c| c.swell_dir == 1);
-        let can_swell = target_pos.is_some_and(|target_pos| {
+        let can_swell = target.is_some_and(|(target_id, target_pos)| {
             let distance = mob_pos.distance_squared(target_pos);
-            distance <= 49.0
-                && (distance <= 9.0 || was_swelling)
-                && mob_has_line_of_sight_cached(
-                    cache,
-                    Vec3::new(mob_pos.x, mob_pos.y + 1.4, mob_pos.z),
-                    Vec3::new(target_pos.x, target_pos.y + 1.1, target_pos.z),
-                )
+            if distance > 49.0 || (distance > 9.0 && !was_swelling) {
+                return false;
+            }
+            let target_eye = self.target_eye(target_id, target_pos);
+            sensing.has_line_of_sight(target_id, || {
+                mob_has_line_of_sight_cached(cache, eye, target_eye)
+            })
         });
         let direction = if can_swell { 1 } else { -1 };
         if let Some(creeper) = self.entities.query_one_mut::<&mut CreeperState>(mob_id) {
@@ -3049,18 +3252,21 @@ impl ServerLevel {
         mob_id: EntityId,
         dim_id: &str,
         mob_pos: Vec3,
+        eye: Vec3,
         nearest: Option<(EntityId, Vec3)>,
         cache: &mut OwnedChunkReadCache,
+        sensing: &mut MobSensing,
         metadata_broadcasts: &mut Vec<MetadataBroadcast>,
         beam_attacks: &mut Vec<(EntityId, EntityId)>,
     ) -> bool {
-        let beam_target = nearest.filter(|(_, pos)| {
-            mob_pos.distance_squared(*pos) > 9.0
-                && mob_has_line_of_sight_cached(
-                    cache,
-                    Vec3::new(mob_pos.x, mob_pos.y + 0.5, mob_pos.z),
-                    Vec3::new(pos.x, pos.y + 1.0, pos.z),
-                )
+        let beam_target = nearest.filter(|&(target_id, pos)| {
+            if mob_pos.distance_squared(pos) <= 9.0 {
+                return false;
+            }
+            let target_eye = self.target_eye(target_id, pos);
+            sensing.has_line_of_sight(target_id, || {
+                mob_has_line_of_sight_cached(cache, eye, target_eye)
+            })
         });
         let previous = self
             .entities
@@ -3112,7 +3318,7 @@ impl ServerLevel {
     }
 
     /// Evaluates ranged attack charge, firing, and skeleton strafing via native
-    /// [`SkeletonRangedState`]. Returns `true` when ranged movement replaces A* chase.
+    /// [`SkeletonRangedState`] and [`MobControls`]. Returns `true` when ranged movement replaces A* chase.
     #[allow(clippy::too_many_arguments)]
     fn tick_ranged_attack(
         &mut self,
@@ -3120,12 +3326,14 @@ impl ServerLevel {
         body_spec: NavigationBody,
         dim_id: &str,
         mob_pos: Vec3,
-        target_pos: Option<Vec3>,
+        eye: Vec3,
+        target: Option<(EntityId, Vec3)>,
         cache: &mut OwnedChunkReadCache,
+        sensing: &mut MobSensing,
         ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
     ) -> bool {
         let mob_kind = body_spec.kind;
-        let Some(target_pos) = target_pos else {
+        let Some((target_id, target_pos)) = target else {
             if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner)
                 && let Some(ranged) = self
                     .entities
@@ -3139,12 +3347,11 @@ impl ServerLevel {
         };
 
         let dist_sq = mob_pos.distance_squared(target_pos);
+        let target_eye = self.target_eye(target_id, target_pos);
         let visible = dist_sq <= 225.0
-            && mob_has_line_of_sight_cached(
-                cache,
-                Vec3::new(mob_pos.x, mob_pos.y + 1.5, mob_pos.z),
-                Vec3::new(target_pos.x, target_pos.y + 1.1, target_pos.z),
-            );
+            && sensing.has_line_of_sight(target_id, || {
+                mob_has_line_of_sight_cached(cache, eye, target_eye)
+            });
         let hard_difficulty = self.level_data.difficulty == 3;
         let ready = self
             .entities
@@ -3237,42 +3444,31 @@ impl ServerLevel {
                     .unwrap_or((false, false));
                 let dx = target_pos.x - mob_pos.x;
                 let dz = target_pos.z - mob_pos.z;
-                let dist = dx.hypot(dz).max(0.001);
+                let y_rot_d = dz.atan2(dx).to_degrees() as f32 - 90.0;
                 let forward = if backwards { -0.5 } else { 0.5 };
                 let side = if clockwise { 0.5 } else { -0.5 };
-                let speed = mob_kind.move_speed();
-                let step = Vec3::new(
-                    mob_pos.x + (dx / dist * forward - dz / dist * side) * speed,
-                    mob_pos.y,
-                    mob_pos.z + (dz / dist * forward + dx / dist * side) * speed,
-                );
-                if mob_can_occupy_feet_cached(
-                    cache,
-                    body_spec,
-                    navigation_node(step, NavigationKind::Ground),
-                    None,
-                )
-                .is_some()
-                    && mob_body_clear_at_cached(cache, body_spec, step)
+                if let Some((nav, tf, controls)) =
+                    self.entities
+                        .query_one_mut::<(&mut MobNavigation, &mut Transform, &mut MobControls)>(
+                            mob_id,
+                        )
                 {
-                    let strafe = Vec3::new(
-                        (dx / dist * forward - dz / dist * side) * speed,
-                        0.0,
-                        (dz / dist * forward + dx / dist * side) * speed,
-                    );
-                    let yaw = (-dx).atan2(dz).to_degrees() as f32;
-                    if let Some((intent, tf)) = self
-                        .entities
-                        .query_one_mut::<(&mut MoveIntent, &mut Transform)>(mob_id)
-                    {
-                        intent.velocity = strafe;
-                        tf.yaw = yaw;
-                        tf.dirty = true;
-                    }
+                    nav.stop();
+                    tf.yaw = rotate_towards(tf.yaw, y_rot_d, 30.0);
+                    tf.dirty = true;
+                    controls.move_control.strafe(forward, side);
+                    controls.look_control.set_look_at(target_eye, 30.0, 30.0);
                 }
                 return true;
             }
         } else if visible && dist_sq >= 64.0 {
+            if let Some((nav, controls)) = self
+                .entities
+                .query_one_mut::<(&mut MobNavigation, &mut MobControls)>(mob_id)
+            {
+                nav.stop();
+                controls.move_control.set_wait();
+            }
             return true; // Other ranged mobs hold standoff range 8..15 blocks.
         }
         false
@@ -3760,10 +3956,11 @@ impl ServerLevel {
                 .is_some_and(|v| v.kind == VehicleKind::Boat)
         });
 
-        if let Some((core, nav, intent, age, ranged)) = self.entities.query_one_mut::<(
+        if let Some((core, nav, intent, controls, age, ranged)) = self.entities.query_one_mut::<(
             &mut MobCore,
             &mut MobNavigation,
             &mut MoveIntent,
+            Option<&mut MobControls>,
             Option<&mut Ageable>,
             Option<&mut SkeletonRangedState>,
         )>(mob_id)
@@ -3809,6 +4006,9 @@ impl ServerLevel {
                 nav.stop();
                 if !no_controller {
                     *intent = MoveIntent::default();
+                    if let Some(controls) = controls {
+                        controls.reset_inputs();
+                    }
                 }
             }
         }

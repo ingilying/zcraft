@@ -284,6 +284,9 @@ pub fn entity_from_nbt(
         tf.pitch = pitch;
         tf.on_ground = true;
     }
+    if let Some(controls) = out.get_mut::<&mut super::MobControls>() {
+        controls.head_yaw = yaw;
+    }
     if let Some(vel) = out.get_mut::<&mut Velocity>() {
         vel.0 = velocity;
     }

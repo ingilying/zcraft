@@ -21,7 +21,10 @@ pub mod store;
 
 use crate::core::{ChunkPos, ProfileProperty, Vec3};
 
-pub use ai::{AvoidSpecies, MobKind, find_path};
+pub use ai::{
+    AvoidSpecies, JumpControl, LookControl, MobControls, MobKind, MobSensing, MoveControl,
+    MoveOperation, find_path,
+};
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,
     ExperienceOrbBundle, FallingBlockBundle, GuardianState, HandEquipment, ItemBundle, Leashable,

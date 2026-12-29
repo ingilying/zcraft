@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
 
-use super::ai::{DoorVisit, GoalSelector, TargetSelector};
+use super::ai::{DoorVisit, GoalSelector, MobControls, TargetSelector};
 use super::{
     EntityId, EntityKind, ExperienceOrbData, FallingBlockData, GameMode, Inventory, ItemEntityData,
     ItemStack, LivingStats, MobKind, PlayerData, PrimedTntData, ProjectileData, Transform,
@@ -457,6 +457,8 @@ pub struct MobNavigation {
     pub opened_doors: Vec<DoorVisit>,
     /// Bitmask of registration slots dynamically removed on this mob (`removeGoal` / `removeFreeWill`).
     pub(crate) removed_goal_slots: u16,
+    /// Active single-target steering request `(wanted_pos, speed_multiplier)` driven by `navigation.tick()`.
+    pub(crate) direct_move: Option<(Vec3, f64)>,
 }
 
 impl MobNavigation {
@@ -464,7 +466,12 @@ impl MobNavigation {
         self.path.clear();
         self.path_index = 0;
         self.repath_cooldown = 0;
+        self.direct_move = None;
         self.reset_navigation_progress();
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.path_index >= self.path.len() && self.direct_move.is_none()
     }
 
     pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
@@ -786,6 +793,7 @@ pub fn build_mob_entity(
     }
     builder.add(MobCore::new(mob_kind));
     builder.add(MoveIntent::default());
+    builder.add(MobControls::default());
     builder.add(MobNavigation::default());
     builder.add(MobCombatTarget::default());
 

@@ -1573,6 +1573,377 @@ pub fn active_mob_goal_definitions(
     mob_goal_definitions(kind)
 }
 
+/// Paper `Mth.wrapDegrees(float)` normalization to `[-180, 180)`.
+#[inline]
+pub fn wrap_degrees(angle: f32) -> f32 {
+    let mut normalized = angle % 360.0;
+    if normalized >= 180.0 {
+        normalized -= 360.0;
+    }
+    if normalized < -180.0 {
+        normalized += 360.0;
+    }
+    normalized
+}
+
+/// Paper `Mth.degreesDifference(fromAngle, toAngle)`.
+#[inline]
+pub fn degrees_difference(from_angle: f32, to_angle: f32) -> f32 {
+    wrap_degrees(to_angle - from_angle)
+}
+
+/// Paper `Control.rotateTowards(fromAngle, toAngle, maxRot)`.
+#[inline]
+pub fn rotate_towards(from_angle: f32, to_angle: f32, max_rot: f32) -> f32 {
+    let diff = degrees_difference(from_angle, to_angle).clamp(-max_rot, max_rot);
+    from_angle + diff
+}
+
+/// Paper `Mth.rotateIfNecessary(baseAngle, targetAngle, maxAngleDiff)`.
+#[inline]
+pub fn rotate_if_necessary(base_angle: f32, target_angle: f32, max_angle_diff: f32) -> f32 {
+    let delta = degrees_difference(base_angle, target_angle).clamp(-max_angle_diff, max_angle_diff);
+    target_angle - delta
+}
+
+/// Paper `MoveControl.rotlerp(a, b, max)`: steps `a` toward `b` by at most `max` degrees
+/// and normalizes into `[0, 360]`.
+#[inline]
+pub fn rotlerp(a: f32, b: f32, max: f32) -> f32 {
+    let diff = wrap_degrees(b - a).clamp(-max, max);
+    let mut result = a + diff;
+    if result < 0.0 {
+        result += 360.0;
+    } else if result > 360.0 {
+        result -= 360.0;
+    }
+    result
+}
+
+/// Paper `MoveControl.Operation`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MoveOperation {
+    #[default]
+    Wait,
+    MoveTo,
+    Strafe,
+    Jumping,
+}
+
+/// Paper `net.minecraft.world.entity.ai.control.MoveControl`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveControl {
+    pub wanted: Vec3,
+    pub speed_modifier: f64,
+    pub strafe_forwards: f32,
+    pub strafe_right: f32,
+    pub operation: MoveOperation,
+}
+
+impl Default for MoveControl {
+    fn default() -> Self {
+        Self {
+            wanted: Vec3::ZERO,
+            speed_modifier: 1.0,
+            strafe_forwards: 0.0,
+            strafe_right: 0.0,
+            operation: MoveOperation::Wait,
+        }
+    }
+}
+
+impl MoveControl {
+    /// Paper `MoveControl.MIN_SPEED_SQR` (`2.5000003E-7F`).
+    pub const MIN_SPEED_SQR: f64 = 2.5000003e-7;
+    /// Paper `MoveControl.MAX_TURN` (90 degrees per tick).
+    pub const MAX_TURN: f32 = 90.0;
+
+    pub fn has_wanted(&self) -> bool {
+        self.operation == MoveOperation::MoveTo
+    }
+
+    pub fn set_wanted_position(&mut self, pos: Vec3, speed_modifier: f64) {
+        self.wanted = pos;
+        self.speed_modifier = speed_modifier;
+        if self.operation != MoveOperation::Jumping {
+            self.operation = MoveOperation::MoveTo;
+        }
+    }
+
+    pub fn strafe(&mut self, forwards: f32, right: f32) {
+        self.operation = MoveOperation::Strafe;
+        self.strafe_forwards = forwards;
+        self.strafe_right = right;
+        self.speed_modifier = 0.25;
+    }
+
+    pub fn set_wait(&mut self) {
+        self.operation = MoveOperation::Wait;
+    }
+
+    /// Advances `MoveControl` one tick, updating body `yaw`, requesting jumps via `jump_control`,
+    /// and returning the desired movement velocity vector in blocks/tick.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        pos: Vec3,
+        on_ground: bool,
+        in_fluid: bool,
+        base_speed: f64,
+        max_up_step: f64,
+        bb_width: f64,
+        ground_mode: bool,
+        water_landing: bool,
+        block_obstruction: bool,
+        yaw: &mut f32,
+        jump_control: &mut JumpControl,
+        mut is_walkable: impl FnMut(f64, f64) -> bool,
+    ) -> Vec3 {
+        match self.operation {
+            MoveOperation::Strafe => {
+                let speed_modified = base_speed * self.speed_modifier;
+                let mut xa = f64::from(self.strafe_forwards);
+                let mut za = f64::from(self.strafe_right);
+                let mut dist = xa.hypot(za);
+                if dist < 1.0 {
+                    dist = 1.0;
+                }
+                let scale = speed_modified / dist;
+                xa *= scale;
+                za *= scale;
+                let rad = f64::from(*yaw).to_radians();
+                let sin = rad.sin();
+                let cos = rad.cos();
+                // Paper `MoveControl.tick` STRAFE walkability check & world-space projection:
+                // forward = (-sin, cos), left/strafe = (cos, sin).
+                let dx = za * cos - xa * sin;
+                let dz = xa * cos + za * sin;
+                let velocity = if !is_walkable(dx, dz) {
+                    self.strafe_forwards = 1.0;
+                    self.strafe_right = 0.0;
+                    Vec3::new(-sin * speed_modified, 0.0, cos * speed_modified)
+                } else {
+                    Vec3::new(dx, 0.0, dz)
+                };
+                self.operation = MoveOperation::Wait;
+                velocity
+            }
+            MoveOperation::MoveTo => {
+                self.operation = MoveOperation::Wait;
+                let xd = self.wanted.x - pos.x;
+                let yd = self.wanted.y - pos.y;
+                let zd = self.wanted.z - pos.z;
+                let dd = xd * xd + yd * yd + zd * zd;
+                if dd < Self::MIN_SPEED_SQR {
+                    return Vec3::ZERO;
+                }
+                let horiz = xd.hypot(zd);
+                if horiz > 1.0e-7 {
+                    let y_rot_d = zd.atan2(xd).to_degrees() as f32 - 90.0;
+                    *yaw = rotlerp(*yaw, y_rot_d, Self::MAX_TURN);
+                }
+                let speed = base_speed * self.speed_modifier;
+                let velocity = if ground_mode {
+                    if horiz > 1.0e-7 && !(water_landing && yd < 0.0) {
+                        Vec3::new(xd / horiz * speed, 0.0, zd / horiz * speed)
+                    } else {
+                        Vec3::ZERO
+                    }
+                } else {
+                    let d = dd.sqrt();
+                    Vec3::new(xd / d * speed, yd / d * speed, zd / d * speed)
+                };
+                if ground_mode
+                    && ((yd > max_up_step && xd * xd + zd * zd < bb_width.max(1.0))
+                        || block_obstruction)
+                {
+                    jump_control.jump();
+                    self.operation = MoveOperation::Jumping;
+                }
+                velocity
+            }
+            MoveOperation::Jumping => {
+                let xd = self.wanted.x - pos.x;
+                let zd = self.wanted.z - pos.z;
+                let horiz = xd.hypot(zd);
+                let speed = base_speed * self.speed_modifier;
+                let velocity = if horiz > 1.0e-7 {
+                    Vec3::new(xd / horiz * speed, 0.0, zd / horiz * speed)
+                } else {
+                    let rad = f64::from(*yaw).to_radians();
+                    Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed)
+                };
+                if on_ground || in_fluid {
+                    self.operation = MoveOperation::Wait;
+                }
+                velocity
+            }
+            MoveOperation::Wait => Vec3::ZERO,
+        }
+    }
+}
+
+/// Paper `net.minecraft.world.entity.ai.control.LookControl`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookControl {
+    pub wanted: Vec3,
+    pub y_max_rot_speed: f32,
+    pub x_max_rot_angle: f32,
+    pub look_at_cooldown: u8,
+}
+
+impl Default for LookControl {
+    fn default() -> Self {
+        Self {
+            wanted: Vec3::ZERO,
+            y_max_rot_speed: 10.0,
+            x_max_rot_angle: 40.0,
+            look_at_cooldown: 0,
+        }
+    }
+}
+
+impl LookControl {
+    pub const DEFAULT_HEAD_ROT_SPEED: f32 = 10.0;
+    pub const DEFAULT_MAX_HEAD_X_ROT: f32 = 40.0;
+    pub const DEFAULT_MAX_HEAD_Y_ROT: f32 = 75.0;
+
+    pub fn set_look_at(&mut self, target: Vec3, y_max_rot_speed: f32, x_max_rot_angle: f32) {
+        self.wanted = target;
+        self.y_max_rot_speed = y_max_rot_speed;
+        self.x_max_rot_angle = x_max_rot_angle;
+        self.look_at_cooldown = 2;
+    }
+
+    pub fn set_look_at_default(&mut self, target: Vec3) {
+        self.set_look_at(
+            target,
+            Self::DEFAULT_HEAD_ROT_SPEED,
+            Self::DEFAULT_MAX_HEAD_X_ROT,
+        );
+    }
+
+    pub fn clear(&mut self) {
+        self.look_at_cooldown = 0;
+    }
+
+    pub fn is_looking_at_target(&self) -> bool {
+        self.look_at_cooldown > 0
+    }
+
+    /// Advances `LookControl` one tick (`LookControl.tick`), rotating `head_yaw` and `pitch`
+    /// independently of body `yaw` and clamping head yaw to body yaw while navigating.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        mob_pos: Vec3,
+        mob_eye_y: f64,
+        nav_done: bool,
+        body_yaw: f32,
+        head_yaw: &mut f32,
+        pitch: &mut f32,
+        max_head_y_rot: f32,
+        reset_x_rot: bool,
+    ) {
+        if reset_x_rot {
+            *pitch = 0.0;
+        }
+        if self.look_at_cooldown > 0 {
+            self.look_at_cooldown -= 1;
+            let xd = self.wanted.x - mob_pos.x;
+            let yd = self.wanted.y - mob_eye_y;
+            let zd = self.wanted.z - mob_pos.z;
+            let sd = xd.hypot(zd);
+            if zd.abs() > 1.0e-5 || xd.abs() > 1.0e-5 {
+                let y_rot_d = zd.atan2(xd).to_degrees() as f32 - 90.0;
+                *head_yaw = rotate_towards(*head_yaw, y_rot_d, self.y_max_rot_speed);
+            }
+            if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+                let x_rot_d = -(yd.atan2(sd).to_degrees() as f32);
+                *pitch = rotate_towards(*pitch, x_rot_d, self.x_max_rot_angle);
+            }
+        } else {
+            *head_yaw = rotate_towards(*head_yaw, body_yaw, 10.0);
+        }
+        if !nav_done {
+            *head_yaw = rotate_if_necessary(*head_yaw, body_yaw, max_head_y_rot);
+        }
+    }
+}
+
+/// Paper `net.minecraft.world.entity.ai.control.JumpControl`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JumpControl {
+    pub jump: bool,
+}
+
+impl JumpControl {
+    pub fn jump(&mut self) {
+        self.jump = true;
+    }
+
+    pub fn clear(&mut self) {
+        self.jump = false;
+    }
+
+    pub fn tick(&mut self) -> bool {
+        std::mem::take(&mut self.jump)
+    }
+}
+
+/// Combined movement, look, and jump controllers mounted on every mob (`Mob.{move,look,jump}Control`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MobControls {
+    pub move_control: MoveControl,
+    pub look_control: LookControl,
+    pub jump_control: JumpControl,
+    /// Independent head yaw (`LivingEntity.yHeadRot`), synced via `PLAY_CB_ROTATE_HEAD`.
+    pub head_yaw: f32,
+}
+
+impl MobControls {
+    pub fn reset_inputs(&mut self) {
+        self.move_control.set_wait();
+        self.look_control.clear();
+        self.jump_control.clear();
+    }
+}
+
+/// Paper `net.minecraft.world.entity.ai.sensing.Sensing`: per-mob per-tick line-of-sight cache
+/// cleared at the start of `Mob.serverAiStep`.
+#[derive(Debug, Default)]
+pub struct MobSensing {
+    seen: Vec<crate::entity::EntityId>,
+    unseen: Vec<crate::entity::EntityId>,
+}
+
+impl MobSensing {
+    pub fn tick(&mut self) {
+        self.seen.clear();
+        self.unseen.clear();
+    }
+
+    pub fn has_line_of_sight(
+        &mut self,
+        target_id: crate::entity::EntityId,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.seen.contains(&target_id) {
+            return true;
+        }
+        if self.unseen.contains(&target_id) {
+            return false;
+        }
+        let visible = check();
+        if visible {
+            self.seen.push(target_id);
+        } else {
+            self.unseen.push(target_id);
+        }
+        visible
+    }
+}
+
 /// Runtime record of a door approached while following a path.
 #[derive(Debug, Clone, Copy)]
 pub struct DoorVisit {
@@ -2632,6 +3003,215 @@ mod tests {
         assert_eq!(melee[0].slot, 2);
         assert_eq!((bow[1].slot, bow[1].goal), (0, MobGoal::RangedBow));
         assert_eq!((melee[1].slot, melee[1].goal), (1, MobGoal::MeleeChase));
+    }
+
+    #[test]
+    fn move_control_turns_by_90_degrees_triggers_jump_and_strafes_with_fallback() {
+        let mut move_ctrl = MoveControl::default();
+        let mut jump_ctrl = JumpControl::default();
+        let mut yaw = 0.0_f32;
+
+        // Target directly behind (-Z, yRotD = -180): wrapDegrees(-180) == -180, so rotlerp
+        // steps -90 and wraps into [0, 360] -> 270 deg.
+        move_ctrl.set_wanted_position(Vec3::new(0.0, 0.0, -4.0), 1.0);
+        let vel = move_ctrl.tick(
+            Vec3::ZERO,
+            true,
+            false,
+            0.2,
+            0.6,
+            0.6,
+            true,
+            false,
+            false,
+            &mut yaw,
+            &mut jump_ctrl,
+            |_, _| true,
+        );
+        assert!((yaw - 270.0).abs() < 1e-4, "yaw={yaw}");
+        assert!((vel.z + 0.2).abs() < 1e-6);
+        assert_eq!(move_ctrl.operation, MoveOperation::Wait);
+        assert!(!jump_ctrl.tick());
+
+        // Close step-up (yd = 1.0 > 0.6, horiz^2 < 1.0) triggers JumpControl and Jumping state.
+        move_ctrl.set_wanted_position(Vec3::new(0.0, 1.0, -0.8), 1.0);
+        let _ = move_ctrl.tick(
+            Vec3::ZERO,
+            true,
+            false,
+            0.2,
+            0.6,
+            0.6,
+            true,
+            false,
+            false,
+            &mut yaw,
+            &mut jump_ctrl,
+            |_, _| true,
+        );
+        assert_eq!(move_ctrl.operation, MoveOperation::Jumping);
+        assert!(jump_ctrl.tick());
+        assert!(!jump_ctrl.tick(), "JumpControl must consume the pulse once");
+
+        // While Jumping, set_wanted_position must NOT overwrite Jumping until landing.
+        move_ctrl.set_wanted_position(Vec3::new(0.0, 1.0, -0.5), 1.0);
+        assert_eq!(move_ctrl.operation, MoveOperation::Jumping);
+        let _ = move_ctrl.tick(
+            Vec3::new(0.0, 0.5, -0.4),
+            false,
+            false,
+            0.2,
+            0.6,
+            0.6,
+            true,
+            false,
+            false,
+            &mut yaw,
+            &mut jump_ctrl,
+            |_, _| true,
+        );
+        assert_eq!(move_ctrl.operation, MoveOperation::Jumping);
+        let _ = move_ctrl.tick(
+            Vec3::new(0.0, 1.0, -0.6),
+            true,
+            false,
+            0.2,
+            0.6,
+            0.6,
+            true,
+            false,
+            false,
+            &mut yaw,
+            &mut jump_ctrl,
+            |_, _| true,
+        );
+        assert_eq!(move_ctrl.operation, MoveOperation::Wait);
+
+        // Strafe with unwalkable side falls back to straight forward (1.0, 0.0).
+        yaw = 0.0;
+        move_ctrl.strafe(0.0, 1.0);
+        let vel = move_ctrl.tick(
+            Vec3::ZERO,
+            true,
+            false,
+            0.4,
+            0.6,
+            0.6,
+            true,
+            false,
+            false,
+            &mut yaw,
+            &mut jump_ctrl,
+            |_, _| false,
+        );
+        assert_eq!(move_ctrl.strafe_forwards, 1.0);
+        assert_eq!(move_ctrl.strafe_right, 0.0);
+        assert!((vel.z - 0.1).abs() < 1e-6);
+        assert!(vel.x.abs() < 1e-6);
+        assert_eq!(move_ctrl.operation, MoveOperation::Wait);
+    }
+
+    #[test]
+    fn look_control_tracks_head_independently_persists_two_ticks_and_clamps_while_navigating() {
+        let mut look = LookControl::default();
+        let mut head_yaw = 0.0_f32;
+        let mut pitch = 0.0_f32;
+        let body_yaw = 0.0_f32;
+
+        // Target directly east (+X -> yRotD = -90) and 4 blocks above eye -> negative pitch.
+        look.set_look_at(Vec3::new(4.0, 5.62, 0.0), 30.0, 40.0);
+        assert_eq!(look.look_at_cooldown, 2);
+
+        // Tick 1 (stationary, nav_done = true): head turns -30 deg, pitch looks up -40 deg.
+        look.tick(
+            Vec3::ZERO,
+            1.62,
+            true,
+            body_yaw,
+            &mut head_yaw,
+            &mut pitch,
+            LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+            true,
+        );
+        assert_eq!(look.look_at_cooldown, 1);
+        assert!((head_yaw + 30.0).abs() < 1e-4, "head_yaw={head_yaw}");
+        assert!((pitch + 40.0).abs() < 1e-4, "pitch={pitch}");
+
+        // Tick 2 (odd tick, no new set_look_at): cooldown 1->0 still tracks target!
+        look.tick(
+            Vec3::ZERO,
+            1.62,
+            true,
+            body_yaw,
+            &mut head_yaw,
+            &mut pitch,
+            LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+            true,
+        );
+        assert_eq!(look.look_at_cooldown, 0);
+        assert!((head_yaw + 60.0).abs() < 1e-4, "head_yaw={head_yaw}");
+        assert!((pitch + 40.0).abs() < 1e-4, "pitch={pitch}");
+
+        // Tick 3 (cooldown exhausted): pitch resets to 0 and head returns toward body_yaw by 10 deg.
+        look.tick(
+            Vec3::ZERO,
+            1.62,
+            true,
+            body_yaw,
+            &mut head_yaw,
+            &mut pitch,
+            LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+            true,
+        );
+        assert_eq!(pitch, 0.0);
+        assert!((head_yaw + 50.0).abs() < 1e-4, "head_yaw={head_yaw}");
+
+        // While navigating (!nav_done), head_yaw is clamped within ±75 deg of body_yaw.
+        look.set_look_at(Vec3::new(0.0, 1.62, -4.0), 180.0, 40.0); // directly behind (180 deg)
+        look.tick(
+            Vec3::ZERO,
+            1.62,
+            false,
+            0.0,
+            &mut head_yaw,
+            &mut pitch,
+            LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+            true,
+        );
+        assert!(
+            degrees_difference(0.0, head_yaw).abs() <= 75.001,
+            "head_yaw={head_yaw} exceeded ±75 clamp"
+        );
+    }
+
+    #[test]
+    fn sensing_caches_seen_and_unseen_until_tick_reset() {
+        let mut sensing = MobSensing::default();
+        let mut calls = 0;
+        assert!(sensing.has_line_of_sight(1, || {
+            calls += 1;
+            true
+        }));
+        assert!(sensing.has_line_of_sight(1, || {
+            calls += 1;
+            false
+        }));
+        assert!(!sensing.has_line_of_sight(2, || {
+            calls += 1;
+            false
+        }));
+        assert!(!sensing.has_line_of_sight(2, || {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 2);
+
+        sensing.tick();
+        assert!(!sensing.has_line_of_sight(1, || {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 3);
     }
 
     #[test]

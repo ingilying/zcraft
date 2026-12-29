@@ -2961,4 +2961,88 @@ async fn dynamic_goal_removal_stops_once_and_clears_residual_inputs() {
             .velocity,
         Vec3::ZERO
     );
+    let controls = level.mob_controls(skeleton).unwrap();
+    assert_eq!(
+        controls.move_control.operation,
+        zcraft::entity::MoveOperation::Wait
+    );
+    assert_eq!(controls.look_control.look_at_cooldown, 0);
+    assert!(!controls.jump_control.jump);
+}
+
+#[tokio::test]
+async fn look_control_tracks_head_and_pitch_independently_and_broadcasts_head_rotation() {
+    use zcraft::entity::MoveOperation;
+
+    let (mut level, handle) = make_level();
+    let mut rx = join(&mut level, &handle, 1, "Tempter").await;
+    level.ai_budget.max_stroll_starts = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    // Place player 1.5 blocks east and 1.5 blocks above the pig (dist^2 = 4.5 < 6.25 = 2.5^2,
+    // so the pig stays stationary and rotates only its head/pitch via LookControl!).
+    level.set_entity_transform(1, Vec3::new(10.0, -46.5, 8.5), None, None, false);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:carrot", 1).unwrap());
+        })
+        .unwrap();
+
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let _ = drain(&mut rx);
+
+    // Tick 1 (full AI pass): TemptFood sets look_at (cooldown=2 -> 1), pig stops within 2.5 blocks,
+    // body yaw stays 0 while head_yaw rotates toward -90 deg (east) and pitch tilts upward (< 0).
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptFood));
+    let tf1 = level.entity_transform(pig).unwrap();
+    let ctrl1 = level.mob_controls(pig).unwrap();
+    assert_eq!(ctrl1.move_control.operation, MoveOperation::Wait);
+    assert_eq!(ctrl1.look_control.look_at_cooldown, 1);
+    assert!(
+        tf1.yaw.abs() < 1e-4,
+        "body yaw must stay stationary: {}",
+        tf1.yaw
+    );
+    assert!(
+        (ctrl1.head_yaw + 90.0).abs() < 1.0,
+        "head_yaw should face east (-90): {}",
+        ctrl1.head_yaw
+    );
+    assert!(
+        tf1.pitch < -20.0,
+        "pig should look up at elevated player: {}",
+        tf1.pitch
+    );
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|pkt| pkt.id == ids::PLAY_CB_ROTATE_HEAD),
+        "independent head rotation must emit PLAY_CB_ROTATE_HEAD"
+    );
+
+    // Remove the carrot and advance to a full pass so TemptFood stops. Once look_at_cooldown
+    // expires, LookControl resets pitch to 0 and rotates head_yaw back toward body yaw (0) at 10 deg/tick.
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(pig, MobGoal::TemptFood));
+    let tf_after = level.entity_transform(pig).unwrap();
+    let ctrl_after = level.mob_controls(pig).unwrap();
+    assert_eq!(tf_after.pitch, 0.0);
+    assert!(
+        ctrl_after.head_yaw > ctrl1.head_yaw + 5.0,
+        "head_yaw should relax back toward body yaw: before={} after={}",
+        ctrl1.head_yaw,
+        ctrl_after.head_yaw
+    );
 }

@@ -439,6 +439,20 @@ impl ServerLevel {
             .map(|m| m.goal_selector.disabled_flags())
     }
 
+    /// Snapshot of a mob's movement, look, and jump controllers (`Mob.{move,look,jump}Control`).
+    pub fn mob_controls(&self, id: EntityId) -> Option<crate::entity::MobControls> {
+        self.entities
+            .get_comp::<crate::entity::MobControls>(id)
+            .map(|c| *c)
+    }
+
+    /// Returns a mob's independent head yaw (`LivingEntity.yHeadRot`).
+    pub fn mob_head_yaw(&self, id: EntityId) -> Option<f32> {
+        self.entities
+            .get_comp::<crate::entity::MobControls>(id)
+            .map(|c| c.head_yaw)
+    }
+
     /// Mounts `passenger_id` (a `Mob` or `Player`) onto `vehicle_id` (a `Mob` or `Vehicle`),
     /// immediately refreshing `Mob.updateControlFlags` and broadcasting `SetPassengers (109)`.
     pub fn mount_entity(&mut self, passenger_id: EntityId, vehicle_id: EntityId) -> bool {
