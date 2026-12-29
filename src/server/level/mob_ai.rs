@@ -48,7 +48,7 @@ fn retains_target_in_sight_memory(
     else {
         return true;
     };
-    if !active.goal.tracks_sight() {
+    if kind == MobKind::Phantom || !active.goal.tracks_sight() {
         return true;
     }
     if visible() {
@@ -62,7 +62,24 @@ fn retains_target_in_sight_memory(
 
 /// Paper rolls only in canUse. The selector already skips retained goals, so a
 /// goal stopped during cleanup must roll again even on the same selector pass.
-fn can_scan_target(kind: MobKind, goal: TargetGoal, tick: i64, mob_id: i32) -> bool {
+fn can_scan_target(
+    kind: MobKind,
+    goal: TargetGoal,
+    tick: i64,
+    mob_id: i32,
+    phantom_delay: &mut Option<u8>,
+) -> bool {
+    // PhantomAttackPlayerTargetGoal extends Goal directly. The counter advances
+    // only when canUse runs, even if the previous scan found no player.
+    if kind == MobKind::Phantom {
+        let remaining = phantom_delay.get_or_insert(reduced_tick_delay(20) as u8);
+        if *remaining > 0 {
+            *remaining -= 1;
+            return false;
+        }
+        *remaining = reduced_tick_delay(60) as u8;
+        return true;
+    }
     if goal == TargetGoal::HurtBy {
         return true;
     }
@@ -1362,10 +1379,19 @@ impl ServerLevel {
                         })
                     });
                     let retained = nearest;
+                    let combat = &mut *combat;
                     let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
-                            if !can_target || !can_scan_target(mob_kind, goal, tick, mob_id) {
+                            if !can_target
+                                || !can_scan_target(
+                                    mob_kind,
+                                    goal,
+                                    tick,
+                                    mob_id,
+                                    &mut combat.phantom_scan_delay,
+                                )
+                            {
                                 return false;
                             }
                             let candidate = match goal {
@@ -3495,10 +3521,19 @@ impl ServerLevel {
                     });
                     let retained = nearest;
                     let tick = self.current_tick as i64;
+                    let combat = &mut *combat;
                     let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
-                            if !can_target || !can_scan_target(mob_kind, goal, tick, mob_id) {
+                            if !can_target
+                                || !can_scan_target(
+                                    mob_kind,
+                                    goal,
+                                    tick,
+                                    mob_id,
+                                    &mut combat.phantom_scan_delay,
+                                )
+                            {
                                 return false;
                             }
                             let candidate = match goal {

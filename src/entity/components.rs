@@ -473,6 +473,8 @@ pub struct MobCombatTarget {
     pub(crate) ai_ticks: u32,
     /// Consecutive failed sight checks on full target-selector passes.
     pub(crate) unseen_checks: u8,
+    /// PhantomAttackPlayerTargetGoal.nextScanTick, initialized on first canUse.
+    pub(crate) phantom_scan_delay: Option<u8>,
     pub target_entity: Option<EntityId>,
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,

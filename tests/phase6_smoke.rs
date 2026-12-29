@@ -2313,3 +2313,48 @@ async fn replacing_an_invalid_player_requires_a_fresh_target_scan() {
     }
     panic!("no blocked scan window");
 }
+
+#[tokio::test]
+async fn phantom_scans_after_ten_then_thirty_failed_can_use_checks() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let spawn_tick = level.current_tick;
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(3.5, -47., 8.5))
+        .unwrap();
+    let mut passes = 0;
+    while passes < 42 {
+        level.tick().await;
+        let age = level.current_tick - spawn_tick;
+        if age != 1 && age % 2 != (phantom as u64) % 2 {
+            continue;
+        }
+        passes += 1;
+        let expected = matches!(passes, 11 | 42).then_some(1);
+        assert_eq!(level.mob_target(phantom), Some(expected), "pass {passes}");
+        // Invalidate the first lock. The next canUse decrements the timer on
+        // the very pass that releases the target.
+        if matches!(passes, 11 | 12) {
+            level
+                .with_player_mut(1, |p| {
+                    p.game_mode = if passes == 11 {
+                        GameMode::Creative
+                    } else {
+                        GameMode::Survival
+                    }
+                })
+                .unwrap();
+        }
+    }
+}

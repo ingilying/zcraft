@@ -415,7 +415,7 @@ parrot	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 phantom	goal	1	PhantomAttackStrategyGoal	Phantom.registerGoals:76	-	-	-	approx:MeleeChase	-
 phantom	goal	2	PhantomSweepAttackGoal	Phantom.registerGoals:77	MOVE	-	-	pending	-
 phantom	goal	3	PhantomCircleAroundAnchorGoal	Phantom.registerGoals:78	MOVE	-	-	approx:RandomStroll	-
-phantom	target	1	PhantomAttackPlayerTargetGoal	Phantom.registerGoals:79	-	-	-	approx:NearestPlayer	-
+phantom	target	1	PhantomAttackPlayerTargetGoal	Phantom.registerGoals:79	-	-	-	approx:NearestPlayer	test:phantom_scans_after_ten_then_thirty_failed_can_use_checks
 pig	goal	0	FloatGoal	Pig.registerGoals:81	JUMP	-	-	pending	-
 pig	goal	1	PanicGoal	Pig.registerGoals:82	MOVE	-	-	approx:Panic	-
 pig	goal	3	BreedGoal	Pig.registerGoals:83	MOVE|LOOK	-	-	approx:TemptAndBreed	-
