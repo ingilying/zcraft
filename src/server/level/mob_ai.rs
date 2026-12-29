@@ -15,6 +15,7 @@ use crate::entity::ai::{
     target_goal_interval, target_goal_unseen_ticks,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
+use crate::entity::components::Retaliation;
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
     GameMode, GuardianState, HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget,
@@ -1130,10 +1131,7 @@ impl ServerLevel {
                     ranged.ranged_cooldown = ranged.ranged_cooldown.saturating_sub(1);
                 }
                 combat.angry_ticks = combat.angry_ticks.saturating_sub(1);
-                combat.hurt_by_ticks = combat.hurt_by_ticks.saturating_sub(1);
-                if combat.hurt_by_ticks == 0 {
-                    combat.hurt_by_target = None;
-                }
+                combat.age_attacker_memory();
                 if let Some(fish) = aquatic {
                     if core.mob_kind.entity_type_name() == "minecraft:pufferfish" {
                         puffers.push((
@@ -1182,9 +1180,7 @@ impl ServerLevel {
                     nav.repath_cooldown == 0 || nav.path_index >= nav.path.len(),
                     burning,
                     !nav.opened_doors.is_empty(),
-                    (combat.hurt_by_ticks > 0)
-                        .then_some(combat.hurt_by_target)
-                        .flatten(),
+                    combat.hurt_by_target,
                     combat.angry_ticks,
                     tame.is_some_and(|t| t.sitting),
                     tame.and_then(|t| t.owner_uuid),
@@ -1287,7 +1283,10 @@ impl ServerLevel {
                 MobKind::Giant => false,
                 MobKind::IronGolem => true,
                 MobKind::Wolf => {
-                    owner_uuid.is_some() || hurt_by_target.is_some() || angry_ticks > 0
+                    owner_uuid.is_some()
+                        || hurt_by_target.is_some()
+                        || previous_target.is_some()
+                        || angry_ticks > 0
                 }
                 MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
@@ -1371,6 +1370,7 @@ impl ServerLevel {
                 nearest = previous_target
                     .and_then(live_target)
                     .filter(|(id, pos)| eligible(*id, *pos, false));
+                let mut alert_attacker = None;
                 if full_ai {
                     // SpiderTargetGoal gates acquisition on light only; a locked
                     // target is kept by canContinueToUse regardless of light.
@@ -1388,6 +1388,7 @@ impl ServerLevel {
                     let retained = nearest;
                     let combat = &mut *combat;
                     let mut owner_event = None;
+                    let pending = combat.pending_retaliation;
                     let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
@@ -1410,7 +1411,8 @@ impl ServerLevel {
                                         Some(pair)
                                     })
                                 }
-                                TargetGoal::HurtBy => hurt_by_target
+                                TargetGoal::HurtBy => pending
+                                    .and(hurt_by_target)
                                     .and_then(live_target)
                                     .filter(|(id, pos)| eligible(*id, *pos, false)),
                                 TargetGoal::Nearest(_) if spider_in_light => None,
@@ -1431,11 +1433,14 @@ impl ServerLevel {
                             }
                             candidate.is_some()
                         },
-                        |goal| {
-                            retained.is_some()
-                                && (goal != TargetGoal::HurtBy || previous_target == hurt_by_target)
-                        },
+                        |_| retained.is_some(),
                     );
+                    if changes.started.contains(&TargetGoal::HurtBy)
+                        && combat.pending_retaliation.take() == Some(Retaliation::Direct)
+                        && let Some(attacker) = hurt_by_target
+                    {
+                        alert_attacker = Some(attacker);
+                    }
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
                         combat.unseen_checks = 0;
@@ -1443,6 +1448,9 @@ impl ServerLevel {
                     if !combat.target_selector.has_running_goal() {
                         nearest = None;
                     }
+                }
+                if let Some(attacker) = alert_attacker {
+                    self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
                 }
                 let target = nearest.map(|(id, _)| id);
                 if target != previous_target
@@ -2495,6 +2503,59 @@ impl ServerLevel {
         }
     }
 
+    /// HurtByTargetGoal.start broadcasts only for registrations with setAlertOthers.
+    fn alert_nearby_mobs(
+        &self,
+        source: EntityId,
+        kind: MobKind,
+        dim: &str,
+        pos: Vec3,
+        attacker: EntityId,
+    ) {
+        if !matches!(
+            kind,
+            MobKind::Zombie
+                | MobKind::ZombieVillager
+                | MobKind::Drowned
+                | MobKind::Wolf
+                | MobKind::Illusioner
+        ) {
+            return;
+        }
+        let owner = self.tame_owner(source);
+        let range = kind.follow_range();
+        for (ident, tf, core, living) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &MobCore, &LivingStats)>()
+            .iter()
+        {
+            let id = ident.id;
+            if id == source
+                || id == attacker
+                || ident.dimension != dim
+                || living.dead
+                || !(core.mob_kind == kind
+                    || (kind == MobKind::Zombie
+                        && matches!(core.mob_kind, MobKind::Drowned | MobKind::ZombieVillager)))
+                || (tf.position.x - pos.x).abs() > range
+                || (tf.position.z - pos.z).abs() > range
+                || (tf.position.y - pos.y).abs() > 10.0
+                || (kind == MobKind::Wolf && self.tame_owner(id) != owner)
+                || self.ai_allies(id, attacker)
+            {
+                continue;
+            }
+            if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id)
+                && combat.target_entity.is_none()
+                && combat.pending_retaliation.is_none()
+            {
+                combat.hurt_by_target = Some(attacker);
+                combat.hurt_by_ticks = 100;
+                combat.pending_retaliation = Some(Retaliation::Alert);
+            }
+        }
+    }
+
     /// OwnerHurtByTargetGoal and OwnerHurtTargetGoal only spend a timestamp
     /// when the selector starts the corresponding registration.
     fn wolf_owner_target(&self, wolf: EntityId, goal: TargetGoal) -> Option<(EntityId, u64)> {
@@ -3483,6 +3544,7 @@ impl ServerLevel {
                         };
                         let ai_ok = core.aware && !core.no_ai;
                         let goal_due = ai_ok && core.goal_selector.inactive_tick();
+                        combat.age_attacker_memory();
                         let target_due = ai_ok && combat.target_selector.inactive_tick();
                         (
                             ident.dimension.clone(),
@@ -3494,9 +3556,7 @@ impl ServerLevel {
                             target_due,
                             goal_due,
                             combat.target_entity,
-                            (combat.hurt_by_ticks > 0)
-                                .then_some(combat.hurt_by_target)
-                                .flatten(),
+                            combat.hurt_by_target,
                             combat.angry_ticks,
                             tame.and_then(|t| t.owner_uuid),
                             panic,
@@ -3518,7 +3578,10 @@ impl ServerLevel {
             let can_target = match mob_kind {
                 MobKind::IronGolem => true,
                 MobKind::Wolf => {
-                    owner_uuid.is_some() || hurt_by_target.is_some() || angry_ticks > 0
+                    owner_uuid.is_some()
+                        || hurt_by_target.is_some()
+                        || previous_target.is_some()
+                        || angry_ticks > 0
                 }
                 MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
@@ -3655,6 +3718,7 @@ impl ServerLevel {
                 let mut nearest = previous_target
                     .and_then(live_target)
                     .filter(|(id, pos)| eligible(*id, *pos, false));
+                let mut alert_attacker = None;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
                     let definitions = TargetGoal::registrations(mob_kind);
                     nearest = nearest.filter(|&(id, pos)| {
@@ -3665,6 +3729,7 @@ impl ServerLevel {
                     let retained = nearest;
                     let combat = &mut *combat;
                     let mut owner_event = None;
+                    let pending = combat.pending_retaliation;
                     let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
@@ -3687,7 +3752,8 @@ impl ServerLevel {
                                         Some(pair)
                                     })
                                 }
-                                TargetGoal::HurtBy => hurt_by_target
+                                TargetGoal::HurtBy => pending
+                                    .and(hurt_by_target)
                                     .and_then(live_target)
                                     .filter(|(id, pos)| eligible(*id, *pos, false)),
                                 TargetGoal::Nearest(TargetClass::Player) => {
@@ -3707,11 +3773,14 @@ impl ServerLevel {
                             }
                             candidate.is_some()
                         },
-                        |goal| {
-                            retained.is_some()
-                                && (goal != TargetGoal::HurtBy || previous_target == hurt_by_target)
-                        },
+                        |_| retained.is_some(),
                     );
+                    if changes.started.contains(&TargetGoal::HurtBy)
+                        && combat.pending_retaliation.take() == Some(Retaliation::Direct)
+                        && let Some(attacker) = hurt_by_target
+                    {
+                        alert_attacker = Some(attacker);
+                    }
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
                         combat.unseen_checks = 0;
@@ -3719,6 +3788,9 @@ impl ServerLevel {
                     if !combat.target_selector.has_running_goal() {
                         nearest = None;
                     }
+                }
+                if let Some(attacker) = alert_attacker {
+                    self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
                 }
                 let next_target = nearest.map(|(id, _)| id);
                 if next_target != previous_target

@@ -2,6 +2,8 @@
 
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
 use crate::core::{GameRegistries, Identifier, Vec3};
+use crate::entity::ai::TargetGoal;
+use crate::entity::components::Retaliation;
 use crate::entity::{
     Ageable, Collider, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget,
     MobCore, MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity,
@@ -939,7 +941,7 @@ impl ServerLevel {
             }
         }
 
-        // HurtByTargetGoal remembers the attacker and wakes nearby zombies of the same class.
+        // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self
                 .entities
@@ -985,63 +987,38 @@ impl ServerLevel {
                         self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
                     }
                 }
-                if matches!(
-                    mob_kind,
-                    MobKind::Zombie
-                        | MobKind::ZombieVillager
-                        | MobKind::Drowned
-                        | MobKind::Skeleton
-                        | MobKind::WitherSkeleton
-                        | MobKind::Spider
-                        | MobKind::Wolf
-                ) && let Some(aid) = attacker_id
+                if TargetGoal::registrations(mob_kind)
+                    .iter()
+                    .any(|d| d.goal == TargetGoal::HurtBy)
+                    && let Some(aid) = attacker_id.filter(|id| *id != victim_id)
+                    && !(mob_kind == MobKind::Drowned
+                        && self.mob_kind(aid) == Some(MobKind::Drowned))
+                    && !(mob_kind == MobKind::Illusioner
+                        && self.mob_kind(aid).is_some_and(|kind| {
+                            matches!(
+                                kind.entity_type_name(),
+                                "minecraft:evoker"
+                                    | "minecraft:illusioner"
+                                    | "minecraft:pillager"
+                                    | "minecraft:ravager"
+                                    | "minecraft:vindicator"
+                                    | "minecraft:witch"
+                            )
+                        }))
                     && self
                         .entities
                         .query_one::<(&EntityIdentity, &LivingStats)>(aid)
                         .get()
                         .ok()
                         .is_some_and(|(a_ident, living)| a_ident.dimension == dim && !living.dead)
-                {
-                    if let Some((nav, combat)) = self
+                    && let Some((nav, combat)) = self
                         .entities
                         .query_one_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(victim_id)
-                    {
-                        combat.hurt_by_target = Some(aid);
-                        combat.hurt_by_ticks = 300;
-                        nav.repath_cooldown = 0;
-                    }
-                    if matches!(
-                        mob_kind,
-                        MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned
-                    ) {
-                        for (ident, tf, core, nav, combat) in self.entities.query_mut::<(
-                            &EntityIdentity,
-                            &Transform,
-                            &MobCore,
-                            &mut MobNavigation,
-                            &mut MobCombatTarget,
-                        )>(
-                        ) {
-                            if ident.id == victim_id || ident.id == aid || ident.dimension != dim {
-                                continue;
-                            }
-                            let pos = tf.position;
-                            if (pos.x - victim_pos.x).abs() > mob_kind.follow_range()
-                                || (pos.z - victim_pos.z).abs() > mob_kind.follow_range()
-                                || (pos.y - victim_pos.y).abs() > 10.0
-                            {
-                                continue;
-                            }
-                            if core.mob_kind == mob_kind
-                                && combat.target_entity.is_none()
-                                && combat.hurt_by_target.is_none()
-                            {
-                                combat.hurt_by_target = Some(aid);
-                                combat.hurt_by_ticks = 300;
-                                nav.repath_cooldown = 0;
-                            }
-                        }
-                    }
+                {
+                    combat.hurt_by_target = Some(aid);
+                    combat.hurt_by_ticks = 100;
+                    combat.pending_retaliation = Some(Retaliation::Direct);
+                    nav.repath_cooldown = 0;
                 }
                 match mob_kind {
                     crate::entity::MobKind::Enderman => {

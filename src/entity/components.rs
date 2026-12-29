@@ -465,6 +465,13 @@ impl MobNavigation {
     }
 }
 
+/// A received alert cannot trigger another wave of alerts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retaliation {
+    Direct,
+    Alert,
+}
+
 /// Layer 2 combat target, retaliation memory, and anger timer present on every mob entity.
 #[derive(Debug, Clone, Default)]
 pub struct MobCombatTarget {
@@ -479,6 +486,7 @@ pub struct MobCombatTarget {
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,
     pub hurt_by_ticks: u16,
+    pub(crate) pending_retaliation: Option<Retaliation>,
     /// UUID of the persisted target, resolved to a live `target_entity` after loading.
     pub target_uuid: Option<Uuid>,
     /// Remaining ticks of anger state (Enderman, ZombifiedPiglin, Wolf).
@@ -486,6 +494,17 @@ pub struct MobCombatTarget {
 }
 
 impl MobCombatTarget {
+    /// LivingEntity forgets the source after 100 ticks. The running goal
+    /// independently retains its locked target until canContinueToUse fails.
+    pub(crate) fn age_attacker_memory(&mut self) {
+        if self.hurt_by_ticks == 0 {
+            self.hurt_by_target = None;
+            self.pending_retaliation = None;
+        } else {
+            self.hurt_by_ticks -= 1;
+        }
+    }
+
     /// Paper Mob.serverAiStep runs both selectors on the first tick, then
     /// staggers full updates by entity ID. Navigation still runs every tick.
     pub(crate) fn advance_ai_tick(&mut self, id: EntityId) -> bool {

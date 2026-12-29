@@ -756,11 +756,12 @@ async fn hurt_zombie_retaliates_and_alerts_nearby_zombies() {
         .spawn_mob(MobKind::Skeleton, Vec3::new(8.5, -48.0, 8.5))
         .unwrap();
     assert!(level.hurt(victim, Some(1), DamageKind::Melee, 1.0));
-    assert_eq!(level.mob_hurt_by_target(ally), Some(Some(1)));
+    assert_eq!(level.mob_hurt_by_target(ally), Some(None));
     assert_eq!(level.mob_hurt_by_target(skeleton), Some(None));
     level.tick().await;
     assert_eq!(level.mob_target(victim), Some(Some(1)));
-    assert_eq!(level.mob_target(ally), Some(Some(1)));
+    assert_eq!(level.mob_hurt_by_target(ally), Some(Some(1)));
+    tick_until_target(&mut level, ally, 1).await;
 }
 
 #[tokio::test]
@@ -2449,6 +2450,12 @@ async fn wolf_prioritizes_owner_defense_then_assist_then_retaliation() {
     tick_until_target(&mut level, wolf, victim).await;
     level.set_entity_transform(attacker, Vec3::new(7.5, -48., 8.5), None, None, true);
     level.remove_entity(victim);
+    // The first hit from the rival was already consumed before preemption.
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(wolf), Some(None));
+    assert!(level.hurt(wolf, Some(rival), DamageKind::Melee, 1.0));
     tick_until_target(&mut level, wolf, rival).await;
     for _ in 0..4 {
         level.tick().await;
@@ -2482,4 +2489,33 @@ async fn tame_wolf_ignores_owner_attack_on_creeper_and_owner_friendly_fire() {
         level.tick().await;
         assert_eq!(level.mob_target(wolf), Some(None));
     }
+}
+
+#[tokio::test]
+async fn wolf_alerts_only_idle_packmates_with_the_same_owner() {
+    let (mut level, handle) = make_level();
+    let _a = join(&mut level, &handle, 1, "Owner").await;
+    let _b = join(&mut level, &handle, 2, "Other").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let [source, packmate, stranger] = [3.5, 4.5, 5.5].map(|x| {
+        level
+            .spawn_mob(MobKind::Wolf, Vec3::new(x, -48., 8.5))
+            .unwrap()
+    });
+    for (id, owner) in [(source, 1), (packmate, 1), (stranger, 2)] {
+        level.set_mob_owner_uuid(id, level.entity_uuid(owner));
+    }
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(10.5, -48., 8.5))
+        .unwrap();
+    assert!(level.hurt(source, Some(cow), DamageKind::Melee, 1.0));
+    assert_eq!(level.mob_hurt_by_target(packmate), Some(None));
+    tick_until_target(&mut level, source, cow).await;
+    tick_until_target(&mut level, packmate, cow).await;
+    assert_eq!(level.mob_hurt_by_target(stranger), Some(None));
+    assert_eq!(level.mob_target(stranger), Some(None));
 }

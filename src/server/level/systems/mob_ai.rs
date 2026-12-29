@@ -322,6 +322,12 @@ impl Perception {
             HashMap::new()
         };
 
+        // Receiving damage can move a mob to another ECS archetype. Keep the
+        // order of shared random draws and same-tick alerts independent of it.
+        // Server-assigned entity IDs increase in spawn order.
+        active_mobs.sort_unstable_by_key(|&(id, _)| id);
+        inactive_mobs.sort_unstable_by_key(|&(id, _)| id);
+
         Self {
             players,
             active_mobs,
