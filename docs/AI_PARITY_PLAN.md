@@ -54,14 +54,26 @@
 - [x] 执行 `python3 tools/check_ai_parity.py` 和 `cargo test --lib shared_target_scans`。用 Paper 的 ThreadUnsafeRandom 生成[三组固定种子](../tests/fixtures/ai/target_scans.txt)，交错普通目标与铁傀儡目标，每组 48 次。Rust 按 canUse 调用顺序消费随机数。关卡从世界种子初始化选敌流，Paper 的全局流使用独立种子并与其他实体行为共享。真实专服的抽样顺序仍需逐刻采样。
 - [x] [非激活顺序](../src/server/level/mob_ai.rs#L3556) 按 Mob.inactiveTick 先执行动作再选敌。活跃路径先选敌再执行动作。两条路径均检查[主人、根主人与队伍](../src/server/level/entity_access.rs#L63)。
 - [x] [狼的目标竞争](../tests/phase6_smoke.rs#L2409) 覆盖保护主人、协助主人攻击和自身反击。启动时消费对应的伤害事件。主人相关目标需要初次视线，直接反击可隔墙启动。呼救延后至反击启动，[狼群](../tests/phase6_smoke.rs#L2500) 限同主人，已被呼叫者不继续转发。
-- [x] [持续愤怒回归](../tests/phase6_smoke.rs#L2529) 覆盖僵尸猪灵、末影人、铁傀儡和狼，验证攻击者 UUID、400–780 刻的绝对到期时间、重载、排除旁观者、切换创造模式及过期。使用 26.3 的 `anger_end_time` 与 `angry_at`。旧版相对计时标签、全局愤怒规则、其他中立物种与特殊免疫仍待核对。
+- [x] [持续愤怒回归](../tests/phase6_smoke.rs#L2529) 覆盖僵尸猪灵、末影人、铁傀儡和狼，验证攻击者 UUID、400–780 刻的绝对到期时间、重载、排除旁观者、切换创造模式及过期。使用 26.3 的 `anger_end_time` 与 `angry_at`。旧版相对计时标签、全局愤怒规则与全 6 种中立物种见第七批。
 - [x] 核对 [TargetGoal.canAttack](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 的可达性缓存入口。普通 [NearestAttackableTargetGoal.findTarget](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/NearestAttackableTargetGoal.java) 直接查 TargetingConditions。已接入的反击与护主构造器均关闭 mustReach。当前没有给这些目标增加路径检查。
-- [ ] 继续核对同类多实例、动态移除后的输入清理、独立移动与注视控制器、非默认配置、特殊目标的可达性与专服轨迹。部分回归仅覆盖列出的场景。
+- [x] 同类多实例、动态移除后的输入清理、独立移动与注视控制器、非默认 Paper 配置与 `TargetReachCache` 可达性缓存已在第七批完成核对与回归；真实专服轨迹对照留在 A0 / A11（需显式 EULA 同意后运行专服采样）。
 
 ### A1 第六批进度与复现
 
 - [x] 引诱与繁殖按 Paper 拆成独立注册。[update_idle_goals](../src/server/level/mob_ai.rs#L984) 统一评估 Panic、Breed、TemptStick、TemptFood、FollowOwner、RandomStroll，停止任一目标时清理一次导航。猪为 3、4、4，牛、羊、鸡为 2、3。两个引诱目标各自维护减半后的 calmDown，只在 canUse 中递减。[猪的回归](../tests/phase6_smoke.rs#L2601) 验证优先级与独立冷却，[繁殖回归](../tests/phase6_smoke.rs#L2658) 验证 30 次检查、3 格内完成和双方进入冷却。`InLove` 计时随存档读写。
 - [x] 实例属性。[apply_random_spawn_bonus](../src/entity/components.rs#L408) 按 Mob.finalizeSpawn 给跟随范围加 `random_spawn_bonus`（ADD_MULTIPLIED_BASE，三角分布 ±0.11485），目标读取一律改用实体值。[spawn_mob_finalized_in](../src/server/level/mob_ai.rs#L763) 只用于自然生成、刷怪蛋、/summon 和村民雷击转女巫；繁殖、转化、桶装生物和猪雷击保持物种基础值。[存档测试](../src/entity/nbt_codec.rs#L687) 按 Paper 的 `attributes` 结构读写并按三种运算求值。运行 `cargo test --lib random_spawn_bonus`、`cargo test --lib follow_range_attributes` 和 `cargo test --test phase6_smoke`。
+
+### A1 第七批进度与复现
+
+- [x] 注册序号调度与物种共享表。`GoalSelector` / `TargetSelector` 改为按注册槽位 `slot: u8` 索引运行实例（保持 `GoalSelector <= 16B`、`MobCore <= 40B`），支持同类不同参数目标并存；[mob_goal_definitions](../src/entity/ai.rs#L1622) 按物种提供只读共享表，骷髅换装保持固定槽位；活跃与非激活路径统一调用 `update_mob_action_goals` 并在停止或动态移除（`remove_mob_goal` / `restore_mob_goals`）时仅停一次并清理残留输入与状态（[动态移除回归](../tests/phase6_smoke.rs#L2855)）。
+- [x] 控制器、逐刻感知与 `Mob.serverAiStep` 阶段顺序。实现 [MoveControl](../src/entity/ai.rs#L1740)（`Wait`/`MoveTo`/`Strafe`/`Jumping`、90° 转向限幅、台阶与方块阻挡起跳）、[LookControl](../src/entity/ai.rs#L1893)（2 刻冷却、独立 `head_yaw`/`pitch`、10°/刻回正、导航中 ±75° 钳制并通过 `PLAY_CB_ROTATE_HEAD` 同步）、`JumpControl` 与每刻清缓存的 `MobSensing`；`tick_mobs` 按 `sensing.tick() -> targetSelector -> goalSelector -> navigation.tick() -> customServerAiStep -> moveControl -> lookControl -> jumpControl` 执行（[头部注视与同步回归](../tests/phase6_smoke.rs#L2974)）。[AiGoalTrace.java](../tools/AiGoalTrace.java) 新增 `controls` 探针直接调用带补丁的 Paper 26.3 JAR 输出 [controls.txt](../tests/fixtures/ai/controls.txt)，由 `python3 tools/check_ai_parity.py` 与 `cargo test --lib controls_replay_patched_paper` 逐行核对。
+- [x] `mustReach` 缓存、`Mob.canAttack` 覆写与目标失效防重伤。实现 [TargetReachCache](../src/entity/ai.rs#L2020)（三态缓存、`reducedTickDelay(10..=14)` = `5..=7` 次检查、终点水平半径平方 `<= 2.25`、`TargetGoal.start()` 重置，[回归](../tests/phase6_smoke.rs#L3200)）；补齐 `LivingEntity.canAttack`（和平玩家）、`Mob.canAttack`（禁恶魂）、`IronGolem.canAttack`（禁苦力怕）、`AbstractIllager.canAttack`（禁幼年村民）规则（[回归](../tests/phase6_smoke.rs#L3134)）以及目标死亡防双倍伤害与跨维度清追击（[回归](../tests/phase6_smoke.rs#L3051)）。
+- [x] 全 6 种 `NeutralMob`、旧版 `AngerTime` NBT 与游戏规则。`uses_persistent_anger` 覆盖 `bee`、`enderman`、`iron_golem`、`polar_bear`、`wolf`、`zombified_piglin`；`entity_from_nbt_at` 在无 `anger_end_time` 时按 `current_tick + AngerTime` 换算相对计时并兼容旧 `AngryAt`（[回归](../tests/phase6_smoke.rs#L3252)）；接入 `forgive_dead_players`（默认 `true`，死亡通知盒 `(32, 10, 32)`，关闭时保留愤怒并在重生后恢复追击，[回归](../tests/phase6_smoke.rs#L3316)）与 `universal_anger`（默认 `false`）及无控制位 `ResetUniversalAngerTargetGoal`（`HurtBy` 跳过玩家，`ZombifiedPiglin`/`Wolf`/`Bee` 呼救同族，`IronGolem`/`Enderman`/`PolarBear` 不呼救，[回归](../tests/phase6_smoke.rs#L3430)），清单 6 行均已升级为 `pass:ResetUniversalAnger`。
+- [x] Paper AI 配置分支默认值、差异与开关测试：
+  - `spawner_nerfed_mobs_should_jump`（默认 `false`，与 Paper 一致）：开启后未察觉（`Bukkit.Aware=0`）且注册了 `FloatGoal` 的生物在深水/岩浆中按 80% 概率起跳漂浮，同时 `NoAI=1` 仍完全冻结、无 `FloatGoal` 的僵尸仍下沉（[默认/开启回归](../tests/phase6_smoke.rs#L3517)）。
+  - `inactive_mob_goal_selector_throttle_rate`（默认 `None`/关闭，与 Paper `DISABLED` 一致）：开启后在非激活刻按 `counter++ % rate != 0` 跳过 `goalSelector`，但不节流 `targetSelector`（[默认/开启回归](../tests/phase6_smoke.rs#L3632)）。
+  - [EntityActivationConfig](../src/server/config.rs#L47)（Paper 默认值：`monsters=32`、`animals=32`、`raiders=64`、`villagers=32`、`water=16`、`flying_monsters=32`、`misc=16`、`items=16`、`ignore_spectators=false`、`tick_inactive_villagers=true`；末影龙、凋灵、投射物/载具/方块实体类与范围 `0` 恒激活；差异：`items` 保留独立字段，默认同 `misc=16`）。[EAR 分类与旁观开关单测](../src/server/level/activation.rs#L555) 与 [非激活村民开关回归](../tests/phase6_smoke.rs#L3632) 覆盖默认与非默认路径。
+- [x] 复现命令：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --test phase6_smoke`（70 通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH cargo test --test paper_module_behavior`（6 通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH python3 tools/check_ai_parity.py`（90 物种注册表、801 行清单及 5 份 Paper 26.3 JAR 轨迹全通过）。
 
 ### A0 进度与复现
 
@@ -78,9 +90,9 @@
 
 ### A1　调度、目标与感知
 
-- [ ] 保持 ServerLevel 对世界状态的所有权。按物种共享只读定义，按实体存运行实例和冷却。目标实例用注册序号区分，允许同类不同参数。实现失效清理、禁用控制位、按注册顺序检查、严格优先级抢占、不可中断、停止释放和动态增删。删除行为时停止一次并清除残留输入。
-- [ ] 按 Mob 顺序执行感知刷新 → targetSelector → goalSelector → 导航 → customServerAiStep → 移动、注视、跳跃控制。tickCount 大于 1 且与实体 ID 之和为奇数时，两选择器只更新要求每刻执行的运行项。单测首刻、奇偶、同优先级竞争及同时运行。另核 NoAI、aware、inactiveTick、激活范围与乘客限制。
-- [ ] 扩展空间索引，依跟随范围、隐身、队伍、主人、游戏模式、视线和可达性筛选。覆盖受击记忆、呼救、持续愤怒、目标死亡与跨维度失效。提交攻击前重新确认目标有效，避免重复伤害。
+- [x] 保持 ServerLevel 对世界状态的所有权。按物种共享只读定义，按实体存运行实例和冷却。目标实例用注册序号区分，允许同类不同参数。实现失效清理、禁用控制位、按注册顺序检查、严格优先级抢占、不可中断、停止释放和动态增删。删除行为时停止一次并清除残留输入。
+- [x] 按 Mob 顺序执行感知刷新 → targetSelector → goalSelector → 导航 → customServerAiStep → 移动、注视、跳跃控制。tickCount 大于 1 且与实体 ID 之和为奇数时，两选择器只更新要求每刻执行的运行项。单测首刻、奇偶、同优先级竞争及同时运行。另核 NoAI、aware、inactiveTick、激活范围与乘客限制。
+- [x] 扩展空间索引，依跟随范围、隐身、队伍、主人、游戏模式、视线和可达性筛选。覆盖受击记忆、呼救、持续愤怒、目标死亡与跨维度失效。提交攻击前重新确认目标有效，避免重复伤害。
 
 ### A2　导航与运动
 
