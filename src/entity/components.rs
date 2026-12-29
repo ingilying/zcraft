@@ -420,6 +420,13 @@ pub struct MobNavigation {
 }
 
 impl MobNavigation {
+    pub(crate) fn stop(&mut self) {
+        self.path.clear();
+        self.path_index = 0;
+        self.repath_cooldown = 0;
+        self.reset_navigation_progress();
+    }
+
     pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
         let anchor = *self.stuck_check_pos.get_or_insert(pos);
         self.stuck_check_ticks = self.stuck_check_ticks.saturating_add(1);
@@ -535,6 +542,10 @@ pub struct Ageable {
     /// Signed vanilla Age: negative for juveniles, positive during breeding cooldown.
     pub age_ticks: i32,
     pub love_ticks: u16,
+    pub(crate) breed_partner: Option<EntityId>,
+    pub(crate) breed_checks: u8,
+    /// Independent TemptGoal.calmDown counters, decremented only by canUse.
+    pub(crate) tempt_cooldowns: [u8; 2],
     pub panic_ticks: u16,
 }
 

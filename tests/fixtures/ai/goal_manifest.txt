@@ -89,8 +89,8 @@ cave_spider	target	2	SpiderTargetGoal	Spider.registerGoals:66	TARGET	10	60	appro
 cave_spider	target	3	SpiderTargetGoal	Spider.registerGoals:67	TARGET	10	60	pending	-
 chicken	goal	0	FloatGoal	Chicken.registerGoals:86	JUMP	-	-	pending	-
 chicken	goal	1	PanicGoal	Chicken.registerGoals:87	MOVE	-	-	approx:Panic	-
-chicken	goal	2	BreedGoal	Chicken.registerGoals:88	MOVE|LOOK	-	-	approx:TemptAndBreed	-
-chicken	goal	3	TemptGoal	Chicken.registerGoals:89	MOVE|LOOK	-	-	approx:TemptAndBreed	-
+chicken	goal	2	BreedGoal	Chicken.registerGoals:88	MOVE|LOOK	-	-	approx:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks
+chicken	goal	3	TemptGoal	Chicken.registerGoals:89	MOVE|LOOK	-	-	approx:TemptFood	-
 chicken	goal	4	FollowParentGoal	Chicken.registerGoals:90	-	-	-	pending	-
 chicken	goal	5	WaterAvoidingRandomStrollGoal	Chicken.registerGoals:91	MOVE	-	-	approx:RandomStroll	-
 chicken	goal	6	LookAtPlayerGoal	Chicken.registerGoals:92	LOOK	-	-	pending	-
@@ -104,8 +104,8 @@ copper_golem	brain	-	-	CopperGolem.makeBrain	-	-	-	pending	-
 copper_golem	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 cow	goal	0	FloatGoal	AbstractCow.registerGoals:41	JUMP	-	-	pending	-
 cow	goal	1	PanicGoal	AbstractCow.registerGoals:42	MOVE	-	-	approx:Panic	-
-cow	goal	2	BreedGoal	AbstractCow.registerGoals:43	MOVE|LOOK	-	-	approx:TemptAndBreed	-
-cow	goal	3	TemptGoal	AbstractCow.registerGoals:44	MOVE|LOOK	-	-	approx:TemptAndBreed	-
+cow	goal	2	BreedGoal	AbstractCow.registerGoals:43	MOVE|LOOK	-	-	approx:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks
+cow	goal	3	TemptGoal	AbstractCow.registerGoals:44	MOVE|LOOK	-	-	approx:TemptFood	-
 cow	goal	4	FollowParentGoal	AbstractCow.registerGoals:45	-	-	-	pending	-
 cow	goal	5	WaterAvoidingRandomStrollGoal	AbstractCow.registerGoals:46	MOVE	-	-	approx:RandomStroll	-
 cow	goal	6	LookAtPlayerGoal	AbstractCow.registerGoals:47	LOOK	-	-	pending	-
@@ -418,9 +418,9 @@ phantom	goal	3	PhantomCircleAroundAnchorGoal	Phantom.registerGoals:78	MOVE	-	-	a
 phantom	target	1	PhantomAttackPlayerTargetGoal	Phantom.registerGoals:79	-	-	-	approx:NearestPlayer	test:phantom_scans_after_ten_then_thirty_failed_can_use_checks
 pig	goal	0	FloatGoal	Pig.registerGoals:81	JUMP	-	-	pending	-
 pig	goal	1	PanicGoal	Pig.registerGoals:82	MOVE	-	-	approx:Panic	-
-pig	goal	3	BreedGoal	Pig.registerGoals:83	MOVE|LOOK	-	-	approx:TemptAndBreed	-
-pig	goal	4	TemptGoal	Pig.registerGoals:84	MOVE|LOOK	-	-	approx:TemptAndBreed	-
-pig	goal	4	TemptGoal#2	Pig.registerGoals:85	MOVE|LOOK	-	-	approx:TemptAndBreed	-
+pig	goal	3	BreedGoal	Pig.registerGoals:83	MOVE|LOOK	-	-	approx:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks
+pig	goal	4	TemptGoal	Pig.registerGoals:84	MOVE|LOOK	-	-	approx:TemptStick	test:pig_tempt_registrations_keep_priority_and_separate_cooldowns
+pig	goal	4	TemptGoal#2	Pig.registerGoals:85	MOVE|LOOK	-	-	approx:TemptFood	test:pig_tempt_registrations_keep_priority_and_separate_cooldowns
 pig	goal	5	FollowParentGoal	Pig.registerGoals:86	-	-	-	pending	-
 pig	goal	6	WaterAvoidingRandomStrollGoal	Pig.registerGoals:87	MOVE	-	-	approx:RandomStroll	-
 pig	goal	7	LookAtPlayerGoal	Pig.registerGoals:88	LOOK	-	-	pending	-
@@ -504,8 +504,8 @@ salmon	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	-	-	pending	-
 salmon	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 sheep	goal	0	FloatGoal	Sheep.registerGoals:77	JUMP	-	-	pending	-
 sheep	goal	1	PanicGoal	Sheep.registerGoals:78	MOVE	-	-	approx:Panic	-
-sheep	goal	2	BreedGoal	Sheep.registerGoals:79	MOVE|LOOK	-	-	approx:TemptAndBreed	-
-sheep	goal	3	TemptGoal	Sheep.registerGoals:80	MOVE|LOOK	-	-	approx:TemptAndBreed	-
+sheep	goal	2	BreedGoal	Sheep.registerGoals:79	MOVE|LOOK	-	-	approx:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks
+sheep	goal	3	TemptGoal	Sheep.registerGoals:80	MOVE|LOOK	-	-	approx:TemptFood	-
 sheep	goal	4	FollowParentGoal	Sheep.registerGoals:81	-	-	-	pending	-
 sheep	goal	5	eatBlockGoal	Sheep.registerGoals:82	MOVE|LOOK|JUMP	-	-	pending	-
 sheep	goal	6	WaterAvoidingRandomStrollGoal	Sheep.registerGoals:83	MOVE	-	-	approx:RandomStroll	-

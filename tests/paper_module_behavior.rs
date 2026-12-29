@@ -130,7 +130,7 @@ fn goal_selector_matches_paper_reference() {
             interruptible: true,
         },
         GoalDefinition {
-            goal: MobGoal::TemptAndBreed,
+            goal: MobGoal::TemptFood,
             priority: 2,
             flags: GOAL_MOVE | GOAL_LOOK,
             interruptible: true,
@@ -160,7 +160,7 @@ fn goal_selector_matches_paper_reference() {
     for (step, expected) in steps.into_iter().zip(&reference.goal_trace) {
         let enabled = |goal| match goal {
             MobGoal::RandomStroll => step[0],
-            MobGoal::TemptAndBreed => step[1],
+            MobGoal::TemptFood => step[1],
             MobGoal::Panic => step[2],
             MobGoal::EndermanAnger => step[3],
             _ => false,
@@ -168,7 +168,7 @@ fn goal_selector_matches_paper_reference() {
         selector.update(&definitions, enabled, enabled);
         let mut actual: Vec<_> = [
             (MobGoal::RandomStroll, "stroll"),
-            (MobGoal::TemptAndBreed, "tempt"),
+            (MobGoal::TemptFood, "tempt"),
             (MobGoal::Panic, "panic"),
             (MobGoal::EndermanAnger, "look"),
         ]

@@ -110,6 +110,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         tag.insert("Sheared", NbtTag::Byte(1));
     }
     if let Some(age) = entity.get::<&Ageable>() {
+        if age.love_ticks > 0 {
+            tag.insert("InLove", NbtTag::Int(i32::from(age.love_ticks)));
+        }
         if entity
             .get::<&MobCore>()
             .is_some_and(|c| c.mob_kind.uses_zombie_baby_nbt())
@@ -320,6 +323,12 @@ pub fn entity_from_nbt(
             age.age_ticks = ticks.unwrap_or_default();
             ticks.map(|a| a < 0).or(flag).unwrap_or(false)
         };
+        if !age.is_baby && age.age_ticks == 0 {
+            age.love_ticks = tag
+                .get_int("InLove")
+                .unwrap_or_default()
+                .clamp(0, i32::from(u16::MAX)) as u16;
+        }
         is_baby = age.is_baby;
     }
     if is_baby && let Some(collider) = out.get_mut::<&mut Collider>() {

@@ -88,6 +88,15 @@ fn can_scan_target(
     interval == 0 || random.next_u32_bounded(interval) == 0
 }
 
+const IDLE_GOALS: [MobGoal; 6] = [
+    MobGoal::Panic,
+    MobGoal::Breed,
+    MobGoal::TemptStick,
+    MobGoal::TemptFood,
+    MobGoal::FollowOwner,
+    MobGoal::RandomStroll,
+];
+
 type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
 
 /// Explosive blast resistance check: bedrock, obsidian, and end_portal_frame are blast-proof.
@@ -872,8 +881,7 @@ impl ServerLevel {
         true
     }
 
-    /// Returns whether `player_id` is holding an item (in main hand or offhand) that tempts `mob_kind`.
-    fn player_holds_tempt_item(&self, player_id: EntityId, mob_kind: MobKind) -> bool {
+    fn player_holds_tempt_item(&self, player_id: EntityId, kind: MobKind, goal: MobGoal) -> bool {
         self.with_player(player_id, |player| {
             let regs = GameRegistries::global();
             [
@@ -882,39 +890,168 @@ impl ServerLevel {
             ]
             .into_iter()
             .any(|held| {
-                if held.is_empty() {
-                    return false;
-                }
-                let Some(name) = regs.items.get_key_by_id(held.item_id) else {
-                    return false;
-                };
-                let id = name.to_string();
-                match mob_kind {
-                    MobKind::Cow | MobKind::Sheep => id == "minecraft:wheat",
-                    MobKind::Generic(_) if mob_kind.entity_type_name() == "minecraft:mooshroom" => {
-                        id == "minecraft:wheat"
-                    }
-                    MobKind::Pig => matches!(
-                        id.as_str(),
-                        "minecraft:carrot"
-                            | "minecraft:potato"
-                            | "minecraft:beetroot"
-                            | "minecraft:carrot_on_a_stick"
-                    ),
-                    MobKind::Chicken => matches!(
-                        id.as_str(),
-                        "minecraft:wheat_seeds"
-                            | "minecraft:melon_seeds"
-                            | "minecraft:pumpkin_seeds"
-                            | "minecraft:beetroot_seeds"
-                            | "minecraft:torchflower_seeds"
-                            | "minecraft:pitcher_pod"
-                    ),
-                    _ => false,
-                }
+                !held.is_empty()
+                    && regs.items.get_key_by_id(held.item_id).is_some_and(|name| {
+                        if goal == MobGoal::TemptStick {
+                            name.namespace() == "minecraft" && name.path() == "carrot_on_a_stick"
+                        } else {
+                            kind.tempt_item_names().contains(&name.to_string().as_str())
+                        }
+                    })
             })
         })
         .unwrap_or(false)
+    }
+
+    fn breeding_partner(
+        &self,
+        id: EntityId,
+        kind: MobKind,
+        dim: &str,
+        pos: Vec3,
+    ) -> Option<(EntityId, Vec3)> {
+        let age = self.entities.get_comp::<Ageable>(id)?;
+        if age.love_ticks == 0 || age.is_baby || age.age_ticks != 0 || age.panic_ticks > 0 {
+            return None;
+        }
+        let valid = |ident: &EntityIdentity, other: &Ageable, living: &LivingStats| {
+            ident.id != id
+                && ident.dimension == dim
+                && !living.dead
+                && !other.is_baby
+                && other.age_ticks == 0
+                && other.love_ticks > 0
+                && other.panic_ticks == 0
+        };
+        // A running BreedGoal keeps its original mate even if another gets closer.
+        if let Some(partner) = age.breed_partner {
+            let mut query = self.entities.query_one::<(
+                &EntityIdentity,
+                &Transform,
+                &Ageable,
+                &LivingStats,
+                &MobCore,
+            )>(partner);
+            let (ident, tf, other, living, core) = query.get().ok()?;
+            return (core.mob_kind == kind && valid(ident, other, living))
+                .then_some((partner, tf.position));
+        }
+        self.entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Ageable,
+                &LivingStats,
+                &MobCore,
+            )>()
+            .iter()
+            .filter(|(ident, tf, other, living, core)| {
+                core.mob_kind == kind
+                    && valid(ident, other, living)
+                    && pos.distance_squared(tf.position) <= 64.0
+            })
+            .map(|(ident, tf, _, _, _)| (ident.id, tf.position))
+            .min_by(|a, b| {
+                pos.distance_squared(a.1)
+                    .total_cmp(&pos.distance_squared(b.1))
+                    .then(a.0.cmp(&b.0))
+            })
+    }
+
+    /// The registration order matters for pigs: the stick and food predicates
+    /// have equal priority, distinct players and independent stop cooldowns.
+    #[allow(clippy::too_many_arguments)]
+    fn update_idle_goals(
+        &self,
+        id: EntityId,
+        kind: MobKind,
+        dim: &str,
+        pos: Vec3,
+        perception: &Perception,
+        panic: bool,
+        owner_distance: Option<f64>,
+    ) -> Option<(MobGoal, Option<(EntityId, Vec3)>)> {
+        use std::cell::Cell;
+        let goals = goals_for_mob(kind);
+        let partner = goals
+            .contains(&MobGoal::Breed)
+            .then(|| self.breeding_partner(id, kind, dim, pos))
+            .flatten();
+        let mut core = self.entities.get_comp_mut::<MobCore>(id)?;
+        let mut age = self.entities.get_comp_mut::<Ageable>(id);
+        let cooldown = age
+            .as_ref()
+            .map_or([0; 2], |age| age.tempt_cooldowns)
+            .map(Cell::new);
+        let checks = age.as_ref().map_or(0, |age| age.breed_checks);
+        let targets = [Cell::new(None), Cell::new(None)];
+        let definitions = IDLE_GOALS.map(|goal| GoalDefinition {
+            goal,
+            priority: mob_goal_priority(kind, goal),
+            flags: mob_goal_flags(kind, goal),
+            interruptible: true,
+        });
+        let evaluate = |goal: MobGoal, running: bool| {
+            if !goals.contains(&goal) {
+                return false;
+            }
+            if let Some(slot) = goal.tempt_slot() {
+                if cooldown[slot].get() > 0 {
+                    cooldown[slot].set(cooldown[slot].get() - 1);
+                    return false;
+                }
+                let target = perception.players.get(dim).and_then(|grid| {
+                    grid.nearest_matching(pos, 10.0, |player, _| {
+                        self.player_holds_tempt_item(player, kind, goal)
+                    })
+                });
+                targets[slot].set(target);
+                return target.is_some();
+            }
+            match goal {
+                MobGoal::Panic => panic,
+                MobGoal::Breed => partner.is_some() && (!running || checks < 60),
+                MobGoal::FollowOwner => {
+                    owner_distance.is_some_and(|d| if running { d > 4.0 } else { d >= 100.0 })
+                }
+                MobGoal::RandomStroll => true,
+                _ => false,
+            }
+        };
+        let changes = core.goal_selector.update_traced(
+            &definitions,
+            |g| evaluate(g, false),
+            |g| evaluate(g, true),
+            |g, started| {
+                if !started && let Some(slot) = g.tempt_slot() {
+                    cooldown[slot].set(reduced_tick_delay(100) as u8);
+                }
+            },
+        );
+        if !changes.stopped.is_empty()
+            && let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id)
+        {
+            nav.stop();
+        }
+        if let Some(age) = age.as_mut() {
+            age.tempt_cooldowns = cooldown.map(Cell::into_inner);
+            if changes.stopped.contains(&MobGoal::Breed) {
+                age.breed_checks = 0;
+                age.breed_partner = None;
+            }
+            if changes.started.contains(&MobGoal::Breed) {
+                age.breed_partner = partner.map(|(id, _)| id);
+            }
+        }
+        let goal = IDLE_GOALS
+            .into_iter()
+            .find(|g| core.goal_selector.is_running(*g))?;
+        let target = if goal == MobGoal::Breed {
+            partner
+        } else {
+            goal.tempt_slot().and_then(|slot| targets[slot].get())
+        };
+        Some((goal, target))
     }
 
     /// Returns whether `player_id` is wearing at least one piece of golden armor (slots 5..=8).
@@ -1068,7 +1205,8 @@ impl ServerLevel {
 
         self.path_queue.begin(self.ai_budget.max_path_searches);
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
-        let mut grown_axolotls = Vec::new();
+        let mut grown_babies = Vec::new();
+        let mut births = Vec::new();
         let mut tadpoles = Vec::new();
         let mut puffers = Vec::new();
         for &(mob_id, mob_handle) in &perception.active_mobs {
@@ -1145,7 +1283,7 @@ impl ServerLevel {
                         if let Some(age) = age.as_deref_mut() {
                             age.age_ticks -= age.age_ticks.signum();
                             if age.is_baby && age.age_ticks == 0 {
-                                grown_axolotls.push(mob_id);
+                                grown_babies.push(mob_id);
                             }
                         } else if core.mob_kind.entity_type_name() == "minecraft:tadpole" {
                             fish.tadpole_ticks = fish.tadpole_ticks.saturating_add(1);
@@ -1158,6 +1296,13 @@ impl ServerLevel {
                 let panic_ticks = if let Some(age) = age {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
                     age.love_ticks = age.love_ticks.saturating_sub(1);
+                    if goals_for_mob(core.mob_kind).contains(&MobGoal::Breed) && age.age_ticks != 0
+                    {
+                        age.age_ticks -= age.age_ticks.signum();
+                        if age.is_baby && age.age_ticks == 0 {
+                            grown_babies.push(mob_id);
+                        }
+                    }
                     age.panic_ticks
                 } else {
                     0
@@ -1250,7 +1395,6 @@ impl ServerLevel {
             {
                 continue;
             }
-            let goals = goals_for_mob(mob_kind);
             if mob_kind.entity_type_name() == "minecraft:ender_dragon" {
                 continue;
             }
@@ -1841,9 +1985,15 @@ impl ServerLevel {
                     && let Some((core, intent)) = self
                         .entities
                         .query_handle_mut::<(&MobCore, &mut MoveIntent)>(mob_handle)
-                    && [MobGoal::Panic, MobGoal::TemptAndBreed, MobGoal::FollowOwner]
-                        .into_iter()
-                        .any(|g| core.goal_selector.is_running(g))
+                    && [
+                        MobGoal::Panic,
+                        MobGoal::Breed,
+                        MobGoal::TemptStick,
+                        MobGoal::TemptFood,
+                        MobGoal::FollowOwner,
+                    ]
+                    .into_iter()
+                    .any(|g| core.goal_selector.is_running(g))
                 {
                     intent.velocity = previous_input;
                     continue;
@@ -1862,83 +2012,22 @@ impl ServerLevel {
                             .map(|(_, tf)| tf.position)
                     });
                 let nearest_visible = nearby.visible;
-                let tempt_player = full_ai
-                    .then(|| perception.players.get(&dim_id))
-                    .flatten()
-                    .and_then(|grid| {
-                        grid.nearest_matching(mob_pos, 10.0, |id, _| {
-                            self.player_holds_tempt_item(id, mob_kind)
-                        })
-                    });
-                let owner_distance_sq = owner_pos.map(|pos| mob_pos.distance_squared(pos));
-                let tempt_available = tempt_player.is_some();
-                let panic_available = panic_ticks > 0 && nearest_visible.is_some();
-                let idle_definitions = [
-                    GoalDefinition {
-                        goal: MobGoal::Panic,
-                        priority: mob_goal_priority(mob_kind, MobGoal::Panic),
-                        flags: mob_goal_flags(mob_kind, MobGoal::Panic),
-                        interruptible: true,
-                    },
-                    GoalDefinition {
-                        goal: MobGoal::TemptAndBreed,
-                        priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
-                        flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
-                        interruptible: true,
-                    },
-                    GoalDefinition {
-                        goal: MobGoal::FollowOwner,
-                        priority: mob_goal_priority(mob_kind, MobGoal::FollowOwner),
-                        flags: mob_goal_flags(mob_kind, MobGoal::FollowOwner),
-                        interruptible: true,
-                    },
-                    GoalDefinition {
-                        goal: MobGoal::RandomStroll,
-                        priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
-                        flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
-                        interruptible: true,
-                    },
-                ];
-                let mut active_goal = None;
-                if let Some((core, nav)) = self
-                    .entities
-                    .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
-                {
-                    if full_ai {
-                        let changes = core.goal_selector.update(
-                            &idle_definitions,
-                            |goal| match goal {
-                                MobGoal::Panic => goals.contains(&goal) && panic_available,
-                                MobGoal::TemptAndBreed => goals.contains(&goal) && tempt_available,
-                                MobGoal::FollowOwner => {
-                                    goals.contains(&goal)
-                                        && owner_distance_sq.is_some_and(|d| d > 100.0)
-                                }
-                                MobGoal::RandomStroll => goals.contains(&goal),
-                                _ => false,
-                            },
-                            |goal| match goal {
-                                MobGoal::FollowOwner => owner_distance_sq.is_some_and(|d| d > 4.0),
-                                MobGoal::Panic => panic_available,
-                                MobGoal::TemptAndBreed => tempt_available,
-                                MobGoal::RandomStroll => true,
-                                _ => false,
-                            },
-                        );
-                        if !changes.stopped.is_empty() {
-                            nav.path.clear();
-                            nav.path_index = 0;
-                        }
-                    }
-                    active_goal = [
-                        MobGoal::Panic,
-                        MobGoal::TemptAndBreed,
-                        MobGoal::FollowOwner,
-                        MobGoal::RandomStroll,
-                    ]
-                    .into_iter()
-                    .find(|goal| core.goal_selector.is_running(*goal));
-                }
+                let selected = if full_ai {
+                    self.update_idle_goals(
+                        mob_id,
+                        mob_kind,
+                        &dim_id,
+                        mob_pos,
+                        &perception,
+                        panic_ticks > 0 && nearest_visible.is_some(),
+                        owner_pos.map(|pos| mob_pos.distance_squared(pos)),
+                    )
+                } else {
+                    self.mob_is_goal_running(mob_id, MobGoal::RandomStroll)
+                        .then_some((MobGoal::RandomStroll, None))
+                };
+                let active_goal = selected.map(|(goal, _)| goal);
+                let idle_target = selected.and_then(|(_, target)| target);
                 let mut desired_step: Option<Vec3> = None;
 
                 if active_goal == Some(MobGoal::FollowOwner)
@@ -1957,14 +2046,38 @@ impl ServerLevel {
                     let len = dx.hypot(dz).max(1e-4);
                     let speed = mob_kind.move_speed() * 1.4;
                     desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
-                } else if active_goal == Some(MobGoal::TemptAndBreed)
-                    && let Some((_, ppos)) = tempt_player
-                {
-                    if mob_pos.distance_squared(ppos) >= 6.25 {
+                } else if let Some((target, ppos)) = idle_target {
+                    let breeding = active_goal == Some(MobGoal::Breed);
+                    let dist = mob_pos.distance_squared(ppos);
+                    if breeding && let Some(other) = self.entities.handle(target) {
+                        let mut parents = self.entities.view_mut::<&mut Ageable>();
+                        if let [Some(age), Some(mate)] =
+                            parents.get_disjoint_mut([mob_handle, other])
+                        {
+                            age.breed_checks = age.breed_checks.saturating_add(1);
+                            if u32::from(age.breed_checks) >= reduced_tick_delay(60)
+                                && dist < 9.0
+                                && mate.love_ticks > 0
+                            {
+                                for parent in [age, mate] {
+                                    parent.age_ticks = 6000;
+                                    parent.love_ticks = 0;
+                                }
+                                births.push((dim_id.clone(), mob_kind, mob_pos));
+                            }
+                        }
+                    }
+                    if dist >= if breeding { 1.0 } else { 6.25 } {
                         let dx = ppos.x - mob_pos.x;
                         let dz = ppos.z - mob_pos.z;
                         let len = dx.hypot(dz).max(1e-4);
-                        let speed = mob_kind.move_speed();
+                        let speed = mob_kind.move_speed()
+                            * match (breeding, mob_kind) {
+                                (false, MobKind::Pig) => 1.2,
+                                (false, MobKind::Cow) => 1.25,
+                                (false, MobKind::Sheep) => 1.1,
+                                _ => 1.0,
+                            };
                         desired_step = Some(Vec3::new(dx / len * speed, 0.0, dz / len * speed));
                     }
                 } else if active_goal == Some(MobGoal::RandomStroll) {
@@ -2334,7 +2447,7 @@ impl ServerLevel {
             &perception,
             &mut dim_cache,
             is_daytime,
-            &mut grown_axolotls,
+            &mut grown_babies,
             &mut target_random,
         );
         self.target_random = Some(target_random);
@@ -2353,7 +2466,11 @@ impl ServerLevel {
             self.ai_work.oldest_stroll_ticks,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
-        for id in grown_axolotls {
+        for (dim, kind, pos) in births {
+            self.spawn_baby_mob(&dim, kind, pos);
+            self.spawn_experience_orbs(&dim, pos, 3);
+        }
+        for id in grown_babies {
             self.set_mob_baby(id, false);
         }
 
@@ -3431,23 +3548,35 @@ impl ServerLevel {
                 .is_some_and(|v| v.kind == VehicleKind::Boat)
         });
 
-        if let Some((core, nav, intent)) =
-            self.entities
-                .query_one_mut::<(&mut MobCore, &mut MobNavigation, &mut MoveIntent)>(mob_id)
+        if let Some((core, nav, intent, age)) = self.entities.query_one_mut::<(
+            &mut MobCore,
+            &mut MobNavigation,
+            &mut MoveIntent,
+            Option<&mut Ageable>,
+        )>(mob_id)
         {
             let no_controller = !has_controller;
             core.goal_selector
                 .set_control_enabled(GOAL_MOVE | GOAL_LOOK, no_controller);
             core.goal_selector
                 .set_control_enabled(GOAL_JUMP, no_controller && !in_boat);
+            if has_controller && let Some(age) = age {
+                for goal in [MobGoal::TemptStick, MobGoal::TemptFood] {
+                    if core.goal_selector.is_running(goal)
+                        && let Some(slot) = goal.tempt_slot()
+                    {
+                        age.tempt_cooldowns[slot] = reduced_tick_delay(100) as u8;
+                    }
+                }
+                age.breed_partner = None;
+                age.breed_checks = 0;
+            }
             if core
                 .goal_selector
                 .stop_disabled(|goal| mob_goal_flags(mob_kind, goal))
                 || !no_controller
             {
-                nav.path.clear();
-                nav.path_index = 0;
-                nav.reset_navigation_progress();
+                nav.stop();
                 if !no_controller {
                     *intent = MoveIntent::default();
                 }
@@ -3684,72 +3813,37 @@ impl ServerLevel {
             // Mob.inactiveTick runs goalSelector before targetSelector, unlike
             // serverAiStep. New targets can drive actions only on a later pass.
             if goal_due {
-                let goals = goals_for_mob(mob_kind);
-                let panic_available = panic_ticks > 0 && nearby.visible.is_some();
-                let tempt_available = perception
-                    .players
-                    .get(&dim_id)
-                    .and_then(|grid| {
-                        grid.nearest_matching(mob_pos, 10.0, |id, _| {
-                            self.player_holds_tempt_item(id, mob_kind)
-                        })
-                    })
-                    .is_some();
-                if let (Some(mut core), Some(mut nav)) = (
+                if previous_target.is_none() {
+                    self.update_idle_goals(
+                        mob_id,
+                        mob_kind,
+                        &dim_id,
+                        mob_pos,
+                        perception,
+                        panic_ticks > 0 && nearby.visible.is_some(),
+                        None,
+                    );
+                } else if let (Some(mut core), Some(mut nav)) = (
                     self.entities.get_comp_mut::<MobCore>(mob_id),
                     self.entities.get_comp_mut::<MobNavigation>(mob_id),
                 ) {
-                    if previous_target.is_some() {
-                        let goal = match mob_kind {
-                            MobKind::Creeper => MobGoal::MeleeChase,
-                            MobKind::Blaze | MobKind::Ghast | MobKind::Witch => MobGoal::RangedBow,
-                            _ => MobGoal::MeleeChase,
-                        };
-                        let defs = [GoalDefinition {
-                            goal,
-                            priority: mob_goal_priority(mob_kind, goal),
-                            flags: mob_goal_flags(mob_kind, goal),
-                            interruptible: true,
-                        }];
-                        let changes =
-                            core.goal_selector
-                                .update(&defs, |g| g == goal, |g| g == goal);
-                        if !changes.stopped.is_empty() {
-                            nav.path.clear();
-                            nav.path_index = 0;
-                        }
-                    } else {
-                        let defs = [
-                            GoalDefinition {
-                                goal: MobGoal::Panic,
-                                priority: mob_goal_priority(mob_kind, MobGoal::Panic),
-                                flags: mob_goal_flags(mob_kind, MobGoal::Panic),
-                                interruptible: true,
-                            },
-                            GoalDefinition {
-                                goal: MobGoal::TemptAndBreed,
-                                priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
-                                flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
-                                interruptible: true,
-                            },
-                            GoalDefinition {
-                                goal: MobGoal::RandomStroll,
-                                priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
-                                flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
-                                interruptible: true,
-                            },
-                        ];
-                        let eval = |g: MobGoal| match g {
-                            MobGoal::Panic => goals.contains(&g) && panic_available,
-                            MobGoal::TemptAndBreed => goals.contains(&g) && tempt_available,
-                            MobGoal::RandomStroll => goals.contains(&g),
-                            _ => false,
-                        };
-                        let changes = core.goal_selector.update(&defs, eval, eval);
-                        if !changes.stopped.is_empty() {
-                            nav.path.clear();
-                            nav.path_index = 0;
-                        }
+                    let goal = match mob_kind {
+                        MobKind::Creeper => MobGoal::MeleeChase,
+                        MobKind::Blaze | MobKind::Ghast | MobKind::Witch => MobGoal::RangedBow,
+                        _ => MobGoal::MeleeChase,
+                    };
+                    let defs = [GoalDefinition {
+                        goal,
+                        priority: mob_goal_priority(mob_kind, goal),
+                        flags: mob_goal_flags(mob_kind, goal),
+                        interruptible: true,
+                    }];
+                    let changes = core
+                        .goal_selector
+                        .update(&defs, |g| g == goal, |g| g == goal);
+                    if !changes.stopped.is_empty() {
+                        nav.path.clear();
+                        nav.path_index = 0;
                     }
                 }
             }

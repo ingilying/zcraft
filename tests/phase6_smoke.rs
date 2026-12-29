@@ -543,15 +543,15 @@ async fn panic_preempts_temptation_and_stroll() {
         })
         .unwrap();
     level.tick().await;
-    assert!(level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
+    assert!(level.mob_is_goal_running(cow, MobGoal::TemptFood));
 
     level.set_mob_panic_ticks(cow, 80);
     level.tick().await;
-    assert!(level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
+    assert!(level.mob_is_goal_running(cow, MobGoal::TemptFood));
     assert!(!level.mob_is_goal_running(cow, MobGoal::Panic));
     level.tick().await;
     assert!(level.mob_is_goal_running(cow, MobGoal::Panic));
-    assert!(!level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
+    assert!(!level.mob_is_goal_running(cow, MobGoal::TemptFood));
 }
 
 #[tokio::test]
@@ -2099,7 +2099,7 @@ async fn mounted_mobs_and_pig_riders_toggle_control_flags_and_handover() {
         .spawn_mob(MobKind::Pig, Vec3::new(5.0, -48.0, 4.5))
         .unwrap();
     level.tick().await;
-    assert!(level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptFood));
 
     level
         .with_player_mut(1, |p| {
@@ -2115,19 +2115,22 @@ async fn mounted_mobs_and_pig_riders_toggle_control_flags_and_handover() {
         level.mob_disabled_goal_flags(pig),
         Some(GOAL_MOVE | GOAL_LOOK | GOAL_JUMP)
     );
-    assert!(!level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+    assert!(!level.mob_is_goal_running(pig, MobGoal::TemptFood));
     let pig_z_before = level.entity_position(pig).unwrap().z;
     level.tick().await;
     // Yaw 180 steers Pig north (-Z) instead of east (+X) toward Tempter.
     assert!(level.entity_position(pig).unwrap().z < pig_z_before);
 
-    // Dismount hands control back to Pig's own AI so carrot temptation resumes toward Tempter (+X).
+    // The rider still holds the stick. Its separate registration can start
+    // immediately while the interrupted food goal is cooling down.
     assert!(level.dismount_entity(1));
     assert_eq!(level.mob_disabled_goal_flags(pig), Some(0));
+    level.set_entity_transform(1, Vec3::new(10.5, -48., 4.5), None, None, true);
     let pig_x_before = level.entity_position(pig).unwrap().x;
     level.tick().await;
     level.tick().await;
-    assert!(level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptStick));
+    assert!(!level.mob_is_goal_running(pig, MobGoal::TemptFood));
     assert!(level.entity_position(pig).unwrap().x > pig_x_before);
 
     // 2. Mob in a Boat disables only GOAL_JUMP; Mob jockey on Spider disables MOVE|LOOK|JUMP on mount.
@@ -2591,5 +2594,119 @@ async fn neutral_anger_survives_reload_without_targeting_a_closer_bystander() {
             Some(-1)
         );
         level.remove_entity(mob);
+    }
+}
+
+#[tokio::test]
+async fn pig_tempt_registrations_keep_priority_and_separate_cooldowns() {
+    let (mut level, handle) = make_level();
+    level.ai_budget.max_stroll_starts = 0;
+    let _stick = join(&mut level, &handle, 1, "Stick").await;
+    let _food = join(&mut level, &handle, 2, "Food").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let stick = ItemStack::from_name("minecraft:carrot_on_a_stick", 1).unwrap();
+    let food = ItemStack::from_name("minecraft:potato", 1).unwrap();
+    level.set_entity_transform(1, Vec3::new(1.5, -48., 8.5), None, None, true);
+    level.set_entity_transform(2, Vec3::new(12.5, -48., 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(zcraft::entity::OFFHAND_SLOT, stick.clone())
+        })
+        .unwrap();
+    level
+        .with_player_mut(2, |p| p.inventory.set(36, food))
+        .unwrap();
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptStick));
+    assert!(level.entity_position(pig).unwrap().x < 8.5);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(zcraft::entity::OFFHAND_SLOT, ItemStack::empty())
+        })
+        .unwrap();
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptFood));
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, stick))
+        .unwrap();
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptFood));
+    level
+        .with_player_mut(2, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    // Age 2 spent one of 50 checks when the stick stopped. Ages 4 and
+    // 6 were locked by food. The remaining 49 checks run at ages 8..104.
+    for _ in 0..99 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(pig, MobGoal::TemptStick));
+    }
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptStick));
+}
+
+#[tokio::test]
+async fn breeding_preempts_food_and_requires_thirty_full_checks() {
+    for (kind, food) in [
+        (MobKind::Cow, "wheat"),
+        (MobKind::Sheep, "wheat"),
+        (MobKind::Pig, "carrot"),
+        (MobKind::Chicken, "wheat_seeds"),
+    ] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Farmer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(8.5, -48., 6.5), None, None, true);
+        level
+            .with_player_mut(1, |p| {
+                p.inventory.set(
+                    36,
+                    ItemStack::from_name(&format!("minecraft:{food}"), 4).unwrap(),
+                )
+            })
+            .unwrap();
+        let parents = [7.5, 9.5].map(|x| level.spawn_mob(kind, Vec3::new(x, -48., 8.5)).unwrap());
+        for target_id in parents {
+            handle.send(LevelAction::PlayerInteract {
+                entity_id: 1,
+                target_id,
+                hand: 0,
+            });
+        }
+        // Entity 100 runs on age 1, 2, 4, ..., 58. Entity 101 runs on 1, 3, ..., 59.
+        for age in 1..58 {
+            level.tick().await;
+            assert_eq!(level.find_mobs_by_kind(kind).len(), 2, "{kind:?} age {age}");
+            assert!(
+                level.mob_is_goal_running(parents[0], MobGoal::Breed),
+                "{kind:?} age {age}"
+            );
+            assert!(!level.mob_is_goal_running(parents[0], MobGoal::TemptFood));
+        }
+        level.tick().await;
+        let family = level.find_mobs_by_kind(kind);
+        assert_eq!(family.len(), 3, "{kind:?}");
+        let child = *family.iter().find(|id| !parents.contains(id)).unwrap();
+        assert_eq!(level.mob_is_baby(child), Some(true));
+        for parent in parents {
+            let tag = level.entity_to_nbt(parent).unwrap();
+            assert!((5999..=6000).contains(&tag.get_int("Age").unwrap()));
+            assert_eq!(tag.get_int("InLove").unwrap_or_default(), 0);
+        }
+        level.tick().await;
+        assert_eq!(level.find_mobs_by_kind(kind).len(), 3);
     }
 }

@@ -654,6 +654,9 @@ impl MobKind {
                 "minecraft:wheat_seeds",
                 "minecraft:melon_seeds",
                 "minecraft:pumpkin_seeds",
+                "minecraft:beetroot_seeds",
+                "minecraft:torchflower_seeds",
+                "minecraft:pitcher_pod",
             ],
             Self::Wolf => &["minecraft:beef", "minecraft:porkchop", "minecraft:mutton"],
             Self::Cat => &["minecraft:cod", "minecraft:salmon"],
@@ -675,7 +678,9 @@ pub enum MobGoal {
     #[default]
     RandomStroll,
     Panic,
-    TemptAndBreed,
+    Breed,
+    TemptStick,
+    TemptFood,
     FollowOwner,
     AvoidEntity(AvoidSpecies),
     MeleeChase,
@@ -683,6 +688,16 @@ pub enum MobGoal {
     CreeperSwell,
     EndermanAnger,
     NetherMob,
+}
+
+impl MobGoal {
+    pub(crate) fn tempt_slot(self) -> Option<usize> {
+        match self {
+            Self::TemptStick => Some(0),
+            Self::TemptFood => Some(1),
+            _ => None,
+        }
+    }
 }
 
 /// One registered goal. Flags describe controls reserved while it runs.
@@ -706,7 +721,9 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         | MobGoal::RandomStroll
         | MobGoal::CreeperSwell
         | MobGoal::AvoidEntity(_) => GOAL_MOVE,
-        MobGoal::TemptAndBreed
+        MobGoal::Breed
+        | MobGoal::TemptStick
+        | MobGoal::TemptFood
         | MobGoal::FollowOwner
         | MobGoal::MeleeChase
         | MobGoal::RangedBow
@@ -748,7 +765,8 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
-        MobGoal::TemptAndBreed
+        MobGoal::TemptFood | MobGoal::TemptStick => 3,
+        MobGoal::Breed
         | MobGoal::MeleeChase
         | MobGoal::RangedBow
         | MobGoal::CreeperSwell
@@ -874,7 +892,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         // Ghast.registerGoals:60 at 7.
         ("minecraft:ghast", MobGoal::RangedBow) => 7,
         // Pig.registerGoals:83 BreedGoal at 3 (TemptGoal rows sit at 4).
-        ("minecraft:pig", MobGoal::TemptAndBreed) => 3,
+        ("minecraft:pig", MobGoal::Breed) => 3,
+        ("minecraft:pig", MobGoal::TemptFood | MobGoal::TemptStick) => 4,
         // Enderman.registerGoals:106 at 1.
         ("minecraft:enderman", MobGoal::EndermanAnger) => 1,
         _ => default_mob_goal_priority(goal),
@@ -1061,7 +1080,7 @@ impl TargetGoal {
     }
 }
 
-pub const MAX_RUNNING_GOALS: usize = 11;
+pub const MAX_RUNNING_GOALS: usize = 13;
 pub type GoalSelector = RegisteredGoals<MobGoal, MAX_RUNNING_GOALS>;
 /// Every species has at most one target goal that claims TARGET, so at most one can run.
 pub(crate) type TargetSelector = RegisteredGoals<TargetGoal, 1>;
@@ -1081,8 +1100,8 @@ impl GoalSelector {
 /// until it fails `can_continue` or a strictly higher-priority goal replaces it.
 #[derive(Debug, Clone)]
 pub struct RegisteredGoals<G, const N: usize> {
-    // Only the prefix is live. One byte for its length keeps the action
-    // selector within the MobCore inline storage budget.
+    // Only the prefix is live. One byte for its length keeps the 13-slot
+    // action selector within the MobCore inline storage budget.
     running: [G; N],
     len: u8,
     // Lower 4 bits store disabled GOAL_* control flags; bits 4..=5 store EAR 2 curRate mod 3.
@@ -1190,7 +1209,7 @@ impl<G: Copy + Default + Eq, const N: usize> RegisteredGoals<G, N> {
         self.update_traced(definitions, can_use, can_continue, |_, _| {})
     }
 
-    fn update_traced(
+    pub(crate) fn update_traced(
         &mut self,
         definitions: &[GoalDefinition<G>],
         mut can_use: impl FnMut(G) -> bool,
@@ -1276,9 +1295,17 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
         MobKind::Generic(_) => &[MobGoal::RandomStroll],
-        MobKind::Pig | MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
+        MobKind::Pig => &[
             MobGoal::Panic,
-            MobGoal::TemptAndBreed,
+            MobGoal::Breed,
+            MobGoal::TemptStick,
+            MobGoal::TemptFood,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
             MobGoal::RandomStroll,
         ],
         MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
@@ -1651,7 +1678,9 @@ mod tests {
         let goals = [
             Panic,
             RandomStroll,
-            TemptAndBreed,
+            Breed,
+            TemptStick,
+            TemptFood,
             FollowOwner,
             AvoidEntity(AvoidSpecies::Ocelot),
             AvoidEntity(AvoidSpecies::Cat),
@@ -1687,7 +1716,9 @@ mod tests {
             selector.stop_all().stopped,
             [
                 RandomStroll,
-                TemptAndBreed,
+                Breed,
+                TemptStick,
+                TemptFood,
                 FollowOwner,
                 AvoidEntity(AvoidSpecies::Ocelot),
                 AvoidEntity(AvoidSpecies::Cat),
@@ -1722,7 +1753,9 @@ mod tests {
         match goal {
             MobGoal::RandomStroll => "RandomStroll",
             MobGoal::Panic => "Panic",
-            MobGoal::TemptAndBreed => "TemptAndBreed",
+            MobGoal::Breed => "Breed",
+            MobGoal::TemptStick => "TemptStick",
+            MobGoal::TemptFood => "TemptFood",
             MobGoal::FollowOwner => "FollowOwner",
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
             MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
@@ -1738,7 +1771,9 @@ mod tests {
         [
             MobGoal::RandomStroll,
             MobGoal::Panic,
-            MobGoal::TemptAndBreed,
+            MobGoal::Breed,
+            MobGoal::TemptStick,
+            MobGoal::TemptFood,
             MobGoal::FollowOwner,
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
@@ -2029,7 +2064,7 @@ mod tests {
         use std::cell::RefCell;
         let mut definitions = [
             (RandomStroll, 8, GOAL_MOVE),
-            (TemptAndBreed, 2, GOAL_MOVE | GOAL_LOOK),
+            (TemptFood, 2, GOAL_MOVE | GOAL_LOOK),
             (Panic, 1, GOAL_MOVE),
             (EndermanAnger, 3, GOAL_LOOK),
         ]
@@ -2048,14 +2083,14 @@ mod tests {
             match step {
                 4 => selector.set_control_enabled(GOAL_MOVE, false),
                 5 => selector.set_control_enabled(GOAL_MOVE, true),
-                6 => definitions.retain(|d| d.goal != TemptAndBreed),
+                6 => definitions.retain(|d| d.goal != TemptFood),
                 _ => {}
             }
             let events = RefCell::new(Vec::new());
             let record = |event: char, goal| {
                 let name = match goal {
                     RandomStroll => "stroll",
-                    TemptAndBreed => "tempt",
+                    TemptFood => "tempt",
                     Panic => "panic",
                     EndermanAnger => "look",
                     _ => unreachable!(),
@@ -2175,7 +2210,7 @@ mod tests {
                 interruptible: true,
             },
             GoalDefinition {
-                goal: (3u8, TemptAndBreed),
+                goal: (3u8, TemptFood),
                 priority: 4,
                 flags: GOAL_MOVE | GOAL_LOOK,
                 interruptible: false,
@@ -2291,7 +2326,7 @@ mod tests {
                 interruptible: true,
             },
             GoalDefinition {
-                goal: MobGoal::TemptAndBreed,
+                goal: MobGoal::TemptFood,
                 priority: 2,
                 flags: GOAL_MOVE | GOAL_LOOK,
                 interruptible: true,
@@ -2308,9 +2343,9 @@ mod tests {
         assert_eq!(change.started, vec![MobGoal::RandomStroll]);
         let change = selector.update(&definitions, |g| g != MobGoal::Panic, |_| true);
         assert_eq!(change.stopped, vec![MobGoal::RandomStroll]);
-        assert_eq!(change.started, vec![MobGoal::TemptAndBreed]);
+        assert_eq!(change.started, vec![MobGoal::TemptFood]);
         let change = selector.update(&definitions, |_| true, |_| true);
-        assert_eq!(change.stopped, vec![MobGoal::TemptAndBreed]);
+        assert_eq!(change.stopped, vec![MobGoal::TemptFood]);
         assert_eq!(change.started, vec![MobGoal::Panic]);
         let change = selector.update(&definitions, |_| true, |_| true);
         assert_eq!(change, GoalChanges::default());

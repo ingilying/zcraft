@@ -1628,6 +1628,20 @@ impl ServerLevel {
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";
         if !is_baby && (axolotl_food || mob_kind.tempt_item_names().contains(&item_name)) {
+            let breed_goal = matches!(
+                mob_kind,
+                MobKind::Cow | MobKind::Sheep | MobKind::Pig | MobKind::Chicken
+            );
+            if breed_goal
+                && (!self.can_act(entity_id)
+                    || !self.in_interaction_range(entity_id, target_id)
+                    || !self
+                        .entities
+                        .get_comp::<Ageable>(target_id)
+                        .is_some_and(|age| age.age_ticks == 0 && age.love_ticks == 0))
+            {
+                return;
+            }
             if axolotl_food {
                 if !matches!(hand, 0 | 1)
                     || !self.can_act(entity_id)
@@ -1654,6 +1668,10 @@ impl ServerLevel {
             {
                 age.love_ticks = 600;
                 core.persistence_required = true;
+            }
+            if breed_goal {
+                // BreedGoal chooses a partner and completes courtship on selector ticks.
+                return;
             }
             // Check for another nearby adult of same kind in love
             let partner_id = self
