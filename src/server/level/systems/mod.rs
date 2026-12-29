@@ -40,7 +40,7 @@ impl<T: Default> PlayerGroups<T> {
 mod tests {
     use super::{mob_ai::Perception, projectile::LivingTargets, survival};
     use crate::core::{BlockPos, Vec3};
-    use crate::entity::{EntityId, EntityStore, GameMode, PlayerBundle};
+    use crate::entity::{EntityId, EntityStore, GameMode, MobKind, PlayerBundle};
     use crate::world::{DIM_OVERWORLD, DIM_THE_NETHER};
     use uuid::Uuid;
 
@@ -57,6 +57,26 @@ mod tests {
         );
         player.player.game_mode = mode;
         entities.spawn_bundle(id, uuid, player);
+    }
+
+    #[test]
+    fn head_disguise_only_reduces_detection_by_matching_species() {
+        let mut entities = EntityStore::new();
+        add_player(&mut entities, 1, DIM_OVERWORLD, 10., GameMode::Survival);
+        entities.player_mut(1).unwrap().inventory.set(
+            5,
+            crate::entity::ItemStack::from_name("minecraft:skeleton_skull", 1).unwrap(),
+        );
+        let view = Perception::collect(&entities);
+        let grid = view.players.get(DIM_OVERWORLD).unwrap();
+        let detects = |kind| {
+            grid.nearest(Vec3::ZERO, kind, |_, _, _| true)
+                .attackable
+                .is_some()
+        };
+        assert!(!detects(MobKind::Skeleton));
+        assert!(detects(MobKind::WitherSkeleton));
+        assert!(detects(MobKind::Creeper));
     }
 
     #[test]
@@ -104,19 +124,26 @@ mod tests {
         entities.set_position(5, Vec3::ZERO);
         let view = Perception::collect(&entities);
         let grid = view.players.get(DIM_OVERWORLD).unwrap();
-        let near = grid.nearest(Vec3::ZERO);
+        let near = grid.nearest(Vec3::ZERO, MobKind::Skeleton, |_, _, _| true);
         assert_eq!(near.visible.unwrap().0, 2);
         assert_eq!(near.attackable.unwrap().0, 1);
         assert_eq!(
-            grid.nearest(Vec3::new(-16.5, 0., 0.)).attackable.unwrap().0,
+            grid.nearest(Vec3::new(-16.5, 0., 0.), MobKind::Skeleton, |_, _, _| true)
+                .attackable
+                .unwrap()
+                .0,
             4
         );
-        assert!(grid.nearest(Vec3::new(16.6, 0., 0.)).visible.is_none());
+        assert!(
+            grid.nearest(Vec3::new(16.6, 0., 0.), MobKind::Skeleton, |_, _, _| true)
+                .visible
+                .is_none()
+        );
         assert_eq!(
             view.players
                 .get(DIM_THE_NETHER)
                 .unwrap()
-                .nearest(Vec3::ZERO)
+                .nearest(Vec3::ZERO, MobKind::Skeleton, |_, _, _| true)
                 .attackable
                 .unwrap()
                 .0,

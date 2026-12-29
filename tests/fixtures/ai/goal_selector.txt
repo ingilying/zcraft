@@ -1,0 +1,6 @@
+?stroll +stroll ?tempt -stroll +tempt ?panic -tempt +panic *panic
+=panic ?look +look *panic *look
+=panic -panic =look ?stroll +stroll ?tempt -stroll -look +tempt ?panic *tempt
+-tempt ?look +look *look
+=look ?stroll +stroll ?tempt -stroll -look +tempt ?panic *tempt
+-tempt ?stroll +stroll ?panic ?look +look *stroll *look

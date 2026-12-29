@@ -18,6 +18,27 @@ use crate::nbt::NbtCompound;
 use super::ServerLevel;
 
 impl ServerLevel {
+    /// Set runtime team membership shared by collision and combat targeting.
+    pub fn set_entity_team(&mut self, id: EntityId, team: Option<super::CollisionTeam>) -> bool {
+        if let Some(team) = team {
+            self.entities.insert_one(id, team)
+        } else {
+            self.entities
+                .remove_one::<super::CollisionTeam>(id)
+                .is_some()
+        }
+    }
+
+    pub(super) fn same_team(&self, a: EntityId, b: EntityId) -> bool {
+        self.entities
+            .get_comp::<super::CollisionTeam>(a)
+            .is_some_and(|first| {
+                self.entities
+                    .get_comp::<super::CollisionTeam>(b)
+                    .is_some_and(|other| first.id == other.id)
+            })
+    }
+
     /// Snapshot of the player's active block breaking session.
     pub fn mining_session(&self, id: EntityId) -> Option<crate::entity::MiningSession> {
         self.entities

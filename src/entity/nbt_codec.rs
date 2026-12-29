@@ -160,6 +160,10 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             "ZCraftAttackCooldown",
             NbtTag::Short(core.attack_cooldown.min(i16::MAX as u16) as i16),
         );
+        if core.no_ai {
+            tag.insert("NoAI", NbtTag::Byte(1));
+        }
+        tag.insert("Bukkit.Aware", NbtTag::Byte(i8::from(core.aware)));
         if core.persistence_required {
             tag.insert("PersistenceRequired", NbtTag::Byte(1));
         }
@@ -324,6 +328,8 @@ pub fn entity_from_nbt(
         nav.repath_cooldown = tag.get_short("ZCraftRepathCooldown").unwrap_or(0).max(0) as u16;
     }
     if let Some(core) = out.get_mut::<&mut MobCore>() {
+        core.no_ai = tag.get_byte("NoAI").unwrap_or(0) != 0;
+        core.aware = tag.get_byte("Bukkit.Aware").unwrap_or(1) != 0;
         core.attack_cooldown = tag.get_short("ZCraftAttackCooldown").unwrap_or(0).max(0) as u16;
         if let Some(persist) = tag.get_byte("PersistenceRequired") {
             core.persistence_required = persist != 0;

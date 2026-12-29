@@ -95,18 +95,22 @@ impl ServerLevel {
                             &[]
                         };
 
-                        step_mob(
-                            cache,
-                            id,
-                            *col,
-                            tf,
-                            velocity,
-                            core.mob_kind,
-                            *intent,
-                            effects,
-                            Some(living),
-                            &mut fall_damage,
-                        );
+                        // LivingEntity.aiStep gates travel on effective AI. An unaware
+                        // mob still travels; NoAI suppresses travel but not effects.
+                        if !core.no_ai {
+                            step_mob(
+                                cache,
+                                id,
+                                *col,
+                                tf,
+                                velocity,
+                                core.mob_kind,
+                                *intent,
+                                effects,
+                                Some(living),
+                                &mut fall_damage,
+                            );
+                        }
                         grid.moved(
                             i,
                             tf.position,

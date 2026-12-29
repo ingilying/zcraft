@@ -993,8 +993,8 @@ impl ServerLevel {
                                 continue;
                             }
                             let pos = tf.position;
-                            if (pos.x - victim_pos.x).abs() > 35.0
-                                || (pos.z - victim_pos.z).abs() > 35.0
+                            if (pos.x - victim_pos.x).abs() > mob_kind.follow_range()
+                                || (pos.z - victim_pos.z).abs() > mob_kind.follow_range()
                                 || (pos.y - victim_pos.y).abs() > 10.0
                             {
                                 continue;

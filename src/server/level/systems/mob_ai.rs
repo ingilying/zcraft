@@ -1,5 +1,6 @@
 //! Per-tick target candidates. Resolve handles against live components during goal selection.
 use crate::core::{GameRegistries, Vec3};
+use crate::entity::ai::TargetClass;
 use crate::entity::{
     ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, GameMode, LivingStats,
     MobCore, MobKind, PlayerState, Transform,
@@ -28,6 +29,44 @@ pub(in crate::server::level) fn player_wearing_gold_armor_data(
     false
 }
 
+fn cells(axis: f64, range: f64) -> std::ops::RangeInclusive<i32> {
+    let block = axis.floor() as i32;
+    // Include the boundary even when subtraction rounds across a cell edge.
+    let radius = range.ceil() as i32 + 1;
+    (block.saturating_sub(radius) >> 5)..=(block.saturating_add(radius) >> 5)
+}
+
+fn player_visibility(player: &PlayerState) -> f64 {
+    let mut visibility = if player.sneaking { 0.8 } else { 1.0 };
+    if player.effects.iter().any(|effect| {
+        crate::core::GameplayTables::global().mob_effect_name(effect.effect_id)
+            == Some("minecraft:invisibility")
+    }) {
+        let armor = (5..=8)
+            .filter(|&slot| !player.inventory.get(slot).is_empty())
+            .count();
+        let cover = (armor as f32 / 4.0).max(0.1);
+        visibility *= 0.7 * f64::from(cover);
+    }
+    visibility
+}
+
+// Vanilla MOB_VISIBILITY components only apply in the head slot.
+fn disguise(player: &PlayerState) -> Option<MobKind> {
+    let head = player.inventory.get(5);
+    if head.is_empty() {
+        return None;
+    }
+    let item = GameRegistries::global().items.get_key_by_id(head.item_id)?;
+    match item.path() {
+        "zombie_head" => Some(MobKind::Zombie),
+        "skeleton_skull" => Some(MobKind::Skeleton),
+        "creeper_head" => Some(MobKind::Creeper),
+        "piglin_head" => Some(MobKind::Piglin),
+        _ => None,
+    }
+}
+
 type MobGrid = HashMap<(i32, i32), Vec<(usize, hecs::Entity)>>;
 
 #[derive(Clone, Copy)]
@@ -37,6 +76,23 @@ struct PlayerCandidate {
     id: EntityId,
     attackable: bool,
     gold: bool,
+    visibility: f64,
+    disguise: Option<MobKind>,
+}
+
+impl PlayerCandidate {
+    fn detection_range(&self, kind: MobKind, range: f64) -> f64 {
+        let masked = self.disguise.is_some_and(|mask| {
+            mask == kind
+                || (mask == MobKind::Piglin && kind.entity_type_name() == "minecraft:piglin_brute")
+        });
+        let multiplier = if masked {
+            self.visibility * 0.5
+        } else {
+            self.visibility
+        };
+        (range * multiplier).max(2.0)
+    }
 }
 
 #[derive(Default)]
@@ -53,33 +109,39 @@ pub(in crate::server::level) struct NearestPlayers {
 impl PlayerGrid {
     // Both selections share the same position and distance. Cell traversal order
     // must not break ties differently from the original player query.
-    pub fn nearest(&self, pos: Vec3) -> NearestPlayers {
-        // The player snapshot is stationary. Include a one-block margin for
-        // floating-point rounding at the exact 16-block range boundary.
-        fn cells(axis: f64) -> std::ops::RangeInclusive<i32> {
-            let block = axis.floor() as i32;
-            (block.saturating_sub(17) >> 5)..=(block.saturating_add(17) >> 5)
-        }
+    pub fn nearest(
+        &self,
+        pos: Vec3,
+        kind: MobKind,
+        mut eligible: impl FnMut(EntityId, Vec3, bool) -> bool,
+    ) -> NearestPlayers {
+        // The noncombat lookup remains local even for long-range hostiles.
+        let range = kind.follow_range();
+        let radius = range.max(16.0);
         let mut visible = None;
         let mut attackable = None;
-        for nx in cells(pos.x) {
-            for nz in cells(pos.z) {
+        for nx in cells(pos.x, radius) {
+            for nz in cells(pos.z, radius) {
                 let Some(players) = self.cells.get(&(nx, nz)) else {
                     continue;
                 };
                 for player in players {
                     let d2 = player.position.distance_squared(pos);
-                    if d2 <= 256.0 {
+                    if d2 <= radius * radius {
                         let closer = |(distance, other): (f64, &PlayerCandidate)| {
                             d2.total_cmp(&distance)
                                 .then_with(|| player.sequence.cmp(&other.sequence))
                                 .is_lt()
                         };
-                        let closest = visible.is_none_or(closer);
+                        let closest = d2 <= 256.0 && visible.is_none_or(closer);
                         if closest {
                             visible = Some((d2, player));
                         }
-                        if player.attackable && (closest || attackable.is_none_or(closer)) {
+                        if player.attackable
+                            && (closest || attackable.is_none_or(closer))
+                            && d2 <= player.detection_range(kind, range).powi(2)
+                            && eligible(player.id, player.position, player.gold)
+                        {
                             attackable = Some((d2, player));
                         }
                     }
@@ -124,13 +186,14 @@ impl Perception {
                     sequence,
                     id: ident.id,
                     attackable,
+                    visibility: player_visibility(player),
+                    disguise: disguise(player),
                     gold: attackable && player_wearing_gold_armor_data(player),
                 });
         }
 
-        // Species and entity handles are stable until deferred effects run. Spatial 32x32-block
-        // cells (searched over 3x3 = >=32 blocks) cover the 16-block target range even after
-        // intra-tick strolls while querying live transforms and preserving query-order ties.
+        // Species and handles are stable until deferred effects run. Use live transforms
+        // and preserve query-order ties across 32x32-block cells.
         let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut villagers_grid: MobGrid = HashMap::new();
         let mut golems_grid: MobGrid = HashMap::new();
@@ -208,11 +271,80 @@ impl Perception {
             hostile_grid,
         }
     }
+
+    /// Look up a candidate only when the target selector can acquire its control.
+    pub(in crate::server::level) fn nearest_mob(
+        &self,
+        class: TargetClass,
+        entities: &EntityStore,
+        dimension: &str,
+        origin: Vec3,
+        range: f64,
+        mut eligible: impl FnMut(EntityId, Vec3) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        let grid = match class {
+            TargetClass::Villager => &self.villagers_grid,
+            TargetClass::IronGolem => &self.golems_grid,
+            TargetClass::Piglin => &self.piglins_grid,
+            TargetClass::Hostile => &self.hostile_grid,
+            TargetClass::Player => unreachable!("players use PlayerGrid"),
+        };
+        if grid.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
+        for nx in cells(origin.x, range) {
+            for nz in cells(origin.z, range) {
+                let Some(bucket) = grid.get(&(nx, nz)) else {
+                    continue;
+                };
+                for &(seq, handle) in bucket {
+                    let mut query = entities
+                        .query_handle::<(&EntityIdentity, &Transform, &LivingStats)>(handle);
+                    let Ok((ident, tf, living)) = query.get() else {
+                        continue;
+                    };
+                    if ident.dimension != dimension || living.dead {
+                        continue;
+                    }
+                    let d2 = tf.position.distance_squared(origin);
+                    if d2 <= range * range
+                        && best.is_none_or(|(d, s, _, _)| {
+                            d2.total_cmp(&d).then_with(|| seq.cmp(&s)).is_lt()
+                        })
+                        && eligible(ident.id, tf.position)
+                    {
+                        best = Some((d2, seq, ident.id, tf.position));
+                    }
+                }
+            }
+        }
+        best.map(|(_, _, id, pos)| (id, pos))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excluded_player_does_not_mask_a_farther_combat_target() {
+        let mut grid = PlayerGrid::default();
+        for (sequence, gold) in [true, false].into_iter().enumerate() {
+            grid.cells.entry((0, 0)).or_default().push(PlayerCandidate {
+                position: Vec3::new(sequence as f64 + 1.0, 0., 0.),
+                sequence,
+                id: sequence as EntityId,
+                attackable: true,
+                visibility: 1.0,
+                disguise: None,
+                gold,
+            });
+        }
+        let result = grid.nearest(Vec3::ZERO, MobKind::Skeleton, |_, _, gold| !gold);
+        assert_eq!(result.visible.unwrap().0, 0);
+        assert_eq!(result.attackable.unwrap().0, 1);
+    }
 
     #[test]
     fn player_grid_matches_linear_search_across_cell_boundaries() {
@@ -227,6 +359,8 @@ mod tests {
                 sequence,
                 id: sequence as EntityId,
                 attackable: sequence % 2 == 0,
+                visibility: 1.0,
+                disguise: None,
                 gold: sequence == 2,
             };
             grid.cells
@@ -238,7 +372,7 @@ mod tests {
         for x in -100..=164 {
             for z in [-48., -32.5, -32., -31.5, -16.] {
                 let pos = Vec3::new(f64::from(x) * 0.5, 0., z);
-                let nearest = grid.nearest(pos);
+                let nearest = grid.nearest(pos, MobKind::Skeleton, |_, _, _| true);
                 let linear = |combat: bool| {
                     players
                         .iter()

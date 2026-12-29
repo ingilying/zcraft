@@ -1,0 +1,12 @@
+100/1 ?hurt ?player ?villager ?golem +golem *golem ?melee +melee *melee
+100/2 =golem ?hurt ?player *golem =melee *melee
+100/3 *melee
+100/4 =golem ?hurt -golem +hurt *hurt =melee *melee
+100/5 *melee
+100/6 =hurt -hurt ?hurt ?player +player *player =melee *melee
+101/1 ?hurt ?player ?villager ?golem +golem *golem ?melee +melee *melee
+101/2 *melee
+101/3 =golem ?hurt -golem +hurt *hurt =melee *melee
+101/4 *melee
+101/5 =hurt -hurt ?hurt ?player ?villager +villager *villager =melee *melee
+101/6 *melee

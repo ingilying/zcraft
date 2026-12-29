@@ -1993,6 +1993,14 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if let Some(mob) = mob_opt
+            && mob.synced_flags() != 0
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_MOB_FLAGS,
+                crate::protocol::entity_data::EntityDataValue::Byte(mob.synced_flags()),
+            ));
+        }
         if let Some(size) = self
             .entities
             .get_comp::<crate::entity::components::CubeSize>(target_id)

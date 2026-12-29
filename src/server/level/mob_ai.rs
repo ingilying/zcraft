@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
-use crate::entity::ai::{GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, goals_for_mob};
+use crate::entity::ai::{
+    GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, TargetClass, TargetGoal, goals_for_mob,
+};
 use crate::entity::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, GameMode, GuardianState,
     HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -27,7 +29,7 @@ use crate::protocol::packets::{
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
-use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data, spatial_cell};
+use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
@@ -540,26 +542,8 @@ fn mob_path_cost_cached(
 }
 
 fn mob_has_line_of_sight_cached(cache: &mut OwnedChunkReadCache, from: Vec3, to: Vec3) -> bool {
-    let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
-    let steps = (delta.x.hypot(delta.z).hypot(delta.y) * 4.0).ceil() as u32;
-    let shapes = BlockCollisionTable::global();
-    let mut last_block = None;
-    for step in 1..steps {
-        let t = f64::from(step) / f64::from(steps);
-        let p = Vec3::new(
-            from.x + delta.x * t,
-            from.y + delta.y * t,
-            from.z + delta.z * t,
-        );
-        let block = p.block_pos();
-        if last_block != Some(block) {
-            last_block = Some(block);
-            if shapes.ray_intersects(cache.get_block(block), block, from, to) {
-                return false;
-            }
-        }
-    }
-    true
+    from.distance_squared(to) <= 128.0 * 128.0
+        && BlockCollisionTable::global().clear_ray(from, to, |block| cache.get_block(block))
 }
 
 // Retain capacity across ticks. Each search clears all terrain and path data.
@@ -577,6 +561,23 @@ struct PathSearchCtx<'a> {
 }
 
 impl ServerLevel {
+    fn target_eye(&self, id: EntityId, mut pos: Vec3) -> Vec3 {
+        if let Ok((player, core, collider)) = self
+            .entities
+            .query_one::<(Option<&PlayerState>, Option<&MobCore>, &Collider)>(id)
+            .get()
+        {
+            pos.y += if let Some(player) = player {
+                player.eye_height()
+            } else if let Some(core) = core {
+                core.mob_kind.eye_height() * (collider.height / core.mob_kind.dimensions().1)
+            } else {
+                collider.height * 0.85
+            };
+        }
+        pos
+    }
+
     async fn set_mob_door_open(&mut self, dim: &str, lower: BlockPos, open: bool) {
         let state = self.get_world_block_sync(dim, lower);
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
@@ -771,6 +772,14 @@ impl ServerLevel {
         if unchanged {
             return true;
         }
+        if let Some(core) = self.entities.query_one_mut::<&mut MobCore>(id)
+            && core.mob_kind == MobKind::Skeleton
+        {
+            // reassessWeaponGoal removes the old registration immediately. Its
+            // replacement can start only on the next full selector pass.
+            core.goal_selector.remove(MobGoal::MeleeChase);
+            core.goal_selector.remove(MobGoal::RangedBow);
+        }
         if needs_insert {
             self.entities.insert_one(
                 id,
@@ -937,16 +946,11 @@ impl ServerLevel {
     /// Ticks multi-dimension modular mob AI (`GoalSelector`), 3D pathfinding, daylight burning,
     /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
-        let Perception {
-            players,
-            active_mobs,
-            villagers_grid,
-            golems_grid,
-            piglins_grid,
-            hostile_grid,
-        } = Perception::collect(&self.entities);
-        self.profile
-            .count(crate::server::level::TickPhase::MobAi, active_mobs.len());
+        let perception = Perception::collect(&self.entities);
+        self.profile.count(
+            crate::server::level::TickPhase::MobAi,
+            perception.active_mobs.len(),
+        );
 
         let mut melee_attacks = Vec::new();
         let mut beam_attacks = Vec::new();
@@ -973,12 +977,12 @@ impl ServerLevel {
         let mut grown_axolotls = Vec::new();
         let mut tadpoles = Vec::new();
         let mut puffers = Vec::new();
-        for (mob_id, mob_handle) in active_mobs {
+        for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
                 mob_kind,
                 collider,
                 mob_pos,
-                needs_repath,
+                mut needs_repath,
                 was_burning,
                 has_opened_doors,
                 hurt_by_target,
@@ -989,7 +993,11 @@ impl ServerLevel {
                 holds_bow,
                 panic_ticks,
                 stroll_ready,
-                active_waypoint,
+                mut active_waypoint,
+                previous_target,
+                previous_input,
+                full_ai,
+                ai_enabled,
             ) = {
                 let Some((
                     ident,
@@ -1066,6 +1074,7 @@ impl ServerLevel {
                     0
                 };
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
+                let previous_input = intent.velocity;
                 intent.velocity = Vec3::ZERO;
                 intent.jump = false;
                 let burning = core.fire_ticks > 0;
@@ -1091,6 +1100,10 @@ impl ServerLevel {
                     panic_ticks,
                     core.stroll_cooldown == 0,
                     nav.path.get(nav.path_index).copied(),
+                    combat.target_entity,
+                    previous_input,
+                    combat.advance_ai_tick(mob_id),
+                    core.aware && !core.no_ai,
                 )
             };
             let body_spec = NavigationBody {
@@ -1123,6 +1136,11 @@ impl ServerLevel {
                 }
             }
 
+            // World effects and aging still run. Paper defaults
+            // spawnerNerfedMobsShouldJump to false for unaware mobs.
+            if !ai_enabled {
+                continue;
+            }
             if mob_kind.entity_type_name() == "minecraft:frog"
                 && self.tick_frog_hunt(
                     mob_id,
@@ -1169,228 +1187,168 @@ impl ServerLevel {
                 false
             };
 
-            let (cell_x, cell_z) = spatial_cell(mob_pos);
-
-            let nearby = players
-                .get(&dim_id)
-                .map(|grid| grid.nearest(mob_pos))
-                .unwrap_or_default();
-            let mut nearest = if mob_kind == MobKind::Spider && !spider_dark {
-                None
-            } else {
-                nearby.attackable
+            let can_target = match mob_kind {
+                MobKind::IronGolem => true,
+                MobKind::Wolf => owner_uuid.is_none() && angry_ticks > 0,
+                MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
+                _ => mob_kind.is_hostile(),
             };
-
-            // Iron golems defend against nearby monsters, excluding creepers.
-            if mob_kind == MobKind::IronGolem {
-                let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
-                for nx in (cell_x - 1)..=(cell_x + 1) {
-                    for nz in (cell_z - 1)..=(cell_z + 1) {
-                        let Some(bucket) = hostile_grid.get(&(nx, nz)) else {
-                            continue;
-                        };
-                        for &(seq, handle) in bucket {
-                            let Some((ident, tf, living)) = self.entities.query_handle_mut::<(
-                                &EntityIdentity,
-                                &Transform,
-                                &LivingStats,
-                            )>(
-                                handle
-                            ) else {
-                                continue;
-                            };
-                            if ident.id == mob_id || ident.dimension != dim_id || living.dead {
-                                continue;
-                            }
-                            let d2 = tf.position.distance_squared(mob_pos);
-                            if d2 <= 256.0
-                                && best.is_none_or(|(bd, bs, _, _)| {
-                                    d2.total_cmp(&bd).then_with(|| seq.cmp(&bs)).is_lt()
-                                })
-                            {
-                                best = Some((d2, seq, ident.id, tf.position));
-                            }
-                        }
-                    }
+            let range = mob_kind.follow_range();
+            let path_radius = range as i32 + 2;
+            let mut eye = mob_pos;
+            eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
+            let mut last_sight = None;
+            let mut eligible = |id, pos: Vec3, check_sight: bool| {
+                if self.same_team(mob_id, id) {
+                    return false;
                 }
-                nearest = best.map(|(_, _, id, pos)| (id, pos, false));
-            }
-
-            // Paper target selectors prefer players, then species-specific living targets.
-            if mob_kind == MobKind::Drowned && is_daytime {
-                nearest = nearest.filter(|(_, target_pos, _)| {
-                    path_block(dim_cache.for_dim(&dim_id).get_block(target_pos.block_pos()))
-                        == PathBlock::Water
-                });
-            }
-            if nearest.is_none() {
-                let target_kinds: &[MobKind] = match mob_kind {
-                    MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned => {
-                        &[MobKind::Villager, MobKind::IronGolem]
-                    }
-                    MobKind::Skeleton => &[MobKind::IronGolem],
-                    MobKind::WitherSkeleton => &[MobKind::IronGolem, MobKind::Piglin],
-                    MobKind::Spider if spider_dark => &[MobKind::IronGolem],
-                    _ => &[],
-                };
-                for &target_kind in target_kinds {
-                    let grid = match target_kind {
-                        MobKind::Villager => &villagers_grid,
-                        MobKind::IronGolem => &golems_grid,
-                        MobKind::Piglin => &piglins_grid,
-                        _ => continue,
+                let cache = dim_cache.for_dim(&dim_id);
+                if mob_kind == MobKind::Drowned
+                    && is_daytime
+                    && path_block(cache.get_block(pos.block_pos())) != PathBlock::Water
+                {
+                    return false;
+                }
+                if !check_sight {
+                    return true;
+                }
+                if let Some((seen_id, result)) = last_sight
+                    && seen_id == id
+                {
+                    return result;
+                }
+                let seen = mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, pos));
+                last_sight = Some((id, seen));
+                seen
+            };
+            let nearby = full_ai
+                .then(|| perception.players.get(&dim_id))
+                .flatten()
+                .map(|grid| {
+                    grid.nearest(mob_pos, mob_kind, |id, pos, gold| {
+                        can_target
+                            && mob_kind != MobKind::IronGolem
+                            && (mob_kind != MobKind::Piglin || !gold)
+                            && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
+                                || (mob_pos.y - pos.y).abs() <= 4.0)
+                            && eligible(id, pos, true)
+                    })
+                })
+                .unwrap_or_default();
+            let mut nearest = None;
+            if can_target || previous_target.is_some() {
+                // Reduced ticks still validate the target and read its live position.
+                let live_target = |id| {
+                    let mut query = self.entities.query_one::<(
+                        &EntityIdentity,
+                        &Transform,
+                        &LivingStats,
+                        Option<&PlayerState>,
+                    )>(id);
+                    let Ok((ident, tf, living, player)) = query.get() else {
+                        return None;
                     };
-                    if grid.is_empty() {
-                        continue;
+                    (can_target
+                        && id != mob_id
+                        && ident.dimension == dim_id
+                        && !living.dead
+                        && tf.position.distance_squared(mob_pos) <= range * range
+                        && player.is_none_or(|p| {
+                            matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                                && (mob_kind != MobKind::Piglin
+                                    || !player_wearing_gold_armor_data(p))
+                        }))
+                    .then_some((id, tf.position))
+                };
+                nearest = previous_target
+                    .and_then(live_target)
+                    .filter(|(id, pos)| eligible(*id, *pos, false));
+                if full_ai {
+                    let spider_in_light = mob_kind == MobKind::Spider && !spider_dark;
+                    if spider_in_light
+                        && crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 3, 7)
+                            .is_multiple_of(100)
+                    {
+                        nearest = None;
                     }
-                    let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
-                    for nx in (cell_x - 1)..=(cell_x + 1) {
-                        for nz in (cell_z - 1)..=(cell_z + 1) {
-                            let Some(bucket) = grid.get(&(nx, nz)) else {
-                                continue;
-                            };
-                            for &(seq, handle) in bucket {
-                                let Some((ident, tf, living)) = self.entities.query_handle_mut::<(
-                                    &EntityIdentity,
-                                    &Transform,
-                                    &LivingStats,
-                                )>(
-                                    handle
-                                ) else {
-                                    continue;
-                                };
-                                if ident.id == mob_id || ident.dimension != dim_id || living.dead {
-                                    continue;
-                                }
-                                let d2 = tf.position.distance_squared(mob_pos);
-                                if d2 > 256.0 {
-                                    continue;
-                                }
-                                if mob_kind == MobKind::Drowned
-                                    && is_daytime
-                                    && path_block(
-                                        dim_cache
-                                            .for_dim(&dim_id)
-                                            .get_block(tf.position.block_pos()),
-                                    ) != PathBlock::Water
-                                {
-                                    continue;
-                                }
-                                if best.is_none_or(|(bd, bs, _, _)| {
-                                    d2.total_cmp(&bd).then_with(|| seq.cmp(&bs)).is_lt()
-                                }) {
-                                    best = Some((d2, seq, ident.id, tf.position));
-                                }
+                    let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
+                    else {
+                        continue;
+                    };
+                    let definitions = TargetGoal::registrations(mob_kind);
+                    if let Some((id, pos)) = nearest
+                        && let Some(active) = definitions
+                            .iter()
+                            .find(|d| combat.target_selector.is_running(d.goal))
+                        && active.goal.tracks_sight()
+                    {
+                        if eligible(id, pos, true) {
+                            combat.unseen_checks = 0;
+                        } else {
+                            combat.unseen_checks = combat.unseen_checks.saturating_add(1);
+                            if combat.unseen_checks > active.goal.unseen_limit() {
+                                nearest = None;
                             }
                         }
                     }
-                    if let Some((_, _, id, pos)) = best {
-                        nearest = Some((id, pos, false));
-                        break;
+                    let retained = nearest;
+                    let changes = combat.target_selector.update(
+                        definitions,
+                        |goal| {
+                            if !can_target {
+                                return false;
+                            }
+                            let candidate = match goal {
+                                TargetGoal::HurtBy => hurt_by_target
+                                    .and_then(live_target)
+                                    .filter(|(id, pos)| eligible(*id, *pos, false)),
+                                TargetGoal::Nearest(_) if spider_in_light => None,
+                                TargetGoal::Nearest(TargetClass::Player) => {
+                                    nearby.attackable.map(|(id, pos, _)| (id, pos))
+                                }
+                                TargetGoal::Nearest(class) => perception.nearest_mob(
+                                    class,
+                                    &self.entities,
+                                    &dim_id,
+                                    mob_pos,
+                                    range,
+                                    |id, pos| eligible(id, pos, true),
+                                ),
+                            };
+                            if candidate.is_some() {
+                                nearest = candidate;
+                            }
+                            candidate.is_some()
+                        },
+                        |goal| {
+                            retained.is_some()
+                                && (goal != TargetGoal::HurtBy || previous_target == hurt_by_target)
+                        },
+                    );
+                    if !changes.started.is_empty() || !changes.stopped.is_empty() {
+                        combat.unseen_checks = 0;
+                    }
+                    if !combat.target_selector.has_running_goal() {
+                        nearest = None;
                     }
                 }
-            }
-            if mob_kind == MobKind::Spider && !spider_dark {
-                let previous = self.mob_target(mob_id).flatten();
-                let abandon =
-                    crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 3, 7)
-                        .is_multiple_of(100);
-                if abandon {
-                    if let Some((nav, combat)) = self
+                let target = nearest.map(|(id, _)| id);
+                if target != previous_target
+                    && let Some((nav, combat)) = self
                         .entities
                         .query_handle_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(mob_handle)
-                    {
-                        combat.target_entity = None;
-                        nav.path.clear();
-                        nav.path_index = 0;
-                    }
-                } else if let Some((target_id, target_pos)) = previous.and_then(|id| {
-                    self.entities
-                        .query_one::<(
-                            &EntityIdentity,
-                            &Transform,
-                            &LivingStats,
-                            Option<&PlayerState>,
-                        )>(id)
-                        .get()
-                        .ok()
-                        .filter(|(ident, _, living, player)| {
-                            ident.dimension == dim_id
-                                && !living.dead
-                                && player.is_none_or(|player| {
-                                    matches!(
-                                        player.game_mode,
-                                        GameMode::Survival | GameMode::Adventure
-                                    )
-                                })
-                        })
-                        .map(|(ident, tf, _, _)| (ident.id, tf.position))
-                }) {
-                    nearest = Some((target_id, target_pos, false));
-                }
-            }
-            if matches!(
-                mob_kind,
-                MobKind::Zombie
-                    | MobKind::ZombieVillager
-                    | MobKind::Drowned
-                    | MobKind::Skeleton
-                    | MobKind::WitherSkeleton
-                    | MobKind::Spider
-            ) && let Some((attacker_id, attacker_pos)) = hurt_by_target.and_then(|attacker_id| {
-                self.entities
-                    .query_one::<(&EntityIdentity, &Transform, &LivingStats)>(attacker_id)
-                    .get()
-                    .ok()
-                    .filter(|(ident, tf, living)| {
-                        ident.dimension == dim_id
-                            && !living.dead
-                            && (mob_kind != MobKind::Drowned
-                                || !is_daytime
-                                || path_block(
-                                    dim_cache
-                                        .for_dim(&dim_id)
-                                        .get_block(tf.position.block_pos()),
-                                ) == PathBlock::Water)
-                    })
-                    .map(|(ident, tf, _)| (ident.id, tf.position))
-            }) {
-                nearest = Some((attacker_id, attacker_pos, false));
-            }
-            if mob_kind == MobKind::Spider
-                && let Some((nav, combat)) = self
-                    .entities
-                    .query_handle_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(mob_handle)
-            {
-                let target = nearest.map(|(id, _, _)| id);
-                if combat.target_entity != target {
+                {
                     combat.target_entity = target;
                     nav.path.clear();
                     nav.path_index = 0;
                     nav.repath_cooldown = 0;
+                    nav.reset_navigation_progress();
+                    active_waypoint = None;
+                    needs_repath = true;
                 }
             }
-
-            // Target rules are evaluated before the goal selector chooses a control owner.
-            let should_aggro = match mob_kind {
-                MobKind::Pig
-                | MobKind::Cow
-                | MobKind::Sheep
-                | MobKind::Chicken
-                | MobKind::Bat
-                | MobKind::GlowSquid
-                | MobKind::Villager
-                | MobKind::Cat => false,
-                MobKind::IronGolem => nearest.is_some(),
-                MobKind::Wolf => owner_uuid.is_none() && angry_ticks > 0,
-                MobKind::Piglin => nearest.is_some_and(|(_, _, gold)| !gold),
-                MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
-                MobKind::Spider => nearest.is_some(),
-                _ => mob_kind.is_hostile(),
-            };
-
             let skeleton_uses_bow = mob_kind == MobKind::Skeleton && holds_bow;
-            let combat_goal = if should_aggro && nearest.is_some() {
+            let combat_goal = if nearest.is_some() {
                 Some(match mob_kind {
                     MobKind::Creeper => MobGoal::CreeperSwell,
                     MobKind::Skeleton if skeleton_uses_bow => MobGoal::RangedBow,
@@ -1400,7 +1358,8 @@ impl ServerLevel {
             } else {
                 None
             };
-            if let Some(goal) = combat_goal
+            if full_ai
+                && let Some(goal) = combat_goal
                 && let Some((core, nav)) = self
                     .entities
                     .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
@@ -1420,6 +1379,16 @@ impl ServerLevel {
                     nav.path.clear();
                     nav.path_index = 0;
                 }
+            }
+            if !full_ai
+                && let Some(goal) = combat_goal
+                && !self
+                    .entities
+                    .query_handle_mut::<&MobCore>(mob_handle)
+                    .is_some_and(|core| core.goal_selector.should_tick(goal, full_ai))
+            {
+                // A weapon swap can remove a running goal between selector passes.
+                continue;
             }
             if matches!(
                 mob_kind,
@@ -1446,10 +1415,7 @@ impl ServerLevel {
                     metadata_broadcasts.push((
                         dim_id.clone(),
                         mob_id,
-                        vec![(
-                            DATA_MOB_FLAGS,
-                            EntityDataValue::Byte(if aggressive { 4 } else { 0 }),
-                        )],
+                        vec![(DATA_MOB_FLAGS, EntityDataValue::Byte(core.synced_flags()))],
                     ));
                 }
             }
@@ -1460,7 +1426,7 @@ impl ServerLevel {
                     mob_id,
                     &dim_id,
                     mob_pos,
-                    nearest.map(|(_, pos, _)| pos),
+                    nearest.map(|(_, pos)| pos),
                     dim_cache.for_dim(&dim_id),
                     &mut metadata_broadcasts,
                     &mut explosions,
@@ -1508,7 +1474,7 @@ impl ServerLevel {
                     mob_id,
                     &dim_id,
                     mob_pos,
-                    nearest.map(|(id, pos, _)| (id, pos)),
+                    nearest,
                     dim_cache.for_dim(&dim_id),
                     &mut metadata_broadcasts,
                     &mut beam_attacks,
@@ -1525,7 +1491,7 @@ impl ServerLevel {
                     body_spec,
                     &dim_id,
                     mob_pos,
-                    nearest.map(|(_, pos, _)| pos),
+                    nearest.map(|(_, pos)| pos),
                     dim_cache.for_dim(&dim_id),
                     &mut ranged_shots,
                 )
@@ -1533,7 +1499,20 @@ impl ServerLevel {
                 continue;
             }
 
-            if !should_aggro || nearest.is_none() {
+            if nearest.is_none() {
+                // Panic, temptation and follow-owner have no reduced-tick callback.
+                // Keep the last navigation input until the next full evaluation.
+                if !full_ai
+                    && let Some((core, intent)) = self
+                        .entities
+                        .query_handle_mut::<(&MobCore, &mut MoveIntent)>(mob_handle)
+                    && [MobGoal::Panic, MobGoal::TemptAndBreed, MobGoal::FollowOwner]
+                        .into_iter()
+                        .any(|g| core.goal_selector.is_running(g))
+                {
+                    intent.velocity = previous_input;
+                    continue;
+                }
                 // Drive idle/passive/neutral goals: Panic > Tempt > RandomStroll (O(1) owner UUID lookup)
                 let owner_pos = owner_uuid
                     .and_then(|owner| self.entities.id_by_uuid(owner))
@@ -1549,11 +1528,12 @@ impl ServerLevel {
                     });
                 let nearest_visible = nearby.visible;
                 let owner_distance_sq = owner_pos.map(|pos| mob_pos.distance_squared(pos));
-                let tempt_available = nearest_visible.is_some_and(|(id, pos)| {
-                    mob_pos.distance_squared(pos) <= 100.0
-                        && mob_pos.distance_squared(pos) > 4.0
-                        && self.player_holds_tempt_item(id, mob_kind)
-                });
+                let tempt_available = full_ai
+                    && nearest_visible.is_some_and(|(id, pos)| {
+                        mob_pos.distance_squared(pos) <= 100.0
+                            && mob_pos.distance_squared(pos) > 4.0
+                            && self.player_holds_tempt_item(id, mob_kind)
+                    });
                 let panic_available = panic_ticks > 0 && nearest_visible.is_some();
                 let idle_definitions = [
                     GoalDefinition {
@@ -1586,29 +1566,31 @@ impl ServerLevel {
                     .entities
                     .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
                 {
-                    let changes = core.goal_selector.update(
-                        &idle_definitions,
-                        |goal| match goal {
-                            MobGoal::Panic => goals.contains(&goal) && panic_available,
-                            MobGoal::TemptAndBreed => goals.contains(&goal) && tempt_available,
-                            MobGoal::FollowOwner => {
-                                goals.contains(&goal)
-                                    && owner_distance_sq.is_some_and(|d| d > 100.0)
-                            }
-                            MobGoal::RandomStroll => goals.contains(&goal),
-                            _ => false,
-                        },
-                        |goal| match goal {
-                            MobGoal::FollowOwner => owner_distance_sq.is_some_and(|d| d > 4.0),
-                            MobGoal::Panic => panic_available,
-                            MobGoal::TemptAndBreed => tempt_available,
-                            MobGoal::RandomStroll => true,
-                            _ => false,
-                        },
-                    );
-                    if !changes.stopped.is_empty() {
-                        nav.path.clear();
-                        nav.path_index = 0;
+                    if full_ai {
+                        let changes = core.goal_selector.update(
+                            &idle_definitions,
+                            |goal| match goal {
+                                MobGoal::Panic => goals.contains(&goal) && panic_available,
+                                MobGoal::TemptAndBreed => goals.contains(&goal) && tempt_available,
+                                MobGoal::FollowOwner => {
+                                    goals.contains(&goal)
+                                        && owner_distance_sq.is_some_and(|d| d > 100.0)
+                                }
+                                MobGoal::RandomStroll => goals.contains(&goal),
+                                _ => false,
+                            },
+                            |goal| match goal {
+                                MobGoal::FollowOwner => owner_distance_sq.is_some_and(|d| d > 4.0),
+                                MobGoal::Panic => panic_available,
+                                MobGoal::TemptAndBreed => tempt_available,
+                                MobGoal::RandomStroll => true,
+                                _ => false,
+                            },
+                        );
+                        if !changes.stopped.is_empty() {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                        }
                     }
                     active_goal = [
                         MobGoal::Panic,
@@ -1748,7 +1730,7 @@ impl ServerLevel {
                 continue;
             }
 
-            let Some((target_id, target_pos, _)) = nearest else {
+            let Some((target_id, target_pos)) = nearest else {
                 continue;
             };
 
@@ -1756,6 +1738,11 @@ impl ServerLevel {
             if mob_pos.distance_squared(target_pos) <= 2.25
                 && mob_kind.attack_damage() > 0.0
                 && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
+                && mob_has_line_of_sight_cached(
+                    dim_cache.for_dim(&dim_id),
+                    eye,
+                    self.target_eye(target_id, target_pos),
+                )
             {
                 if let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
                     && core.attack_cooldown == 0
@@ -1822,8 +1809,8 @@ impl ServerLevel {
                     &mut search_ctx,
                     path_scratch,
                     |ctx, p| {
-                        if (p.x - start_block.x).abs() > 18
-                            || (p.z - start_block.z).abs() > 18
+                        if (p.x - start_block.x).abs() > path_radius
+                            || (p.z - start_block.z).abs() > path_radius
                             || (p.y - start_block.y).abs() > vertical_limit
                         {
                             return None;
@@ -1882,14 +1869,10 @@ impl ServerLevel {
                 );
                 self.profile.end_path(path_start);
                 if let Some(path) = path
-                    && let Some((nav, combat)) = self
+                    && let Some(nav) = self
                         .entities
-                        .query_handle_mut::<(&mut MobNavigation, &mut MobCombatTarget)>(mob_handle)
+                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
                 {
-                    if combat.target_entity != Some(target_id) {
-                        nav.reset_navigation_progress();
-                    }
-                    combat.target_entity = Some(target_id);
                     nav.path = path;
                     nav.path_index = 0;
                     nav.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
@@ -2078,7 +2061,8 @@ impl ServerLevel {
             )>(id) else {
                 continue;
             };
-            if fish.tick_puff(!nearby.is_empty()) {
+            // Already inflated fish still sting on contact without AI.
+            if core.aware && !core.no_ai && fish.tick_puff(!nearby.is_empty()) {
                 *collider = fish.collider(core.mob_kind, false);
                 metadata_broadcasts.push((
                     dim,
@@ -2150,13 +2134,18 @@ impl ServerLevel {
             );
         }
         for (mob_id, target_id, dmg) in melee_attacks {
+            if !self.valid_mob_attack(mob_id, target_id) {
+                continue;
+            }
             let is_wither_skeleton = self.mob_kind(mob_id) == Some(MobKind::WitherSkeleton);
             if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) && is_wither_skeleton {
                 self.apply_effect(target_id, "minecraft:wither", 0, 200);
             }
         }
         for (guardian_id, target_id) in beam_attacks {
-            self.hurt(target_id, Some(guardian_id), DamageKind::Generic, 7.0);
+            if self.valid_mob_attack(guardian_id, target_id) {
+                self.hurt(target_id, Some(guardian_id), DamageKind::Generic, 7.0);
+            }
         }
         for eid in fire_damage {
             self.hurt(eid, None, DamageKind::Generic, 1.0);
@@ -2165,7 +2154,11 @@ impl ServerLevel {
             self.hurt(eid, None, DamageKind::Fall, damage);
         }
         for (dim, shooter_id, origin, vel, kind) in ranged_shots {
-            if let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
+            if self
+                .mob_target(shooter_id)
+                .flatten()
+                .is_some_and(|target| self.valid_mob_attack(shooter_id, target))
+                && let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
                 && kind == ProjectileKind::SplashPotion
                 && let Some(projectile) = self.entities.query_one_mut::<&mut ProjectileData>(id)
             {
@@ -2178,6 +2171,26 @@ impl ServerLevel {
             self.trigger_explosion(&dim, Some(creeper_id), pos, radius, true)
                 .await;
         }
+    }
+
+    /// Earlier queued hits can kill or convert either participant in this tick.
+    fn valid_mob_attack(&self, attacker: EntityId, target: EntityId) -> bool {
+        let mut source = self
+            .entities
+            .query_one::<(&EntityIdentity, &LivingStats)>(attacker);
+        let mut victim = self
+            .entities
+            .query_one::<(&EntityIdentity, &LivingStats, Option<&PlayerState>)>(target);
+        let (Ok((actor, stats)), Ok((other, health, player))) = (source.get(), victim.get()) else {
+            return false;
+        };
+        attacker != target
+            && !self.same_team(attacker, target)
+            && !stats.dead
+            && !health.dead
+            && actor.dimension == other.dimension
+            && player
+                .is_none_or(|p| matches!(p.game_mode, GameMode::Survival | GameMode::Adventure))
     }
 
     /// Evaluates Creeper swell & fuse countdown via native [`CreeperState`].
@@ -2256,22 +2269,22 @@ impl ServerLevel {
                     Vec3::new(pos.x, pos.y + 1.0, pos.z),
                 )
         });
-        let previous = self.mob_target(mob_id).flatten();
+        let previous = self
+            .entities
+            .get_comp::<GuardianState>(mob_id)
+            .and_then(|g| g.beam_target);
         if let Some((target, _)) = beam_target {
             let mut fired = false;
-            if let Some((combat, guardian)) = self
-                .entities
-                .query_one_mut::<(&mut MobCombatTarget, &mut GuardianState)>(mob_id)
-            {
+            if let Some(guardian) = self.entities.query_one_mut::<&mut GuardianState>(mob_id) {
                 if previous != Some(target) {
                     guardian.beam_ticks = 0;
-                    combat.target_entity = Some(target);
+                    guardian.beam_target = Some(target);
                 }
                 guardian.beam_ticks += 1;
                 fired = guardian.beam_ticks >= 80;
                 if fired {
                     guardian.beam_ticks = 0;
-                    combat.target_entity = None;
+                    guardian.beam_target = None;
                 }
             }
             if previous != Some(target) {
@@ -2292,12 +2305,9 @@ impl ServerLevel {
             return true;
         }
         if previous.is_some() {
-            if let Some((combat, guardian)) = self
-                .entities
-                .query_one_mut::<(&mut MobCombatTarget, &mut GuardianState)>(mob_id)
-            {
+            if let Some(guardian) = self.entities.query_one_mut::<&mut GuardianState>(mob_id) {
                 guardian.beam_ticks = 0;
-                combat.target_entity = None;
+                guardian.beam_target = None;
             }
             metadata_broadcasts.push((
                 dim_id.to_owned(),

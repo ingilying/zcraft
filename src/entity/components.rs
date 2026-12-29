@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
 
-use super::ai::{DoorVisit, GoalSelector};
+use super::ai::{DoorVisit, GoalSelector, TargetSelector};
 use super::{
     EntityId, EntityKind, ExperienceOrbData, FallingBlockData, GameMode, Inventory, ItemEntityData,
     ItemStack, LivingStats, MobKind, PlayerData, PrimedTntData, ProjectileData, Transform,
@@ -357,6 +357,8 @@ pub struct MobCore {
     pub mob_kind: MobKind,
     /// Runtime goal ownership; rebuilt from current conditions after loading.
     pub goal_selector: GoalSelector,
+    pub no_ai: bool,
+    pub aware: bool,
     pub attack_cooldown: u16,
     /// Ticks since last player proximity / action (for 32..128 random despawn sphere).
     pub no_action_ticks: u32,
@@ -371,10 +373,16 @@ pub struct MobCore {
 }
 
 impl MobCore {
+    pub(crate) fn synced_flags(&self) -> u8 {
+        u8::from(self.no_ai) | (u8::from(self.aggressive) << 2)
+    }
+
     pub fn new(mob_kind: MobKind) -> Self {
         Self {
             mob_kind,
             goal_selector: GoalSelector::default(),
+            no_ai: false,
+            aware: true,
             attack_cooldown: 0,
             no_action_ticks: 0,
             persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
@@ -459,6 +467,11 @@ impl MobNavigation {
 /// Layer 2 combat target, retaliation memory, and anger timer present on every mob entity.
 #[derive(Debug, Clone, Default)]
 pub struct MobCombatTarget {
+    pub(crate) target_selector: TargetSelector,
+    /// Local active AI age; neither the world clock nor the despawn counter.
+    pub(crate) ai_ticks: u32,
+    /// Consecutive failed sight checks on full target-selector passes.
+    pub(crate) unseen_checks: u8,
     pub target_entity: Option<EntityId>,
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,
@@ -467,6 +480,15 @@ pub struct MobCombatTarget {
     pub target_uuid: Option<Uuid>,
     /// Remaining ticks of anger state (Enderman, ZombifiedPiglin, Wolf).
     pub angry_ticks: u16,
+}
+
+impl MobCombatTarget {
+    /// Paper Mob.serverAiStep runs both selectors on the first tick, then
+    /// staggers full updates by entity ID. Navigation still runs every tick.
+    pub(crate) fn advance_ai_tick(&mut self, id: EntityId) -> bool {
+        self.ai_ticks = self.ai_ticks.wrapping_add(1);
+        self.ai_ticks <= 1 || (self.ai_ticks ^ id as u32) & 1 == 0
+    }
 }
 
 /// Layer 2 hand equipment component mounted on equipment-bearing mobs (Skeleton, WitherSkeleton, etc.).
@@ -544,6 +566,7 @@ pub struct SkeletonRangedState {
 /// Layer 4 laser beam charge state mounted only on `Guardian`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardianState {
+    pub(crate) beam_target: Option<EntityId>,
     pub beam_ticks: u16,
 }
 

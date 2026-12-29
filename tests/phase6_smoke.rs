@@ -149,6 +149,18 @@ async fn zombie_routes_around_glass_collision() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
     level.tick().await;
+    assert_eq!(
+        level.mob_target(zombie),
+        Some(None),
+        "glass blocks initial sight"
+    );
+    assert!(level.hurt(zombie, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(
+        level.mob_target(zombie),
+        Some(Some(1)),
+        "retaliation ignores sight"
+    );
     let path = level.mob_path(zombie).unwrap();
     assert!(!path.is_empty());
     assert!(
@@ -251,6 +263,9 @@ async fn spider_targets_golem_in_dark_and_retaliates_in_daylight() {
         .unwrap();
     level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     assert!(level.hurt(spider, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    // ID 100, age 3 only ticks existing goals. Retaliation starts on age 4.
+    assert_eq!(level.mob_target(spider), Some(Some(golem)));
     level.tick().await;
     assert_eq!(level.mob_target(spider), Some(Some(1)));
 }
@@ -476,6 +491,9 @@ async fn panic_preempts_temptation_and_stroll() {
 
     level.set_mob_panic_ticks(cow, 80);
     level.tick().await;
+    assert!(level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
+    assert!(!level.mob_is_goal_running(cow, MobGoal::Panic));
+    level.tick().await;
     assert!(level.mob_is_goal_running(cow, MobGoal::Panic));
     assert!(!level.mob_is_goal_running(cow, MobGoal::TemptAndBreed));
 }
@@ -498,6 +516,140 @@ async fn iron_golem_attacks_nearby_zombie() {
         .unwrap();
     level.tick().await;
     assert!(level.entity_health(zombie).unwrap() < 20.0);
+}
+
+#[tokio::test]
+async fn dead_attacker_cannot_finish_a_queued_melee_hit() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Builder").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(9.5, -48.0, 8.5))
+        .unwrap();
+    for id in [golem, zombie] {
+        level
+            .with_living_mut(id, |stats| stats.health = 1.0)
+            .unwrap();
+    }
+    level.tick().await;
+    let survivors = [golem, zombie]
+        .into_iter()
+        .filter(|&id| level.entity_health(id).is_some_and(|hp| hp > 0.))
+        .count();
+    assert_eq!(survivors, 1);
+}
+
+#[tokio::test]
+async fn no_ai_and_unaware_mobs_roundtrip_with_distinct_travel_rules() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let start = Vec3::new(5.5, -44.0, 8.5);
+    let source = level.spawn_mob(MobKind::Zombie, start).unwrap();
+    let mut tag = level.entity_to_nbt(source).unwrap();
+    level.remove_entity(source);
+    tag.insert("NoAI", NbtTag::Byte(1));
+    assert!(level.spawn_entity_from_nbt(201, &tag));
+    tag.insert("NoAI", NbtTag::Byte(0));
+    tag.insert("Bukkit.Aware", NbtTag::Byte(0));
+    assert!(level.spawn_entity_from_nbt(202, &tag));
+    level.set_entity_position(202, Vec3::new(10.5, start.y, start.z));
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    for id in [201, 202] {
+        assert_eq!(level.mob_target(id), Some(None));
+        assert!(!level.mob_is_goal_running(id, MobGoal::MeleeChase));
+    }
+    let mut observer = join(&mut level, &handle, 2, "Observer").await;
+    assert!(drain(&mut observer).iter().any(|packet| {
+        use zcraft::protocol::entity_data::{
+            DATA_MOB_FLAGS, EntityDataValue, decode_set_entity_data,
+        };
+        packet.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&packet.body).is_ok_and(|(id, metadata)| {
+                id == 201 && metadata.contains(&(DATA_MOB_FLAGS, EntityDataValue::Byte(1)))
+            })
+    }));
+    assert_eq!(level.entity_position(201), Some(start));
+    assert!(level.entity_position(202).unwrap().y < start.y);
+    let frozen = level.entity_to_nbt(201).unwrap();
+    assert_eq!(frozen.get_byte("NoAI"), Some(1));
+    assert_eq!(frozen.get_byte("Bukkit.Aware"), Some(1));
+    let unaware = level.entity_to_nbt(202).unwrap();
+    assert_eq!(unaware.get_byte("NoAI"), None);
+    assert_eq!(unaware.get_byte("Bukkit.Aware"), Some(0));
+}
+
+#[tokio::test]
+async fn target_selector_retains_equal_priority_and_invalidates_before_attacking() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(12.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(golem, false);
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(golem)));
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(villager, false);
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(golem)));
+    assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    level.remove_entity(golem);
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert!(level.mob_path(zombie).unwrap().is_empty());
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    level.set_entity_transform(1, Vec3::new(11.5, -48.0, 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    assert!(level.set_entity_dimension(villager, zcraft::world::DIM_THE_NETHER));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert!(level.mob_path(zombie).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1426,4 +1578,202 @@ async fn fall_immunity_and_baby_metadata_apply_to_live_mobs() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn zombie_tracks_across_cells_and_uses_full_range_after_acquisition() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    // Keep the zombie active independently of the default 32-block wake radius.
+    let _observer = join(&mut level, &handle, 2, "Observer").await;
+    level
+        .with_player_mut(2, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(2, Vec3::new(31.5, -48., 12.5), None, None, true);
+    level.day_time = 18_000;
+    for x in 1..=4 {
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::new(x, 0))
+            .await
+            .unwrap();
+    }
+    let origin = Vec3::new(31.5, -48., 8.5);
+    let target = Vec3::new(66.5, -48., 8.5);
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.sneaking = true;
+        })
+        .unwrap();
+    level.set_entity_transform(1, target, None, None, true);
+    let zombie = level.spawn_mob(MobKind::Zombie, origin).unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    level.with_player_mut(1, |p| p.sneaking = false).unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    assert_eq!(
+        level.mob_path(zombie).unwrap().last(),
+        Some(&target.block_pos())
+    );
+    level.apply_effect(1, "minecraft:invisibility", 80, 0);
+    level.tick().await;
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    level.set_entity_transform(1, Vec3::new(70., -48., 8.5), None, None, true);
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+}
+
+#[tokio::test]
+async fn invisible_players_use_armor_cover_and_a_two_block_floor() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level.apply_effect(1, "minecraft:invisibility", 80, 0);
+    let near = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(6.5, -48., 8.5))
+        .unwrap();
+    let far = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(11., -48., 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(near), Some(Some(1)));
+    assert_eq!(level.mob_target(far), Some(None));
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(8, ItemStack::from_name("minecraft:iron_boots", 1).unwrap());
+        })
+        .unwrap();
+    level.tick().await;
+    level.tick().await;
+    assert_eq!(level.mob_target(far), Some(Some(1)));
+}
+
+#[tokio::test]
+async fn target_memory_resets_on_sight_and_expires_after_thirty_failed_checks() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    let wall = BlockPos::new(5, -47, 8);
+    level.set_world_block(wall, glass).await;
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    level.set_world_block(wall, 0).await;
+    level.tick().await; // Age 12, a full pass for entity 100.
+    level.set_world_block(wall, glass).await;
+    for _ in 0..61 {
+        level.tick().await;
+        assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    }
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+}
+
+#[tokio::test]
+async fn allied_player_does_not_mask_an_enemy_and_team_change_stops_pursuit() {
+    use zcraft::server::level::{CollisionRule, CollisionTeam};
+    let (mut level, handle) = make_level();
+    let _a = join(&mut level, &handle, 1, "Ally").await;
+    let _b = join(&mut level, &handle, 2, "Enemy").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for id in [1, 2] {
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(
+            id,
+            Vec3::new(4.5 * f64::from(id), -48., 8.5),
+            None,
+            None,
+            true,
+        );
+    }
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48., 8.5))
+        .unwrap();
+    let team = CollisionTeam {
+        id: 7,
+        rule: CollisionRule::Always,
+    };
+    assert!(level.set_entity_team(1, Some(team)));
+    assert!(level.set_entity_team(zombie, Some(team)));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(2)));
+    assert!(level.set_entity_team(2, Some(team)));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert!(level.set_entity_team(1, None));
+    level.tick().await;
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+}
+
+#[tokio::test]
+async fn remembered_target_cannot_be_hit_through_a_pane() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.8, -48., 8.5))
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    let pane = GameRegistries::global()
+        .block_state_id("minecraft:glass_pane")
+        .unwrap();
+    let wall = BlockPos::new(4, -47, 8);
+    level.set_world_block(wall, pane).await;
+    level.set_entity_transform(1, Vec3::new(5.2, -48., 8.5), None, None, true);
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    assert_eq!(level.entity_health(1), Some(20.0));
+    level.set_world_block(wall, 0).await;
+    level.tick().await;
+    assert!(level.entity_health(1).unwrap() < 20.0);
 }
