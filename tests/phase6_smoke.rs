@@ -3729,7 +3729,7 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
         level.tick().await;
     }
     assert!(
-        level.mob_is_goal_slot_running(pig_unthrottled, 4),
+        level.mob_is_goal_running(pig_unthrottled, MobGoal::RandomStroll),
         "unthrottled inactive pig should start RandomStroll on 3rd inactive tick"
     );
     level.remove_entity(pig_unthrottled);
@@ -3755,7 +3755,7 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
         level.tick().await;
     }
     assert!(
-        !level.mob_is_goal_slot_running(pig_throttled, 4),
+        !level.mob_is_goal_running(pig_throttled, MobGoal::RandomStroll),
         "throttled inactive pig must skip goalSelector on counter=2 (2 % 3 != 0)"
     );
     assert_eq!(
@@ -5169,4 +5169,77 @@ async fn tongue_probe_waits_for_budget_without_blacklisting_prey() {
         }
     }
     panic!("frog failed to resume after path admission");
+}
+
+#[tokio::test]
+async fn a4_float_runs_alongside_movement_and_stops_on_land() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 18000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    // Keep the landing above the pool even after scheduled water updates.
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    level.set_world_block(BlockPos::new(3, -45, 8), stone).await;
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(8, y, 8), water).await;
+    }
+    for name in [
+        "cow",
+        "pig",
+        "chicken",
+        "sheep",
+        "mooshroom",
+        "creeper",
+        "skeleton",
+        "zombie",
+    ] {
+        let start = Vec3::new(8.5, -47.5, 8.5);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), start)
+            .unwrap();
+        let floats = !matches!(name, "skeleton" | "zombie");
+        let mut jumped = false;
+        for _ in 0..6 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_is_goal_running(id, MobGoal::Float),
+                floats,
+                "{name}"
+            );
+            assert!(
+                level.mob_is_goal_running(id, MobGoal::RandomStroll),
+                "{name}"
+            );
+            jumped |= level.mob_move_intent(id).unwrap().jump;
+        }
+        assert_eq!(jumped, floats, "{name}");
+        if floats {
+            assert!(level.entity_position(id).unwrap().y > start.y, "{name}");
+            assert!(level.remove_mob_goal(id, MobGoal::Float));
+            assert!(!level.mob_move_intent(id).unwrap().jump);
+            assert!(level.mob_is_goal_running(id, MobGoal::RandomStroll));
+            level.tick().await;
+            assert!(!level.mob_is_goal_running(id, MobGoal::Float), "{name}");
+            assert!(level.restore_mob_goals(id));
+            for _ in 0..2 {
+                level.tick().await;
+            }
+            assert!(level.mob_is_goal_running(id, MobGoal::Float));
+            level.set_entity_transform(id, Vec3::new(3.5, -44., 8.5), None, None, true);
+            for _ in 0..2 {
+                level.tick().await;
+            }
+            assert!(!level.mob_is_goal_running(id, MobGoal::Float), "{name}");
+        }
+        level.remove_entity(id);
+    }
 }

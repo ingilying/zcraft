@@ -16,6 +16,7 @@ use crate::entity::ai::{
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
 use crate::entity::components::Retaliation;
+use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
     GameMode, GuardianState, HandEquipment, ItemStack, Leashable, LivingStats, MobCombatTarget,
@@ -138,6 +139,20 @@ impl<'a> ActiveGoalDefs<'a> {
     }
 }
 
+fn float_can_use(fluid: Fluid, eye_height: f64) -> bool {
+    match fluid {
+        Fluid::Water(depth) => depth > if eye_height < 0.4 { 0.0 } else { 0.4 },
+        Fluid::Lava(_) => true,
+        Fluid::Dry => false,
+    }
+}
+
+fn tick_float(controls: &mut MobControls, rng: &mut LegacyRandomSource) {
+    if rng.next_f32() < 0.8 {
+        controls.jump_control.jump();
+    }
+}
+
 struct ActionGoalInputs<'a> {
     mob_id: EntityId,
     kind: MobKind,
@@ -149,6 +164,7 @@ struct ActionGoalInputs<'a> {
     is_sitting: bool,
     panic: bool,
     owner_distance: Option<f64>,
+    can_float: bool,
     can_swell: bool,
     avoid_ocelot: Option<(EntityId, Vec3)>,
     avoid_cat: Option<(EntityId, Vec3)>,
@@ -156,6 +172,7 @@ struct ActionGoalInputs<'a> {
 
 #[derive(Default)]
 struct ActionGoalState {
+    floating: bool,
     creeper_swell: bool,
     avoid_species: Option<AvoidSpecies>,
     combat_goal: Option<MobGoal>,
@@ -906,7 +923,12 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any {
+            if stopped_any && goal == MobGoal::Float {
+                intent.jump = false;
+                if let Some(controls) = controls {
+                    controls.jump_control.clear();
+                }
+            } else if stopped_any {
                 nav.stop();
                 *intent = MoveIntent::default();
                 if let Some(controls) = controls {
@@ -1012,6 +1034,7 @@ impl ServerLevel {
                     return target.is_some();
                 }
                 match goal {
+                    MobGoal::Float => inputs.can_float,
                     MobGoal::CreeperSwell => inputs.can_swell,
                     MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => inputs.avoid_ocelot.is_some(),
                     MobGoal::AvoidEntity(AvoidSpecies::Cat) => inputs.avoid_cat.is_some(),
@@ -1068,7 +1091,11 @@ impl ServerLevel {
                     }
                 },
             );
-            if !changes.stopped.is_empty() {
+            if changes.stopped.iter().any(|&slot| {
+                all_defs
+                    .iter()
+                    .any(|d| d.slot == slot && d.flags & GOAL_MOVE != 0)
+            }) {
                 if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
                     nav.stop();
                 }
@@ -1101,6 +1128,9 @@ impl ServerLevel {
                 continue;
             }
             match def.goal {
+                MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
+                    state.floating = true
+                }
                 MobGoal::CreeperSwell if core.goal_selector.should_tick(def, full_ai) => {
                     state.creeper_swell = true;
                 }
@@ -1469,28 +1499,15 @@ impl ServerLevel {
                         crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
                             cache.get_block(p)
                         });
-                    let threshold = if mob_kind.eye_height() < 0.4 {
-                        0.0
-                    } else {
-                        0.4
-                    };
-                    let can_float = match fluid {
-                        crate::entity::physics::Fluid::Water(depth) => depth > threshold,
-                        crate::entity::physics::Fluid::Lava(_) => true,
-                        crate::entity::physics::Fluid::Dry => false,
-                    };
-                    if can_float
-                        && target_random.next_u32_bounded(10) < 8
-                        && let Some(controls) = self
-                            .entities
-                            .query_handle_mut::<&mut MobControls>(mob_handle)
-                    {
-                        controls.jump_control.jump();
-                    }
+                    let eye_height =
+                        mob_kind.eye_height() * collider.height / mob_kind.dimensions().1;
                     if let Some((controls, intent)) = self
                         .entities
                         .query_handle_mut::<(&mut MobControls, &mut MoveIntent)>(mob_handle)
                     {
+                        if float_can_use(fluid, eye_height) {
+                            tick_float(controls, &mut target_random);
+                        }
                         intent.jump = controls.jump_control.tick();
                     }
                 }
@@ -1824,6 +1841,10 @@ impl ServerLevel {
                 continue;
             }
 
+            let fluid = {
+                let cache = dim_cache.for_dim(&dim_id);
+                body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p))
+            };
             let mut action_state = ActionGoalState::default();
             let mut combat_goal: Option<MobGoal> = None;
             let mut skip_navigation = false;
@@ -1934,12 +1955,21 @@ impl ServerLevel {
                         is_sitting,
                         panic: panic_ticks > 0 && nearest_visible.is_some(),
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
+                        can_float: float_can_use(fluid, eye.y - mob_pos.y),
                         can_swell,
                         avoid_ocelot,
                         avoid_cat,
                     },
                     full_ai,
                 );
+
+                if action_state.floating
+                    && let Some(controls) = self
+                        .entities
+                        .query_handle_mut::<&mut MobControls>(mob_handle)
+                {
+                    tick_float(controls, &mut target_random);
+                }
 
                 let skeleton_uses_bow = matches!(
                     mob_kind,
@@ -2781,9 +2811,6 @@ impl ServerLevel {
             }
             // Stage 6: Controls in Paper order — moveControl -> lookControl -> jumpControl.
             let cache = dim_cache.for_dim(&dim_id);
-            let fluid = crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
-                cache.get_block(p)
-            });
             let in_fluid = fluid != crate::entity::physics::Fluid::Dry;
             let in_water = fluid.water();
             let ground_mode = nav_kind == NavigationKind::Ground
@@ -4327,19 +4354,20 @@ impl ServerLevel {
             let mut stopped_tempt = [false; 2];
             let mut stopped_breed = false;
             let mut stopped_ranged = false;
-            let stopped_any =
-                core.goal_selector
-                    .stop_disabled(mob_goal_definitions(mob_kind), |def| {
-                        if let Some(slot) = def.goal.tempt_slot() {
-                            stopped_tempt[slot] = true;
-                        }
-                        if def.goal == MobGoal::Breed {
-                            stopped_breed = true;
-                        }
-                        if def.goal == MobGoal::RangedBow {
-                            stopped_ranged = true;
-                        }
-                    });
+            let mut stopped_movement = false;
+            core.goal_selector
+                .stop_disabled(mob_goal_definitions(mob_kind), |def| {
+                    stopped_movement |= def.flags & GOAL_MOVE != 0;
+                    if let Some(slot) = def.goal.tempt_slot() {
+                        stopped_tempt[slot] = true;
+                    }
+                    if def.goal == MobGoal::Breed {
+                        stopped_breed = true;
+                    }
+                    if def.goal == MobGoal::RangedBow {
+                        stopped_ranged = true;
+                    }
+                });
             if let Some(age) = age {
                 for (slot, stopped) in stopped_tempt.into_iter().enumerate() {
                     if stopped {
@@ -4356,7 +4384,7 @@ impl ServerLevel {
                 r.bow_see_ticks = 0;
                 r.bow_strafe_ticks = 0;
             }
-            if stopped_any || !no_controller {
+            if stopped_movement || !no_controller {
                 nav.stop();
                 if !no_controller {
                     *intent = MoveIntent::default();
@@ -4636,6 +4664,13 @@ impl ServerLevel {
             let range = follow_range;
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
+            let can_float = goal_due && goals_for_mob(mob_kind).contains(&MobGoal::Float) && {
+                let cache = dim_cache.for_dim(&dim_id);
+                float_can_use(
+                    body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)),
+                    eye.y - mob_pos.y,
+                )
+            };
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
                 if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
@@ -4687,6 +4722,7 @@ impl ServerLevel {
                         is_sitting,
                         panic: panic_ticks > 0 && nearby.visible.is_some(),
                         owner_distance: None,
+                        can_float,
                         can_swell: false,
                         avoid_ocelot: None,
                         avoid_cat: None,
@@ -4896,6 +4932,30 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn float_goal_replays_patched_paper() {
+        let mut rng = LegacyRandomSource::new(73);
+        let mut controls = MobControls::default();
+        for row in include_str!("../../../tests/fixtures/ai/float.txt").lines() {
+            let mut fields = row.split_whitespace();
+            let eye = fields.next().unwrap().parse().unwrap();
+            let depth: f64 = fields.next().unwrap().parse().unwrap();
+            let expected = fields.next().unwrap();
+            let fluid = if depth < 0.0 {
+                Fluid::Lava(0.1)
+            } else {
+                Fluid::Water(depth)
+            };
+            assert_eq!(float_can_use(fluid, eye), expected != "-", "{row}");
+            if expected != "-" {
+                for bit in expected.bytes() {
+                    tick_float(&mut controls, &mut rng);
+                    assert_eq!(controls.jump_control.tick(), bit == b'1', "{row}");
+                }
+            }
         }
     }
 

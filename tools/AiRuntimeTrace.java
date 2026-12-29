@@ -11,6 +11,10 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.control.JumpControl;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.entity.ai.memory.*;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.schedule.Activity;
@@ -23,7 +27,7 @@ import net.minecraft.world.phys.*;
 
 // Standalone JAR probe. No world, chunk generator or server thread is started.
 public class AiRuntimeTrace {
-    // Only the two fixture objects need to bypass constructors requiring a live server.
+    // Only the fixture objects need to bypass constructors requiring a live server.
     static <T> T fixture(Class<T> type) throws Exception {
         var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
@@ -73,11 +77,51 @@ public class AiRuntimeTrace {
     static class Body extends Zombie {
         Body() { super(null); }
         boolean wet;
+        boolean lava;
+        double depth;
+        boolean jumped;
+        JumpControl jumps;
+        RandomSource rng;
+        public RandomSource getRandom() { return rng; }
+        public JumpControl getJumpControl() { return jumps; }
+        public void setJumping(boolean value) { jumped = value; }
+        public boolean isInLava() { return lava; }
+        public double getFluidHeight(TagKey<Fluid> tag) {
+            return tag == FluidTags.ENTITY_FLOATABLE ? depth : 0;
+        }
         EnumMap<PathType, Float> costs;
         public float maxUpStep() { return 0.6f; }
         public boolean isInWater() { return wet; }
         public float getPathfindingMalus(PathType type) { return costs.getOrDefault(type, type.getMalus()); }
         public void setPathfindingMalus(PathType type, float cost) { costs.put(type, cost); }
+    }
+
+    static String floating() throws Exception {
+        var body = fixture(Body.class);
+        body.jumps = new JumpControl(body);
+        body.rng = RandomSource.create(73);
+        // Skip the constructor's live server configuration and navigation setup.
+        var goal = fixture(FloatGoal.class);
+        set(FloatGoal.class, goal, "mob", body);
+        set(FloatGoal.class, goal, "fluid", FluidTags.ENTITY_FLOATABLE);
+        var lines = new StringBuilder();
+        for (float eye : new float[]{1.3f, 0.3f}) {
+            set(Entity.class, body, "eyeHeight", eye);
+            for (double depth : new double[]{0, 0.2, 0.4, 0.41, 1.0, -1}) {
+                body.lava = depth < 0;
+                body.depth = Math.max(0, depth);
+                lines.append(eye).append(" ").append(depth).append(" ");
+                if (goal.canUse()) {
+                    for (int i = 0; i < 16; i++) {
+                        goal.tick();
+                        body.jumps.tick();
+                        lines.append(body.jumped ? '1' : '0');
+                    }
+                } else lines.append("-");
+                lines.append("\n");
+            }
+        }
+        return lines.toString();
     }
 
     static PathfindingContext context(Body body) {
@@ -128,6 +172,7 @@ public class AiRuntimeTrace {
         Bootstrap.bootStrap();
         var dir = java.nio.file.Path.of(args[0]);
         Files.writeString(dir.resolve("brain.txt"), brain());
+        Files.writeString(dir.resolve("float.txt"), floating());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);

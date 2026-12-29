@@ -122,6 +122,11 @@
 - [x] 按 Brain.tick 先清过期记忆，再运行传感器、启动行为、更新运行中行为。实现核心与非核心活动、进入条件、退出擦除、日程、行为时限、组合、权重及一次性行为。活动切换位置按各物种调用点确定。实现见 [brain.rs tick_with](../src/entity/brain.rs#L1727) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1927)，行为顺序回归见 [brain.rs 测试](../src/entity/brain.rs#L3357)。
 - [x] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。运行时入口见 [mob_ai.rs](../src/server/level/mob_ai.rs#L2765) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1927)；回归见 [phase6_smoke.rs 活动竞争](../tests/phase6_smoke.rs#L3830)、[不可达猎物](../tests/phase6_smoke.rs#L3962)、[舌头同步与单次掉落](../tests/phase6_smoke.rs#L4042)、[村民日程与读档](../tests/phase6_smoke.rs#L4154) 和 [physics_fluid_p3.rs 舌头延迟](../tests/physics_fluid_p3.rs#L1471)。验证命令：`cargo test --lib`、`cargo test --test phase6_smoke`、`cargo test --test physics_fluid_p3`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`。
 
+### A4 第一批　浮水
+
+- [x] 牛、猪、鸡、羊、哞菇按优先级 0，苦力怕按优先级 1 注册 [FloatGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FloatGoal.java)。只占 JUMP，运行中每刻抽样。水深必须严格超过眼高决定的阈值，岩浆中始终允许启动。移除该目标保留同行的移动目标。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 固定眼高、流体高度和随机种子，直接调用 FloatGoal.canUse、tick 和 JumpControl.tick，核对[十二组输入](../tests/fixtures/ai/float.txt)。探针跳过需要完整世界配置的构造器。[八种生物回归](../tests/phase6_smoke.rs#L5175) 检查深水、回到陆地、动态移除和恢复，僵尸与骷髅作负例。运行 `python3 tools/check_ai_parity.py`、`cargo test --lib float_goal_replays_patched_paper` 和 `cargo test --test phase6_smoke a4_float`。物种级专服轨迹仍待核验。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |

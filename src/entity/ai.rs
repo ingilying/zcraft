@@ -733,6 +733,7 @@ pub enum AvoidSpecies {
 pub enum MobGoal {
     #[default]
     RandomStroll,
+    Float,
     Panic,
     Breed,
     TemptStick,
@@ -755,11 +756,11 @@ impl MobGoal {
         }
     }
 
-    /// Paper `Goal.requiresUpdateEveryTick`: combat and swell goals tick on odd AI passes too.
+    /// Paper `Goal.requiresUpdateEveryTick`: floating, combat and swell goals tick on odd AI passes too.
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::MeleeChase | Self::RangedBow | Self::CreeperSwell
+            Self::Float | Self::MeleeChase | Self::RangedBow | Self::CreeperSwell
         )
     }
 }
@@ -795,6 +796,7 @@ pub const GOAL_TARGET: u8 = 8;
 /// Default control flags claimed by a goal (`Goal.Flag` set in Paper).
 pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::Float => GOAL_JUMP,
         MobGoal::Panic
         | MobGoal::RandomStroll
         | MobGoal::CreeperSwell
@@ -842,6 +844,7 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 /// goal definitions used before the per-species lookup existed.
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::Float => 0,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
         MobGoal::TemptFood | MobGoal::TemptStick => 3,
         MobGoal::Breed
@@ -860,6 +863,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
     match (kind.entity_type_name(), goal) {
+        ("minecraft:creeper", MobGoal::Float) => 1,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
         // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
@@ -1487,11 +1491,15 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
+        MobKind::Generic(_) if kind.entity_type_name() == "minecraft:mooshroom" => {
+            &[MobGoal::Float, MobGoal::RandomStroll]
+        }
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
         MobKind::Generic(_) => &[MobGoal::RandomStroll],
         MobKind::Pig => &[
+            MobGoal::Float,
             MobGoal::Panic,
             MobGoal::Breed,
             MobGoal::TemptStick,
@@ -1499,6 +1507,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
         ],
         MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
+            MobGoal::Float,
             MobGoal::Panic,
             MobGoal::Breed,
             MobGoal::TemptFood,
@@ -1530,6 +1539,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
         }
         MobKind::Creeper => &[
+            MobGoal::Float,
             MobGoal::CreeperSwell,
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
@@ -3143,6 +3153,7 @@ mod tests {
 
     fn goal_manifest_name(goal: MobGoal) -> &'static str {
         match goal {
+            MobGoal::Float => "Float",
             MobGoal::RandomStroll => "RandomStroll",
             MobGoal::Panic => "Panic",
             MobGoal::Breed => "Breed",
@@ -3161,6 +3172,7 @@ mod tests {
 
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
+            MobGoal::Float,
             MobGoal::RandomStroll,
             MobGoal::Panic,
             MobGoal::Breed,
