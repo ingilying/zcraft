@@ -56,7 +56,12 @@
 - [x] [狼的目标竞争](../tests/phase6_smoke.rs#L2409) 覆盖保护主人、协助主人攻击和自身反击。启动时消费对应的伤害事件。主人相关目标需要初次视线，直接反击可隔墙启动。呼救延后至反击启动，[狼群](../tests/phase6_smoke.rs#L2500) 限同主人，已被呼叫者不继续转发。
 - [x] [持续愤怒回归](../tests/phase6_smoke.rs#L2529) 覆盖僵尸猪灵、末影人、铁傀儡和狼，验证攻击者 UUID、400–780 刻的绝对到期时间、重载、排除旁观者、切换创造模式及过期。使用 26.3 的 `anger_end_time` 与 `angry_at`。旧版相对计时标签、全局愤怒规则、其他中立物种与特殊免疫仍待核对。
 - [x] 核对 [TargetGoal.canAttack](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 的可达性缓存入口。普通 [NearestAttackableTargetGoal.findTarget](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/NearestAttackableTargetGoal.java) 直接查 TargetingConditions。已接入的反击与护主构造器均关闭 mustReach。当前没有给这些目标增加路径检查。
-- [ ] 继续核对同类多实例、动态移除后的输入清理、独立移动与注视控制器、非默认配置、实例属性、特殊目标的可达性与专服轨迹。部分回归仅覆盖列出的场景。
+- [ ] 继续核对同类多实例、动态移除后的输入清理、独立移动与注视控制器、非默认配置、特殊目标的可达性与专服轨迹。部分回归仅覆盖列出的场景。
+
+### A1 第六批进度与复现
+
+- [x] 引诱与繁殖按 Paper 拆成独立注册。[update_idle_goals](../src/server/level/mob_ai.rs#L984) 统一评估 Panic、Breed、TemptStick、TemptFood、FollowOwner、RandomStroll，停止任一目标时清理一次导航。猪为 3、4、4，牛、羊、鸡为 2、3。两个引诱目标各自维护减半后的 calmDown，只在 canUse 中递减。[猪的回归](../tests/phase6_smoke.rs#L2601) 验证优先级与独立冷却，[繁殖回归](../tests/phase6_smoke.rs#L2658) 验证 30 次检查、3 格内完成和双方进入冷却。`InLove` 计时随存档读写。
+- [x] 实例属性。[apply_random_spawn_bonus](../src/entity/components.rs#L408) 按 Mob.finalizeSpawn 给跟随范围加 `random_spawn_bonus`（ADD_MULTIPLIED_BASE，三角分布 ±0.11485），目标读取一律改用实体值。[spawn_mob_finalized_in](../src/server/level/mob_ai.rs#L763) 只用于自然生成、刷怪蛋、/summon 和村民雷击转女巫；繁殖、转化、桶装生物和猪雷击保持物种基础值。[存档测试](../src/entity/nbt_codec.rs#L687) 按 Paper 的 `attributes` 结构读写并按三种运算求值。运行 `cargo test --lib random_spawn_bonus`、`cargo test --lib follow_range_attributes` 和 `cargo test --test phase6_smoke`。
 
 ### A0 进度与复现
 
