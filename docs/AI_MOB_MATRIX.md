@@ -9,11 +9,11 @@
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
 | `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [部分回归](../tests/phase6_smoke.rs#L467) |
-| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | 待核 |
+| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | [部分回归](../tests/phase6_smoke.rs#L1955) |
 | `chicken` | [Chicken](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java) | 枚举 | 种子引诱、幼体跟随、落地后继续寻路 | 待核 |
 | `sheep` | [Sheep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sheep/Sheep.java) | 枚举 | 啃草计时、剪毛后长毛、禁止破坏方块 | 待核 |
 | `mooshroom` | [MushroomCow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/MushroomCow.java) | 通用 | 继承牛的目标，剪毛转换后清理目标 | 待核 |
-| `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | 待核 |
+| `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | [部分回归](../tests/phase6_smoke.rs#L1884) |
 | `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [部分回归](../tests/phase6_smoke.rs#L603) |
 | `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [部分回归](../tests/phase6_smoke.rs#L791) |
 

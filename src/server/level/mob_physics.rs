@@ -49,7 +49,7 @@ impl ServerLevel {
                         continue;
                     };
                     if mob {
-                        let Some((col, tf, velocity, core, intent, living, effects)) =
+                        let Some((col, tf, velocity, core, intent, living, effects, mount)) =
                             self.entities.query_one_mut::<(
                                 &Collider,
                                 &mut Transform,
@@ -58,6 +58,7 @@ impl ServerLevel {
                                 &MoveIntent,
                                 &mut LivingStats,
                                 Option<&mut super::effects::MobMotionEffects>,
+                                Option<&crate::entity::MobMount>,
                             )>(id)
                         else {
                             continue;
@@ -98,7 +99,11 @@ impl ServerLevel {
                         // LivingEntity.aiStep gates travel on effective AI. An unaware
                         // mob still travels; NoAI suppresses travel but not effects.
                         // EnderDragon runs its own flight phase physics without gravity.
-                        if !core.no_ai
+                        let is_passenger = mount.is_some_and(|m| m.vehicle_id.is_some());
+                        if is_passenger {
+                            velocity.0 = Vec3::ZERO;
+                            living.fall_distance = 0.0;
+                        } else if !core.no_ai
                             && core.mob_kind.entity_type_name() != "minecraft:ender_dragon"
                         {
                             step_mob(
@@ -133,7 +138,55 @@ impl ServerLevel {
                 self.remove_effect(id, name);
             }
         }
+        self.position_mounted_riders();
         fall_damage
+    }
+
+    /// Anchors mounted passengers (`Mob` or `Player` on a `Mob` mount, or `Mob` in a `Vehicle`)
+    /// to their mount's updated transform (`Entity.positionRider`).
+    fn position_mounted_riders(&mut self) {
+        let mut attachments: Vec<(EntityId, Vec3)> = Vec::new();
+        for (ident, mount) in self
+            .entities
+            .query::<(&crate::entity::EntityIdentity, &crate::entity::MobMount)>()
+            .iter()
+        {
+            if let Some(vid) = mount.vehicle_id
+                && let Ok((v_tf, v_col)) = self
+                    .entities
+                    .query_one::<(&Transform, &Collider)>(vid)
+                    .get()
+            {
+                attachments.push((
+                    ident.id,
+                    Vec3::new(
+                        v_tf.position.x,
+                        v_tf.position.y + v_col.height * 0.75,
+                        v_tf.position.z,
+                    ),
+                ));
+            }
+            if let Some(pid) = mount.passenger_id
+                && self.entities.player(pid).is_some()
+                && let Ok((v_tf, v_col)) = self
+                    .entities
+                    .query_one::<(&Transform, &Collider)>(ident.id)
+                    .get()
+            {
+                attachments.push((
+                    pid,
+                    Vec3::new(
+                        v_tf.position.x,
+                        v_tf.position.y + v_col.height * 0.75,
+                        v_tf.position.z,
+                    ),
+                ));
+            }
+        }
+        for (passenger_id, rider_pos) in attachments {
+            self.entities
+                .set_transform(passenger_id, rider_pos, None, None, false);
+        }
     }
 }
 

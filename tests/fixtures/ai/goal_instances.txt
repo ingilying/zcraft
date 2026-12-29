@@ -1,0 +1,11 @@
+active/1 ?swell ?avoid_ocelot ?avoid_cat ?eat +eat *eat
+active/2 =eat *eat
+active/3 =eat -eat ?swell ?avoid_ocelot +avoid_ocelot *avoid_ocelot
+active/4 =avoid_ocelot ?swell *avoid_ocelot
+active/5 =avoid_ocelot -avoid_ocelot ?swell ?avoid_ocelot ?avoid_cat +avoid_cat *avoid_cat
+inactive/1
+inactive/2
+inactive/3 =avoid_cat -avoid_cat ?swell ?avoid_ocelot ?avoid_cat ?eat ?chase +chase *chase
+inactive/4
+inactive/5
+inactive/6 =chase ?swell ?avoid_ocelot ?avoid_cat *chase

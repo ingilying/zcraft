@@ -11,13 +11,20 @@ public class AiGoalTrace {
 
     static final class Probe extends Goal {
         final String name;
+        final boolean interruptible;
         boolean enabled = true;
 
         Probe(String name, Flag first, Flag... rest) {
+            this(name, true, first, rest);
+        }
+
+        Probe(String name, boolean interruptible, Flag first, Flag... rest) {
             this.name = name;
+            this.interruptible = interruptible;
             setFlags(EnumSet.of(first, rest));
         }
 
+        public boolean isInterruptable() { return interruptible; }
         public boolean canUse() { events.add("?" + name); return enabled; }
         public boolean canContinueToUse() { events.add("=" + name); return enabled; }
         public void start() { events.add("+" + name); }
@@ -57,10 +64,52 @@ public class AiGoalTrace {
         }
     }
 
+    static void instances() {
+        var selector = new GoalSelector();
+        var swell = new Probe("swell", MOVE);
+        var avoidOcelot = new Probe("avoid_ocelot", MOVE);
+        var avoidCat = new Probe("avoid_cat", MOVE);
+        var eat = new Probe("eat", false, MOVE, LOOK);
+        var chase = new Probe("chase", MOVE, LOOK);
+        var stroll = new Probe("stroll", MOVE);
+        selector.addGoal(2, swell);
+        selector.addGoal(3, avoidOcelot);
+        selector.addGoal(3, avoidCat);
+        selector.addGoal(4, eat);
+        selector.addGoal(4, chase);
+        selector.addGoal(5, stroll);
+
+        for (int step = 1; step <= 5; step++) {
+            swell.enabled = step == 2;
+            avoidOcelot.enabled = step >= 2 && step <= 4;
+            avoidCat.enabled = step >= 2;
+            eat.enabled = step <= 2;
+            chase.enabled = step >= 2;
+            stroll.enabled = true;
+            selector.tick();
+            System.out.println("active/" + step + " " + String.join(" ", events));
+            events.clear();
+        }
+        for (int inactive = 1; inactive <= 6; inactive++) {
+            if (inactive == 3) {
+                avoidCat.enabled = false;
+            }
+            if (selector.inactiveTick()) {
+                selector.tick();
+            }
+            System.out.println("inactive/" + inactive + (events.isEmpty() ? "" : " " + String.join(" ", events)));
+            events.clear();
+        }
+    }
+
     public static void main(String[] args) {
         if (args.length > 0 && args[0].equals("paired")) {
             paired(100);
             paired(101);
+            return;
+        }
+        if (args.length > 0 && args[0].equals("instances")) {
+            instances();
             return;
         }
         var selector = new GoalSelector();

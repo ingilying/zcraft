@@ -96,7 +96,7 @@ impl PushGrid {
         counts: &mut HashMap<EntityId, usize>,
     ) -> HashMap<String, Self> {
         let mut grids = HashMap::new();
-        for (ident, tf, col, act, living, player, mob, team) in entities
+        for (ident, tf, col, act, living, player, mob, team, mount) in entities
             .query::<(
                 &EntityIdentity,
                 &Transform,
@@ -106,6 +106,7 @@ impl PushGrid {
                 Option<&PlayerState>,
                 Option<&MobCore>,
                 Option<&CollisionTeam>,
+                Option<&crate::entity::MobMount>,
             )>()
             .iter()
         {
@@ -132,7 +133,9 @@ impl PushGrid {
                 pos,
                 col: *col,
                 team: team.copied(),
-                vehicle: player.and_then(|p| p.riding_vehicle_id),
+                vehicle: player
+                    .and_then(|p| p.riding_vehicle_id)
+                    .or_else(|| mount.and_then(|m| m.vehicle_id)),
                 active: act.active || player.is_some(),
                 mob: mob.is_some(),
                 eligible,

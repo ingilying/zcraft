@@ -1,8 +1,8 @@
 use super::super::DimensionWorld;
 use crate::core::{ChunkPos, Vec3};
 use crate::entity::{
-    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, MobCore, PlayerState,
-    Transform,
+    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, Leashable, MobCombatTarget,
+    MobCore, PlayerState, Transform,
 };
 use crate::server::config::EntityActivationConfig;
 use std::collections::{HashMap, HashSet};
@@ -194,11 +194,13 @@ pub(in crate::server::level) fn update(
 
     let mut count = 0;
 
-    for (ident, tf, act, mob) in entities.query_mut::<(
+    for (ident, tf, act, mob, combat, leash) in entities.query_mut::<(
         &EntityIdentity,
         &Transform,
         &mut ActivationState,
         Option<&MobCore>,
+        Option<&MobCombatTarget>,
+        Option<&Leashable>,
     )>() {
         count += 1;
         let is_hostile = mob.is_some_and(|m| m.mob_kind.is_hostile());
@@ -213,6 +215,19 @@ pub(in crate::server::level) fn update(
             act.active = true;
             continue;
         };
+
+        // Paper ActivationRange: mobs leashed to a player stay active; mobs holding a
+        // live combat target receive a 20-tick immunity window.
+        let player_leashed = leash
+            .and_then(|l| l.leashed_to)
+            .is_some_and(|holder| previous.contains_key(&holder));
+        let has_combat_target = combat.and_then(|c| c.target_entity).is_some();
+        if player_leashed || has_combat_target {
+            act.active = true;
+            act.active_until_tick = act.active_until_tick.max(now + WAKE_UP_IMMUNITY_TICKS);
+            act.dirty = false;
+            continue;
+        }
 
         let chunk = tf.position.block_pos().chunk_pos();
         let needs_check = act.dirty

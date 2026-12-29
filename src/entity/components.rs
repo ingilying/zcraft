@@ -364,12 +364,12 @@ pub struct MobCore {
     pub no_action_ticks: u32,
     /// Persistent mobs (bred, named, or tamed) never naturally despawn.
     pub persistence_required: bool,
-    pub attack_goal_ticks: u16,
+    pub attack_goal_ticks: u8,
     pub aggressive: bool,
     /// Remaining ticks of burning (e.g. undead in daylight).
     pub fire_ticks: u16,
     /// Cooldown until next random stroll pick.
-    pub stroll_cooldown: u16,
+    pub stroll_cooldown: u8,
 }
 
 impl MobCore {
@@ -527,6 +527,13 @@ pub struct Tameable {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Leashable {
     pub leashed_to: Option<EntityId>,
+}
+
+/// Layer 3 optional mount/passenger link for mob-on-mob, mob-in-vehicle, and player-on-mob riding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MobMount {
+    pub vehicle_id: Option<EntityId>,
+    pub passenger_id: Option<EntityId>,
 }
 
 /// Layer 4 species-specific state mounted only on `Creeper`.

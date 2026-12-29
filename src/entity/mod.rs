@@ -21,11 +21,11 @@ pub mod store;
 
 use crate::core::{ChunkPos, ProfileProperty, Vec3};
 
-pub use ai::{MobKind, find_path};
+pub use ai::{AvoidSpecies, MobKind, find_path};
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,
     ExperienceOrbBundle, FallingBlockBundle, GuardianState, HandEquipment, ItemBundle, Leashable,
-    MobCombatTarget, MobCore, MobNavigation, MoveIntent, PlayerBundle, PlayerState,
+    MobCombatTarget, MobCore, MobMount, MobNavigation, MoveIntent, PlayerBundle, PlayerState,
     PrimedTntBundle, ProjectileBundle, SheepState, SkeletonRangedState, Tameable, VehicleBundle,
     Velocity, VillagerState, build_mob_entity, entity_blocks_building,
 };

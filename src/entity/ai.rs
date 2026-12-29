@@ -629,6 +629,13 @@ impl MobKind {
     }
 }
 
+/// Feline species avoided by `Creeper` at equal priority 3 (`Creeper.registerGoals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvoidSpecies {
+    Ocelot,
+    Cat,
+}
+
 /// Modular AI goal types evaluated by `GoalSelector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
@@ -637,11 +644,11 @@ pub enum MobGoal {
     Panic,
     TemptAndBreed,
     FollowOwner,
+    AvoidEntity(AvoidSpecies),
     MeleeChase,
     RangedBow,
     CreeperSwell,
     EndermanAnger,
-    // Keep last. GoalSelector reserves one slot per distinct goal.
     NetherMob,
 }
 
@@ -705,7 +712,9 @@ impl TargetGoal {
         use TargetClass::*;
         use TargetGoal::*;
         const PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(2);
+        const CREEPER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(1);
         const HURT: GoalDefinition<TargetGoal> = HurtBy.register(1);
+        const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(2);
         const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(3);
         const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(3);
         const PIGLIN: GoalDefinition<TargetGoal> = Nearest(Piglin).register(3);
@@ -713,6 +722,7 @@ impl TargetGoal {
         match kind {
             MobKind::Giant => &[],
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
+            MobKind::Creeper => &[CREEPER_PLAYER, CREEPER_HURT],
             MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => {
                 &[HURT, PLAYER, VILLAGER, GOLEM]
             }
@@ -724,7 +734,8 @@ impl TargetGoal {
     }
 }
 
-pub type GoalSelector = RegisteredGoals<MobGoal, { MobGoal::NetherMob as usize + 1 }>;
+pub const MAX_RUNNING_GOALS: usize = 11;
+pub type GoalSelector = RegisteredGoals<MobGoal, MAX_RUNNING_GOALS>;
 /// All current targeting registrations share TARGET, so at most one can run.
 pub(crate) type TargetSelector = RegisteredGoals<TargetGoal, 1>;
 
@@ -748,7 +759,8 @@ where
 {
     // G identifies a registration, including its parameters. Keep insertion order for callbacks and stop_all.
     running: ArrayVec<[G; N]>,
-    disabled_flags: u8,
+    // Lower 4 bits store disabled GOAL_* control flags; bits 4..=5 store EAR 2 curRate mod 3.
+    control_and_rate: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -762,11 +774,31 @@ where
     [G; N]: tinyvec::Array<Item = G>,
 {
     pub fn set_control_enabled(&mut self, flags: u8, enabled: bool) {
+        let masked = flags & 0x0F;
         if enabled {
-            self.disabled_flags &= !flags;
+            self.control_and_rate &= !masked;
         } else {
-            self.disabled_flags |= flags;
+            self.control_and_rate |= masked;
         }
+    }
+
+    pub fn disabled_flags(&self) -> u8 {
+        self.control_and_rate & 0x0F
+    }
+
+    /// Stops any currently running goal whose `flags_of(goal)` overlaps `disabled_flags`.
+    pub fn stop_disabled(&mut self, mut flags_of: impl FnMut(G) -> u8) -> bool {
+        let before = self.running.len();
+        let disabled = self.disabled_flags();
+        self.running.retain(|goal| flags_of(*goal) & disabled == 0);
+        self.running.len() != before
+    }
+
+    /// Paper EAR 2 `GoalSelector.inactiveTick`: increments `curRate` and ticks every 3rd inactive pass.
+    pub fn inactive_tick(&mut self) -> bool {
+        let next = (((self.control_and_rate >> 4) + 1) % 3) & 0x03;
+        self.control_and_rate = (self.control_and_rate & 0x0F) | (next << 4);
+        next == 0
     }
 
     pub fn is_running(&self, goal: G) -> bool {
@@ -820,12 +852,13 @@ where
             registered
         });
 
+        let disabled = self.disabled_flags();
         let mut locks = [None; u8::BITS as usize];
         for entry in definitions {
             if !self.is_running(entry.goal) {
                 continue;
             }
-            if entry.flags & self.disabled_flags != 0 || !can_continue(entry.goal) {
+            if entry.flags & disabled != 0 || !can_continue(entry.goal) {
                 self.remove(entry.goal);
                 changes.stopped.push(entry.goal);
                 on_change(entry.goal, false);
@@ -840,7 +873,7 @@ where
         // goal loses MOVE, its other locks survive until the next cleanup.
         for candidate in definitions {
             if self.is_running(candidate.goal)
-                || candidate.flags & self.disabled_flags != 0
+                || candidate.flags & disabled != 0
                 || control_indices(candidate.flags).any(|flag| {
                     locks[flag].is_some_and(|owner| {
                         !owner.interruptible || candidate.priority >= owner.priority
@@ -916,7 +949,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
         }
-        MobKind::Creeper => &[MobGoal::CreeperSwell, MobGoal::RandomStroll],
+        MobKind::Creeper => &[
+            MobGoal::CreeperSwell,
+            MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
+            MobGoal::AvoidEntity(AvoidSpecies::Cat),
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+        ],
         MobKind::Enderman => &[
             MobGoal::EndermanAnger,
             MobGoal::MeleeChase,
@@ -1257,6 +1296,8 @@ mod tests {
             RandomStroll,
             TemptAndBreed,
             FollowOwner,
+            AvoidEntity(AvoidSpecies::Ocelot),
+            AvoidEntity(AvoidSpecies::Cat),
             MeleeChase,
             RangedBow,
             CreeperSwell,
@@ -1270,7 +1311,7 @@ mod tests {
             interruptible: true,
         });
         let mut selector = GoalSelector::default();
-        assert_eq!(selector.running.capacity(), goals.len());
+        assert!(selector.running.capacity() >= goals.len());
         assert_eq!(
             selector.update(&definitions, |_| true, |_| true).started,
             goals
@@ -1291,6 +1332,8 @@ mod tests {
                 RandomStroll,
                 TemptAndBreed,
                 FollowOwner,
+                AvoidEntity(AvoidSpecies::Ocelot),
+                AvoidEntity(AvoidSpecies::Cat),
                 MeleeChase,
                 CreeperSwell,
                 EndermanAnger,
@@ -1300,6 +1343,7 @@ mod tests {
             ]
         );
         assert!(selector.stop_all().stopped.is_empty());
+        assert_eq!(size_of::<MobGoal>(), 1);
         assert!(size_of::<GoalSelector>() <= 16);
         assert!(size_of::<crate::entity::MobCore>() <= 32);
     }
@@ -1495,6 +1539,138 @@ mod tests {
                 }
                 assert_eq!(events.into_inner().join(" "), lines.next().unwrap());
             }
+        }
+        assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn goal_selector_replays_patched_paper_instances() {
+        use MobGoal::*;
+        use std::cell::RefCell;
+
+        // Distinct registration slot indices `(u8, MobGoal)` also verify same-variant instances.
+        let definitions = [
+            GoalDefinition {
+                goal: (0u8, CreeperSwell),
+                priority: 2,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: (1u8, AvoidEntity(AvoidSpecies::Ocelot)),
+                priority: 3,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: (2u8, AvoidEntity(AvoidSpecies::Cat)),
+                priority: 3,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: (3u8, TemptAndBreed),
+                priority: 4,
+                flags: GOAL_MOVE | GOAL_LOOK,
+                interruptible: false,
+            },
+            GoalDefinition {
+                goal: (4u8, MeleeChase),
+                priority: 4,
+                flags: GOAL_MOVE | GOAL_LOOK,
+                interruptible: true,
+            },
+            GoalDefinition {
+                goal: (5u8, RandomStroll),
+                priority: 5,
+                flags: GOAL_MOVE,
+                interruptible: true,
+            },
+        ];
+        let name_of = |(slot, _): (u8, MobGoal)| match slot {
+            0 => "swell",
+            1 => "avoid_ocelot",
+            2 => "avoid_cat",
+            3 => "eat",
+            4 => "chase",
+            5 => "stroll",
+            _ => unreachable!(),
+        };
+
+        let trace = include_str!("../../tests/fixtures/ai/goal_instances.txt");
+        let mut lines = trace.lines();
+        let mut selector = RegisteredGoals::<(u8, MobGoal), 6>::default();
+        for step in 1..=5 {
+            let events = RefCell::new(vec![format!("active/{step}")]);
+            let eval = |op: char, key: (u8, MobGoal)| {
+                events.borrow_mut().push(format!("{op}{}", name_of(key)));
+                match key.0 {
+                    0 => step == 2,
+                    1 => (2..=4).contains(&step),
+                    2 => step >= 2,
+                    3 => step <= 2,
+                    4 => step >= 2,
+                    5 => true,
+                    _ => unreachable!(),
+                }
+            };
+            selector.update_traced(
+                &definitions,
+                |k| eval('?', k),
+                |k| eval('=', k),
+                |k, start| {
+                    events.borrow_mut().push(format!(
+                        "{}{}",
+                        if start { '+' } else { '-' },
+                        name_of(k)
+                    ));
+                },
+            );
+            for d in &definitions {
+                if selector.is_running(d.goal) {
+                    events.borrow_mut().push(format!("*{}", name_of(d.goal)));
+                }
+            }
+            assert_eq!(events.into_inner().join(" "), lines.next().unwrap());
+        }
+        let mut avoid_cat_enabled = true;
+        for inactive in 1..=6 {
+            if inactive == 3 {
+                avoid_cat_enabled = false;
+            }
+            let events = RefCell::new(vec![format!("inactive/{inactive}")]);
+            if selector.inactive_tick() {
+                let eval = |op: char, key: (u8, MobGoal)| {
+                    events.borrow_mut().push(format!("{op}{}", name_of(key)));
+                    match key.0 {
+                        0 => false,
+                        1 => false,
+                        2 => avoid_cat_enabled,
+                        3 => false,
+                        4 => true,
+                        5 => true,
+                        _ => unreachable!(),
+                    }
+                };
+                selector.update_traced(
+                    &definitions,
+                    |k| eval('?', k),
+                    |k| eval('=', k),
+                    |k, start| {
+                        events.borrow_mut().push(format!(
+                            "{}{}",
+                            if start { '+' } else { '-' },
+                            name_of(k)
+                        ));
+                    },
+                );
+                for d in &definitions {
+                    if selector.is_running(d.goal) {
+                        events.borrow_mut().push(format!("*{}", name_of(d.goal)));
+                    }
+                }
+            }
+            assert_eq!(events.into_inner().join(" "), lines.next().unwrap());
         }
         assert_eq!(lines.next(), None);
     }

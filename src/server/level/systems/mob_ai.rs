@@ -1,6 +1,6 @@
 //! Per-tick target candidates. Resolve handles against live components during goal selection.
 use crate::core::{GameRegistries, Vec3};
-use crate::entity::ai::TargetClass;
+use crate::entity::ai::{AvoidSpecies, TargetClass};
 use crate::entity::{
     ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, GameMode, LivingStats,
     MobCore, MobKind, PlayerState, Transform,
@@ -153,14 +153,50 @@ impl PlayerGrid {
             attackable: attackable.map(|(_, p)| (p.id, p.position, p.gold)),
         }
     }
+
+    /// Non-combat nearest-player query with a selector predicate (`TemptGoal`, `BegGoal`, etc.),
+    /// ensuring an closer non-matching player never masks a matching player within `range`.
+    pub fn nearest_matching(
+        &self,
+        pos: Vec3,
+        range: f64,
+        mut predicate: impl FnMut(EntityId, Vec3) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        let mut best: Option<(f64, &PlayerCandidate)> = None;
+        for nx in cells(pos.x, range) {
+            for nz in cells(pos.z, range) {
+                let Some(players) = self.cells.get(&(nx, nz)) else {
+                    continue;
+                };
+                for player in players {
+                    let d2 = player.position.distance_squared(pos);
+                    let visibility_range = (range * player.visibility).max(2.0);
+                    if d2 <= visibility_range * visibility_range
+                        && best.is_none_or(|(dist, other)| {
+                            d2.total_cmp(&dist)
+                                .then_with(|| player.sequence.cmp(&other.sequence))
+                                .is_lt()
+                        })
+                        && predicate(player.id, player.position)
+                    {
+                        best = Some((d2, player));
+                    }
+                }
+            }
+        }
+        best.map(|(_, p)| (p.id, p.position))
+    }
 }
 
 pub(in crate::server::level) struct Perception {
     pub players: super::PlayerGroups<PlayerGrid>,
     pub active_mobs: Vec<(EntityId, hecs::Entity)>,
+    pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
     pub piglins_grid: MobGrid,
+    pub ocelots_grid: MobGrid,
+    pub cats_grid: MobGrid,
     pub hostile_grid: MobGrid,
 }
 
@@ -195,9 +231,12 @@ impl Perception {
         // Species and handles are stable until deferred effects run. Use live transforms
         // and preserve query-order ties across 32x32-block cells.
         let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
+        let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut villagers_grid: MobGrid = HashMap::new();
         let mut golems_grid: MobGrid = HashMap::new();
         let mut piglins_grid: MobGrid = HashMap::new();
+        let mut ocelots_grid: MobGrid = HashMap::new();
+        let mut cats_grid: MobGrid = HashMap::new();
         let mut has_active_golem = false;
         for (seq, (handle, ident, tf, act, living, core)) in entities
             .query::<(
@@ -211,10 +250,17 @@ impl Perception {
             .iter()
             .enumerate()
         {
-            if ident.kind == EntityKind::Mob && act.active {
-                active_mobs.push((ident.id, handle));
-                if core.mob_kind == MobKind::IronGolem {
-                    has_active_golem = true;
+            if ident.kind == EntityKind::Mob {
+                if act.active {
+                    active_mobs.push((ident.id, handle));
+                    if core.mob_kind == MobKind::IronGolem {
+                        has_active_golem = true;
+                    }
+                } else if !living.dead {
+                    inactive_mobs.push((ident.id, handle));
+                    if core.mob_kind == MobKind::IronGolem {
+                        has_active_golem = true;
+                    }
                 }
             }
             if !living.dead {
@@ -233,6 +279,20 @@ impl Perception {
                     }
                     MobKind::Piglin => {
                         piglins_grid
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle));
+                    }
+                    MobKind::Cat => {
+                        cats_grid
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle));
+                    }
+                    MobKind::Generic(_)
+                        if core.mob_kind.entity_type_name() == "minecraft:ocelot" =>
+                    {
+                        ocelots_grid
                             .entry(spatial_cell(tf.position))
                             .or_default()
                             .push((seq, handle));
@@ -265,11 +325,64 @@ impl Perception {
         Self {
             players,
             active_mobs,
+            inactive_mobs,
             villagers_grid,
             golems_grid,
             piglins_grid,
+            ocelots_grid,
+            cats_grid,
             hostile_grid,
         }
+    }
+
+    /// Queries the nearest feline of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.
+    pub(in crate::server::level) fn nearest_feline(
+        &self,
+        species: AvoidSpecies,
+        entities: &EntityStore,
+        dimension: &str,
+        origin: Vec3,
+        max_dist: f64,
+        mut eligible: impl FnMut(EntityId, Vec3) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        let grid = match species {
+            AvoidSpecies::Ocelot => &self.ocelots_grid,
+            AvoidSpecies::Cat => &self.cats_grid,
+        };
+        if grid.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
+        for nx in cells(origin.x, max_dist) {
+            for nz in cells(origin.z, max_dist) {
+                let Some(bucket) = grid.get(&(nx, nz)) else {
+                    continue;
+                };
+                for &(seq, handle) in bucket {
+                    let mut query = entities
+                        .query_handle::<(&EntityIdentity, &Transform, &LivingStats)>(handle);
+                    let Ok((ident, tf, living)) = query.get() else {
+                        continue;
+                    };
+                    if ident.dimension != dimension
+                        || living.dead
+                        || (tf.position.y - origin.y).abs() > 3.7
+                    {
+                        continue;
+                    }
+                    let d2 = tf.position.distance_squared(origin);
+                    if d2 <= max_dist * max_dist
+                        && best.is_none_or(|(d, s, _, _)| {
+                            d2.total_cmp(&d).then_with(|| seq.cmp(&s)).is_lt()
+                        })
+                        && eligible(ident.id, tf.position)
+                    {
+                        best = Some((d2, seq, ident.id, tf.position));
+                    }
+                }
+            }
+        }
+        best.map(|(_, _, id, pos)| (id, pos))
     }
 
     /// Look up a candidate only when the target selector can acquire its control.

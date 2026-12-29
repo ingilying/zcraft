@@ -368,6 +368,207 @@ impl ServerLevel {
             .is_some_and(|m| m.goal_selector.is_running(goal))
     }
 
+    /// Returns the bitmask of disabled `GOAL_*` control flags on a mob's `GoalSelector`.
+    pub fn mob_disabled_goal_flags(&self, id: EntityId) -> Option<u8> {
+        self.entities
+            .get_comp::<MobCore>(id)
+            .map(|m| m.goal_selector.disabled_flags())
+    }
+
+    /// Mounts `passenger_id` (a `Mob` or `Player`) onto `vehicle_id` (a `Mob` or `Vehicle`),
+    /// immediately refreshing `Mob.updateControlFlags` and broadcasting `SetPassengers (109)`.
+    pub fn mount_entity(&mut self, passenger_id: EntityId, vehicle_id: EntityId) -> bool {
+        if passenger_id == vehicle_id {
+            return false;
+        }
+        let Some((p_dim, p_kind, p_dead)) = self
+            .entities
+            .query_one::<(&EntityIdentity, Option<&LivingStats>)>(passenger_id)
+            .get()
+            .ok()
+            .map(|(ident, l)| {
+                (
+                    ident.dimension.clone(),
+                    ident.kind,
+                    l.is_some_and(|s| s.dead),
+                )
+            })
+        else {
+            return false;
+        };
+        let Some((v_dim, v_kind, v_pos, v_col, v_dead)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform, &Collider, Option<&LivingStats>)>(vehicle_id)
+            .get()
+            .ok()
+            .map(|(ident, tf, col, l)| {
+                (
+                    ident.dimension.clone(),
+                    ident.kind,
+                    tf.position,
+                    *col,
+                    l.is_some_and(|s| s.dead),
+                )
+            })
+        else {
+            return false;
+        };
+        if p_dead
+            || v_dead
+            || p_dim != v_dim
+            || !matches!(p_kind, EntityKind::Mob | EntityKind::Player)
+            || !matches!(v_kind, EntityKind::Mob | EntityKind::Vehicle)
+        {
+            return false;
+        }
+        if p_kind == EntityKind::Player
+            && self
+                .entities
+                .player(passenger_id)
+                .is_none_or(|p| p.riding_vehicle_id.is_some())
+        {
+            return false;
+        }
+        if p_kind == EntityKind::Mob
+            && self
+                .entities
+                .get_comp::<crate::entity::MobMount>(passenger_id)
+                .is_some_and(|m| m.vehicle_id.is_some())
+        {
+            return false;
+        }
+        if v_kind == EntityKind::Vehicle {
+            let Some(v) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::VehicleData>(vehicle_id)
+            else {
+                return false;
+            };
+            if v.passenger_id.is_some() {
+                return false;
+            }
+            v.passenger_id = Some(passenger_id);
+            v.client_driven = false;
+        } else if self
+            .entities
+            .get_comp::<crate::entity::MobMount>(vehicle_id)
+            .is_some_and(|m| m.passenger_id.is_some())
+        {
+            return false;
+        }
+
+        if p_kind == EntityKind::Player {
+            if let Some(p) = self.entities.player_mut(passenger_id) {
+                p.riding_vehicle_id = Some(vehicle_id);
+            }
+        } else {
+            let existing = self
+                .entities
+                .get_comp::<crate::entity::MobMount>(passenger_id)
+                .map(|m| *m)
+                .unwrap_or_default();
+            self.entities.insert_one(
+                passenger_id,
+                crate::entity::MobMount {
+                    vehicle_id: Some(vehicle_id),
+                    passenger_id: existing.passenger_id,
+                },
+            );
+        }
+        if v_kind == EntityKind::Mob {
+            let existing = self
+                .entities
+                .get_comp::<crate::entity::MobMount>(vehicle_id)
+                .map(|m| *m)
+                .unwrap_or_default();
+            self.entities.insert_one(
+                vehicle_id,
+                crate::entity::MobMount {
+                    vehicle_id: existing.vehicle_id,
+                    passenger_id: Some(passenger_id),
+                },
+            );
+        }
+        let rider_pos = Vec3::new(v_pos.x, v_pos.y + v_col.height * 0.75, v_pos.z);
+        self.entities
+            .set_transform(passenger_id, rider_pos, None, None, false);
+        self.entities.set_velocity(passenger_id, Vec3::ZERO);
+
+        self.refresh_mob_control_flags(passenger_id);
+        self.refresh_mob_control_flags(vehicle_id);
+
+        let pkt = super::OutboundPacket::new(
+            crate::protocol::packets::ids::PLAY_CB_SET_PASSENGERS,
+            crate::protocol::packets::encode_set_passengers(vehicle_id, &[passenger_id]),
+        );
+        self.broadcast_to_observers(&v_dim, vehicle_id, false, pkt.clone());
+        if p_kind == EntityKind::Player {
+            let already_observing = self
+                .dimensions
+                .get(&v_dim)
+                .and_then(|d| d.runtime.tracker.observers_of(vehicle_id))
+                .is_some_and(|obs| obs.contains(&passenger_id));
+            if !already_observing {
+                self.send_to(passenger_id, pkt);
+            }
+        }
+        true
+    }
+
+    /// Dismounts `passenger_id` from its current `Mob` or `Vehicle` mount and restores control flags.
+    pub fn dismount_entity(&mut self, passenger_id: EntityId) -> bool {
+        if self
+            .entities
+            .player(passenger_id)
+            .and_then(|p| p.riding_vehicle_id)
+            .is_some_and(|vid| {
+                self.entities
+                    .get_comp::<crate::entity::VehicleData>(vid)
+                    .is_some()
+            })
+        {
+            self.dismount_vehicle(passenger_id);
+            return true;
+        }
+        let vehicle_id = if let Some(p) = self.entities.player_mut(passenger_id) {
+            p.riding_vehicle_id.take()
+        } else {
+            self.entities
+                .query_one_mut::<&mut crate::entity::MobMount>(passenger_id)
+                .and_then(|m| m.vehicle_id.take())
+        };
+        let Some(vehicle_id) = vehicle_id else {
+            return false;
+        };
+        let dim = self.entity_dimension(vehicle_id).to_owned();
+        if let Some(v) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::VehicleData>(vehicle_id)
+            && v.passenger_id == Some(passenger_id)
+        {
+            v.passenger_id = None;
+            v.client_driven = false;
+        }
+        if let Some(m) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::MobMount>(vehicle_id)
+            && m.passenger_id == Some(passenger_id)
+        {
+            m.passenger_id = None;
+        }
+        self.refresh_mob_control_flags(passenger_id);
+        self.refresh_mob_control_flags(vehicle_id);
+        let pkt = super::OutboundPacket::new(
+            crate::protocol::packets::ids::PLAY_CB_SET_PASSENGERS,
+            crate::protocol::packets::encode_set_passengers(vehicle_id, &[]),
+        );
+        self.broadcast_to_observers(&dim, vehicle_id, false, pkt.clone());
+        if self.entities.player(passenger_id).is_some() {
+            self.send_to(passenger_id, pkt);
+        }
+        true
+    }
+
     /// Sets a mob's panic timer ticks.
     pub fn set_mob_panic_ticks(&mut self, id: EntityId, ticks: u16) -> bool {
         if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id) {
@@ -401,6 +602,15 @@ impl ServerLevel {
     /// Returns whether an ageable mob is a baby.
     pub fn mob_is_baby(&self, id: EntityId) -> Option<bool> {
         self.entities.get_comp::<Ageable>(id).map(|a| a.is_baby)
+    }
+
+    /// Toggles `MobCore.no_ai` (`NoAI` NBT flag) on a live mob.
+    pub fn set_mob_no_ai(&mut self, id: EntityId, no_ai: bool) -> bool {
+        let Some(core) = self.entities.query_one_mut::<&mut MobCore>(id) else {
+            return false;
+        };
+        core.no_ai = no_ai;
+        true
     }
 
     /// Sets whether an ageable mob is a baby, keeping its collider and synced entity

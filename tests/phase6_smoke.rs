@@ -1879,3 +1879,222 @@ async fn ender_dragon_unifies_fight_entity_store_and_nbt_roundtrip() {
     let dragon_kind = MobKind::by_name("ender_dragon").unwrap();
     assert_eq!(restored_level.find_mobs_by_kind(dragon_kind).len(), 1);
 }
+
+#[tokio::test]
+async fn creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate() {
+    use zcraft::entity::AvoidSpecies;
+    use zcraft::entity::ai::MobGoal;
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -44.0, 8.5), None, None, false);
+
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let ocelot_kind = MobKind::by_name("minecraft:ocelot").unwrap();
+    let ocelot = level
+        .spawn_mob(ocelot_kind, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_no_ai(ocelot, true);
+
+    // Ocelot at X=5.5 (3 blocks west) -> AvoidEntity(Ocelot) runs and Creeper flees east (+X).
+    level.tick().await;
+    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
+    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
+    let after_ocelot = level.entity_position(creeper).unwrap();
+    assert!(after_ocelot.x > 8.5, "creeper must flee away from ocelot");
+
+    // Spawn an even closer Cat at Z=7.0: equal priority 3 must NOT preempt running AvoidEntity(Ocelot).
+    let creeper_x = level.entity_position(creeper).unwrap().x;
+    let cat = level
+        .spawn_mob(MobKind::Cat, Vec3::new(creeper_x, -48.0, 7.0))
+        .unwrap();
+    level.set_mob_no_ai(cat, true);
+    level.tick().await;
+    level.tick().await;
+    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
+    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
+
+    // Move Ocelot out of range -> AvoidEntity(Cat) immediately takes over and flees +Z.
+    level.set_entity_position(ocelot, Vec3::new(-40.0, -48.0, 8.5));
+    let before_cat_z = level.entity_position(creeper).unwrap().z;
+    level.tick().await;
+    level.tick().await;
+    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
+    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
+    assert!(level.entity_position(creeper).unwrap().z > before_cat_z);
+
+    // Block line-of-sight to Cat with stone -> AvoidEntity(Cat) stops on the next full selector pass.
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let cpos = level.entity_position(creeper).unwrap().block_pos();
+    for dx in -1..=1 {
+        for dy in 0..=2 {
+            level
+                .set_world_block(BlockPos::new(cpos.x + dx, -48 + dy, cpos.z - 1), stone)
+                .await;
+        }
+    }
+    level.tick().await;
+    level.tick().await;
+    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
+}
+
+#[tokio::test]
+async fn mounted_mobs_and_pig_riders_toggle_control_flags_and_handover() {
+    use zcraft::entity::VehicleKind;
+    use zcraft::entity::ai::{GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, MobGoal};
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Rider").await;
+    let _rx2 = join(&mut level, &handle, 2, "Tempter").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48.0, 4.5), None, None, true);
+    level.set_entity_transform(2, Vec3::new(10.5, -48.0, 4.5), None, None, true);
+    level
+        .with_player_mut(2, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:carrot", 1).unwrap());
+        })
+        .unwrap();
+
+    // 1. Pig tempted by Tempter's carrot until Rider mounts with carrot_on_a_stick.
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(5.0, -48.0, 4.5))
+        .unwrap();
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:carrot_on_a_stick", 1).unwrap(),
+            );
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48.0, 4.5), Some(180.0), Some(0.0), true);
+    assert!(level.mount_entity(1, pig));
+    assert_eq!(
+        level.mob_disabled_goal_flags(pig),
+        Some(GOAL_MOVE | GOAL_LOOK | GOAL_JUMP)
+    );
+    assert!(!level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+    let pig_z_before = level.entity_position(pig).unwrap().z;
+    level.tick().await;
+    // Yaw 180 steers Pig north (-Z) instead of east (+X) toward Tempter.
+    assert!(level.entity_position(pig).unwrap().z < pig_z_before);
+
+    // Dismount hands control back to Pig's own AI so carrot temptation resumes toward Tempter (+X).
+    assert!(level.dismount_entity(1));
+    assert_eq!(level.mob_disabled_goal_flags(pig), Some(0));
+    let pig_x_before = level.entity_position(pig).unwrap().x;
+    level.tick().await;
+    level.tick().await;
+    assert!(level.mob_is_goal_running(pig, MobGoal::TemptAndBreed));
+    assert!(level.entity_position(pig).unwrap().x > pig_x_before);
+
+    // 2. Mob in a Boat disables only GOAL_JUMP; Mob jockey on Spider disables MOVE|LOOK|JUMP on mount.
+    let boat = level.spawn_vehicle(
+        zcraft::world::DIM_OVERWORLD,
+        VehicleKind::Boat,
+        Vec3::new(2.5, -48.0, 12.5),
+    );
+    let passenger_zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 12.5))
+        .unwrap();
+    assert!(level.mount_entity(passenger_zombie, boat));
+    assert_eq!(
+        level.mob_disabled_goal_flags(passenger_zombie),
+        Some(GOAL_JUMP)
+    );
+
+    let spider = level
+        .spawn_mob(MobKind::Spider, Vec3::new(12.5, -48.0, 12.5))
+        .unwrap();
+    let jockey = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 12.5))
+        .unwrap();
+    assert!(level.mount_entity(jockey, spider));
+    assert_eq!(
+        level.mob_disabled_goal_flags(spider),
+        Some(GOAL_MOVE | GOAL_LOOK | GOAL_JUMP)
+    );
+}
+
+#[tokio::test]
+async fn inactive_mobs_tick_selectors_every_third_tick_and_age_babies() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Survivor").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::new(2, 0))
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+
+    // Zombie at 34 blocks: outside default 32-block monster activation range, inside 35-block follow_range.
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(34.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(zombie, false);
+
+    // Baby cow far outside animal activation range with 2 ticks left until adulthood.
+    let baby_cow = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Cow,
+            Vec3::new(80.5, -48.0, 8.5),
+        )
+        .unwrap();
+    level.set_entity_active(baby_cow, false);
+    let mut cow_tag = level.entity_to_nbt(baby_cow).unwrap();
+    cow_tag.insert("Age", zcraft::nbt::NbtTag::Int(-2));
+    assert!(level.spawn_entity_from_nbt(777, &cow_tag));
+    level.set_entity_active(777, false);
+
+    // Inactive ticks 1 and 2: selector curRate = 1, 2 -> target not acquired yet, baby ages -2 -> -1 -> 0!
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert_eq!(level.mob_is_baby(777), Some(true));
+
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert_eq!(
+        level.mob_is_baby(777),
+        Some(false),
+        "AgeableMob.inactiveTick must mature baby at Age == 0"
+    );
+
+    // Inactive tick 3: selector curRate = 3 -> targetSelector ticks and acquires player at 34 blocks,
+    // and the next tick wakes the Zombie via ActivationRange's 20-tick combat target immunity!
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    let before_wake_x = level.entity_position(zombie).unwrap().x;
+    level.tick().await;
+    assert!(level.entity_position(zombie).unwrap().x < before_wake_x);
+}

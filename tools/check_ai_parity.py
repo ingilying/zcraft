@@ -141,7 +141,11 @@ def check_trace():
         check(registry.read_text() == (ROOT / "tests/fixtures/ai/mob_registry.txt").read_text(),
               "Paper mob registry snapshot changed")
         print(f"Paper mob registry verified ({len(registry.read_text().splitlines())} types)")
-        for name, args in [("goal_selector", []), ("paired_selectors", ["paired"])]:
+        for name, args in [
+            ("goal_selector", []),
+            ("paired_selectors", ["paired"]),
+            ("goal_instances", ["instances"]),
+        ]:
             output = subprocess.check_output(
                 ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiGoalTrace.java", *args],
                 cwd=work, text=True,
