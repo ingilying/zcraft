@@ -550,4 +550,126 @@ mod tests {
         level.sweep_idle_chunks().await;
         assert!(!chunks.loaded_positions().await.contains(&far));
     }
+
+    #[tokio::test]
+    async fn paper_activation_categories_bosses_zero_range_and_ignore_spectators() {
+        let (mut level, _rx) = level_with_ear(32, 16, 0);
+        // Player 1 spawns at (0, -48, 0).
+        level.set_entity_position(1, Vec3::new(0.5, -48.0, 0.5));
+
+        let witch_50 = level
+            .spawn_mob(MobKind::Witch, Vec3::new(50.5, -48.0, 0.5))
+            .unwrap();
+        let zombie_50 = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(50.5, -48.0, 0.5))
+            .unwrap();
+        let cod_12 = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:cod").unwrap(),
+                Vec3::new(12.5, -48.0, 0.5),
+            )
+            .unwrap();
+        let cod_20 = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:cod").unwrap(),
+                Vec3::new(20.5, -48.0, 0.5),
+            )
+            .unwrap();
+        let villager_28 = level
+            .spawn_mob(MobKind::Villager, Vec3::new(28.5, -48.0, 0.5))
+            .unwrap();
+        let villager_40 = level
+            .spawn_mob(MobKind::Villager, Vec3::new(40.5, -48.0, 0.5))
+            .unwrap();
+        let ghast_28 = level
+            .spawn_mob(MobKind::Ghast, Vec3::new(28.5, -48.0, 0.5))
+            .unwrap();
+        let ghast_40 = level
+            .spawn_mob(MobKind::Ghast, Vec3::new(40.5, -48.0, 0.5))
+            .unwrap();
+        let wither_200 = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:wither").unwrap(),
+                Vec3::new(200.5, -48.0, 0.5),
+            )
+            .unwrap();
+        let pig_200 = level
+            .spawn_mob(MobKind::Pig, Vec3::new(200.5, -48.0, 0.5))
+            .unwrap();
+
+        level.current_tick = 100;
+        level.update_entity_activation();
+        // Paper defaults: raiders=64, monsters=32, water=16, villagers=32, flying_monsters=32.
+        assert!(level.entities.is_active(witch_50), "raider within 64");
+        assert!(!level.entities.is_active(zombie_50), "monster outside 32");
+        assert!(level.entities.is_active(cod_12), "water within 16");
+        assert!(!level.entities.is_active(cod_20), "water outside 16");
+        assert!(level.entities.is_active(villager_28), "villager within 32");
+        assert!(
+            !level.entities.is_active(villager_40),
+            "villager outside 32"
+        );
+        assert!(
+            level.entities.is_active(ghast_28),
+            "flying_monster within 32"
+        );
+        assert!(
+            !level.entities.is_active(ghast_40),
+            "flying_monster outside 32"
+        );
+        assert!(
+            level.entities.is_active(wither_200),
+            "WitherBoss is always active"
+        );
+        assert!(!level.entities.is_active(pig_200), "animal outside 32");
+
+        // Setting a category range to 0 makes that category always active (Paper EAR).
+        level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .entity_activation
+            .animals = 0;
+        level
+            .entities
+            .query_one_mut::<&mut ActivationState>(pig_200)
+            .unwrap()
+            .dirty = true;
+        level.update_entity_activation();
+        assert!(
+            level.entities.is_active(pig_200),
+            "range=0 disables EAR for that category"
+        );
+
+        // ignore_spectators: false (default) lets Spectator players activate mobs; true ignores them.
+        let near_zombie = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 0.5))
+            .unwrap();
+        level
+            .with_player_mut(1, |p| p.game_mode = crate::entity::GameMode::Spectator)
+            .unwrap();
+        level.current_tick = 200;
+        level.update_entity_activation();
+        assert!(
+            level.entities.is_active(near_zombie),
+            "default ignore_spectators=false activates mobs near spectators"
+        );
+
+        level
+            .dimensions
+            .get_mut(DIM_OVERWORLD)
+            .unwrap()
+            .entity_activation
+            .ignore_spectators = true;
+        level.current_tick = 200 + WAKE_UP_IMMUNITY_TICKS;
+        level.update_entity_activation();
+        assert!(
+            !level.entities.is_active(near_zombie),
+            "ignore_spectators=true must not activate mobs near spectators"
+        );
+        assert!(
+            level.entities.is_active(1),
+            "spectator player itself remains active"
+        );
+    }
 }

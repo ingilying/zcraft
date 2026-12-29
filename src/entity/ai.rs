@@ -342,6 +342,51 @@ impl MobKind {
             || self.entity_type_name() == "minecraft:bee"
     }
 
+    /// Whether this species registers a Paper `FloatGoal` subclass (sets `Mob.goalFloat`
+    /// when `spawnerNerfedMobsShouldJump` is enabled).
+    pub(crate) fn has_float_goal(self) -> bool {
+        matches!(
+            self.entity_type_name(),
+            "minecraft:bee"
+                | "minecraft:camel"
+                | "minecraft:camel_husk"
+                | "minecraft:cat"
+                | "minecraft:cave_spider"
+                | "minecraft:chicken"
+                | "minecraft:cow"
+                | "minecraft:creeper"
+                | "minecraft:donkey"
+                | "minecraft:enderman"
+                | "minecraft:endermite"
+                | "minecraft:evoker"
+                | "minecraft:fox"
+                | "minecraft:happy_ghast"
+                | "minecraft:horse"
+                | "minecraft:illusioner"
+                | "minecraft:llama"
+                | "minecraft:mooshroom"
+                | "minecraft:mule"
+                | "minecraft:ocelot"
+                | "minecraft:panda"
+                | "minecraft:parrot"
+                | "minecraft:pig"
+                | "minecraft:pillager"
+                | "minecraft:polar_bear"
+                | "minecraft:rabbit"
+                | "minecraft:ravager"
+                | "minecraft:sheep"
+                | "minecraft:silverfish"
+                | "minecraft:spider"
+                | "minecraft:trader_llama"
+                | "minecraft:vex"
+                | "minecraft:vindicator"
+                | "minecraft:wandering_trader"
+                | "minecraft:witch"
+                | "minecraft:wolf"
+                | "minecraft:zombie_horse"
+        )
+    }
+
     fn base_follow_range(name: &str) -> f64 {
         match name {
             "minecraft:evoker" | "minecraft:vindicator" | "minecraft:piglin_brute" => 12.0,

@@ -1,8 +1,8 @@
 use super::super::DimensionWorld;
 use crate::core::{ChunkPos, Vec3};
 use crate::entity::{
-    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, Leashable, MobCombatTarget,
-    MobCore, PlayerState, Transform,
+    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, GameMode, Leashable,
+    MobCombatTarget, MobCore, MobKind, PlayerState, Transform,
 };
 use crate::server::config::EntityActivationConfig;
 use std::collections::{HashMap, HashSet};
@@ -59,30 +59,68 @@ impl PlayerIndex {
     }
 }
 
-/// Activation range in blocks for an entity, or `None` when it is always active (players).
+/// Paper `ActivationType.activationTypeFor` classification for mobs.
+fn mob_activation_range(cfg: &EntityActivationConfig, mob_kind: MobKind) -> Option<u32> {
+    let name = mob_kind.entity_type_name();
+    // ActivationRange.initializeEntityActivationState: bosses are always active.
+    if matches!(name, "minecraft:ender_dragon" | "minecraft:wither") {
+        return None;
+    }
+    let blocks = if matches!(
+        name,
+        "minecraft:cod"
+            | "minecraft:salmon"
+            | "minecraft:tropical_fish"
+            | "minecraft:pufferfish"
+            | "minecraft:tadpole"
+            | "minecraft:squid"
+            | "minecraft:glow_squid"
+            | "minecraft:dolphin"
+            | "minecraft:nautilus"
+            | "minecraft:zombie_nautilus"
+    ) {
+        cfg.water
+    } else if mob_kind == MobKind::Villager {
+        cfg.villagers
+    } else if matches!(mob_kind, MobKind::Ghast | MobKind::Phantom) {
+        cfg.flying_monsters
+    } else if matches!(
+        name,
+        "minecraft:evoker"
+            | "minecraft:illusioner"
+            | "minecraft:pillager"
+            | "minecraft:ravager"
+            | "minecraft:vindicator"
+            | "minecraft:witch"
+    ) {
+        cfg.raiders
+    } else if mob_kind.is_hostile() {
+        cfg.monsters
+    } else {
+        cfg.animals
+    };
+    (blocks > 0).then_some(blocks)
+}
+
+/// Activation range in blocks for an entity, or `None` when it is always active
+/// (Paper `ActivationRange.initializeEntityActivationState`).
 fn activation_range(
     cfg: Option<&EntityActivationConfig>,
     kind: EntityKind,
-    is_hostile_mob: bool,
+    mob_kind: Option<MobKind>,
 ) -> Option<f64> {
     let cfg = cfg?;
     let blocks = match kind {
-        EntityKind::Player => return None,
-        EntityKind::Item
+        EntityKind::Player
         | EntityKind::Projectile
         | EntityKind::FallingBlock
         | EntityKind::PrimedTnt
-        | EntityKind::ExperienceOrb
-        | EntityKind::Vehicle => cfg.items,
-        EntityKind::Mob => {
-            if is_hostile_mob {
-                cfg.monsters
-            } else {
-                cfg.animals
-            }
-        }
+        | EntityKind::Vehicle => return None,
+        EntityKind::Item => cfg.items,
+        EntityKind::ExperienceOrb => cfg.misc,
+        EntityKind::Mob => mob_activation_range(cfg, mob_kind?)?,
     };
-    Some(f64::from(blocks))
+    (blocks > 0).then_some(f64::from(blocks))
 }
 
 /// Chunks of one dimension whose entities must be re-evaluated this tick.
@@ -135,7 +173,15 @@ impl DirtyChunks {
 
 /// Largest chunk radius (around a moved player) that can still affect an entity's activation.
 fn dirty_radius(cfg: &EntityActivationConfig) -> i32 {
-    let max_range = cfg.monsters.max(cfg.animals).max(cfg.misc).max(cfg.items);
+    let max_range = cfg
+        .monsters
+        .max(cfg.animals)
+        .max(cfg.raiders)
+        .max(cfg.villagers)
+        .max(cfg.water)
+        .max(cfg.flying_monsters)
+        .max(cfg.misc)
+        .max(cfg.items);
     (f64::from(max_range) / 16.0).ceil() as i32 + 1
 }
 
@@ -154,9 +200,15 @@ pub(in crate::server::level) fn update(
     now: u64,
 ) -> usize {
     let current: HashMap<EntityId, (String, Vec3)> = entities
-        .query::<hecs::With<(&EntityIdentity, &Transform), &PlayerState>>()
+        .query::<(&EntityIdentity, &Transform, &PlayerState)>()
         .iter()
-        .map(|(ident, tf)| (ident.id, (ident.dimension.clone(), tf.position)))
+        .filter(|(ident, _, player)| {
+            !(player.game_mode == GameMode::Spectator
+                && dimensions
+                    .get(&ident.dimension)
+                    .is_some_and(|d| d.entity_activation.ignore_spectators))
+        })
+        .map(|(ident, tf, _)| (ident.id, (ident.dimension.clone(), tf.position)))
         .collect();
 
     let mut index: HashMap<String, PlayerIndex> = HashMap::new();
@@ -203,13 +255,12 @@ pub(in crate::server::level) fn update(
         Option<&Leashable>,
     )>() {
         count += 1;
-        let is_hostile = mob.is_some_and(|m| m.mob_kind.is_hostile());
         let range = activation_range(
             dimensions
                 .get(&ident.dimension)
                 .map(|d| &d.entity_activation),
             ident.kind,
-            is_hostile,
+            mob.map(|m| m.mob_kind),
         );
         let Some(range) = range else {
             act.active = true;

@@ -1523,7 +1523,8 @@ impl ServerLevel {
                 previous_target,
                 on_ground,
                 full_ai,
-                ai_enabled,
+                aware,
+                no_ai,
             ) = {
                 let Some((
                     ident,
@@ -1630,7 +1631,8 @@ impl ServerLevel {
                     combat.target_entity,
                     tf.on_ground,
                     combat.advance_ai_tick(mob_id),
-                    core.aware && !core.no_ai,
+                    core.aware,
+                    core.no_ai,
                 )
             };
             let body_spec = NavigationBody {
@@ -1663,9 +1665,47 @@ impl ServerLevel {
                 }
             }
 
-            // World effects and aging still run. Paper defaults
-            // spawnerNerfedMobsShouldJump to false for unaware mobs.
-            if !ai_enabled {
+            // World effects and aging still run. NoAI suppresses all AI; unaware mobs
+            // skip AI unless Paper's `spawnerNerfedMobsShouldJump` runs `goalFloat` + `jumpControl`.
+            if no_ai {
+                continue;
+            }
+            if !aware {
+                let nerfed_jump = self
+                    .dimensions
+                    .get(&dim_id)
+                    .is_some_and(|d| d.runtime.spawner_nerfed_mobs_should_jump);
+                if nerfed_jump && mob_kind.has_float_goal() {
+                    let cache = dim_cache.for_dim(&dim_id);
+                    let fluid =
+                        crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
+                            cache.get_block(p)
+                        });
+                    let threshold = if mob_kind.eye_height() < 0.4 {
+                        0.0
+                    } else {
+                        0.4
+                    };
+                    let can_float = match fluid {
+                        crate::entity::physics::Fluid::Water(depth) => depth > threshold,
+                        crate::entity::physics::Fluid::Lava(_) => true,
+                        crate::entity::physics::Fluid::Dry => false,
+                    };
+                    if can_float
+                        && target_random.next_u32_bounded(10) < 8
+                        && let Some(controls) = self
+                            .entities
+                            .query_handle_mut::<&mut MobControls>(mob_handle)
+                    {
+                        controls.jump_control.jump();
+                    }
+                    if let Some((controls, intent)) = self
+                        .entities
+                        .query_handle_mut::<(&mut MobControls, &mut MoveIntent)>(mob_handle)
+                    {
+                        intent.jump = controls.jump_control.tick();
+                    }
+                }
                 continue;
             }
             if mob_kind.entity_type_name() == "minecraft:frog"
@@ -4583,7 +4623,35 @@ impl ServerLevel {
                 continue;
             };
 
-            if !aware || no_ai || (!target_due && !goal_due) {
+            if !aware || no_ai {
+                continue;
+            }
+            if mob_kind == MobKind::Villager
+                && !self
+                    .dimensions
+                    .get(&dim_id)
+                    .is_none_or(|d| d.entity_activation.tick_inactive_villagers)
+            {
+                continue;
+            }
+            let is_throttled = self
+                .dimensions
+                .get(&dim_id)
+                .and_then(|d| d.runtime.inactive_mob_goal_selector_throttle_rate)
+                .filter(|&rate| rate > 0)
+                .is_some_and(|rate| {
+                    let Some(nav) = self
+                        .entities
+                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                    else {
+                        return false;
+                    };
+                    let counter = nav.inactive_goal_throttle_counter;
+                    nav.inactive_goal_throttle_counter = counter.wrapping_add(1);
+                    !counter.is_multiple_of(rate)
+                });
+            let goal_due = goal_due && !is_throttled;
+            if !target_due && !goal_due {
                 continue;
             }
             if mob_kind.entity_type_name() == "minecraft:ender_dragon" || mob_kind == MobKind::Giant

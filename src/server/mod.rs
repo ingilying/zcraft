@@ -447,6 +447,9 @@ impl ZCraftServer {
                 disable_elytra_movement_check: !overworld_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: overworld_config
                     .prevent_moving_into_unloaded_chunks,
+                spawner_nerfed_mobs_should_jump: overworld_config.spawner_nerfed_mobs_should_jump,
+                inactive_mob_goal_selector_throttle_rate: overworld_config
+                    .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
             },
         };
@@ -466,6 +469,9 @@ impl ZCraftServer {
                 disable_elytra_movement_check: !nether_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: nether_config
                     .prevent_moving_into_unloaded_chunks,
+                spawner_nerfed_mobs_should_jump: nether_config.spawner_nerfed_mobs_should_jump,
+                inactive_mob_goal_selector_throttle_rate: nether_config
+                    .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
             },
         };
@@ -484,6 +490,9 @@ impl ZCraftServer {
                 disable_player_movement_check: !end_config.player_movement_check,
                 disable_elytra_movement_check: !end_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: end_config.prevent_moving_into_unloaded_chunks,
+                spawner_nerfed_mobs_should_jump: end_config.spawner_nerfed_mobs_should_jump,
+                inactive_mob_goal_selector_throttle_rate: end_config
+                    .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
             },
         };

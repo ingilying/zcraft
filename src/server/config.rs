@@ -40,14 +40,23 @@ pub use crate::world::anti_xray::AntiXrayConfig;
 /// Paper-style Anti-Xray engine mode.
 pub use crate::world::anti_xray::AntiXrayMode;
 
-/// Paper-style Entity Activation Range (EAR) distances in blocks and per-chunk entity cap.
+/// Paper/Spigot Entity Activation Range (EAR) distances in blocks, behavior toggles,
+/// and per-chunk entity cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EntityActivationConfig {
     pub monsters: u32,
     pub animals: u32,
+    pub raiders: u32,
+    pub villagers: u32,
+    pub water: u32,
+    pub flying_monsters: u32,
     pub misc: u32,
     pub items: u32,
+    /// Spigot `entity-activation-range.ignore-spectators` (default `false`).
+    pub ignore_spectators: bool,
+    /// Spigot `entity-activation-range.tick-inactive-villagers` (default `true`).
+    pub tick_inactive_villagers: bool,
     /// Maximum non-player entities per chunk; `0` disables the cap. New spawns are refused
     /// once a chunk is full.
     pub max_entities_per_chunk: u32,
@@ -58,8 +67,14 @@ impl Default for EntityActivationConfig {
         Self {
             monsters: 32,
             animals: 32,
+            raiders: 64,
+            villagers: 32,
+            water: 16,
+            flying_monsters: 32,
             misc: 16,
             items: 16,
+            ignore_spectators: false,
+            tick_inactive_villagers: true,
             max_entities_per_chunk: 0,
         }
     }
@@ -152,6 +167,11 @@ pub struct WorldDefaultsConfig {
     pub prevent_moving_into_unloaded_chunks: bool,
     pub anti_xray: AntiXrayConfig,
     pub entity_activation_range: EntityActivationConfig,
+    /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
+    pub spawner_nerfed_mobs_should_jump: bool,
+    /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None` / disabled).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     pub max_path_searches_per_tick: usize,
     pub max_stroll_starts_per_tick: usize,
 }
@@ -172,6 +192,8 @@ impl Default for WorldDefaultsConfig {
             prevent_moving_into_unloaded_chunks: false,
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
+            spawner_nerfed_mobs_should_jump: false,
+            inactive_mob_goal_selector_throttle_rate: None,
             max_path_searches_per_tick: AiBudget::default().max_path_searches,
             max_stroll_starts_per_tick: AiBudget::default().max_stroll_starts,
         }
@@ -192,6 +214,8 @@ pub struct WorldOverrideConfig {
     pub prevent_moving_into_unloaded_chunks: Option<bool>,
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
+    pub spawner_nerfed_mobs_should_jump: Option<bool>,
+    pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     pub max_path_searches_per_tick: Option<usize>,
     pub max_stroll_starts_per_tick: Option<usize>,
 }
@@ -227,6 +251,12 @@ impl WorldDefaultsConfig {
                 .anti_xray
                 .clone()
                 .unwrap_or_else(|| self.anti_xray.clone()),
+            spawner_nerfed_mobs_should_jump: ov
+                .spawner_nerfed_mobs_should_jump
+                .unwrap_or(self.spawner_nerfed_mobs_should_jump),
+            inactive_mob_goal_selector_throttle_rate: ov
+                .inactive_mob_goal_selector_throttle_rate
+                .or(self.inactive_mob_goal_selector_throttle_rate),
             max_path_searches_per_tick: ov
                 .max_path_searches_per_tick
                 .unwrap_or(self.max_path_searches_per_tick),
@@ -442,8 +472,16 @@ generator = "noise"
 seed = 123456789
 player_movement_check = false
 prevent_moving_into_unloaded_chunks = true
+spawner_nerfed_mobs_should_jump = true
+inactive_mob_goal_selector_throttle_rate = 4
 max_path_searches_per_tick = 7
 max_stroll_starts_per_tick = 80
+
+[world_defaults.entity_activation_range]
+raiders = 48
+water = 12
+ignore_spectators = true
+tick_inactive_villagers = false
 
 [world_defaults.anti_xray]
 enabled = true
@@ -455,6 +493,8 @@ view_distance = 5
 player_movement_check = true
 elytra_movement_check = false
 prevent_moving_into_unloaded_chunks = false
+spawner_nerfed_mobs_should_jump = false
+inactive_mob_goal_selector_throttle_rate = 2
 max_stroll_starts_per_tick = 0
 generator = "void"
 
@@ -484,6 +524,30 @@ max_y = 32
         assert!(overworld.prevent_moving_into_unloaded_chunks);
         assert!(!nether.prevent_moving_into_unloaded_chunks);
         assert!(!WorldDefaultsConfig::default().prevent_moving_into_unloaded_chunks);
+        assert!(overworld.spawner_nerfed_mobs_should_jump);
+        assert!(!nether.spawner_nerfed_mobs_should_jump);
+        assert!(!WorldDefaultsConfig::default().spawner_nerfed_mobs_should_jump);
+        assert_eq!(overworld.inactive_mob_goal_selector_throttle_rate, Some(4));
+        assert_eq!(nether.inactive_mob_goal_selector_throttle_rate, Some(2));
+        assert_eq!(
+            WorldDefaultsConfig::default().inactive_mob_goal_selector_throttle_rate,
+            None
+        );
+        assert_eq!(overworld.entity_activation_range.raiders, 48);
+        assert_eq!(overworld.entity_activation_range.water, 12);
+        assert!(overworld.entity_activation_range.ignore_spectators);
+        assert!(!overworld.entity_activation_range.tick_inactive_villagers);
+        let default_ear = EntityActivationConfig::default();
+        assert_eq!(default_ear.monsters, 32);
+        assert_eq!(default_ear.animals, 32);
+        assert_eq!(default_ear.raiders, 64);
+        assert_eq!(default_ear.villagers, 32);
+        assert_eq!(default_ear.water, 16);
+        assert_eq!(default_ear.flying_monsters, 32);
+        assert_eq!(default_ear.misc, 16);
+        assert_eq!(default_ear.items, 16);
+        assert!(!default_ear.ignore_spectators);
+        assert!(default_ear.tick_inactive_villagers);
         assert_eq!(
             overworld.ai_budget(),
             AiBudget {

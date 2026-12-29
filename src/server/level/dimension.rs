@@ -96,6 +96,10 @@ pub struct DimensionRuntime {
     /// Both Paper movement checks are enabled by default.
     pub disable_player_movement_check: bool,
     pub disable_elytra_movement_check: bool,
+    /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
+    pub spawner_nerfed_mobs_should_jump: bool,
+    /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None`).
+    pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).
     pub block_ticks: LevelTicks,
     /// Scheduled fluid ticks for this dimension (vanilla `fluidTicks`, cap 65536/tick).

@@ -457,6 +457,8 @@ pub struct MobNavigation {
     pub opened_doors: Vec<DoorVisit>,
     /// Bitmask of registration slots dynamically removed on this mob (`removeGoal` / `removeFreeWill`).
     pub(crate) removed_goal_slots: u16,
+    /// Paper `Mob.inactiveTickDisableCounter` for `inactiveMobGoalSelectorThrottleRate`.
+    pub(crate) inactive_goal_throttle_counter: u32,
     /// Active single-target steering request `(wanted_pos, speed_multiplier)` driven by `navigation.tick()`.
     pub(crate) direct_move: Option<(Vec3, f64)>,
 }

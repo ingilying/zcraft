@@ -3512,3 +3512,249 @@ async fn universal_anger_targets_bystanders_and_alerts_same_type_packs() {
         level.remove_entity(peer_mob);
     }
 }
+
+#[tokio::test]
+async fn spawner_nerfed_mobs_should_jump_floats_unaware_mobs_without_moving_no_ai() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -45.0, 2.5), None, None, true);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    // Build a 3-block-deep water pool (y = -48..-46) across x = 4..=12, z = 6..=10.
+    for x in 4..=12 {
+        for z in 6..=10 {
+            for y in -48..=-46 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+
+    let spawn_with_flags =
+        |level: &mut ServerLevel, id: i32, kind: MobKind, pos: Vec3, aware: bool, no_ai: bool| {
+            let seed = level.spawn_mob(kind, pos).unwrap();
+            let mut tag = level.entity_to_nbt(seed).unwrap();
+            level.remove_entity(seed);
+            tag.insert("Bukkit.Aware", zcraft::nbt::NbtTag::Byte(i8::from(aware)));
+            tag.insert("NoAI", zcraft::nbt::NbtTag::Byte(i8::from(no_ai)));
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+        };
+
+    // Default (spawner_nerfed_mobs_should_jump = false): unaware pig sinks instead of floating.
+    assert!(
+        !level
+            .dimensions
+            .get(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .spawner_nerfed_mobs_should_jump
+    );
+    let start_y = -47.2;
+    spawn_with_flags(
+        &mut level,
+        401,
+        MobKind::Pig,
+        Vec3::new(6.5, start_y, 8.5),
+        false,
+        false,
+    );
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    let default_unaware_y = level.entity_position(401).unwrap().y;
+    assert!(
+        default_unaware_y < start_y,
+        "default spawner_nerfed_mobs_should_jump=false should let unaware pig sink: y={default_unaware_y}"
+    );
+    level.remove_entity(401);
+
+    // Non-default (spawner_nerfed_mobs_should_jump = true):
+    // - unaware pig (registers FloatGoal) floats upward
+    // - NoAI pig stays frozen at exact start_y
+    // - unaware zombie (does NOT register FloatGoal in Paper) still sinks
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .runtime
+        .spawner_nerfed_mobs_should_jump = true;
+    spawn_with_flags(
+        &mut level,
+        402,
+        MobKind::Pig,
+        Vec3::new(6.5, start_y, 8.5),
+        false,
+        false,
+    );
+    spawn_with_flags(
+        &mut level,
+        403,
+        MobKind::Pig,
+        Vec3::new(8.5, start_y, 8.5),
+        false,
+        true,
+    );
+    spawn_with_flags(
+        &mut level,
+        404,
+        MobKind::Zombie,
+        Vec3::new(10.5, start_y, 8.5),
+        false,
+        false,
+    );
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    let floating_pig_y = level.entity_position(402).unwrap().y;
+    let no_ai_pig_y = level.entity_position(403).unwrap().y;
+    let unaware_zombie_y = level.entity_position(404).unwrap().y;
+    assert!(
+        floating_pig_y > default_unaware_y + 0.5,
+        "spawner_nerfed_mobs_should_jump=true should float unaware pig: floating={floating_pig_y} vs default={default_unaware_y}"
+    );
+    assert!(
+        (no_ai_pig_y - start_y).abs() < 1e-6,
+        "NoAI pig must stay completely frozen even when spawner_nerfed_mobs_should_jump=true: y={no_ai_pig_y}"
+    );
+    assert!(
+        unaware_zombie_y < start_y,
+        "unaware zombie without FloatGoal must still sink: y={unaware_zombie_y}"
+    );
+}
+
+#[tokio::test]
+async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Survivor").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    for cx in 0..=4 {
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::new(cx, 0))
+            .await
+            .unwrap();
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+
+    // 1. Default throttle_rate = None: inactive pig starts RandomStroll (slot 4) on 3rd inactive tick.
+    assert_eq!(
+        level
+            .dimensions
+            .get(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .inactive_mob_goal_selector_throttle_rate,
+        None
+    );
+    let pig_unthrottled = level
+        .spawn_mob(MobKind::Pig, Vec3::new(60.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(pig_unthrottled, false);
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_slot_running(pig_unthrottled, 4),
+        "unthrottled inactive pig should start RandomStroll on 3rd inactive tick"
+    );
+    level.remove_entity(pig_unthrottled);
+
+    // 2. Non-default throttle_rate = Some(3): inactive ticks 3, 6, 9 have counter 2, 5, 8 (all % 3 != 0),
+    //    so goalSelector is throttled while targetSelector still runs on the 3rd inactive tick.
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .runtime
+        .inactive_mob_goal_selector_throttle_rate = Some(3);
+    let pig_throttled = level
+        .spawn_mob(MobKind::Pig, Vec3::new(60.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(pig_throttled, false);
+    let zombie_throttled = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(34.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(zombie_throttled, false);
+    assert!(level.hurt(zombie_throttled, Some(1), DamageKind::Melee, 1.0));
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_slot_running(pig_throttled, 4),
+        "throttled inactive pig must skip goalSelector on counter=2 (2 % 3 != 0)"
+    );
+    assert_eq!(
+        level.mob_target(zombie_throttled),
+        Some(Some(1)),
+        "inactive_mob_goal_selector_throttle_rate must NOT throttle targetSelector"
+    );
+    level.remove_entity(pig_throttled);
+    level.remove_entity(zombie_throttled);
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .runtime
+        .inactive_mob_goal_selector_throttle_rate = None;
+
+    // 3. tick_inactive_villagers: false skips inactive villager goalSelector (RandomStroll = slot 0)
+    //    while still allowing baby aging; true (default) ticks villager goalSelector normally.
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .entity_activation
+        .tick_inactive_villagers = false;
+    let villager_paused = level
+        .spawn_mob(MobKind::Villager, Vec3::new(60.5, -48.0, 8.5))
+        .unwrap();
+    level.set_entity_active(villager_paused, false);
+    let baby_villager = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Villager,
+            Vec3::new(62.5, -48.0, 8.5),
+        )
+        .unwrap();
+    let mut baby_tag = level.entity_to_nbt(baby_villager).unwrap();
+    level.remove_entity(baby_villager);
+    baby_tag.insert("Age", zcraft::nbt::NbtTag::Int(-2));
+    assert!(level.spawn_entity_from_nbt(778, &baby_tag));
+    level.set_entity_active(778, false);
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_slot_running(villager_paused, 0),
+        "tick_inactive_villagers=false must suppress inactive villager goalSelector"
+    );
+    assert_eq!(
+        level.mob_is_baby(778),
+        Some(false),
+        "baby villager aging still runs via AgeableMob.inactiveTick when tick_inactive_villagers=false"
+    );
+
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .entity_activation
+        .tick_inactive_villagers = true;
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_slot_running(villager_paused, 0),
+        "tick_inactive_villagers=true must tick inactive villager goalSelector"
+    );
+}
