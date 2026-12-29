@@ -134,6 +134,10 @@ impl ServerLevel {
                 ident.uuid = uuid;
             }
         }
+        if tag.get_string("id") == Some("minecraft:ender_dragon") {
+            self.next_entity_id
+                .fetch_max(id.saturating_add(9), std::sync::atomic::Ordering::Relaxed);
+        }
         self.entities.spawn_builder(id, uuid, &mut builder);
         true
     }

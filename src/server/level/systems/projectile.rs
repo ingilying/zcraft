@@ -79,7 +79,10 @@ impl LivingTargets {
     pub(in crate::server::level) fn collect(entities: &EntityStore) -> Self {
         let mut grid = Self::default();
         for (seq, (handle, tf, col)) in entities
-            .query::<hecs::With<(hecs::Entity, &Transform, &Collider), &LivingStats>>()
+            .query::<hecs::Without<
+                hecs::With<(hecs::Entity, &Transform, &Collider), &LivingStats>,
+                &crate::entity::DragonState,
+            >>()
             .iter()
             .enumerate()
         {

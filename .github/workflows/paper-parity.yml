@@ -98,7 +98,7 @@ jobs:
         if: ${{ inputs.run_dedicated_server || inputs.run_ai_probe }}
         run: |
           python3 tools/check_ai_parity.py
-          cargo test --locked --lib -- goal_selector_replays_patched_paper follow_ranges_match_patched_paper
+          cargo test --locked --lib -- goal_selector_replays_patched_paper follow_ranges_match_patched_paper mob_registry_matches_patched_paper
 
       - name: Compare dedicated Paper server snapshots
         if: ${{ inputs.run_dedicated_server }}

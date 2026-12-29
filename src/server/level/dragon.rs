@@ -8,13 +8,13 @@ use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, Identifier, Vec3};
 use crate::entity::{
-    DragonPhase, EndCrystalState, EntityId, EntityIdentity, GameMode, LivingStats, PlayerState,
-    Transform,
+    DragonPhase, DragonState, EndCrystalState, EntityId, EntityIdentity, GameMode, LivingStats,
+    MobKind, PlayerState, Transform,
 };
 use crate::protocol::entity_data::{DATA_DRAGON_PHASE, EntityDataValue, encode_set_entity_data};
 use crate::protocol::packets::{
     encode_add_entity, encode_boss_event_add, encode_boss_event_progress, encode_boss_event_remove,
-    encode_entity_position_sync, encode_remove_entities, ids,
+    encode_remove_entities, ids,
 };
 use crate::world::DIM_THE_END;
 use crate::world::nether_end_gen::end_pillar_specs;
@@ -29,48 +29,49 @@ impl ServerLevel {
             return;
         }
         let regs = GameRegistries::global();
-        let dragon_type_id = Identifier::parse("minecraft:ender_dragon")
-            .ok()
-            .and_then(|id| regs.entity_types.id_of(&id))
-            .unwrap_or(0) as i32;
         let crystal_type_id = Identifier::parse("minecraft:end_crystal")
             .ok()
             .and_then(|id| regs.entity_types.id_of(&id))
             .unwrap_or(0) as i32;
 
-        let dragon_id = self.next_entity_id.fetch_add(9, Ordering::Relaxed);
+        // Adopt an existing loaded dragon in `the_end` (e.g., restored from chunk NBT) instead
+        // of duplicating it; otherwise spawn a unified `EntityStore` dragon entity.
+        let existing = self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &LivingStats, &DragonState)>()
+            .iter()
+            .find(|(ident, _, living, _)| ident.dimension == DIM_THE_END && !living.dead)
+            .map(|(ident, tf, living, dragon)| {
+                (ident.id, tf.position, living.health, dragon.phase)
+            });
+
+        let dragon_id = if let Some((id, pos, health, phase)) = existing {
+            self.dragon_fight.pos = pos;
+            self.dragon_fight.health = health;
+            self.dragon_fight.phase = if phase == DragonPhase::Hovering {
+                DragonPhase::HoldingPattern
+            } else {
+                phase
+            };
+            if let Some(state) = self.entities.query_one_mut::<&mut DragonState>(id) {
+                state.phase = self.dragon_fight.phase;
+            }
+            id
+        } else {
+            let dragon_kind =
+                MobKind::by_name("minecraft:ender_dragon").expect("ender_dragon MobKind");
+            self.dragon_fight.health = crate::entity::ENDER_DRAGON_MAX_HEALTH;
+            self.dragon_fight.phase = DragonPhase::HoldingPattern;
+            let phase = self.dragon_fight.phase;
+            self.insert_mob(DIM_THE_END, dragon_kind, self.dragon_fight.pos, |builder| {
+                if let Some(state) = builder.get_mut::<&mut DragonState>() {
+                    state.phase = phase;
+                }
+            })
+        };
         self.dragon_fight.dragon_entity_id = Some(dragon_id);
         self.dragon_fight.active = true;
-        self.dragon_fight.health = crate::entity::ENDER_DRAGON_MAX_HEALTH;
-        self.dragon_fight.phase = DragonPhase::HoldingPattern;
         self.dragon_fight.crystals.clear();
-
-        self.broadcast_in_dimension(
-            DIM_THE_END,
-            OutboundPacket::new(
-                ids::PLAY_CB_ADD_ENTITY,
-                encode_add_entity(
-                    dragon_id,
-                    Uuid::new_v4(),
-                    dragon_type_id,
-                    self.dragon_fight.pos,
-                    0.0,
-                    0.0,
-                ),
-            ),
-        );
-        if let Ok(meta) = encode_set_entity_data(
-            dragon_id,
-            &[(
-                DATA_DRAGON_PHASE,
-                EntityDataValue::VarInt(self.dragon_fight.phase as i32),
-            )],
-        ) {
-            self.broadcast_in_dimension(
-                DIM_THE_END,
-                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, meta),
-            );
-        }
 
         let pillars = end_pillar_specs(self.level_data.seed);
         for &(px, pz, _, top_y) in &pillars {
@@ -167,14 +168,20 @@ impl ServerLevel {
         let prev_phase = self.dragon_fight.phase;
         let (new_pos, yaw, healed) = self.dragon_fight.tick_step(nearest);
         if let Some(dragon_id) = self.dragon_fight.dragon_entity_id {
-            self.broadcast_in_dimension(
-                DIM_THE_END,
-                OutboundPacket::new(
-                    ids::PLAY_CB_ENTITY_POSITION_SYNC,
-                    encode_entity_position_sync(dragon_id, new_pos, yaw, 0.0, false),
-                ),
-            );
-            if self.dragon_fight.phase != prev_phase
+            self.entities
+                .set_transform(dragon_id, new_pos, Some(yaw), Some(0.0), false);
+            if let Some(living) = self.entities.query_one_mut::<&mut LivingStats>(dragon_id) {
+                living.health = self.dragon_fight.health;
+            }
+            let stored_changed = self
+                .entities
+                .query_one_mut::<&mut DragonState>(dragon_id)
+                .is_some_and(|state| {
+                    let changed = state.phase != self.dragon_fight.phase;
+                    state.phase = self.dragon_fight.phase;
+                    changed
+                });
+            if (self.dragon_fight.phase != prev_phase || stored_changed)
                 && let Ok(meta) = encode_set_entity_data(
                     dragon_id,
                     &[(
@@ -183,8 +190,10 @@ impl ServerLevel {
                     )],
                 )
             {
-                self.broadcast_in_dimension(
+                self.broadcast_to_observers(
                     DIM_THE_END,
+                    dragon_id,
+                    false,
                     OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, meta),
                 );
             }
@@ -203,50 +212,18 @@ impl ServerLevel {
         }
     }
 
-    /// Sends `AddEntity` (and current `DATA_DRAGON_PHASE`) for the active Ender Dragon and all
-    /// alive End Crystals to a player who just joined or teleported into `minecraft:the_end`.
+    /// Sends `AddEntity` for all alive End Crystals to a player who just joined or teleported
+    /// into `minecraft:the_end` (the Ender Dragon entity itself is synced via `SpatialEntityTracker`).
     pub(super) fn sync_dragon_fight_to_player(&self, player_id: EntityId) {
         if !self.dragon_fight.active || self.level_data.dragon_killed {
             return;
         }
         let regs = GameRegistries::global();
-        let dragon_type_id = Identifier::parse("minecraft:ender_dragon")
-            .ok()
-            .and_then(|id| regs.entity_types.id_of(&id))
-            .unwrap_or(0) as i32;
         let crystal_type_id = Identifier::parse("minecraft:end_crystal")
             .ok()
             .and_then(|id| regs.entity_types.id_of(&id))
             .unwrap_or(0) as i32;
 
-        if let Some(dragon_id) = self.dragon_fight.dragon_entity_id {
-            self.send_to(
-                player_id,
-                OutboundPacket::new(
-                    ids::PLAY_CB_ADD_ENTITY,
-                    encode_add_entity(
-                        dragon_id,
-                        Uuid::new_v4(),
-                        dragon_type_id,
-                        self.dragon_fight.pos,
-                        0.0,
-                        0.0,
-                    ),
-                ),
-            );
-            if let Ok(meta) = encode_set_entity_data(
-                dragon_id,
-                &[(
-                    DATA_DRAGON_PHASE,
-                    EntityDataValue::VarInt(self.dragon_fight.phase as i32),
-                )],
-            ) {
-                self.send_to(
-                    player_id,
-                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, meta),
-                );
-            }
-        }
         for c in &self.dragon_fight.crystals {
             if c.alive {
                 self.send_to(
@@ -305,6 +282,11 @@ impl ServerLevel {
             return false;
         }
         self.dragon_fight.health = (self.dragon_fight.health - amount).max(0.0);
+        if let Some(dragon_id) = self.dragon_fight.dragon_entity_id
+            && let Some(living) = self.entities.query_one_mut::<&mut LivingStats>(dragon_id)
+        {
+            living.health = self.dragon_fight.health;
+        }
 
         if self.dragon_fight.health > 0.0 {
             let pkt = OutboundPacket::new(
@@ -326,13 +308,8 @@ impl ServerLevel {
         self.dragon_fight.active = false;
         self.dragon_fight.phase = DragonPhase::Dying;
         if let Some(dragon_id) = self.dragon_fight.dragon_entity_id.take() {
-            self.broadcast_in_dimension(
-                DIM_THE_END,
-                OutboundPacket::new(
-                    ids::PLAY_CB_REMOVE_ENTITIES,
-                    encode_remove_entities(&[dragon_id]),
-                ),
-            );
+            self.entities.despawn(dragon_id);
+            self.untrack_and_notify_removed(DIM_THE_END, &[dragon_id]);
         }
         let remove_bar = OutboundPacket::new(
             ids::PLAY_CB_BOSS_EVENT,

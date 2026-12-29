@@ -69,7 +69,9 @@ impl ServerLevel {
             .entities
             .query_mut::<(&EntityIdentity, &Transform, &mut MobCore)>()
         {
-            if mob.persistence_required {
+            if mob.persistence_required
+                || mob.mob_kind.entity_type_name() == "minecraft:ender_dragon"
+            {
                 continue;
             }
             let Some(players) = players_by_dim.get(&ident.dimension) else {

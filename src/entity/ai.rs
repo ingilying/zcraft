@@ -74,6 +74,8 @@ pub enum MobKind {
     Guardian,
     Phantom,
     Witch,
+    Giant,
+    Illusioner,
     Generic(EggSpecies),
 }
 
@@ -113,13 +115,19 @@ impl MobKind {
         )
     }
 
-    pub(super) fn from_saved_name(name: &str) -> Option<Self> {
-        Self::from_name(name).or_else(|| {
+    pub fn by_name(name: &str) -> Option<Self> {
+        let normalized = name.to_ascii_lowercase();
+        let bare = normalized.trim_start_matches("minecraft:");
+        Self::from_name(bare).or_else(|| {
             SPAWN_EGGS
                 .iter()
-                .position(|spec| spec.entity == name)
+                .position(|spec| spec.entity.trim_start_matches("minecraft:") == bare)
                 .map(|i| Self::Generic(EggSpecies(i as u8)))
         })
+    }
+
+    pub(super) fn from_saved_name(name: &str) -> Option<Self> {
+        Self::by_name(name)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -151,6 +159,8 @@ impl MobKind {
             "guardian" => Some(Self::Guardian),
             "phantom" => Some(Self::Phantom),
             "witch" => Some(Self::Witch),
+            "giant" => Some(Self::Giant),
+            "illusioner" => Some(Self::Illusioner),
             _ => None,
         }
     }
@@ -196,6 +206,8 @@ impl MobKind {
             Self::Guardian => "minecraft:guardian",
             Self::Phantom => "minecraft:phantom",
             Self::Witch => "minecraft:witch",
+            Self::Giant => "minecraft:giant",
+            Self::Illusioner => "minecraft:illusioner",
         }
     }
 
@@ -228,7 +240,9 @@ impl MobKind {
             | Self::Drowned
             | Self::Guardian
             | Self::Phantom
-            | Self::Witch => MobCategory::Monster,
+            | Self::Witch
+            | Self::Giant
+            | Self::Illusioner => MobCategory::Monster,
         }
     }
 
@@ -259,8 +273,9 @@ impl MobKind {
             Self::Spider | Self::Piglin => 16.0,
             Self::Witch => 26.0,
             Self::Guardian => 30.0,
+            Self::Illusioner => 32.0,
             Self::Enderman => 40.0,
-            Self::IronGolem => 100.0,
+            Self::IronGolem | Self::Giant => 100.0,
             Self::Villager
             | Self::Zombie
             | Self::ZombieVillager
@@ -326,7 +341,9 @@ impl MobKind {
             | Self::Drowned
             | Self::Guardian
             | Self::Phantom
-            | Self::Witch => 0.14,
+            | Self::Witch
+            | Self::Giant
+            | Self::Illusioner => 0.14,
             Self::Endermite | Self::MagmaCube | Self::IronGolem => 0.13,
             Self::Pig
             | Self::Cow
@@ -342,9 +359,10 @@ impl MobKind {
     pub fn attack_damage(self) -> f32 {
         match self {
             Self::Generic(species) => species.spec().damage,
+            Self::Giant => 50.0,
             Self::IronGolem => 15.0,
             Self::WitherSkeleton => 4.0,
-            Self::Skeleton => 2.0,
+            Self::Skeleton | Self::Illusioner => 2.0,
             Self::Enderman => 7.0,
             Self::Guardian => 6.0,
             Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
@@ -371,12 +389,13 @@ impl MobKind {
             Self::Wolf => (0.3, 0.85),
             Self::Cat => (0.3, 0.7),
             Self::IronGolem => (0.7, 2.7),
+            Self::Giant => (1.8, 12.0),
             Self::Ghast => (2.0, 4.0),
             Self::WitherSkeleton => (0.35, 2.4),
             Self::MagmaCube => (0.26, 0.52),
             Self::Guardian => (0.425, 0.85),
             Self::Phantom => (0.45, 0.5),
-            Self::Villager | Self::Witch => (0.3, 1.95),
+            Self::Villager | Self::Witch | Self::Illusioner => (0.3, 1.95),
             Self::Skeleton => (0.3, 1.99),
             Self::Zombie
             | Self::ZombieVillager
@@ -418,10 +437,14 @@ impl MobKind {
             "minecraft:ender_dragon" => 6.8,
             "minecraft:enderman" => 2.55,
             "minecraft:endermite" => 0.13,
-            "minecraft:evoker" | "minecraft:pillager" | "minecraft:vindicator" => 1.6575,
+            "minecraft:evoker"
+            | "minecraft:illusioner"
+            | "minecraft:pillager"
+            | "minecraft:vindicator" => 1.6575,
             "minecraft:fox" => 0.4,
             "minecraft:frog" => 0.425,
             "minecraft:ghast" | "minecraft:happy_ghast" => 2.6,
+            "minecraft:giant" => 10.44,
             "minecraft:glow_squid" => 0.4,
             "minecraft:goat" => 1.105,
             "minecraft:guardian" => 0.425,
@@ -551,6 +574,7 @@ impl MobKind {
                     | "minecraft:cat"
                     | "minecraft:chicken"
                     | "minecraft:copper_golem"
+                    | "minecraft:ender_dragon"
                     | "minecraft:ghast"
                     | "minecraft:happy_ghast"
                     | "minecraft:iron_golem"
@@ -687,7 +711,9 @@ impl TargetGoal {
         const PIGLIN: GoalDefinition<TargetGoal> = Nearest(Piglin).register(3);
         const HOSTILE: GoalDefinition<TargetGoal> = Nearest(Hostile).register(3);
         match kind {
-            MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned => {
+            MobKind::Giant => &[],
+            MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
+            MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => {
                 &[HURT, PLAYER, VILLAGER, GOLEM]
             }
             MobKind::Skeleton | MobKind::Spider => &[HURT, PLAYER, GOLEM],
@@ -854,6 +880,8 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
+        MobKind::Giant => &[],
+        MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
@@ -885,7 +913,9 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
         ],
-        MobKind::Ghast | MobKind::Witch => &[MobGoal::RangedBow, MobGoal::RandomStroll],
+        MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
+            &[MobGoal::RangedBow, MobGoal::RandomStroll]
+        }
         MobKind::Creeper => &[MobGoal::CreeperSwell, MobGoal::RandomStroll],
         MobKind::Enderman => &[
             MobGoal::EndermanAnger,
@@ -1282,12 +1312,65 @@ mod tests {
             let (name, range) = row.split_once(' ').unwrap();
             let expected = range.parse::<f64>().unwrap();
             assert_eq!(MobKind::base_follow_range(name), expected, "{name}");
-            if let Some(kind) = MobKind::from_saved_name(name) {
-                assert_eq!(kind.follow_range(), expected, "{name}");
-            } else {
-                assert!(matches!(name, "minecraft:giant" | "minecraft:illusioner"));
-            }
+            let kind = MobKind::by_name(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(kind.follow_range(), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn mob_registry_matches_patched_paper() {
+        let registry = include_str!("../../tests/fixtures/ai/mob_registry.txt");
+        assert_eq!(registry.lines().count(), 90);
+        for row in registry.lines() {
+            let cols: Vec<&str> = row.split('\t').collect();
+            assert_eq!(cols.len(), 15, "{row}");
+            let id = cols[0];
+            let kind = MobKind::by_name(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(kind.entity_type_name(), id);
+            assert_eq!(
+                MobKind::by_name(id.trim_start_matches("minecraft:")),
+                Some(kind)
+            );
+
+            let width = cols[2].parse::<f64>().unwrap();
+            let height = cols[3].parse::<f64>().unwrap();
+            let eye = cols[4].parse::<f64>().unwrap();
+            let spawn_w = cols[5].parse::<f64>().unwrap();
+            let spawn_h = cols[6].parse::<f64>().unwrap();
+            let max_health = cols[10].parse::<f32>().unwrap();
+            let follow_range = cols[13].parse::<f64>().unwrap();
+            let kb_resist = cols[14].parse::<f32>().unwrap();
+
+            let (half_w, h) = kind.dimensions();
+            assert!((half_w * 2.0 - width).abs() < 1e-5, "{id} width");
+            assert!((h - height).abs() < 1e-5, "{id} height");
+            assert!((kind.eye_height() - eye).abs() < 1e-5, "{id} eye_height");
+
+            let (spawn_half_w, spawn_height) = kind.spawn_dimensions();
+            assert!((spawn_half_w * 2.0 - spawn_w).abs() < 1e-4, "{id} spawn_w");
+            assert!((spawn_height - spawn_h).abs() < 1e-4, "{id} spawn_h");
+
+            // Cube mobs apply size=1 (health = 1.0) on spawn over Monster's base 20.0.
+            let expected_health = if matches!(id, "minecraft:slime" | "minecraft:magma_cube") {
+                1.0
+            } else {
+                max_health
+            };
+            assert!(
+                (kind.max_health() - expected_health).abs() < 1e-4,
+                "{id} max_health"
+            );
+            assert_eq!(kind.follow_range(), follow_range, "{id} follow_range");
+            assert!(
+                (kind.knockback_resistance() - kb_resist).abs() < 1e-5,
+                "{id} knockback_resistance"
+            );
+        }
+        assert!(goals_for_mob(MobKind::Giant).is_empty());
+        assert!(TargetGoal::registrations(MobKind::Giant).is_empty());
+        let dragon = MobKind::by_name("minecraft:ender_dragon").unwrap();
+        assert!(goals_for_mob(dragon).is_empty());
+        assert!(TargetGoal::registrations(dragon).is_empty());
     }
 
     #[test]

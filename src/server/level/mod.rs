@@ -2001,6 +2001,15 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Byte(mob.synced_flags()),
             ));
         }
+        if let Some(dragon) = self
+            .entities
+            .get_comp::<crate::entity::DragonState>(target_id)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_DRAGON_PHASE,
+                crate::protocol::entity_data::EntityDataValue::VarInt(dragon.phase as i32),
+            ));
+        }
         if let Some(size) = self
             .entities
             .get_comp::<crate::entity::components::CubeSize>(target_id)

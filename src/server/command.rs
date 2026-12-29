@@ -818,15 +818,11 @@ async fn handle_setblock(level: &mut ServerLevel, entity_id: EntityId, args: &[&
 
 fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     let Some(&mob_str) = args.first() else {
-        send_reply(level, entity_id, "Usage: /summon <pig|cow|sheep|zombie>");
+        send_reply(level, entity_id, "Usage: /summon <entity_type>");
         return;
     };
-    let Some(mob_kind) = MobKind::from_name(mob_str) else {
-        send_reply(
-            level,
-            entity_id,
-            &format!("Unknown mob: {mob_str}. Supported: pig, cow, sheep, zombie"),
-        );
+    let Some(mob_kind) = MobKind::by_name(mob_str) else {
+        send_reply(level, entity_id, &format!("Unknown mob: {mob_str}"));
         return;
     };
     let Some((dim, pos)) = level

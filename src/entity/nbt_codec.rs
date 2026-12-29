@@ -152,6 +152,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(size) = entity.get::<&CubeSize>() {
         tag.insert("Size", NbtTag::Int(i32::from(size.0) - 1));
     }
+    if let Some(dragon) = entity.get::<&super::DragonState>() {
+        tag.insert("DragonPhase", NbtTag::Int(dragon.phase as i32));
+    }
     if let Some(core) = entity.get::<&MobCore>() {
         if let Some(fish) = entity.get::<&super::aquatic::AquaticMob>() {
             fish.save(core.mob_kind, &mut tag);
@@ -286,6 +289,11 @@ pub fn entity_from_nbt(
         && let Some(sheared) = tag.get_byte("Sheared")
     {
         sheep.sheared = sheared != 0;
+    }
+    if let Some(dragon) = out.get_mut::<&mut super::DragonState>()
+        && let Some(phase_id) = tag.get_int("DragonPhase")
+    {
+        dragon.phase = super::DragonPhase::from_id(phase_id);
     }
     let mut is_baby = false;
     if let Some(age) = out.get_mut::<&mut Ageable>() {

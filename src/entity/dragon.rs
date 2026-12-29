@@ -22,13 +22,49 @@ pub enum DragonPhase {
     Takeoff = 4,
     SittingFlaming = 5,
     SittingScanning = 6,
+    SittingAttacking = 7,
     ChargingPlayer = 8,
     Dying = 9,
+    Hovering = 10,
 }
 
 impl DragonPhase {
     pub const fn is_sitting(self) -> bool {
-        matches!(self, Self::SittingFlaming | Self::SittingScanning)
+        matches!(
+            self,
+            Self::SittingFlaming | Self::SittingScanning | Self::SittingAttacking
+        )
+    }
+
+    pub const fn from_id(id: i32) -> Self {
+        match id {
+            0 => Self::HoldingPattern,
+            1 => Self::StrafePlayer,
+            2 => Self::LandingApproach,
+            3 => Self::Landing,
+            4 => Self::Takeoff,
+            5 => Self::SittingFlaming,
+            6 => Self::SittingScanning,
+            7 => Self::SittingAttacking,
+            8 => Self::ChargingPlayer,
+            9 => Self::Dying,
+            10 => Self::Hovering,
+            _ => Self::HoldingPattern,
+        }
+    }
+}
+
+/// Persistent phase state attached to `minecraft:ender_dragon` entities in `EntityStore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragonState {
+    pub phase: DragonPhase,
+}
+
+impl Default for DragonState {
+    fn default() -> Self {
+        Self {
+            phase: DragonPhase::Hovering,
+        }
     }
 }
 
@@ -170,7 +206,7 @@ impl EnderDragonFight {
                     self.phase_ticks = 0;
                 }
             }
-            DragonPhase::SittingScanning => {
+            DragonPhase::SittingScanning | DragonPhase::SittingAttacking => {
                 self.pos = Vec3::new(0.5, 67.0, 0.5);
                 if self.phase_ticks >= 40 {
                     self.phase = DragonPhase::Takeoff;
@@ -184,7 +220,7 @@ impl EnderDragonFight {
                     self.phase_ticks = 0;
                 }
             }
-            DragonPhase::Dying => {}
+            DragonPhase::Dying | DragonPhase::Hovering => {}
         }
 
         let dx = self.pos.x - prev.x;

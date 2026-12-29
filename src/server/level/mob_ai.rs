@@ -705,15 +705,20 @@ impl ServerLevel {
         Some(self.insert_mob(dim_id, mob_kind, position, initialize))
     }
 
-    // New spawns check the cap first. A conversion already owns a chunk slot.
-    fn insert_mob(
+    // New spawns check the cap first. A conversion or boss fight already owns its slot.
+    pub(super) fn insert_mob(
         &mut self,
         dim_id: &str,
         mob_kind: MobKind,
         position: Vec3,
         initialize: impl FnOnce(&mut hecs::EntityBuilder),
     ) -> EntityId {
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let span = if mob_kind.entity_type_name() == "minecraft:ender_dragon" {
+            9
+        } else {
+            1
+        };
+        let id = self.next_entity_id.fetch_add(span, Ordering::Relaxed);
         let uuid = Uuid::new_v4();
         let frog_variant = (mob_kind.entity_type_name() == "minecraft:frog")
             .then(|| self.frog_variant(dim_id, position.block_pos()));
@@ -773,7 +778,7 @@ impl ServerLevel {
             return true;
         }
         if let Some(core) = self.entities.query_one_mut::<&mut MobCore>(id)
-            && core.mob_kind == MobKind::Skeleton
+            && matches!(core.mob_kind, MobKind::Skeleton | MobKind::Illusioner)
         {
             // reassessWeaponGoal removes the old registration immediately. Its
             // replacement can start only on the next full selector pass.
@@ -1165,6 +1170,9 @@ impl ServerLevel {
                 continue;
             }
             let goals = goals_for_mob(mob_kind);
+            if mob_kind.entity_type_name() == "minecraft:ender_dragon" {
+                continue;
+            }
 
             // Enderman water-avoidance teleport (triggers in water even when idle/not aggroed)
             if mob_kind == MobKind::Enderman {
@@ -1188,10 +1196,11 @@ impl ServerLevel {
             };
 
             let can_target = match mob_kind {
+                MobKind::Giant => false,
                 MobKind::IronGolem => true,
                 MobKind::Wolf => owner_uuid.is_none() && angry_ticks > 0,
                 MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
-                _ => mob_kind.is_hostile(),
+                _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
             let range = mob_kind.follow_range();
             let path_radius = range as i32 + 2;
@@ -1347,7 +1356,8 @@ impl ServerLevel {
                     needs_repath = true;
                 }
             }
-            let skeleton_uses_bow = mob_kind == MobKind::Skeleton && holds_bow;
+            let skeleton_uses_bow =
+                matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) && holds_bow;
             let combat_goal = if nearest.is_some() {
                 Some(match mob_kind {
                     MobKind::Creeper => MobGoal::CreeperSwell,
@@ -2333,7 +2343,7 @@ impl ServerLevel {
     ) -> bool {
         let mob_kind = body_spec.kind;
         let Some(target_pos) = target_pos else {
-            if mob_kind == MobKind::Skeleton
+            if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner)
                 && let Some(ranged) = self
                     .entities
                     .query_one_mut::<&mut SkeletonRangedState>(mob_id)
@@ -2357,7 +2367,7 @@ impl ServerLevel {
             .entities
             .query_one_mut::<&mut SkeletonRangedState>(mob_id)
             .is_some_and(|r| {
-                if mob_kind == MobKind::Skeleton {
+                if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
                     r.bow_see_ticks = if visible {
                         r.bow_see_ticks.saturating_add(1).min(20)
                     } else {
@@ -2408,7 +2418,7 @@ impl ServerLevel {
             };
             ranged_shots.push((dim_id.to_owned(), mob_id, origin, vel, proj_kind));
         }
-        if visible && mob_kind == MobKind::Skeleton {
+        if visible && matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
             let see_ticks = self
                 .entities
                 .get_comp::<SkeletonRangedState>(mob_id)

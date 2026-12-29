@@ -29,7 +29,9 @@ pub use components::{
     PrimedTntBundle, ProjectileBundle, SheepState, SkeletonRangedState, Tameable, VehicleBundle,
     Velocity, VillagerState, build_mob_entity, entity_blocks_building,
 };
-pub use dragon::{DragonPhase, ENDER_DRAGON_MAX_HEALTH, EndCrystalState, EnderDragonFight};
+pub use dragon::{
+    DragonPhase, DragonState, ENDER_DRAGON_MAX_HEALTH, EndCrystalState, EnderDragonFight,
+};
 pub use effect::{ActiveEffect, effect_amplifier, has_effect};
 pub use inventory::{HOTBAR_START, Inventory, OFFHAND_SLOT, PLAYER_INVENTORY_SLOTS, click_type};
 pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};

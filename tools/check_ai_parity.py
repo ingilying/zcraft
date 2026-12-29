@@ -50,6 +50,7 @@ def paper_mobs(inspect):
         name = ids[key]
         brain = False
         chain = []
+        has_goal = False
         while kind not in ("Mob", "LivingEntity", "Entity"):
             outer = kind.split(".")[0]
             simple = kind.split(".")[-1]
@@ -57,17 +58,23 @@ def paper_mobs(inspect):
             chain.append(kind)
             source = files[outer][0].read_text()
             brain |= bool(re.search(r"\bBrain<\w+>\s+makeBrain\(", source))
+            has_goal |= bool(re.search(r"\b(?:goalSelector|targetSelector)\.addGoal\(", source))
             parent = re.search(rf"\bclass {simple}\b(?:<[^\n]+?>)?\s+extends (\w+)", source)
             check(parent, f"Missing superclass for {kind}")
             kind = parent[1]
         if kind == "Mob":
             check(name not in mobs, f"Duplicate mob {name}")
             check(f"{chain[0]}::new" in builder, f"Review changed factory for {name}")
-            mobs[name] = (files[chain[0]][0].relative_to(ROOT), brain)
+            mobs[name] = (files[chain[0]][0].relative_to(ROOT), brain, has_goal)
             if inspect == name:
                 show_hooks([files[cls][0] for cls in chain])
     check(not inspect or inspect in mobs, f"Unknown mob {inspect}")
-    return mobs
+    no_goal_or_brain = {name for name, (_, brain, has_goal) in mobs.items() if not brain and not has_goal}
+    check(
+        no_goal_or_brain == {"bat", "ender_dragon", "giant"},
+        f"Unexpected species without addGoal or makeBrain: {sorted(no_goal_or_brain)}",
+    )
+    return {name: (path, brain) for name, (path, brain, _) in mobs.items()}
 
 
 def check_matrix(inspect):
@@ -103,6 +110,7 @@ def check_matrix(inspect):
             check(target.startswith("https://") or (ROOT / "docs" / target).is_file(),
                   f"Broken evidence link for {name}")
     check(seen == mobs.keys(), f"Missing mobs {sorted(mobs.keys() - seen)}")
+    check(seen == (eggs | named), f"Missing Rust entries {sorted(seen - eggs - named)}")
     plan = (ROOT / "docs/AI_PARITY_PLAN.md").read_text()
     totals = {k: int(v) for k, v in re.findall(r"^\| (A\d+) [^|]+\| (\d+) \|", plan, re.M)}
     check(totals == batches, f"Plan counts differ from {batches}")
@@ -125,6 +133,14 @@ def check_trace():
         check(ranges.read_text() == (ROOT / "tests/fixtures/ai/follow_ranges.txt").read_text(),
               "Paper base follow ranges changed")
         print(f"Paper base follow ranges verified ({len(ranges.read_text().splitlines())} types)")
+        registry = Path(work) / "mob_registry.txt"
+        subprocess.run(
+            ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiMobRegistry.java", registry],
+            cwd=work, check=True, timeout=90,
+        )
+        check(registry.read_text() == (ROOT / "tests/fixtures/ai/mob_registry.txt").read_text(),
+              "Paper mob registry snapshot changed")
+        print(f"Paper mob registry verified ({len(registry.read_text().splitlines())} types)")
         for name, args in [("goal_selector", []), ("paired_selectors", ["paired"])]:
             output = subprocess.check_output(
                 ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiGoalTrace.java", *args],

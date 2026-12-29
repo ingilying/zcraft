@@ -1777,3 +1777,105 @@ async fn remembered_target_cannot_be_hit_through_a_pane() {
     level.tick().await;
     assert!(level.entity_health(1).unwrap() < 20.0);
 }
+
+#[tokio::test]
+async fn giant_summon_has_no_goals_and_does_not_chase_or_stroll() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Summoner").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(3.5, -48.0, 8.5), None, None, true);
+
+    // Giant is 3.6 blocks wide (half-width 1.8), so place 3 blocks away to avoid entity push overlap.
+    let start = Vec3::new(6.5, -48.0, 8.5);
+    let giant = level.spawn_mob(MobKind::Giant, start).unwrap();
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(giant), Some(None));
+    assert_eq!(level.entity_health(1), Some(20.0));
+    let after = level.entity_position(giant).unwrap();
+    assert!((after.x - start.x).abs() < 1e-6);
+    assert!((after.z - start.z).abs() < 1e-6);
+
+    // Hurt retaliation also stays inert because Giant registers no HurtByTargetGoal.
+    assert!(level.hurt(giant, Some(1), zcraft::api::DamageKind::Melee, 4.0));
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(giant), Some(None));
+    assert_eq!(level.entity_health(1), Some(20.0));
+}
+
+#[tokio::test]
+async fn ender_dragon_unifies_fight_entity_store_and_nbt_roundtrip() {
+    let make_end_level = || {
+        let (mut level, handle) = make_level();
+        let end_gen = Arc::new(EndChunkGenerator::new(
+            42,
+            &DimensionTypeDef::end_default(),
+            &DimensionNoiseSettings::end_default(),
+        ));
+        level.register_dimension(DimensionWorld {
+            id: DIM_THE_END.to_owned(),
+            dimension_type: DimensionTypeDef::end_default(),
+            dimension_type_id: 2,
+            sea_level: 0,
+            is_flat: false,
+            spawn_pos: END_SPAWN_POS,
+            chunks: Arc::new(ChunkManager::in_memory(end_gen)),
+            entity_activation: EntityActivationConfig::default(),
+            chunk_unload_delay_secs: 60,
+            runtime: DimensionRuntime::default(),
+        });
+        (level, handle)
+    };
+
+    let (mut level, handle) = make_end_level();
+    let _rx = join(&mut level, &handle, 1, "DragonObserver").await;
+    level.set_entity_dimension(1, DIM_THE_END);
+    level.set_entity_transform(1, END_SPAWN_POS, None, None, true);
+    level.tick().await;
+
+    let dragon_id = level.dragon_fight.dragon_entity_id.expect("fight dragon");
+    assert!(
+        level.has_entity(dragon_id),
+        "fight dragon must exist in EntityStore"
+    );
+    assert!(level.damage_ender_dragon(Some(1), 35.0, false).await);
+    level.dragon_fight.phase = DragonPhase::SittingScanning;
+    level.tick().await;
+
+    let saved = level.entity_to_nbt(dragon_id).expect("dragon nbt");
+    assert_eq!(saved.get_string("id"), Some("minecraft:ender_dragon"));
+    assert_eq!(
+        saved.get_int("DragonPhase"),
+        Some(DragonPhase::SittingScanning as i32)
+    );
+
+    // Reload the persisted dragon into `the_end` before the fight starts and ensure the fight
+    // adopts it instead of spawning a duplicate dragon.
+    let (mut restored_level, restored_handle) = make_end_level();
+    assert!(restored_level.spawn_entity_from_nbt(500, &saved));
+    restored_level.set_entity_dimension(500, DIM_THE_END);
+    let _rx2 = join(&mut restored_level, &restored_handle, 1, "DragonObserver").await;
+    restored_level.set_entity_dimension(1, DIM_THE_END);
+    restored_level.set_entity_transform(1, END_SPAWN_POS, None, None, true);
+    restored_level.tick().await;
+
+    assert_eq!(restored_level.dragon_fight.dragon_entity_id, Some(500));
+    assert!((restored_level.dragon_fight.health - 165.0).abs() < 0.01);
+    assert_eq!(
+        restored_level.dragon_fight.phase,
+        DragonPhase::SittingScanning
+    );
+    let dragon_kind = MobKind::by_name("ender_dragon").unwrap();
+    assert_eq!(restored_level.find_mobs_by_kind(dragon_kind).len(), 1);
+}

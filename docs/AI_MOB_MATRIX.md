@@ -24,7 +24,7 @@
 | `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | 待核 |
 | `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L856) |
 | `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | 待核 |
-| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 待补入口 | 召唤后核实无注册目标时的行为，禁止自动追人 | 待核 |
+| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [部分回归](../tests/phase6_smoke.rs#L1781) |
 | `bogged` | [Bogged](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java) | 通用 | 射毒箭、射击间隔和剪切状态 | 待核 |
 | `stray` | [Stray](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java) | 通用 | 远程减速与近战切换 | 待核 |
 | `parched` | [Parched](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Parched.java) | 通用 | 箭矢效果、射击节奏与日照 | 待核 |
@@ -114,7 +114,7 @@
 | `pillager` | [Pillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Pillager.java) | 通用 | 弩装填、巡逻队长与袭击集结 | 待核 |
 | `vindicator` | [Vindicator](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Vindicator.java) | 通用 | 破门、持斧追击与特殊命名 | 待核 |
 | `evoker` | [Evoker](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Evoker.java) | 通用 | 施法互斥、尖牙、召唤与羊变色 | 待核 |
-| `illusioner` | [Illusioner](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Illusioner.java) | 待补入口 | 命令召唤、致盲与分身同步 | 待核 |
+| `illusioner` | [Illusioner](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Illusioner.java) | 枚举 | 命令召唤、致盲与分身同步 | 待核 |
 | `vex` | [Vex](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Vex.java) | 通用 | 主人目标、穿墙冲锋与限时生命 | 待核 |
 | `ravager` | [Ravager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ravager.java) | 通用 | 冲撞、盾击眩晕、咆哮与方块破坏 | 待核 |
 

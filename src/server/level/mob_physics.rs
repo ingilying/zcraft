@@ -97,7 +97,10 @@ impl ServerLevel {
 
                         // LivingEntity.aiStep gates travel on effective AI. An unaware
                         // mob still travels; NoAI suppresses travel but not effects.
-                        if !core.no_ai {
+                        // EnderDragon runs its own flight phase physics without gravity.
+                        if !core.no_ai
+                            && core.mob_kind.entity_type_name() != "minecraft:ender_dragon"
+                        {
                             step_mob(
                                 cache,
                                 id,

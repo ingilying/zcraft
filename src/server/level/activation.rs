@@ -119,7 +119,12 @@ impl ServerLevel {
                 let saved = chunks.take_entities_if_loaded_sync(*pos);
                 loaded.insert(*pos);
                 for tag in saved {
-                    let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+                    let span = if tag.get_string("id") == Some("minecraft:ender_dragon") {
+                        9
+                    } else {
+                        1
+                    };
+                    let id = self.next_entity_id.fetch_add(span, Ordering::Relaxed);
                     let Some(mut uuid) = entity_from_nbt(id, &dim_id, &tag, &mut builder) else {
                         continue;
                     };

@@ -385,7 +385,8 @@ impl MobCore {
             aware: true,
             attack_cooldown: 0,
             no_action_ticks: 0,
-            persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem),
+            persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem)
+                || mob_kind.entity_type_name() == "minecraft:ender_dragon",
             attack_goal_ticks: 0,
             aggressive: false,
             fire_ticks: 0,
@@ -634,7 +635,10 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
 /// Whether `kind` mounts [`HandEquipment`] by default.
 #[inline]
 pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
-    matches!(kind, MobKind::Skeleton | MobKind::WitherSkeleton)
+    matches!(
+        kind,
+        MobKind::Skeleton | MobKind::WitherSkeleton | MobKind::Illusioner
+    )
 }
 
 /// Whether `kind` mounts [`SkeletonRangedState`].
@@ -642,7 +646,7 @@ pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
 pub const fn mob_has_ranged(kind: MobKind) -> bool {
     matches!(
         kind,
-        MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch
+        MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch | MobKind::Illusioner
     )
 }
 
@@ -702,9 +706,12 @@ pub fn build_mob_entity(
     builder.add(MobNavigation::default());
     builder.add(MobCombatTarget::default());
 
+    if mob_kind.entity_type_name() == "minecraft:ender_dragon" {
+        builder.add(super::DragonState::default());
+    }
     if mob_has_default_hand_equipment(mob_kind) {
         let main_hand = match mob_kind {
-            MobKind::Skeleton => ItemStack::from_name("minecraft:bow", 1),
+            MobKind::Skeleton | MobKind::Illusioner => ItemStack::from_name("minecraft:bow", 1),
             MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
             _ => None,
         }
