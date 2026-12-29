@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from collections import Counter
+from functools import cache
 from pathlib import Path
 import os
 import re
@@ -38,9 +39,6 @@ MANIFEST_HEADER = "# mob\tselector\tpriority\tgoal\tsource\tflags\tinterval\tuns
 NEAREST = "NearestAttackableTargetGoal"
 TARGET_GOAL = "TargetGoal"
 HURT_BY = "HurtByTargetGoal"
-DEFAULT_RANDOM_INTERVAL = 10
-DEFAULT_UNSEEN_TICKS = 60
-HURT_BY_UNSEEN_TICKS = 300
 SET_UNSEEN = re.compile(r"\.\s*setUnseenMemoryTicks\s*\(\s*(-?\d+)\s*\)")
 STATUS = re.compile(r"^(pending|absent|approx:\w+|pass:\w+)$")
 # Four-space members of the top-level class. Nested goals sit deeper and are
@@ -269,9 +267,33 @@ def goal_class_call(name, path, text, span, match):
     return candidates[0]
 
 
-def goal_class(name, path, text, span, match):
-    """Resolve an addGoal argument to the Paper class it instantiates."""
-    return goal_class_call(name, path, text, span, match)[0]
+@cache
+def nearest_default(arity):
+    """All overloads of the same arity must delegate with the same interval."""
+    _, text, decl = class_source(NEAREST)
+    body, _, _ = block(text, decl.end())
+    values = set()
+    for ctor in re.finditer(rf"public\s+{NEAREST}\s*\(", body):
+        params = split_arguments(body[ctor.end():paren_end(body, ctor.end() - 1)])
+        if len(params) != arity:
+            continue
+        cbody, _, _ = block(body, ctor.end())
+        call = re.search(r"\bthis\s*\(", cbody)
+        check(call, f"Missing {NEAREST} delegation for {arity} arguments")
+        args = split_arguments(cbody[call.end():paren_end(cbody, call.end() - 1)])
+        check(len(args) == 6 and args[2].isdigit(), f"Unknown {NEAREST} delegation: {args}")
+        values.add(int(args[2]))
+    check(len(values) == 1, f"Ambiguous {NEAREST} interval for {arity} arguments: {values}")
+    return values.pop()
+
+
+@cache
+def unseen_default(cls):
+    _, text, decl = class_source(cls)
+    body, _, _ = block(text, decl.end())
+    values = re.findall(r"\bunseenMemoryTicks\s*=\s*(\d+)\s*;", body)
+    check(len(values) == 1, f"Cannot resolve unseenMemoryTicks for {cls}: {values}")
+    return values[0]
 
 
 def goal_chain(name):
@@ -298,7 +320,7 @@ def nearest_interval(cls, args, site):
                 check(re.fullmatch(r"-?\d+", args[2]), f"Unparsed randomInterval {args[2]} at {site}")
                 return int(args[2])
             check(len(args) in (3, 4), f"Unknown {NEAREST} constructor arity {len(args)} at {site}")
-            return DEFAULT_RANDOM_INTERVAL
+            return nearest_default(len(args))
         path, text, decl = class_source(cls)
         body, _, _ = block(text, decl.end())
         calls = []
@@ -320,11 +342,10 @@ def nearest_interval(cls, args, site):
     check(False, f"Constructor chain at {site} does not reach {NEAREST}")
 
 
-def target_columns(name, path, text, span, match):
+def target_columns(path, text, match, cls, args):
     """(interval, unseen) of a targetSelector registration; ('-', '-') elsewhere."""
     if match[1] != "targetSelector":
         return "-", "-"
-    cls, args = goal_class_call(name, path, text, span, match)
     site = f"{path.relative_to(ROOT)}:{text.count(chr(10), 0, match.start()) + 1}"
     chain = goal_chain(cls)
     argument_end = paren_end(text, text.index("(", match.start()))
@@ -333,17 +354,17 @@ def target_columns(name, path, text, span, match):
     if chained:
         unseen = str(int(chained[1]))
     elif HURT_BY in chain:
-        unseen = str(HURT_BY_UNSEEN_TICKS)
+        unseen = unseen_default(HURT_BY)
     elif TARGET_GOAL in chain:
-        unseen = str(DEFAULT_UNSEEN_TICKS)
+        unseen = unseen_default(TARGET_GOAL)
     else:
         unseen = "-"
     return interval, unseen
 
 
-def registration_flags(name, path, text, span, match):
+def registration_flags(cls, path, text, span, match):
     """Canonical flag list of a registration, including post-registration overrides."""
-    flags = goal_class_flags(goal_class(name, path, text, span, match))
+    flags = goal_class_flags(cls)
     ident = match[4] or match[5]
     if not ident or not span:
         return flags
@@ -453,8 +474,9 @@ def goal_rows(name):
             if seen[key] > 1:
                 goal += f"#{seen[key]}"
             line = text.count("\n", 0, match.start()) + 1
-            flags = flag_text(registration_flags(name, path, text, span, match))
-            interval, unseen = target_columns(name, path, text, span, match)
+            cls, args = goal_class_call(name, path, text, span, match)
+            flags = flag_text(registration_flags(cls, path, text, span, match))
+            interval, unseen = target_columns(path, text, match, cls, args)
             rows.append([name, selector, match[2], goal, f"{path.stem}.{method}:{line}", flags, interval, unseen])
         for method, start, end in spans:
             if f"super.{method}(" not in text[start:end]:
@@ -515,6 +537,8 @@ def check_goal_manifest(write):
         check(cols[1] != "custom" or cols[8] != "pending", f"Custom row needs a Rust goal {cols}")
     statuses = Counter(c[8].split(":")[0] for c in rows)
     print(f"Goal manifest verified ({len(rows)} rows: {dict(sorted(statuses.items()))})")
+    registrations = sum(c[1] in ("goal", "target") for c in generated)
+    check(sum(FLAGS_REPORT["forms"].values()) == registrations, "Inconsistent addGoal count")
     runtime_flag_sites()
     print(f"Goal flags resolved ({dict(sorted(FLAGS_REPORT['forms'].items()))}, "
           f"{len(FLAGS_REPORT['classes'])} classes, {len(FLAGS_REPORT['flagless'])} flag-less)")
