@@ -38,6 +38,34 @@ static SPAWN_EGGS: &[EggSpec] = include!("spawn_eggs.in");
 pub struct EggSpecies(u8);
 const _: () = assert!(SPAWN_EGGS.len() <= 256);
 
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < a.len() {
+        if a[index] != b[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// `MobKind::Generic` for a generated species, resolved at compile time so that
+/// per-species tables can be `const`.
+const fn generic_kind(entity: &str) -> MobKind {
+    let mut index = 0;
+    while index < SPAWN_EGGS.len() {
+        if const_str_eq(SPAWN_EGGS[index].entity, entity) {
+            return MobKind::Generic(EggSpecies(index as u8));
+        }
+        index += 1;
+    }
+    panic!("unknown generated species")
+}
+
 impl EggSpecies {
     fn spec(self) -> &'static EggSpec {
         &SPAWN_EGGS[usize::from(self.0)]
@@ -710,6 +738,177 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
     }
 }
 
+/// Default registration priority of `goal`, matching the priorities the production
+/// goal definitions used before the per-species lookup existed.
+pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
+    match goal {
+        MobGoal::Panic | MobGoal::EndermanAnger => 1,
+        MobGoal::TemptAndBreed
+        | MobGoal::MeleeChase
+        | MobGoal::RangedBow
+        | MobGoal::CreeperSwell
+        | MobGoal::NetherMob => 2,
+        MobGoal::AvoidEntity(_) => 3,
+        MobGoal::FollowOwner => 6,
+        MobGoal::RandomStroll => 8,
+    }
+}
+
+/// Registration priority of `goal` on `kind`, per the Paper `addGoal` priority of the
+/// manifest rows that the Rust goal stands in for. Species without a Paper priority keep
+/// `default_mob_goal_priority`.
+pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
+    match (kind.entity_type_name(), goal) {
+        // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
+        ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
+        // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
+        ("minecraft:snow_golem" | "minecraft:witch", MobGoal::RandomStroll) => 2,
+        // Endermite.registerGoals:44 / Phantom.registerGoals:78 at 3.
+        ("minecraft:endermite" | "minecraft:phantom", MobGoal::RandomStroll) => 3,
+        // Dolphin.registerGoals:171, IronGolem.registerGoals:72, AbstractCubeMob.registerGoals:63 at 4.
+        (
+            "minecraft:dolphin"
+            | "minecraft:iron_golem"
+            | "minecraft:magma_cube"
+            | "minecraft:slime"
+            | "minecraft:sulfur_cube",
+            MobGoal::RandomStroll,
+        ) => 4,
+        // AbstractSkeleton.registerGoals:81, Spider.registerGoals:62, Chicken.registerGoals:91,
+        // AbstractCow.registerGoals:46, Creeper.registerGoals:71, Ghast.registerGoals:58,
+        // HappyGhast.registerGoals:117, PolarBear.registerGoals:92, Ravager.registerGoals:79,
+        // WitherBoss.registerGoals:104 at 5.
+        (
+            "minecraft:bogged"
+            | "minecraft:cave_spider"
+            | "minecraft:chicken"
+            | "minecraft:cow"
+            | "minecraft:creeper"
+            | "minecraft:ghast"
+            | "minecraft:happy_ghast"
+            | "minecraft:mooshroom"
+            | "minecraft:parched"
+            | "minecraft:polar_bear"
+            | "minecraft:ravager"
+            | "minecraft:skeleton"
+            | "minecraft:spider"
+            | "minecraft:stray"
+            | "minecraft:wither"
+            | "minecraft:wither_skeleton",
+            MobGoal::RandomStroll,
+        ) => 5,
+        // AbstractHorse.registerGoals:139, Pig.registerGoals:87, Rabbit.registerGoals:131,
+        // Sheep.registerGoals:83 at 6.
+        (
+            "minecraft:donkey"
+            | "minecraft:horse"
+            | "minecraft:mule"
+            | "minecraft:pig"
+            | "minecraft:rabbit"
+            | "minecraft:sheep"
+            | "minecraft:skeleton_horse"
+            | "minecraft:zombie_horse",
+            MobGoal::RandomStroll,
+        ) => 6,
+        // Blaze.registerGoals:48, Zombie.addBehaviourGoals:139, Guardian.registerGoals:78,
+        // Enderman.registerGoals:101, Llama.registerGoals:127, Strider.registerGoals:157,
+        // ZombifiedPiglin.addBehaviourGoals:75 at 7.
+        (
+            "minecraft:blaze"
+            | "minecraft:drowned"
+            | "minecraft:elder_guardian"
+            | "minecraft:enderman"
+            | "minecraft:guardian"
+            | "minecraft:husk"
+            | "minecraft:llama"
+            | "minecraft:strider"
+            | "minecraft:trader_llama"
+            | "minecraft:zombie"
+            | "minecraft:zombie_villager"
+            | "minecraft:zombified_piglin",
+            MobGoal::RandomStroll,
+        ) => 7,
+        // Ocelot.registerGoals:111 at 10.
+        ("minecraft:ocelot", MobGoal::RandomStroll) => 10,
+        // Cat.registerGoals:119 / Fox.registerGoals:202 at 11.
+        ("minecraft:cat" | "minecraft:fox", MobGoal::RandomStroll) => 11,
+        // Panda.registerGoals:281 at 14.
+        ("minecraft:panda", MobGoal::RandomStroll) => 14,
+        // IronGolem.registerGoals:69 / Phantom.registerGoals:76 at 1.
+        ("minecraft:iron_golem" | "minecraft:phantom", MobGoal::MeleeChase) => 1,
+        // Zombie.addBehaviourGoals:137 at 3.
+        (
+            "minecraft:husk" | "minecraft:zombie" | "minecraft:zombie_villager",
+            MobGoal::MeleeChase,
+        ) => 3,
+        // AbstractSkeleton.reassessWeaponGoal:162, Spider.registerGoals:61,
+        // Creeper.registerGoals:70, Guardian.registerGoals:76, Ravager.registerGoals:78,
+        // Silverfish.registerGoals:46, Vex.registerGoals:89 at 4.
+        (
+            "minecraft:bogged"
+            | "minecraft:cave_spider"
+            | "minecraft:creeper"
+            | "minecraft:elder_guardian"
+            | "minecraft:guardian"
+            | "minecraft:parched"
+            | "minecraft:ravager"
+            | "minecraft:silverfish"
+            | "minecraft:skeleton"
+            | "minecraft:spider"
+            | "minecraft:stray"
+            | "minecraft:vex"
+            | "minecraft:wither_skeleton",
+            MobGoal::MeleeChase,
+        ) => 4,
+        // Vindicator.registerGoals:68 / Wolf.registerGoals:135 at 5.
+        ("minecraft:vindicator" | "minecraft:wolf", MobGoal::MeleeChase) => 5,
+        // AbstractSkeleton.reassessWeaponGoal:160 at 4.
+        ("minecraft:skeleton", MobGoal::RangedBow) => 4,
+        // Illusioner.registerGoals:70 at 6.
+        ("minecraft:illusioner", MobGoal::RangedBow) => 6,
+        // Ghast.registerGoals:60 at 7.
+        ("minecraft:ghast", MobGoal::RangedBow) => 7,
+        // Pig.registerGoals:83 BreedGoal at 3 (TemptGoal rows sit at 4).
+        ("minecraft:pig", MobGoal::TemptAndBreed) => 3,
+        // Enderman.registerGoals:106 at 1.
+        ("minecraft:enderman", MobGoal::EndermanAnger) => 1,
+        _ => default_mob_goal_priority(goal),
+    }
+}
+
+/// Default registration priority of a target goal, matching the shared production tables.
+pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
+    match goal {
+        TargetGoal::HurtBy => 1,
+        TargetGoal::Nearest(TargetClass::Player) => 2,
+        TargetGoal::Nearest(_) => 3,
+    }
+}
+
+/// Generated species that need their own target table.
+const SLIME: MobKind = generic_kind("minecraft:slime");
+const VEX: MobKind = generic_kind("minecraft:vex");
+const RAVAGER: MobKind = generic_kind("minecraft:ravager");
+
+/// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
+pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
+    match (kind, goal) {
+        // Creeper.registerGoals:75 at 2.
+        (MobKind::Creeper, TargetGoal::HurtBy) => 2,
+        // Creeper.registerGoals:74, Ghast.registerGoals:61, MagmaCube.addTargetingGoals:44,
+        // Slime.addTargetingGoals:43, Phantom.registerGoals:79 at 1.
+        (
+            MobKind::Creeper | MobKind::Ghast | MobKind::MagmaCube | MobKind::Phantom | SLIME,
+            TargetGoal::Nearest(TargetClass::Player),
+        ) => 1,
+        // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83 at 3.
+        (MobKind::Witch | VEX | RAVAGER, TargetGoal::Nearest(TargetClass::Player)) => 3,
+        // Wolf.registerGoals:145 at 4.
+        (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
+        _ => default_target_goal_priority(goal),
+    }
+}
+
 /// Control flags claimed by target `goal` on `kind`, per the Paper registration.
 pub(crate) const fn target_goal_flags(kind: MobKind, _goal: TargetGoal) -> u8 {
     match kind {
@@ -752,10 +951,10 @@ impl TargetGoal {
         if self == Self::HurtBy { 150 } else { 30 }
     }
 
-    const fn register(self, kind: MobKind, priority: u8) -> GoalDefinition<Self> {
+    const fn register(self, kind: MobKind) -> GoalDefinition<Self> {
         GoalDefinition {
             goal: self,
-            priority,
+            priority: target_goal_priority(kind, self),
             flags: target_goal_flags(kind, self),
             interruptible: true,
         }
@@ -764,22 +963,30 @@ impl TargetGoal {
     pub(crate) fn registrations(kind: MobKind) -> &'static [GoalDefinition<Self>] {
         use TargetClass::*;
         use TargetGoal::*;
-        // Shared tables are registered for a species whose per-species flags match
-        // `target_goal_flags(kind, goal)`; `goal_manifest_tracks_rust_registrations`
+        // Shared tables are registered for a species whose per-species flags and priorities
+        // match `target_goal_flags` / `target_goal_priority`; species with different
+        // priorities get their own table. `goal_manifest_tracks_rust_registrations`
         // re-checks every table entry against its own species.
-        const PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Zombie, 2);
+        const PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Zombie);
         const CREEPER_PLAYER: GoalDefinition<TargetGoal> =
-            Nearest(Player).register(MobKind::Creeper, 1);
-        const HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Zombie, 1);
-        const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Creeper, 2);
-        const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(MobKind::Zombie, 3);
-        const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(MobKind::Zombie, 3);
+            Nearest(Player).register(MobKind::Creeper);
+        const HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Zombie);
+        const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Creeper);
+        const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(MobKind::Zombie);
+        const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(MobKind::Zombie);
         const PIGLIN: GoalDefinition<TargetGoal> =
-            Nearest(Piglin).register(MobKind::WitherSkeleton, 3);
-        const HOSTILE: GoalDefinition<TargetGoal> =
-            Nearest(Hostile).register(MobKind::IronGolem, 3);
+            Nearest(Piglin).register(MobKind::WitherSkeleton);
+        const HOSTILE: GoalDefinition<TargetGoal> = Nearest(Hostile).register(MobKind::IronGolem);
         const PHANTOM_PLAYER: GoalDefinition<TargetGoal> =
-            Nearest(Player).register(MobKind::Phantom, 2);
+            Nearest(Player).register(MobKind::Phantom);
+        const GHAST_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Ghast);
+        const MAGMA_CUBE_PLAYER: GoalDefinition<TargetGoal> =
+            Nearest(Player).register(MobKind::MagmaCube);
+        const SLIME_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(SLIME);
+        const RAVAGER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(RAVAGER);
+        const VEX_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(VEX);
+        const WITCH_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Witch);
+        const WOLF_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Wolf);
         match kind {
             MobKind::Giant => &[],
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
@@ -791,6 +998,13 @@ impl TargetGoal {
             MobKind::WitherSkeleton => &[HURT, PLAYER, GOLEM, PIGLIN],
             MobKind::IronGolem => &[HOSTILE],
             MobKind::Phantom => &[PHANTOM_PLAYER],
+            MobKind::Ghast => &[GHAST_PLAYER],
+            MobKind::MagmaCube => &[MAGMA_CUBE_PLAYER],
+            MobKind::Witch => &[WITCH_PLAYER],
+            MobKind::Wolf => &[WOLF_PLAYER],
+            SLIME => &[SLIME_PLAYER],
+            RAVAGER => &[RAVAGER_PLAYER],
+            VEX => &[VEX_PLAYER],
             _ => &[PLAYER],
         }
     }
@@ -1509,6 +1723,8 @@ mod tests {
         let manifest = include_str!("../../tests/fixtures/ai/goal_manifest.txt");
         let mut claims: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut keys = BTreeSet::new();
+        // (species, goal) -> (minimum Paper priority, row that carries it).
+        let mut paper_priorities: BTreeMap<(&str, &str), (u8, &str)> = BTreeMap::new();
         for row in manifest.lines().filter(|l| !l.starts_with('#')) {
             let cols: Vec<&str> = row.split('\t').collect();
             assert_eq!(cols.len(), 8, "{row}");
@@ -1550,6 +1766,15 @@ mod tests {
                     panic!("unknown Rust goal in {row}");
                 };
                 assert_eq!(cols[5], manifest_flags(flags), "flags mismatch in {row}");
+                // Custom rows carry no Paper priority; Paper rows do.
+                if let Ok(priority) = cols[2].parse::<u8>() {
+                    let slot = paper_priorities
+                        .entry((cols[0], goal))
+                        .or_insert((priority, row));
+                    if priority < slot.0 {
+                        *slot = (priority, row);
+                    }
+                }
             } else {
                 assert!(matches!(cols[6], "pending" | "absent"), "{row}");
             }
@@ -1581,11 +1806,32 @@ mod tests {
                     target_goal_flags(kind, definition.goal),
                     "{name}: registration flags vs per-species lookup"
                 );
+                assert_eq!(
+                    definition.priority,
+                    target_goal_priority(kind, definition.goal),
+                    "{name}: registration priority vs per-species lookup"
+                );
             }
             let claimed = claims.get(name).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(
                 &rust, claimed,
                 "{name}: Rust registrations vs manifest claims"
+            );
+        }
+        // The Rust priority of every claimed goal is the minimum Paper priority of its rows.
+        for ((species, goal), (paper, row)) in &paper_priorities {
+            let kind =
+                MobKind::by_name(species).unwrap_or_else(|| panic!("unknown species in {row}"));
+            let rust = if let Some(goal) = mob_goal_by_manifest_name(goal) {
+                mob_goal_priority(kind, goal)
+            } else if let Some(goal) = target_goal_by_manifest_name(goal) {
+                target_goal_priority(kind, goal)
+            } else {
+                panic!("unknown Rust goal in {row}");
+            };
+            assert_eq!(
+                rust, *paper,
+                "{species} {goal}: Rust priority {rust} vs Paper priority {paper} from row {row}"
             );
         }
     }

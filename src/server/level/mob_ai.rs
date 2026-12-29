@@ -11,7 +11,7 @@ use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
     AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, TargetClass,
-    TargetGoal, goals_for_mob, mob_goal_flags,
+    TargetGoal, goals_for_mob, mob_goal_flags, mob_goal_priority,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::{
@@ -1465,31 +1465,37 @@ impl ServerLevel {
                 let creeper_defs = [
                     GoalDefinition {
                         goal: MobGoal::CreeperSwell,
-                        priority: 2,
+                        priority: mob_goal_priority(mob_kind, MobGoal::CreeperSwell),
                         flags: mob_goal_flags(mob_kind, MobGoal::CreeperSwell),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
-                        priority: 3,
+                        priority: mob_goal_priority(
+                            mob_kind,
+                            MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
+                        ),
                         flags: mob_goal_flags(mob_kind, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::AvoidEntity(AvoidSpecies::Cat),
-                        priority: 3,
+                        priority: mob_goal_priority(
+                            mob_kind,
+                            MobGoal::AvoidEntity(AvoidSpecies::Cat),
+                        ),
                         flags: mob_goal_flags(mob_kind, MobGoal::AvoidEntity(AvoidSpecies::Cat)),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::MeleeChase,
-                        priority: 4,
+                        priority: mob_goal_priority(mob_kind, MobGoal::MeleeChase),
                         flags: mob_goal_flags(mob_kind, MobGoal::MeleeChase),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::RandomStroll,
-                        priority: 5,
+                        priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
                         flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                         interruptible: true,
                     },
@@ -1620,7 +1626,7 @@ impl ServerLevel {
             {
                 let definitions = [GoalDefinition {
                     goal,
-                    priority: 2,
+                    priority: mob_goal_priority(mob_kind, goal),
                     flags: mob_goal_flags(mob_kind, goal),
                     interruptible: true,
                 }];
@@ -1776,25 +1782,25 @@ impl ServerLevel {
                 let idle_definitions = [
                     GoalDefinition {
                         goal: MobGoal::Panic,
-                        priority: 1,
+                        priority: mob_goal_priority(mob_kind, MobGoal::Panic),
                         flags: mob_goal_flags(mob_kind, MobGoal::Panic),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::TemptAndBreed,
-                        priority: 2,
+                        priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
                         flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::FollowOwner,
-                        priority: 6,
+                        priority: mob_goal_priority(mob_kind, MobGoal::FollowOwner),
                         flags: mob_goal_flags(mob_kind, MobGoal::FollowOwner),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::RandomStroll,
-                        priority: 8,
+                        priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
                         flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                         interruptible: true,
                     },
@@ -3539,7 +3545,7 @@ impl ServerLevel {
                         };
                         let defs = [GoalDefinition {
                             goal,
-                            priority: 2,
+                            priority: mob_goal_priority(mob_kind, goal),
                             flags: mob_goal_flags(mob_kind, goal),
                             interruptible: true,
                         }];
@@ -3554,19 +3560,19 @@ impl ServerLevel {
                         let defs = [
                             GoalDefinition {
                                 goal: MobGoal::Panic,
-                                priority: 1,
+                                priority: mob_goal_priority(mob_kind, MobGoal::Panic),
                                 flags: mob_goal_flags(mob_kind, MobGoal::Panic),
                                 interruptible: true,
                             },
                             GoalDefinition {
                                 goal: MobGoal::TemptAndBreed,
-                                priority: 2,
+                                priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
                                 flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
                                 interruptible: true,
                             },
                             GoalDefinition {
                                 goal: MobGoal::RandomStroll,
-                                priority: 8,
+                                priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
                                 flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                                 interruptible: true,
                             },
