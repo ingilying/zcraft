@@ -13,6 +13,9 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.FollowParentGoal;
+import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
+import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.entity.ai.memory.*;
@@ -124,6 +127,57 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class ParentNavigation extends GroundPathNavigation {
+        ParentNavigation() { super(null, null); }
+        boolean requested;
+        public boolean moveTo(Entity target, int range, double speed) {
+            if (range != 1 || speed != 1.25) throw new AssertionError();
+            requested = true;
+            return true;
+        }
+    }
+
+    static class TestCow extends Cow {
+        TestCow() { super(null, null); }
+        int age;
+        boolean alive;
+        ParentNavigation navigation;
+        public int getAge() { return age; }
+        public boolean isAlive() { return alive; }
+        public GroundPathNavigation getNavigation() { return navigation; }
+    }
+
+    static String parent() throws Exception {
+        var calf = fixture(TestCow.class);
+        var adult = fixture(TestCow.class);
+        calf.navigation = fixture(ParentNavigation.class);
+        set(Entity.class, calf, "position", Vec3.ZERO);
+        var goal = new FollowParentGoal(calf, 1.25);
+        // Inject the result of the spatial query. The goal owns continuation and cadence.
+        set(FollowParentGoal.class, goal, "parent", adult);
+        var lines = new StringBuilder();
+        for (double distance : new double[]{2.99, 3, 8, 16, 16.01}) {
+            set(Entity.class, adult, "position", new Vec3(distance, 0, 0));
+            for (int age : new int[]{-1, 0}) {
+                calf.age = age;
+                for (boolean alive : new boolean[]{false, true}) {
+                    adult.alive = alive;
+                    lines.append(distance).append(" ").append(age).append(" ").append(alive).append(" ");
+                    goal.start();
+                    if (goal.canContinueToUse()) {
+                        for (int i = 0; i < 12; ++i) {
+                            calf.navigation.requested = false;
+                            goal.tick();
+                            lines.append(calf.navigation.requested ? '1' : '0');
+                        }
+                    } else lines.append("-");
+                    lines.append("\n");
+                }
+            }
+        }
+        return lines.toString();
+    }
+
     static PathfindingContext context(Body body) {
         var level = (CollisionGetter) Proxy.newProxyInstance(AiRuntimeTrace.class.getClassLoader(),
             new Class[]{CollisionGetter.class}, (obj, method, args) -> {
@@ -173,6 +227,7 @@ public class AiRuntimeTrace {
         var dir = java.nio.file.Path.of(args[0]);
         Files.writeString(dir.resolve("brain.txt"), brain());
         Files.writeString(dir.resolve("float.txt"), floating());
+        Files.writeString(dir.resolve("parent.txt"), parent());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);

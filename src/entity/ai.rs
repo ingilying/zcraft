@@ -704,7 +704,7 @@ impl MobKind {
     /// Returns the food item IDs that tempt & breed this passive mob.
     pub fn tempt_item_names(self) -> &'static [&'static str] {
         match self {
-            Self::Cow | Self::Sheep => &["minecraft:wheat"],
+            Self::Cow | MOOSHROOM | Self::Sheep => &["minecraft:wheat"],
             Self::Pig => &["minecraft:carrot", "minecraft:potato", "minecraft:beetroot"],
             Self::Chicken => &[
                 "minecraft:wheat_seeds",
@@ -734,6 +734,7 @@ pub enum MobGoal {
     #[default]
     RandomStroll,
     Float,
+    FollowParent,
     Panic,
     Breed,
     TemptStick,
@@ -797,6 +798,7 @@ pub const GOAL_TARGET: u8 = 8;
 pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
     match goal {
         MobGoal::Float => GOAL_JUMP,
+        MobGoal::FollowParent => 0,
         MobGoal::Panic
         | MobGoal::RandomStroll
         | MobGoal::CreeperSwell
@@ -845,6 +847,7 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
         MobGoal::Float => 0,
+        MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
         MobGoal::TemptFood | MobGoal::TemptStick => 3,
         MobGoal::Breed
@@ -864,6 +867,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
     match (kind.entity_type_name(), goal) {
         ("minecraft:creeper", MobGoal::Float) => 1,
+        ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
         // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
@@ -993,6 +997,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 }
 
 /// Generated species that need their own target table.
+pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
 const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
@@ -1491,9 +1496,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
-        MobKind::Generic(_) if kind.entity_type_name() == "minecraft:mooshroom" => {
-            &[MobGoal::Float, MobGoal::RandomStroll]
-        }
+        MOOSHROOM => goals_for_mob(MobKind::Cow),
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
@@ -1504,6 +1507,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::Breed,
             MobGoal::TemptStick,
             MobGoal::TemptFood,
+            MobGoal::FollowParent,
             MobGoal::RandomStroll,
         ],
         MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
@@ -1511,6 +1515,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::Panic,
             MobGoal::Breed,
             MobGoal::TemptFood,
+            MobGoal::FollowParent,
             MobGoal::RandomStroll,
         ],
         MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
@@ -3154,6 +3159,7 @@ mod tests {
     fn goal_manifest_name(goal: MobGoal) -> &'static str {
         match goal {
             MobGoal::Float => "Float",
+            MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
             MobGoal::Panic => "Panic",
             MobGoal::Breed => "Breed",
@@ -3173,6 +3179,7 @@ mod tests {
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
             MobGoal::Float,
+            MobGoal::FollowParent,
             MobGoal::RandomStroll,
             MobGoal::Panic,
             MobGoal::Breed,

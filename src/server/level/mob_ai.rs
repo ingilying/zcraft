@@ -172,12 +172,33 @@ struct ActionGoalInputs<'a> {
 
 #[derive(Default)]
 struct ActionGoalState {
+    parent: Option<EntityId>,
     floating: bool,
     creeper_swell: bool,
     avoid_species: Option<AvoidSpecies>,
     combat_goal: Option<MobGoal>,
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
+}
+
+fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
+    age < 0 && alive && (9.0..=256.0).contains(&distance_squared)
+}
+
+fn parent_speed(kind: MobKind) -> f64 {
+    match kind {
+        MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
+        _ => 1.1,
+    }
+}
+
+fn parent_path_due(delay: &mut u8) -> bool {
+    *delay = delay.saturating_sub(1);
+    if *delay != 0 {
+        return false;
+    }
+    *delay = reduced_tick_delay(10) as u8;
+    true
 }
 
 pub(super) type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
@@ -928,6 +949,16 @@ impl ServerLevel {
                 if let Some(controls) = controls {
                     controls.jump_control.clear();
                 }
+            } else if stopped_any && goal == MobGoal::FollowParent {
+                if let Some(age) = age {
+                    age.follow_parent = None;
+                }
+                if nav.path_speed_modifier.is_some() {
+                    nav.stop();
+                    if let Some(controls) = controls {
+                        controls.move_control.set_wait();
+                    }
+                }
             } else if stopped_any {
                 nav.stop();
                 *intent = MoveIntent::default();
@@ -980,6 +1011,101 @@ impl ServerLevel {
         true
     }
 
+    fn select_parent(&self, inputs: &ActionGoalInputs<'_>) -> Option<EntityId> {
+        let age = self.entities.get_comp::<Ageable>(inputs.mob_id)?;
+        if age.age_ticks >= 0 {
+            return None;
+        }
+        if let Some((id, _)) = age.follow_parent {
+            let mut q = self
+                .entities
+                .query_one::<(&EntityIdentity, &Transform, &LivingStats)>(id);
+            if let Ok((ident, tf, health)) = q.get()
+                && ident.dimension == inputs.dim
+                && can_continue_parent(
+                    age.age_ticks,
+                    !health.dead,
+                    tf.position.distance_squared(inputs.pos),
+                )
+            {
+                return Some(id);
+            }
+        }
+        inputs.perception.nearest_parent(
+            &self.entities,
+            inputs.kind,
+            inputs.dim,
+            inputs.pos,
+            *self.entities.get_comp::<Collider>(inputs.mob_id)?,
+        )
+    }
+
+    fn tick_follow_parent(
+        &mut self,
+        handle: hecs::Entity,
+        parent: EntityId,
+        dim: &str,
+        cache: &mut OwnedChunkReadCache,
+        scratch: &mut NavEvalScratch,
+    ) {
+        let Some(goal) = self.entities.position(parent).map(|p| p.block_pos()) else {
+            return;
+        };
+        let Some((age, nav, core, tf, collider)) = self.entities.query_handle_mut::<(
+            &mut Ageable,
+            &mut MobNavigation,
+            &MobCore,
+            &Transform,
+            &Collider,
+        )>(handle) else {
+            return;
+        };
+        let Some((_, delay)) = &mut age.follow_parent else {
+            return;
+        };
+        if !parent_path_due(delay) {
+            return;
+        }
+        nav.direct_move = None;
+        if nav.target_pos == Some(goal) && !nav.is_done() {
+            return;
+        }
+        if !scratch
+            .path_queue
+            .admit(handle, dim, RequestKey::FollowParent(parent))
+        {
+            *delay = 0;
+            return;
+        }
+        let water = body_fluid(collider.bounding_box(tf.position), |p| cache.get_block(p)).water();
+        let cfg = PathEvalConfig::new(
+            core.mob_kind,
+            *collider,
+            tf.position,
+            tf.on_ground,
+            water,
+            core.follow_range,
+            3,
+            self.dimensions.get(dim).map_or(63, |d| d.sea_level),
+            false,
+            1,
+        );
+        let start = self.profile.start_path();
+        let path = create_mob_path(cache, cfg, goal, scratch);
+        self.profile.end_path(start);
+        nav.stop();
+        if let Some(path) = path {
+            for node in path.nodes.iter().skip(1) {
+                nav.path.push(node.pos);
+                nav.path_types.push(node.path_type);
+            }
+            nav.target_pos = Some(path.target);
+            nav.path_reached = path.reached;
+            nav.last_recompute_tick = self.current_tick;
+            nav.path_speed_modifier = Some(parent_speed(core.mob_kind) as f32);
+        }
+    }
+
     /// Evaluates the mob's complete registered action-goal table in registration order,
     /// handling priority preemption, per-slot cooldowns, and unified stop cleanup.
     fn update_mob_action_goals(
@@ -999,6 +1125,11 @@ impl ServerLevel {
         if definitions.is_empty() {
             return ActionGoalState::default();
         }
+        let parent = if full_ai && definitions.iter().any(|d| d.goal == MobGoal::FollowParent) {
+            self.select_parent(inputs)
+        } else {
+            None
+        };
         let has_breed = definitions.iter().any(|d| d.goal == MobGoal::Breed);
         let partner = (full_ai && has_breed && !inputs.has_target)
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
@@ -1007,6 +1138,7 @@ impl ServerLevel {
             return ActionGoalState::default();
         };
         let mut age = self.entities.get_comp_mut::<Ageable>(id);
+        let previous_parent = age.as_ref().and_then(|a| a.follow_parent).map(|(id, _)| id);
         let cooldown = age
             .as_ref()
             .map_or([0; 2], |age| age.tempt_cooldowns)
@@ -1035,6 +1167,9 @@ impl ServerLevel {
                 }
                 match goal {
                     MobGoal::Float => inputs.can_float,
+                    MobGoal::FollowParent => {
+                        parent.is_some() && (!running || previous_parent == parent)
+                    }
                     MobGoal::CreeperSwell => inputs.can_swell,
                     MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => inputs.avoid_ocelot.is_some(),
                     MobGoal::AvoidEntity(AvoidSpecies::Cat) => inputs.avoid_cat.is_some(),
@@ -1111,6 +1246,18 @@ impl ServerLevel {
                 ranged.bow_strafe_ticks = 0;
             }
             if let Some(age) = age.as_mut() {
+                if previous_parent != parent {
+                    age.follow_parent = parent.map(|id| (id, 0));
+                    if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id)
+                        && (nav.path_speed_modifier.is_some()
+                            || (parent.is_some() && nav.direct_move.is_none()))
+                    {
+                        nav.stop();
+                        if let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(id) {
+                            controls.move_control.set_wait();
+                        }
+                    }
+                }
                 age.tempt_cooldowns = cooldown.map(Cell::into_inner);
                 if stopped_breed {
                     age.breed_checks = 0;
@@ -1128,6 +1275,9 @@ impl ServerLevel {
                 continue;
             }
             match def.goal {
+                MobGoal::FollowParent => {
+                    state.parent = age.as_ref().and_then(|a| a.follow_parent).map(|(id, _)| id)
+                }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
                 }
@@ -2243,7 +2393,26 @@ impl ServerLevel {
                     }
                     let active_goal = action_state.idle_goal;
                     let idle_target = action_state.idle_target;
-                    if active_goal == Some(MobGoal::RandomStroll) {
+                    if let Some(parent) = action_state.parent
+                        && matches!(active_goal, None | Some(MobGoal::RandomStroll))
+                    {
+                        nav_speed_modifier = parent_speed(mob_kind);
+                        if full_ai {
+                            self.tick_follow_parent(
+                                mob_handle,
+                                parent,
+                                &dim_id,
+                                dim_cache.for_dim(&dim_id),
+                                nav_eval,
+                            );
+                        } else {
+                            nav_eval.path_queue.renew(
+                                mob_handle,
+                                &dim_id,
+                                RequestKey::FollowParent(parent),
+                            );
+                        }
+                    } else if active_goal == Some(MobGoal::RandomStroll) {
                         is_stroll_path = true;
                         nav_speed_modifier = 0.75;
                         if let Some(nav) = self
@@ -2363,7 +2532,7 @@ impl ServerLevel {
                             };
                             let speed_mult = match (breeding, mob_kind) {
                                 (false, MobKind::Pig) => 1.2,
-                                (false, MobKind::Cow) => 1.25,
+                                (false, MobKind::Cow | crate::entity::ai::MOOSHROOM) => 1.25,
                                 (false, MobKind::Sheep) => 1.1,
                                 _ => 1.0,
                             };
@@ -4625,6 +4794,16 @@ impl ServerLevel {
                     !counter.is_multiple_of(rate)
                 });
             let goal_due = goal_due && !is_throttled;
+            if !goal_due
+                && let Some((id, _)) = self
+                    .entities
+                    .get_comp::<Ageable>(mob_id)
+                    .and_then(|age| age.follow_parent)
+            {
+                nav_eval
+                    .path_queue
+                    .renew(mob_handle, &dim_id, RequestKey::FollowParent(id));
+            }
             if !target_due && !goal_due {
                 continue;
             }
@@ -4701,6 +4880,7 @@ impl ServerLevel {
 
             // Mob.inactiveTick runs goalSelector before targetSelector, unlike
             // serverAiStep. New targets can drive actions only on a later pass.
+            let mut parent = None;
             if goal_due {
                 let holds_bow = self
                     .entities
@@ -4710,7 +4890,7 @@ impl ServerLevel {
                     .entities
                     .get_comp::<Tameable>(mob_id)
                     .is_some_and(|t| t.sitting);
-                self.update_mob_action_goals(
+                let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
                         mob_id,
                         kind: mob_kind,
@@ -4729,6 +4909,9 @@ impl ServerLevel {
                     },
                     true,
                 );
+                if matches!(state.idle_goal, None | Some(MobGoal::RandomStroll)) {
+                    parent = state.parent;
+                }
             }
 
             if target_due {
@@ -4908,6 +5091,15 @@ impl ServerLevel {
                     }
                 }
             }
+            if let Some(id) = parent {
+                self.tick_follow_parent(
+                    mob_handle,
+                    id,
+                    &dim_id,
+                    dim_cache.for_dim(&dim_id),
+                    nav_eval,
+                );
+            }
         }
     }
 }
@@ -4932,6 +5124,32 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn follow_parent_replays_patched_paper() {
+        for row in include_str!("../../../tests/fixtures/ai/parent.txt").lines() {
+            let mut fields = row.split_whitespace();
+            let distance: f64 = fields.next().unwrap().parse().unwrap();
+            let age = fields.next().unwrap().parse().unwrap();
+            let alive = fields.next().unwrap().parse().unwrap();
+            let expected = fields.next().unwrap();
+            let mut delay = 0;
+            let actual: String = if can_continue_parent(age, alive, distance * distance) {
+                (0..12)
+                    .map(|_| {
+                        if parent_path_due(&mut delay) {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
+                    .collect()
+            } else {
+                "-".into()
+            };
+            assert_eq!(actual, expected, "{row}");
         }
     }
 

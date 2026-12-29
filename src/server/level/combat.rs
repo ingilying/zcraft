@@ -1023,6 +1023,7 @@ impl ServerLevel {
                 match mob_kind {
                     crate::entity::MobKind::Pig
                     | crate::entity::MobKind::Cow
+                    | crate::entity::ai::MOOSHROOM
                     | crate::entity::MobKind::Sheep
                     | crate::entity::MobKind::Chicken
                     | crate::entity::MobKind::Villager => {

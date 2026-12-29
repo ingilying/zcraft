@@ -125,7 +125,13 @@
 ### A4 第一批　浮水
 
 - [x] 牛、猪、鸡、羊、哞菇按优先级 0，苦力怕按优先级 1 注册 [FloatGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FloatGoal.java)。只占 JUMP，运行中每刻抽样。水深必须严格超过眼高决定的阈值，岩浆中始终允许启动。移除该目标保留同行的移动目标。
-- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 固定眼高、流体高度和随机种子，直接调用 FloatGoal.canUse、tick 和 JumpControl.tick，核对[十二组输入](../tests/fixtures/ai/float.txt)。探针跳过需要完整世界配置的构造器。[八种生物回归](../tests/phase6_smoke.rs#L5175) 检查深水、回到陆地、动态移除和恢复，僵尸与骷髅作负例。运行 `python3 tools/check_ai_parity.py`、`cargo test --lib float_goal_replays_patched_paper` 和 `cargo test --test phase6_smoke a4_float`。物种级专服轨迹仍待核验。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 固定眼高、流体高度和随机种子，直接调用 FloatGoal.canUse、tick 和 JumpControl.tick，核对[十二组输入](../tests/fixtures/ai/float.txt)。探针跳过需要完整世界配置的构造器。[八种生物回归](../tests/phase6_smoke.rs#L5176) 检查深水、回到陆地、动态移除和恢复，僵尸与骷髅作负例。运行 `python3 tools/check_ai_parity.py`、`cargo test --lib float_goal_replays_patched_paper` 和 `cargo test --test phase6_smoke a4_float`。物种级专服轨迹仍待核验。
+
+### A4 第二批　幼体跟亲和哞菇
+
+- [x] 牛、猪、鸡、羊、哞菇注册 [FollowParentGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FollowParentGoal.java)。按幼体碰撞箱水平扩展 8 格、垂直扩展 4 格查找同种成年个体。先选最近者，距离不足 3 格时不启动。续跟范围为 3 至 16 格，首次及之后每 5 次完整目标更新请求一次导航，搜索复用全局预算。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5281) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5249)及[繁殖](../tests/phase6_smoke.rs#L2684)回归。
+- [ ] 跟亲不占控制标志。当前恐慌和引诱优先驱动移动，跟亲期间暂停随机漫步寻路。多目标同时写入导航的顺序、哞菇剪毛转换和专服轨迹仍待核验，清单保留 `approx`。
 
 ### A4–A10　逐族接入
 

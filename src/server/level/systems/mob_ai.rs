@@ -1,9 +1,9 @@
 //! Per-tick target candidates. Resolve handles against live components during goal selection.
-use crate::core::{GameRegistries, Vec3};
+use crate::core::{Aabb, GameRegistries, Vec3};
 use crate::entity::ai::{AvoidSpecies, TargetClass};
 use crate::entity::{
-    ActivationState, EntityId, EntityIdentity, EntityKind, EntityStore, GameMode, LivingStats,
-    MobCore, MobKind, PlayerState, Transform,
+    ActivationState, Ageable, Collider, EntityId, EntityIdentity, EntityKind, EntityStore,
+    GameMode, LivingStats, MobCore, MobKind, PlayerState, Transform,
 };
 use std::collections::HashMap;
 
@@ -202,6 +202,7 @@ pub(in crate::server::level) struct Perception {
     pub players: super::PlayerGroups<PlayerGrid>,
     pub active_mobs: Vec<(EntityId, hecs::Entity)>,
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
+    farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
     pub piglins_grid: MobGrid,
@@ -242,6 +243,7 @@ impl Perception {
         // and preserve query-order ties across 32x32-block cells.
         let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
+        let mut farm_animals: MobGrid = HashMap::new();
         let mut villagers_grid: MobGrid = HashMap::new();
         let mut golems_grid: MobGrid = HashMap::new();
         let mut piglins_grid: MobGrid = HashMap::new();
@@ -275,6 +277,16 @@ impl Perception {
             }
             if !living.dead {
                 match core.mob_kind {
+                    MobKind::Pig
+                    | MobKind::Cow
+                    | crate::entity::ai::MOOSHROOM
+                    | MobKind::Sheep
+                    | MobKind::Chicken => {
+                        farm_animals
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle));
+                    }
                     MobKind::Villager => {
                         villagers_grid
                             .entry(spatial_cell(tf.position))
@@ -342,6 +354,7 @@ impl Perception {
             players,
             active_mobs,
             inactive_mobs,
+            farm_animals,
             villagers_grid,
             golems_grid,
             piglins_grid,
@@ -349,6 +362,61 @@ impl Perception {
             cats_grid,
             hostile_grid,
         }
+    }
+
+    /// Paper scans the child's inflated box, then tests the closest adult's distance.
+    /// The last equally close candidate wins, even across spatial cell boundaries.
+    pub(in crate::server::level) fn nearest_parent(
+        &self,
+        entities: &EntityStore,
+        kind: MobKind,
+        dimension: &str,
+        origin: Vec3,
+        child: Collider,
+    ) -> Option<EntityId> {
+        let bb = child.bounding_box(origin);
+        let scan = Aabb::new(
+            bb.min_x - 8.,
+            bb.min_y - 4.,
+            bb.min_z - 8.,
+            bb.max_x + 8.,
+            bb.max_y + 4.,
+            bb.max_z + 8.,
+        );
+        let mut best: Option<(f64, usize, EntityId)> = None;
+        for x in cells(origin.x, 9.) {
+            for z in cells(origin.z, 9.) {
+                let Some(bucket) = self.farm_animals.get(&(x, z)) else {
+                    continue;
+                };
+                for &(seq, handle) in bucket {
+                    let mut query = entities.query_handle::<(
+                        &EntityIdentity,
+                        &MobCore,
+                        &Transform,
+                        &Ageable,
+                        &Collider,
+                        &LivingStats,
+                    )>(handle);
+                    let Ok((ident, core, tf, age, collider, living)) = query.get() else {
+                        continue;
+                    };
+                    if core.mob_kind != kind
+                        || ident.dimension != dimension
+                        || age.age_ticks < 0
+                        || living.dead
+                        || !scan.intersects(&collider.bounding_box(tf.position))
+                    {
+                        continue;
+                    }
+                    let distance = origin.distance_squared(tf.position);
+                    if best.is_none_or(|(d, s, _)| distance < d || (distance == d && seq > s)) {
+                        best = Some((distance, seq, ident.id));
+                    }
+                }
+            }
+        }
+        best.filter(|(d, _, _)| *d >= 9.).map(|(_, _, id)| id)
     }
 
     /// Queries the nearest feline of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.

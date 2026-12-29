@@ -1630,7 +1630,11 @@ impl ServerLevel {
         if !is_baby && (axolotl_food || mob_kind.tempt_item_names().contains(&item_name)) {
             let breed_goal = matches!(
                 mob_kind,
-                MobKind::Cow | MobKind::Sheep | MobKind::Pig | MobKind::Chicken
+                MobKind::Cow
+                    | crate::entity::ai::MOOSHROOM
+                    | MobKind::Sheep
+                    | MobKind::Pig
+                    | MobKind::Chicken
             );
             if breed_goal
                 && (!self.can_act(entity_id)

@@ -29,6 +29,7 @@ impl ServerLevel {
 pub(super) enum RequestKey {
     Stroll,
     Chase(crate::entity::EntityId),
+    FollowParent(crate::entity::EntityId),
     Reach(crate::entity::EntityId),
     WalkBlock(crate::core::BlockPos),
     WalkEntity(crate::entity::EntityId),

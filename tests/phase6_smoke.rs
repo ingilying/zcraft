@@ -2684,6 +2684,7 @@ async fn pig_tempt_registrations_keep_priority_and_separate_cooldowns() {
 async fn breeding_preempts_food_and_requires_thirty_full_checks() {
     for (kind, food) in [
         (MobKind::Cow, "wheat"),
+        (MobKind::by_name("mooshroom").unwrap(), "wheat"),
         (MobKind::Sheep, "wheat"),
         (MobKind::Pig, "carrot"),
         (MobKind::Chicken, "wheat_seeds"),
@@ -5242,4 +5243,157 @@ async fn a4_float_runs_alongside_movement_and_stops_on_land() {
         }
         level.remove_entity(id);
     }
+}
+
+#[tokio::test]
+async fn mooshroom_inherits_wheat_temptation_and_panic() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Farmer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:wheat", 1).unwrap())
+        })
+        .unwrap();
+    let mob = level
+        .spawn_mob(
+            MobKind::by_name("mooshroom").unwrap(),
+            Vec3::new(3.5, -48., 8.5),
+        )
+        .unwrap();
+    level.tick().await;
+    assert!(level.mob_is_goal_running(mob, MobGoal::TemptFood));
+    assert!(level.hurt(mob, Some(1), DamageKind::Melee, 1.));
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(mob, MobGoal::Panic));
+    assert!(!level.mob_is_goal_running(mob, MobGoal::TemptFood));
+}
+
+#[tokio::test]
+async fn a4_babies_follow_adults_with_budgeted_paths() {
+    for name in ["cow", "mooshroom", "pig", "sheep", "chicken"] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Observer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        let kind = MobKind::by_name(name).unwrap();
+        let baby = level
+            .spawn_baby_mob(
+                zcraft::world::DIM_OVERWORLD,
+                kind,
+                Vec3::new(3.5, -48., 8.5),
+            )
+            .unwrap();
+        let adult = level.spawn_mob(kind, Vec3::new(10.5, -48., 8.5)).unwrap();
+        level.set_mob_no_ai(adult, true);
+        let other = level
+            .spawn_mob(
+                if kind == MobKind::Cow {
+                    MobKind::Pig
+                } else {
+                    MobKind::Cow
+                },
+                Vec3::new(3.5, -48., 6.5),
+            )
+            .unwrap();
+        level.set_mob_no_ai(other, true);
+        level.tick().await;
+        assert!(
+            level.mob_is_goal_running(baby, MobGoal::FollowParent),
+            "{name}"
+        );
+        assert_eq!(level.ai_work().paths_deferred, 1, "{name}");
+        assert!(level.mob_path(baby).unwrap().is_empty());
+        level.ai_budget.max_path_searches = 1;
+        for _ in 0..2 {
+            level.tick().await;
+        }
+        let path = level.mob_path(baby).unwrap();
+        assert!(path.last().is_some_and(|p| p.x >= 9), "{name} {path:?}");
+        for _ in 0..100 {
+            level.tick().await;
+            if !level.mob_is_goal_running(baby, MobGoal::FollowParent) {
+                break;
+            }
+        }
+        let pos = level.entity_position(baby).unwrap();
+        assert!(
+            pos.distance_squared(level.entity_position(adult).unwrap()) < 9.,
+            "{name} {pos:?}"
+        );
+        assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
+        assert!(level.mob_path(baby).unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn follow_parent_checks_nearest_before_distance_and_keeps_its_target() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.ai_budget.max_path_searches = 0;
+    level.ai_budget.max_stroll_starts = 0;
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Cow,
+            Vec3::new(3.5, -48., 8.5),
+        )
+        .unwrap();
+    let near_pos = Vec3::new(3.5, -48., 6.5);
+    let near = level.spawn_mob(MobKind::Cow, near_pos).unwrap();
+    let far = level
+        .spawn_mob(MobKind::Cow, Vec3::new(11.5, -48., 8.5))
+        .unwrap();
+    for id in [near, far] {
+        level.set_mob_no_ai(id, true);
+    }
+    level.tick().await;
+    assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
+    level.set_entity_transform(near, Vec3::new(15.5, -48., 1.5), None, None, true);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(baby, MobGoal::FollowParent));
+    level.set_entity_transform(near, near_pos, None, None, true);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(baby, MobGoal::FollowParent));
+    assert_eq!(level.ai_work().paths_deferred, 1);
+    assert!(level.remove_entity(far));
+    level.ai_budget.max_path_searches = 1;
+    let mut dropped = 0;
+    for _ in 0..2 {
+        level.tick().await;
+        dropped += level.ai_work().paths_dropped_stale;
+        assert_eq!(level.ai_work().path_searches, 0);
+    }
+    assert_eq!(dropped, 1);
+    assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
+    level.set_entity_transform(near, Vec3::new(10.5, -48., 8.5), None, None, true);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_path(baby).unwrap().is_empty());
+    assert!(level.remove_mob_goal(baby, MobGoal::FollowParent));
+    assert!(level.mob_path(baby).unwrap().is_empty());
+    assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
 }

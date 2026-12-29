@@ -649,6 +649,8 @@ pub struct Ageable {
     /// Signed vanilla Age: negative for juveniles, positive during breeding cooldown.
     pub age_ticks: i32,
     pub love_ticks: u16,
+    /// Transient FollowParentGoal target and full selector passes until the next path request.
+    pub(crate) follow_parent: Option<(EntityId, u8)>,
     pub(crate) breed_partner: Option<EntityId>,
     pub(crate) breed_checks: u8,
     /// Independent TemptGoal.calmDown counters, decremented only by canUse.
@@ -748,6 +750,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::MOOSHROOM
             | MobKind::Sheep
             | MobKind::Chicken
             | MobKind::Villager
@@ -774,6 +777,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::MOOSHROOM
             | MobKind::Sheep
             | MobKind::Chicken
             | MobKind::Wolf
