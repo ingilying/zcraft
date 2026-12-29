@@ -2205,6 +2205,10 @@ async fn inactive_mobs_tick_selectors_every_third_tick_and_age_babies() {
     // randomInterval gate still delays the actual acquisition.
     level.tick().await;
     tick_until_target(&mut level, zombie, 1).await;
+    assert!(
+        !level.mob_is_goal_running(zombie, MobGoal::MeleeChase),
+        "inactive goalSelector must run before the selector that acquires the player"
+    );
     let before_wake_x = level.entity_position(zombie).unwrap().x;
     for _ in 0..20 {
         level.tick().await;

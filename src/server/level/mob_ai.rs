@@ -3546,7 +3546,79 @@ impl ServerLevel {
                 })
                 .unwrap_or_default();
 
-            let mut current_target = previous_target;
+            // Mob.inactiveTick runs goalSelector before targetSelector, unlike
+            // serverAiStep. New targets can drive actions only on a later pass.
+            if goal_due {
+                let goals = goals_for_mob(mob_kind);
+                let panic_available = panic_ticks > 0 && nearby.visible.is_some();
+                let tempt_available = perception
+                    .players
+                    .get(&dim_id)
+                    .and_then(|grid| {
+                        grid.nearest_matching(mob_pos, 10.0, |id, _| {
+                            self.player_holds_tempt_item(id, mob_kind)
+                        })
+                    })
+                    .is_some();
+                if let (Some(mut core), Some(mut nav)) = (
+                    self.entities.get_comp_mut::<MobCore>(mob_id),
+                    self.entities.get_comp_mut::<MobNavigation>(mob_id),
+                ) {
+                    if previous_target.is_some() {
+                        let goal = match mob_kind {
+                            MobKind::Creeper => MobGoal::MeleeChase,
+                            MobKind::Blaze | MobKind::Ghast | MobKind::Witch => MobGoal::RangedBow,
+                            _ => MobGoal::MeleeChase,
+                        };
+                        let defs = [GoalDefinition {
+                            goal,
+                            priority: mob_goal_priority(mob_kind, goal),
+                            flags: mob_goal_flags(mob_kind, goal),
+                            interruptible: true,
+                        }];
+                        let changes =
+                            core.goal_selector
+                                .update(&defs, |g| g == goal, |g| g == goal);
+                        if !changes.stopped.is_empty() {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                        }
+                    } else {
+                        let defs = [
+                            GoalDefinition {
+                                goal: MobGoal::Panic,
+                                priority: mob_goal_priority(mob_kind, MobGoal::Panic),
+                                flags: mob_goal_flags(mob_kind, MobGoal::Panic),
+                                interruptible: true,
+                            },
+                            GoalDefinition {
+                                goal: MobGoal::TemptAndBreed,
+                                priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
+                                flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
+                                interruptible: true,
+                            },
+                            GoalDefinition {
+                                goal: MobGoal::RandomStroll,
+                                priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
+                                flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
+                                interruptible: true,
+                            },
+                        ];
+                        let eval = |g: MobGoal| match g {
+                            MobGoal::Panic => goals.contains(&g) && panic_available,
+                            MobGoal::TemptAndBreed => goals.contains(&g) && tempt_available,
+                            MobGoal::RandomStroll => goals.contains(&g),
+                            _ => false,
+                        };
+                        let changes = core.goal_selector.update(&defs, eval, eval);
+                        if !changes.stopped.is_empty() {
+                            nav.path.clear();
+                            nav.path_index = 0;
+                        }
+                    }
+                }
+            }
+
             if target_due {
                 let live_target = |id| {
                     let mut query = self.entities.query_one::<(
@@ -3655,78 +3727,6 @@ impl ServerLevel {
                     nav.reset_navigation_progress();
                     if next_target.is_some() {
                         act.dirty = true;
-                    }
-                }
-                current_target = next_target;
-            }
-
-            if goal_due {
-                let goals = goals_for_mob(mob_kind);
-                let panic_available = panic_ticks > 0 && nearby.visible.is_some();
-                let tempt_available = perception
-                    .players
-                    .get(&dim_id)
-                    .and_then(|grid| {
-                        grid.nearest_matching(mob_pos, 10.0, |id, _| {
-                            self.player_holds_tempt_item(id, mob_kind)
-                        })
-                    })
-                    .is_some();
-                if let Some((core, nav)) = self
-                    .entities
-                    .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
-                {
-                    if current_target.is_some() {
-                        let goal = match mob_kind {
-                            MobKind::Creeper => MobGoal::MeleeChase,
-                            MobKind::Blaze | MobKind::Ghast | MobKind::Witch => MobGoal::RangedBow,
-                            _ => MobGoal::MeleeChase,
-                        };
-                        let defs = [GoalDefinition {
-                            goal,
-                            priority: mob_goal_priority(mob_kind, goal),
-                            flags: mob_goal_flags(mob_kind, goal),
-                            interruptible: true,
-                        }];
-                        let changes =
-                            core.goal_selector
-                                .update(&defs, |g| g == goal, |g| g == goal);
-                        if !changes.stopped.is_empty() {
-                            nav.path.clear();
-                            nav.path_index = 0;
-                        }
-                    } else {
-                        let defs = [
-                            GoalDefinition {
-                                goal: MobGoal::Panic,
-                                priority: mob_goal_priority(mob_kind, MobGoal::Panic),
-                                flags: mob_goal_flags(mob_kind, MobGoal::Panic),
-                                interruptible: true,
-                            },
-                            GoalDefinition {
-                                goal: MobGoal::TemptAndBreed,
-                                priority: mob_goal_priority(mob_kind, MobGoal::TemptAndBreed),
-                                flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
-                                interruptible: true,
-                            },
-                            GoalDefinition {
-                                goal: MobGoal::RandomStroll,
-                                priority: mob_goal_priority(mob_kind, MobGoal::RandomStroll),
-                                flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
-                                interruptible: true,
-                            },
-                        ];
-                        let eval = |g: MobGoal| match g {
-                            MobGoal::Panic => goals.contains(&g) && panic_available,
-                            MobGoal::TemptAndBreed => goals.contains(&g) && tempt_available,
-                            MobGoal::RandomStroll => goals.contains(&g),
-                            _ => false,
-                        };
-                        let changes = core.goal_selector.update(&defs, eval, eval);
-                        if !changes.stopped.is_empty() {
-                            nav.path.clear();
-                            nav.path_index = 0;
-                        }
                     }
                 }
             }
