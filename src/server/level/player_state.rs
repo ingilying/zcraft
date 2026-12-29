@@ -1625,6 +1625,38 @@ impl ServerLevel {
             return;
         }
 
+        // 2b. Shearing a mooshroom drops five mushrooms and converts it into a cow.
+        if mob_kind.entity_type_name() == "minecraft:mooshroom"
+            && !is_baby
+            && item_name == "minecraft:shears"
+        {
+            let preserved = self
+                .entities
+                .get_comp::<MobCore>(target_id)
+                .map(|core| (core.no_ai, core.persistence_required));
+            self.entities.despawn(target_id);
+            self.untrack_and_notify_removed(&target_dim, &[target_id]);
+            if let Some(cow) = self.spawn_mob_in(&target_dim, MobKind::Cow, target_pos) {
+                if let Some((no_ai, persistent)) = preserved
+                    && let Some(mut core) = self.entities.get_comp_mut::<MobCore>(cow)
+                {
+                    core.no_ai = no_ai;
+                    core.persistence_required |= persistent;
+                }
+            }
+            if let Some(mushroom) = regs.item_id("minecraft:red_mushroom") {
+                for _ in 0..5 {
+                    self.spawn_item_entity_in(
+                        &target_dim,
+                        ItemStack::new(mushroom, 1),
+                        target_pos,
+                        10,
+                    );
+                }
+            }
+            return;
+        }
+
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";

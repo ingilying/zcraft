@@ -5278,6 +5278,109 @@ async fn mooshroom_inherits_wheat_temptation_and_panic() {
 }
 
 #[tokio::test]
+async fn mooshroom_shearing_converts_to_cow_and_drops_mushrooms() {
+    for baby in [false, true] {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Farmer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(7.5, -48., 8.5), None, None, true);
+        level
+            .with_player_mut(1, |p| {
+                p.inventory
+                    .set(36, ItemStack::from_name("minecraft:shears", 1).unwrap())
+            })
+            .unwrap();
+        let mooshroom = MobKind::by_name("mooshroom").unwrap();
+        let pos = Vec3::new(5.5, -48., 8.5);
+        let id = if baby {
+            level
+                .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, mooshroom, pos)
+                .unwrap()
+        } else {
+            level.spawn_mob(mooshroom, pos).unwrap()
+        };
+        handle.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        let mushroom = GameRegistries::global()
+            .item_id("minecraft:red_mushroom")
+            .unwrap();
+        if baby {
+            assert_eq!(level.mob_kind(id), Some(mooshroom));
+            assert_eq!(
+                level.count_item_entities(|item| item.stack.item_id == mushroom),
+                0
+            );
+            continue;
+        }
+        assert!(!level.has_entity(id));
+        let cows = level.find_mobs_by_kind(MobKind::Cow);
+        assert_eq!(cows.len(), 1);
+        assert_eq!(level.entity_position(cows[0]), Some(pos));
+        assert_eq!(level.mob_target(cows[0]), Some(None));
+        assert_eq!(
+            level.count_item_entities(|item| item.stack.item_id == mushroom),
+            5
+        );
+    }
+}
+
+#[tokio::test]
+async fn follow_parent_does_not_claim_flags_and_yields_to_temptation() {
+    use zcraft::entity::ai::{GOAL_MOVE, mob_goal_flags};
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Farmer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(
+        mob_goal_flags(MobKind::Cow, MobGoal::FollowParent) & GOAL_MOVE,
+        0
+    );
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:wheat", 1).unwrap())
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(3.5, -48., 2.5), None, None, true);
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Cow,
+            Vec3::new(3.5, -48., 8.5),
+        )
+        .unwrap();
+    let parent = level
+        .spawn_mob(MobKind::Cow, Vec3::new(10.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(parent, true);
+    level.ai_budget.max_stroll_starts = 0;
+    level.ai_budget.max_path_searches = 4;
+    level.tick().await;
+    assert!(level.mob_is_goal_running(baby, MobGoal::TemptFood));
+    assert!(level.mob_is_goal_running(baby, MobGoal::FollowParent));
+    let before = level.entity_position(baby).unwrap();
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    let after = level.entity_position(baby).unwrap();
+    assert!(
+        (before.z - after.z) > 0.5 && (after.x - before.x) < 0.5,
+        "temptation must drive movement toward the player instead of the parent: {before:?} -> {after:?}"
+    );
+}
+
+#[tokio::test]
 async fn a4_babies_follow_adults_with_budgeted_paths() {
     for name in ["cow", "mooshroom", "pig", "sheep", "chicken"] {
         let (mut level, handle) = make_level();
