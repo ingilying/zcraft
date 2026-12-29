@@ -36,6 +36,30 @@ use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
+/// TargetGoal.canContinueToUse counts selector passes, including those from Mob.inactiveTick.
+fn retains_target_in_sight_memory(
+    combat: &mut MobCombatTarget,
+    kind: MobKind,
+    visible: impl FnOnce() -> bool,
+) -> bool {
+    let Some(active) = TargetGoal::registrations(kind)
+        .iter()
+        .find(|d| combat.target_selector.is_running(d.goal))
+    else {
+        return true;
+    };
+    if !active.goal.tracks_sight() {
+        return true;
+    }
+    if visible() {
+        combat.unseen_checks = 0;
+    } else {
+        combat.unseen_checks = combat.unseen_checks.saturating_add(1);
+    }
+    u32::from(combat.unseen_checks)
+        <= reduced_tick_delay(target_goal_unseen_ticks(kind, active.goal))
+}
+
 /// Paper rolls only in canUse. The selector already skips retained goals, so a
 /// goal stopped during cleanup must roll again even on the same selector pass.
 fn can_scan_target(kind: MobKind, goal: TargetGoal, tick: i64, mob_id: i32) -> bool {
@@ -1332,26 +1356,11 @@ impl ServerLevel {
                         continue;
                     };
                     let definitions = TargetGoal::registrations(mob_kind);
-                    if let Some((id, pos)) = nearest
-                        && let Some(active) = definitions
-                            .iter()
-                            .find(|d| combat.target_selector.is_running(d.goal))
-                        && active.goal.tracks_sight()
-                    {
-                        if eligible(id, pos, true) {
-                            combat.unseen_checks = 0;
-                        } else {
-                            combat.unseen_checks = combat.unseen_checks.saturating_add(1);
-                            if u32::from(combat.unseen_checks)
-                                > reduced_tick_delay(target_goal_unseen_ticks(
-                                    mob_kind,
-                                    active.goal,
-                                ))
-                            {
-                                nearest = None;
-                            }
-                        }
-                    }
+                    nearest = nearest.filter(|&(id, pos)| {
+                        retains_target_in_sight_memory(&mut combat, mob_kind, || {
+                            eligible(id, pos, true)
+                        })
+                    });
                     let retained = nearest;
                     let changes = combat.target_selector.update(
                         definitions,
@@ -3479,9 +3488,14 @@ impl ServerLevel {
                     .filter(|(id, pos)| eligible(*id, *pos, false));
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
                     let definitions = TargetGoal::registrations(mob_kind);
+                    nearest = nearest.filter(|&(id, pos)| {
+                        retains_target_in_sight_memory(&mut combat, mob_kind, || {
+                            eligible(id, pos, true)
+                        })
+                    });
                     let retained = nearest;
                     let tick = self.current_tick as i64;
-                    combat.target_selector.update(
+                    let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
                             if !can_target || !can_scan_target(mob_kind, goal, tick, mob_id) {
@@ -3513,6 +3527,9 @@ impl ServerLevel {
                                 && (goal != TargetGoal::HurtBy || previous_target == hurt_by_target)
                         },
                     );
+                    if !changes.started.is_empty() || !changes.stopped.is_empty() {
+                        combat.unseen_checks = 0;
+                    }
                     if !combat.target_selector.has_running_goal() {
                         nearest = None;
                     }
@@ -3745,6 +3762,37 @@ mod navigation_tests {
                 .is_some(),
                 baby
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod target_memory_tests {
+    use super::*;
+
+    #[test]
+    fn inactive_sight_memory_counts_only_due_selector_passes() {
+        let kind = MobKind::Zombie;
+        for (goal, limit) in [
+            (TargetGoal::Nearest(TargetClass::Player), 30),
+            (TargetGoal::HurtBy, 150),
+        ] {
+            let mut combat = MobCombatTarget::default();
+            combat.target_selector.update(
+                TargetGoal::registrations(kind),
+                |g| g == goal,
+                |_| false,
+            );
+            assert!(combat.target_selector.is_running(goal));
+            for tick in 1u32..=(limit + 1) * 3 {
+                if combat.target_selector.inactive_tick() {
+                    assert_eq!(
+                        retains_target_in_sight_memory(&mut combat, kind, || false),
+                        tick <= limit * 3
+                    );
+                }
+                assert_eq!(u32::from(combat.unseen_checks), tick / 3);
+            }
         }
     }
 }
