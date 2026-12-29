@@ -4,6 +4,7 @@
 
 pub mod ai;
 pub mod aquatic;
+pub mod brain;
 pub mod combat;
 pub mod components;
 pub mod dragon;
@@ -25,6 +26,11 @@ pub use ai::{
     AvoidSpecies, BodyRotationControl, JumpControl, LookControl, MobControls, MobKind, MobSensing,
     MoveControl, MoveOperation, PaperNeighbor, PaperPath, PaperPathNode, PaperPathScratch,
     SmoothSwimParams, TargetReachCache, find_path, paper_find_path,
+};
+pub use brain::{
+    Activity, BrainPositionTarget, BrainSchedule, BrainWalkTarget, GlobalPos, MemoryCodecKind,
+    MemoryModuleType, MemorySlot, MemoryStatus, MemoryValue, MobBrain, SensorInstance, SensorType,
+    mob_uses_brain,
 };
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,

@@ -900,6 +900,9 @@ pub fn build_mob_entity(
     if mob_has_villager_state(mob_kind) {
         builder.add(VillagerState::default());
     }
+    if let Some(brain) = super::brain::MobBrain::for_species(mob_kind, false, None) {
+        builder.add(brain);
+    }
 
     entity_type_id
 }

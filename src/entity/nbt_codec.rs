@@ -217,6 +217,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             }
         }
     }
+    if let Some(brain) = entity.get::<&super::MobBrain>() {
+        tag.insert("Brain", NbtTag::Compound(brain.to_nbt()));
+    }
     tag
 }
 
@@ -375,6 +378,14 @@ pub fn entity_from_nbt_at(
     }
     if is_baby && let Some(collider) = out.get_mut::<&mut Collider>() {
         *collider = Collider::for_mob(mob_kind, true);
+    }
+    if let Some(brain) = out.get_mut::<&mut super::MobBrain>() {
+        if is_baby && let Some(baby_brain) = super::MobBrain::for_species(mob_kind, true, None) {
+            *brain = baby_brain;
+        }
+        if let Some(brain_tag) = tag.get_compound("Brain") {
+            brain.load_nbt(brain_tag);
+        }
     }
     if super::aquatic::AquaticMob::supports(mob_kind) {
         super::aquatic::AquaticMob::load(out, mob_kind, tag);
