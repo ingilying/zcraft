@@ -1,802 +1,802 @@
-# mob	selector	priority	goal	source	status	evidence
-allay	brain	-	-	Allay.makeBrain	pending	-
-allay	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-armadillo	brain	-	-	Armadillo.makeBrain	pending	-
-armadillo	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-axolotl	brain	-	-	Axolotl.makeBrain	pending	-
-axolotl	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-bat	none	-	-	Bat	pending	-
-bat	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-bee	goal	0	BeeAttackGoal	Bee.registerGoals:193	pending	-
-bee	goal	1	BeeEnterHiveGoal	Bee.registerGoals:194	pending	-
-bee	goal	2	BreedGoal	Bee.registerGoals:195	pending	-
-bee	goal	3	TemptGoal	Bee.registerGoals:196	pending	-
-bee	goal	3	ValidateHiveGoal	Bee.registerGoals:197	pending	-
-bee	goal	3	ValidateFlowerGoal	Bee.registerGoals:198	pending	-
-bee	goal	4	beePollinateGoal	Bee.registerGoals:200	pending	-
-bee	goal	5	FollowParentGoal	Bee.registerGoals:201	pending	-
-bee	goal	5	BeeLocateHiveGoal	Bee.registerGoals:202	pending	-
-bee	goal	5	goToHiveGoal	Bee.registerGoals:204	pending	-
-bee	goal	6	goToKnownFlowerGoal	Bee.registerGoals:206	pending	-
-bee	goal	7	BeeGrowCropGoal	Bee.registerGoals:207	pending	-
-bee	goal	8	BeeWanderGoal	Bee.registerGoals:208	pending	-
-bee	goal	9	FloatGoal	Bee.registerGoals:209	pending	-
-bee	target	1	BeeHurtByOtherGoal	Bee.registerGoals:210	pending	-
-bee	target	2	BeeBecomeAngryTargetGoal	Bee.registerGoals:211	pending	-
-bee	target	3	ResetUniversalAngerTargetGoal	Bee.registerGoals:212	pending	-
-bee	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-blaze	goal	4	BlazeAttackGoal	Blaze.registerGoals:46	pending	-
-blaze	goal	5	MoveTowardsRestrictionGoal	Blaze.registerGoals:47	pending	-
-blaze	goal	7	WaterAvoidingRandomStrollGoal	Blaze.registerGoals:48	approx:RandomStroll	-
-blaze	goal	8	LookAtPlayerGoal	Blaze.registerGoals:49	pending	-
-blaze	goal	8	RandomLookAroundGoal	Blaze.registerGoals:50	pending	-
-blaze	target	1	HurtByTargetGoal	Blaze.registerGoals:51	pending	-
-blaze	target	2	NearestAttackableTargetGoal	Blaze.registerGoals:52	approx:NearestPlayer	-
-blaze	custom	-	NetherMob	zcraft	approx:NetherMob	-
-blaze	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-bogged	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	pending	-
-bogged	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	pending	-
-bogged	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	pending	-
-bogged	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	approx:RandomStroll	-
-bogged	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	pending	-
-bogged	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	pending	-
-bogged	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	pending	-
-bogged	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	approx:NearestPlayer	-
-bogged	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	pending	-
-bogged	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	pending	-
-bogged	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	pending	-
-bogged	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	approx:MeleeChase	-
-breeze	brain	-	-	Breeze.makeBrain	pending	-
-breeze	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-breeze	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-breeze	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-camel	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-camel	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-camel	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-camel	brain	-	-	Camel.makeBrain	pending	-
-camel	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-camel_husk	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-camel_husk	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-camel_husk	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-camel_husk	brain	-	-	Camel.makeBrain	pending	-
-camel_husk	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-camel_husk	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-cat	goal	1	FloatGoal	Cat.registerGoals:108	pending	-
-cat	goal	1	TamableAnimalPanicGoal	Cat.registerGoals:109	pending	-
-cat	goal	2	SitWhenOrderedToGoal	Cat.registerGoals:110	pending	-
-cat	goal	3	CatRelaxOnOwnerGoal	Cat.registerGoals:111	pending	-
-cat	goal	4	temptGoal	Cat.registerGoals:112	pending	-
-cat	goal	5	CatLieOnBlockGoal	Cat.registerGoals:113	pending	-
-cat	goal	6	FollowOwnerGoal	Cat.registerGoals:114	approx:FollowOwner	-
-cat	goal	7	CatSitOnBlockGoal	Cat.registerGoals:115	pending	-
-cat	goal	8	LeapAtTargetGoal	Cat.registerGoals:116	pending	-
-cat	goal	9	OcelotAttackGoal	Cat.registerGoals:117	pending	-
-cat	goal	10	BreedGoal	Cat.registerGoals:118	pending	-
-cat	goal	11	WaterAvoidingRandomStrollGoal	Cat.registerGoals:119	approx:RandomStroll	-
-cat	goal	12	LookAtPlayerGoal	Cat.registerGoals:120	pending	-
-cat	target	1	NonTameRandomTargetGoal	Cat.registerGoals:121	pending	-
-cat	target	1	NonTameRandomTargetGoal#2	Cat.registerGoals:122	pending	-
-cat	goal	4	avoidPlayersGoal	Cat.reassessTameGoals:486	pending	-
-cave_spider	goal	1	FloatGoal	Spider.registerGoals:58	pending	-
-cave_spider	goal	2	AvoidEntityGoal	Spider.registerGoals:59	pending	-
-cave_spider	goal	3	LeapAtTargetGoal	Spider.registerGoals:60	pending	-
-cave_spider	goal	4	SpiderAttackGoal	Spider.registerGoals:61	approx:MeleeChase	-
-cave_spider	goal	5	WaterAvoidingRandomStrollGoal	Spider.registerGoals:62	approx:RandomStroll	-
-cave_spider	goal	6	LookAtPlayerGoal	Spider.registerGoals:63	pending	-
-cave_spider	goal	6	RandomLookAroundGoal	Spider.registerGoals:64	pending	-
-cave_spider	target	1	HurtByTargetGoal	Spider.registerGoals:65	pending	-
-cave_spider	target	2	SpiderTargetGoal	Spider.registerGoals:66	approx:NearestPlayer	-
-cave_spider	target	3	SpiderTargetGoal	Spider.registerGoals:67	pending	-
-chicken	goal	0	FloatGoal	Chicken.registerGoals:86	pending	-
-chicken	goal	1	PanicGoal	Chicken.registerGoals:87	approx:Panic	-
-chicken	goal	2	BreedGoal	Chicken.registerGoals:88	approx:TemptAndBreed	-
-chicken	goal	3	TemptGoal	Chicken.registerGoals:89	approx:TemptAndBreed	-
-chicken	goal	4	FollowParentGoal	Chicken.registerGoals:90	pending	-
-chicken	goal	5	WaterAvoidingRandomStrollGoal	Chicken.registerGoals:91	approx:RandomStroll	-
-chicken	goal	6	LookAtPlayerGoal	Chicken.registerGoals:92	pending	-
-chicken	goal	7	RandomLookAroundGoal	Chicken.registerGoals:93	pending	-
-cod	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	pending	-
-cod	goal	0	PanicGoal	AbstractFish.registerGoals:94	pending	-
-cod	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	pending	-
-cod	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	pending	-
-cod	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-copper_golem	brain	-	-	CopperGolem.makeBrain	pending	-
-copper_golem	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-cow	goal	0	FloatGoal	AbstractCow.registerGoals:41	pending	-
-cow	goal	1	PanicGoal	AbstractCow.registerGoals:42	approx:Panic	-
-cow	goal	2	BreedGoal	AbstractCow.registerGoals:43	approx:TemptAndBreed	-
-cow	goal	3	TemptGoal	AbstractCow.registerGoals:44	approx:TemptAndBreed	-
-cow	goal	4	FollowParentGoal	AbstractCow.registerGoals:45	pending	-
-cow	goal	5	WaterAvoidingRandomStrollGoal	AbstractCow.registerGoals:46	approx:RandomStroll	-
-cow	goal	6	LookAtPlayerGoal	AbstractCow.registerGoals:47	pending	-
-cow	goal	7	RandomLookAroundGoal	AbstractCow.registerGoals:48	pending	-
-creaking	brain	-	-	Creaking.makeBrain	pending	-
-creaking	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-creaking	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-creaking	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-creeper	goal	1	FloatGoal	Creeper.registerGoals:66	pending	-
-creeper	goal	2	SwellGoal	Creeper.registerGoals:67	approx:CreeperSwell	-
-creeper	goal	3	AvoidEntityGoal	Creeper.registerGoals:68	approx:AvoidOcelot	-
-creeper	goal	3	AvoidEntityGoal#2	Creeper.registerGoals:69	approx:AvoidCat	-
-creeper	goal	4	MeleeAttackGoal	Creeper.registerGoals:70	approx:MeleeChase	-
-creeper	goal	5	WaterAvoidingRandomStrollGoal	Creeper.registerGoals:71	approx:RandomStroll	-
-creeper	goal	6	LookAtPlayerGoal	Creeper.registerGoals:72	pending	-
-creeper	goal	6	RandomLookAroundGoal	Creeper.registerGoals:73	pending	-
-creeper	target	1	NearestAttackableTargetGoal	Creeper.registerGoals:74	approx:NearestPlayer	-
-creeper	target	2	HurtByTargetGoal	Creeper.registerGoals:75	approx:HurtBy	-
-dolphin	goal	0	BreathAirGoal	Dolphin.registerGoals:167	pending	-
-dolphin	goal	0	TryFindLiquidGoal	Dolphin.registerGoals:168	pending	-
-dolphin	goal	1	DolphinSwimToTreasureGoal	Dolphin.registerGoals:169	pending	-
-dolphin	goal	2	DolphinSwimWithPlayerGoal	Dolphin.registerGoals:170	pending	-
-dolphin	goal	4	RandomSwimmingGoal	Dolphin.registerGoals:171	approx:RandomStroll	-
-dolphin	goal	4	RandomLookAroundGoal	Dolphin.registerGoals:172	pending	-
-dolphin	goal	5	LookAtPlayerGoal	Dolphin.registerGoals:173	pending	-
-dolphin	goal	5	DolphinJumpGoal	Dolphin.registerGoals:174	pending	-
-dolphin	goal	6	MeleeAttackGoal	Dolphin.registerGoals:175	pending	-
-dolphin	goal	7	MoveToItemGoal	Dolphin.registerGoals:176	pending	-
-dolphin	goal	8	PlayWithItemsGoal	Dolphin.registerGoals:177	pending	-
-dolphin	goal	8	FollowPlayerRiddenEntityGoal	Dolphin.registerGoals:178	pending	-
-dolphin	goal	8	FollowPlayerRiddenEntityGoal#2	Dolphin.registerGoals:179	pending	-
-dolphin	goal	9	AvoidEntityGoal	Dolphin.registerGoals:180	pending	-
-dolphin	target	1	HurtByTargetGoal	Dolphin.registerGoals:181	pending	-
-donkey	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	pending	-
-donkey	goal	2	BreedGoal	AbstractHorse.registerGoals:137	pending	-
-donkey	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	pending	-
-donkey	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	approx:RandomStroll	-
-donkey	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	pending	-
-donkey	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	pending	-
-donkey	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	pending	-
-donkey	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-donkey	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-donkey	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-drowned	goal	1	DrownedGoToWaterGoal	Drowned.addBehaviourGoals:94	pending	-
-drowned	goal	2	DrownedTridentAttackGoal	Drowned.addBehaviourGoals:95	pending	-
-drowned	goal	2	DrownedAttackGoal	Drowned.addBehaviourGoals:96	approx:MeleeChase	-
-drowned	goal	5	DrownedGoToBeachGoal	Drowned.addBehaviourGoals:97	pending	-
-drowned	goal	6	DrownedSwimUpGoal	Drowned.addBehaviourGoals:98	pending	-
-drowned	goal	7	RandomStrollGoal	Drowned.addBehaviourGoals:99	approx:RandomStroll	-
-drowned	target	1	HurtByTargetGoal	Drowned.addBehaviourGoals:100	approx:HurtBy	-
-drowned	target	2	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:101	approx:NearestPlayer	-
-drowned	target	3	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:102	approx:NearestVillager	-
-drowned	target	3	NearestAttackableTargetGoal#2	Drowned.addBehaviourGoals:103	approx:NearestIronGolem	-
-drowned	target	3	NearestAttackableTargetGoal#3	Drowned.addBehaviourGoals:104	pending	-
-drowned	target	5	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:105	pending	-
-drowned	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	pending	-
-drowned	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	pending	-
-drowned	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	pending	-
-drowned	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	pending	-
-elder_guardian	goal	4	guardianAttackGoal	Guardian.registerGoals:76	approx:MeleeChase	-
-elder_guardian	goal	5	goal	Guardian.registerGoals:77	pending	-
-elder_guardian	goal	7	randomStrollGoal	Guardian.registerGoals:78	approx:RandomStroll	-
-elder_guardian	goal	8	LookAtPlayerGoal	Guardian.registerGoals:79	pending	-
-elder_guardian	goal	8	LookAtPlayerGoal#2	Guardian.registerGoals:80	pending	-
-elder_guardian	goal	9	RandomLookAroundGoal	Guardian.registerGoals:81	pending	-
-elder_guardian	target	1	NearestAttackableTargetGoal	Guardian.registerGoals:84	pending	-
-elder_guardian	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-ender_dragon	none	-	-	EnderDragon	absent	-
-enderman	goal	0	FloatGoal	Enderman.registerGoals:98	pending	-
-enderman	goal	1	EndermanFreezeWhenLookedAt	Enderman.registerGoals:99	pending	-
-enderman	goal	2	MeleeAttackGoal	Enderman.registerGoals:100	approx:MeleeChase	-
-enderman	goal	7	WaterAvoidingRandomStrollGoal	Enderman.registerGoals:101	approx:RandomStroll	-
-enderman	goal	8	LookAtPlayerGoal	Enderman.registerGoals:102	pending	-
-enderman	goal	8	RandomLookAroundGoal	Enderman.registerGoals:103	pending	-
-enderman	goal	10	EndermanLeaveBlockGoal	Enderman.registerGoals:104	pending	-
-enderman	goal	11	EndermanTakeBlockGoal	Enderman.registerGoals:105	pending	-
-enderman	target	1	EndermanLookForPlayerGoal	Enderman.registerGoals:106	approx:EndermanAnger	-
-enderman	target	2	HurtByTargetGoal	Enderman.registerGoals:107	pending	-
-enderman	target	3	NearestAttackableTargetGoal	Enderman.registerGoals:108	pending	-
-enderman	target	4	ResetUniversalAngerTargetGoal	Enderman.registerGoals:109	pending	-
-enderman	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-endermite	goal	1	FloatGoal	Endermite.registerGoals:41	pending	-
-endermite	goal	1	ClimbOnTopOfPowderSnowGoal	Endermite.registerGoals:42	pending	-
-endermite	goal	2	MeleeAttackGoal	Endermite.registerGoals:43	approx:MeleeChase	-
-endermite	goal	3	WaterAvoidingRandomStrollGoal	Endermite.registerGoals:44	approx:RandomStroll	-
-endermite	goal	7	LookAtPlayerGoal	Endermite.registerGoals:45	pending	-
-endermite	goal	8	RandomLookAroundGoal	Endermite.registerGoals:46	pending	-
-endermite	target	1	HurtByTargetGoal	Endermite.registerGoals:47	pending	-
-endermite	target	2	NearestAttackableTargetGoal	Endermite.registerGoals:48	approx:NearestPlayer	-
-evoker	goal	0	FloatGoal	Evoker.registerGoals:56	pending	-
-evoker	goal	1	EvokerCastingSpellGoal	Evoker.registerGoals:57	pending	-
-evoker	goal	2	AvoidEntityGoal	Evoker.registerGoals:58	pending	-
-evoker	goal	3	AvoidEntityGoal	Evoker.registerGoals:59	pending	-
-evoker	goal	4	EvokerSummonSpellGoal	Evoker.registerGoals:60	pending	-
-evoker	goal	5	EvokerAttackSpellGoal	Evoker.registerGoals:61	pending	-
-evoker	goal	6	EvokerWololoSpellGoal	Evoker.registerGoals:62	pending	-
-evoker	goal	8	RandomStrollGoal	Evoker.registerGoals:63	approx:RandomStroll	-
-evoker	goal	9	LookAtPlayerGoal	Evoker.registerGoals:64	pending	-
-evoker	goal	10	LookAtPlayerGoal	Evoker.registerGoals:65	pending	-
-evoker	target	1	HurtByTargetGoal	Evoker.registerGoals:66	pending	-
-evoker	target	2	NearestAttackableTargetGoal	Evoker.registerGoals:67	approx:NearestPlayer	-
-evoker	target	3	NearestAttackableTargetGoal	Evoker.registerGoals:68	pending	-
-evoker	target	3	NearestAttackableTargetGoal#2	Evoker.registerGoals:69	pending	-
-evoker	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-evoker	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-evoker	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-evoker	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-evoker	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-evoker	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-fox	goal	0	FoxFloatGoal	Fox.registerGoals:181	pending	-
-fox	goal	0	ClimbOnTopOfPowderSnowGoal	Fox.registerGoals:182	pending	-
-fox	goal	1	FaceplantGoal	Fox.registerGoals:183	pending	-
-fox	goal	2	FoxPanicGoal	Fox.registerGoals:184	pending	-
-fox	goal	3	FoxBreedGoal	Fox.registerGoals:185	pending	-
-fox	goal	4	AvoidEntityGoal	Fox.registerGoals:186	pending	-
-fox	goal	4	AvoidEntityGoal#2	Fox.registerGoals:191	pending	-
-fox	goal	4	AvoidEntityGoal#3	Fox.registerGoals:192	pending	-
-fox	goal	5	StalkPreyGoal	Fox.registerGoals:193	pending	-
-fox	goal	6	FoxPounceGoal	Fox.registerGoals:194	pending	-
-fox	goal	6	SeekShelterGoal	Fox.registerGoals:195	pending	-
-fox	goal	7	FoxMeleeAttackGoal	Fox.registerGoals:196	pending	-
-fox	goal	7	SleepGoal	Fox.registerGoals:197	pending	-
-fox	goal	8	FoxFollowParentGoal	Fox.registerGoals:198	pending	-
-fox	goal	9	FoxStrollThroughVillageGoal	Fox.registerGoals:199	pending	-
-fox	goal	10	FoxEatBerriesGoal	Fox.registerGoals:200	pending	-
-fox	goal	10	LeapAtTargetGoal	Fox.registerGoals:201	pending	-
-fox	goal	11	WaterAvoidingRandomStrollGoal	Fox.registerGoals:202	approx:RandomStroll	-
-fox	goal	11	FoxSearchForItemsGoal	Fox.registerGoals:203	pending	-
-fox	goal	12	FoxLookAtPlayerGoal	Fox.registerGoals:204	pending	-
-fox	goal	13	PerchAndSearchGoal	Fox.registerGoals:205	pending	-
-fox	target	3	DefendTrustedTargetGoal	Fox.registerGoals:206	pending	-
-fox	target	4	landTargetGoal	Fox.setTargetGoals:373	pending	-
-fox	target	4	turtleEggTargetGoal	Fox.setTargetGoals:374	pending	-
-fox	target	6	fishTargetGoal	Fox.setTargetGoals:375	pending	-
-fox	target	4	fishTargetGoal	Fox.setTargetGoals:377	pending	-
-fox	target	6	landTargetGoal	Fox.setTargetGoals:378	pending	-
-fox	target	6	turtleEggTargetGoal	Fox.setTargetGoals:379	pending	-
-frog	brain	-	-	Frog.makeBrain	pending	-
-frog	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-ghast	goal	5	RandomFloatAroundGoal	Ghast.registerGoals:58	approx:RandomStroll	-
-ghast	goal	7	GhastLookGoal	Ghast.registerGoals:59	pending	-
-ghast	goal	7	GhastShootFireballGoal	Ghast.registerGoals:60	approx:RangedBow	-
-ghast	target	1	NearestAttackableTargetGoal	Ghast.registerGoals:61	approx:NearestPlayer	-
-giant	none	-	-	Giant	absent	-
-glow_squid	goal	0	SquidRandomMovementGoal	Squid.registerGoals:60	approx:RandomStroll	-
-glow_squid	goal	1	SquidFleeGoal	Squid.registerGoals:61	pending	-
-goat	brain	-	-	Goat.makeBrain	pending	-
-goat	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-guardian	goal	4	guardianAttackGoal	Guardian.registerGoals:76	approx:MeleeChase	-
-guardian	goal	5	goal	Guardian.registerGoals:77	pending	-
-guardian	goal	7	randomStrollGoal	Guardian.registerGoals:78	approx:RandomStroll	-
-guardian	goal	8	LookAtPlayerGoal	Guardian.registerGoals:79	pending	-
-guardian	goal	8	LookAtPlayerGoal#2	Guardian.registerGoals:80	pending	-
-guardian	goal	9	RandomLookAroundGoal	Guardian.registerGoals:81	pending	-
-guardian	target	1	NearestAttackableTargetGoal	Guardian.registerGoals:84	pending	-
-guardian	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-happy_ghast	goal	3	HappyGhastFloatGoal	HappyGhast.registerGoals:103	pending	-
-happy_ghast	goal	4	ForNonPathfinders	HappyGhast.registerGoals:104	pending	-
-happy_ghast	goal	5	RandomFloatAroundGoal	HappyGhast.registerGoals:117	approx:RandomStroll	-
-happy_ghast	brain	-	-	HappyGhast.makeBrain	pending	-
-hoglin	brain	-	-	Hoglin.makeBrain	pending	-
-hoglin	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-hoglin	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-hoglin	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	pending	-
-horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	pending	-
-horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	pending	-
-horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	approx:RandomStroll	-
-horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	pending	-
-horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	pending	-
-horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	pending	-
-horse	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-horse	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-horse	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-husk	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	pending	-
-husk	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	pending	-
-husk	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	pending	-
-husk	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	pending	-
-husk	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	approx:MeleeChase	-
-husk	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	pending	-
-husk	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	approx:RandomStroll	-
-husk	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	pending	-
-husk	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	approx:NearestPlayer	-
-husk	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	pending	-
-husk	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	pending	-
-husk	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	pending	-
-husk	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	pending	-
-illusioner	goal	0	FloatGoal	Illusioner.registerGoals:65	pending	-
-illusioner	goal	1	SpellcasterCastingSpellGoal	Illusioner.registerGoals:66	pending	-
-illusioner	goal	3	AvoidEntityGoal	Illusioner.registerGoals:67	pending	-
-illusioner	goal	4	IllusionerMirrorSpellGoal	Illusioner.registerGoals:68	pending	-
-illusioner	goal	5	IllusionerBlindnessSpellGoal	Illusioner.registerGoals:69	pending	-
-illusioner	goal	6	RangedBowAttackGoal	Illusioner.registerGoals:70	approx:RangedBow	-
-illusioner	goal	8	RandomStrollGoal	Illusioner.registerGoals:71	approx:RandomStroll	-
-illusioner	goal	9	LookAtPlayerGoal	Illusioner.registerGoals:72	pending	-
-illusioner	goal	10	LookAtPlayerGoal	Illusioner.registerGoals:73	pending	-
-illusioner	target	1	HurtByTargetGoal	Illusioner.registerGoals:74	approx:HurtBy	-
-illusioner	target	2	NearestAttackableTargetGoal	Illusioner.registerGoals:75	approx:NearestPlayer	-
-illusioner	target	3	NearestAttackableTargetGoal	Illusioner.registerGoals:76	approx:NearestVillager	-
-illusioner	target	3	NearestAttackableTargetGoal#2	Illusioner.registerGoals:77	approx:NearestIronGolem	-
-illusioner	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-illusioner	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-illusioner	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-illusioner	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-illusioner	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-iron_golem	goal	1	MeleeAttackGoal	IronGolem.registerGoals:69	approx:MeleeChase	-
-iron_golem	goal	2	MoveTowardsTargetGoal	IronGolem.registerGoals:70	pending	-
-iron_golem	goal	2	MoveBackToVillageGoal	IronGolem.registerGoals:71	pending	-
-iron_golem	goal	4	GolemRandomStrollInVillageGoal	IronGolem.registerGoals:72	approx:RandomStroll	-
-iron_golem	goal	5	OfferFlowerGoal	IronGolem.registerGoals:73	pending	-
-iron_golem	goal	7	LookAtPlayerGoal	IronGolem.registerGoals:74	pending	-
-iron_golem	goal	8	RandomLookAroundGoal	IronGolem.registerGoals:75	pending	-
-iron_golem	target	1	DefendVillageTargetGoal	IronGolem.registerGoals:76	pending	-
-iron_golem	target	2	HurtByTargetGoal	IronGolem.registerGoals:77	pending	-
-iron_golem	target	3	NearestAttackableTargetGoal	IronGolem.registerGoals:78	pending	-
-iron_golem	target	3	NearestAttackableTargetGoal#2	IronGolem.registerGoals:79	approx:NearestHostile	-
-iron_golem	target	4	ResetUniversalAngerTargetGoal	IronGolem.registerGoals:84	pending	-
-llama	goal	0	FloatGoal	Llama.registerGoals:119	pending	-
-llama	goal	1	RunAroundLikeCrazyGoal	Llama.registerGoals:120	pending	-
-llama	goal	2	LlamaFollowCaravanGoal	Llama.registerGoals:121	pending	-
-llama	goal	3	RangedAttackGoal	Llama.registerGoals:122	pending	-
-llama	goal	3	PanicGoal	Llama.registerGoals:123	pending	-
-llama	goal	4	BreedGoal	Llama.registerGoals:124	pending	-
-llama	goal	5	TemptGoal	Llama.registerGoals:125	pending	-
-llama	goal	6	FollowParentGoal	Llama.registerGoals:126	pending	-
-llama	goal	7	WaterAvoidingRandomStrollGoal	Llama.registerGoals:127	approx:RandomStroll	-
-llama	goal	8	LookAtPlayerGoal	Llama.registerGoals:128	pending	-
-llama	goal	9	RandomLookAroundGoal	Llama.registerGoals:129	pending	-
-llama	target	1	LlamaHurtByTargetGoal	Llama.registerGoals:130	pending	-
-llama	target	2	LlamaAttackWolfGoal	Llama.registerGoals:131	pending	-
-llama	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-llama	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-llama	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-magma_cube	goal	2	CubeMobAttackGoal	MagmaCube.addBehaviourGoals:39	approx:MeleeChase	-
-magma_cube	target	1	NearestAttackableTargetGoal	MagmaCube.addTargetingGoals:44	approx:NearestPlayer	-
-magma_cube	target	3	NearestAttackableTargetGoal	MagmaCube.addTargetingGoals:46	pending	-
-magma_cube	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	pending	-
-magma_cube	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	approx:RandomStroll	-
-magma_cube	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	pending	-
-mooshroom	goal	0	FloatGoal	AbstractCow.registerGoals:41	pending	-
-mooshroom	goal	1	PanicGoal	AbstractCow.registerGoals:42	pending	-
-mooshroom	goal	2	BreedGoal	AbstractCow.registerGoals:43	pending	-
-mooshroom	goal	3	TemptGoal	AbstractCow.registerGoals:44	pending	-
-mooshroom	goal	4	FollowParentGoal	AbstractCow.registerGoals:45	pending	-
-mooshroom	goal	5	WaterAvoidingRandomStrollGoal	AbstractCow.registerGoals:46	approx:RandomStroll	-
-mooshroom	goal	6	LookAtPlayerGoal	AbstractCow.registerGoals:47	pending	-
-mooshroom	goal	7	RandomLookAroundGoal	AbstractCow.registerGoals:48	pending	-
-mule	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	pending	-
-mule	goal	2	BreedGoal	AbstractHorse.registerGoals:137	pending	-
-mule	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	pending	-
-mule	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	approx:RandomStroll	-
-mule	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	pending	-
-mule	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	pending	-
-mule	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	pending	-
-mule	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-mule	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-mule	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-nautilus	brain	-	-	Nautilus.makeBrain	pending	-
-nautilus	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-ocelot	goal	1	FloatGoal	Ocelot.registerGoals:106	pending	-
-ocelot	goal	3	temptGoal	Ocelot.registerGoals:107	pending	-
-ocelot	goal	7	LeapAtTargetGoal	Ocelot.registerGoals:108	pending	-
-ocelot	goal	8	OcelotAttackGoal	Ocelot.registerGoals:109	pending	-
-ocelot	goal	9	BreedGoal	Ocelot.registerGoals:110	pending	-
-ocelot	goal	10	WaterAvoidingRandomStrollGoal	Ocelot.registerGoals:111	approx:RandomStroll	-
-ocelot	goal	11	LookAtPlayerGoal	Ocelot.registerGoals:112	pending	-
-ocelot	target	1	NearestAttackableTargetGoal	Ocelot.registerGoals:113	pending	-
-ocelot	target	1	NearestAttackableTargetGoal#2	Ocelot.registerGoals:114	pending	-
-ocelot	goal	4	ocelotAvoidPlayersGoal	Ocelot.reassessTrustingGoals:220	pending	-
-panda	goal	0	FloatGoal	Panda.registerGoals:266	pending	-
-panda	goal	2	PandaPanicGoal	Panda.registerGoals:267	pending	-
-panda	goal	2	PandaBreedGoal	Panda.registerGoals:268	pending	-
-panda	goal	3	PandaAttackGoal	Panda.registerGoals:269	pending	-
-panda	goal	4	TemptGoal	Panda.registerGoals:270	pending	-
-panda	goal	6	PandaAvoidGoal	Panda.registerGoals:271	pending	-
-panda	goal	6	PandaAvoidGoal#2	Panda.registerGoals:272	pending	-
-panda	goal	7	PandaSitGoal	Panda.registerGoals:273	pending	-
-panda	goal	8	PandaLieOnBackGoal	Panda.registerGoals:274	pending	-
-panda	goal	8	PandaSneezeGoal	Panda.registerGoals:275	pending	-
-panda	goal	9	lookAtPlayerGoal	Panda.registerGoals:277	pending	-
-panda	goal	10	RandomLookAroundGoal	Panda.registerGoals:278	pending	-
-panda	goal	12	PandaRollGoal	Panda.registerGoals:279	pending	-
-panda	goal	13	FollowParentGoal	Panda.registerGoals:280	pending	-
-panda	goal	14	WaterAvoidingRandomStrollGoal	Panda.registerGoals:281	approx:RandomStroll	-
-panda	target	1	PandaHurtByTargetGoal	Panda.registerGoals:282	pending	-
-parched	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	pending	-
-parched	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	pending	-
-parched	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	pending	-
-parched	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	approx:RandomStroll	-
-parched	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	pending	-
-parched	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	pending	-
-parched	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	pending	-
-parched	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	approx:NearestPlayer	-
-parched	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	pending	-
-parched	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	pending	-
-parched	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	pending	-
-parched	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	approx:MeleeChase	-
-parrot	goal	0	TamableAnimalPanicGoal	Parrot.registerGoals:165	pending	-
-parrot	goal	0	FloatGoal	Parrot.registerGoals:166	pending	-
-parrot	goal	1	LookAtPlayerGoal	Parrot.registerGoals:167	pending	-
-parrot	goal	2	SitWhenOrderedToGoal	Parrot.registerGoals:168	pending	-
-parrot	goal	2	FollowOwnerGoal	Parrot.registerGoals:169	pending	-
-parrot	goal	2	ParrotWanderGoal	Parrot.registerGoals:170	pending	-
-parrot	goal	3	LandOnOwnersShoulderGoal	Parrot.registerGoals:171	pending	-
-parrot	goal	3	FollowMobGoal	Parrot.registerGoals:172	pending	-
-parrot	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-phantom	goal	1	PhantomAttackStrategyGoal	Phantom.registerGoals:76	approx:MeleeChase	-
-phantom	goal	2	PhantomSweepAttackGoal	Phantom.registerGoals:77	pending	-
-phantom	goal	3	PhantomCircleAroundAnchorGoal	Phantom.registerGoals:78	approx:RandomStroll	-
-phantom	target	1	PhantomAttackPlayerTargetGoal	Phantom.registerGoals:79	approx:NearestPlayer	-
-pig	goal	0	FloatGoal	Pig.registerGoals:81	pending	-
-pig	goal	1	PanicGoal	Pig.registerGoals:82	approx:Panic	-
-pig	goal	3	BreedGoal	Pig.registerGoals:83	approx:TemptAndBreed	-
-pig	goal	4	TemptGoal	Pig.registerGoals:84	approx:TemptAndBreed	-
-pig	goal	4	TemptGoal#2	Pig.registerGoals:85	approx:TemptAndBreed	-
-pig	goal	5	FollowParentGoal	Pig.registerGoals:86	pending	-
-pig	goal	6	WaterAvoidingRandomStrollGoal	Pig.registerGoals:87	approx:RandomStroll	-
-pig	goal	7	LookAtPlayerGoal	Pig.registerGoals:88	pending	-
-pig	goal	8	RandomLookAroundGoal	Pig.registerGoals:89	pending	-
-piglin	brain	-	-	Piglin.makeBrain	pending	-
-piglin	custom	-	NetherMob	zcraft	approx:NetherMob	-
-piglin	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-piglin	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-piglin	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-piglin_brute	brain	-	-	PiglinBrute.makeBrain	pending	-
-piglin_brute	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-piglin_brute	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-piglin_brute	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-pillager	goal	0	FloatGoal	Pillager.registerGoals:71	pending	-
-pillager	goal	1	AvoidEntityGoal	Pillager.registerGoals:72	pending	-
-pillager	goal	2	HoldGroundAttackGoal	Pillager.registerGoals:73	pending	-
-pillager	goal	3	RangedCrossbowAttackGoal	Pillager.registerGoals:74	pending	-
-pillager	goal	8	RandomStrollGoal	Pillager.registerGoals:75	approx:RandomStroll	-
-pillager	goal	9	LookAtPlayerGoal	Pillager.registerGoals:76	pending	-
-pillager	goal	10	LookAtPlayerGoal	Pillager.registerGoals:77	pending	-
-pillager	target	1	HurtByTargetGoal	Pillager.registerGoals:78	pending	-
-pillager	target	2	NearestAttackableTargetGoal	Pillager.registerGoals:79	approx:NearestPlayer	-
-pillager	target	3	NearestAttackableTargetGoal	Pillager.registerGoals:80	pending	-
-pillager	target	3	NearestAttackableTargetGoal#2	Pillager.registerGoals:81	pending	-
-pillager	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-pillager	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-pillager	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-pillager	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-pillager	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-pillager	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-polar_bear	goal	0	FloatGoal	PolarBear.registerGoals:88	pending	-
-polar_bear	goal	1	PolarBearMeleeAttackGoal	PolarBear.registerGoals:89	pending	-
-polar_bear	goal	1	PanicGoal	PolarBear.registerGoals:90	pending	-
-polar_bear	goal	4	FollowParentGoal	PolarBear.registerGoals:91	pending	-
-polar_bear	goal	5	RandomStrollGoal	PolarBear.registerGoals:92	approx:RandomStroll	-
-polar_bear	goal	6	LookAtPlayerGoal	PolarBear.registerGoals:93	pending	-
-polar_bear	goal	7	RandomLookAroundGoal	PolarBear.registerGoals:94	pending	-
-polar_bear	target	1	PolarBearHurtByTargetGoal	PolarBear.registerGoals:95	pending	-
-polar_bear	target	2	PolarBearAttackPlayersGoal	PolarBear.registerGoals:96	pending	-
-polar_bear	target	3	NearestAttackableTargetGoal	PolarBear.registerGoals:97	pending	-
-polar_bear	target	4	NearestAttackableTargetGoal	PolarBear.registerGoals:98	pending	-
-polar_bear	target	5	ResetUniversalAngerTargetGoal	PolarBear.registerGoals:99	pending	-
-pufferfish	goal	1	PufferfishPuffGoal	Pufferfish.registerGoals:93	pending	-
-pufferfish	goal	0	PanicGoal	AbstractFish.registerGoals:94	pending	-
-pufferfish	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	pending	-
-pufferfish	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	pending	-
-pufferfish	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-rabbit	goal	1	FloatGoal	Rabbit.registerGoals:122	pending	-
-rabbit	goal	1	ClimbOnTopOfPowderSnowGoal	Rabbit.registerGoals:123	pending	-
-rabbit	goal	1	RabbitPanicGoal	Rabbit.registerGoals:124	pending	-
-rabbit	goal	2	BreedGoal	Rabbit.registerGoals:125	pending	-
-rabbit	goal	3	TemptGoal	Rabbit.registerGoals:126	pending	-
-rabbit	goal	4	RabbitAvoidEntityGoal	Rabbit.registerGoals:127	pending	-
-rabbit	goal	4	RabbitAvoidEntityGoal#2	Rabbit.registerGoals:128	pending	-
-rabbit	goal	4	RabbitAvoidEntityGoal#3	Rabbit.registerGoals:129	pending	-
-rabbit	goal	5	RaidGardenGoal	Rabbit.registerGoals:130	pending	-
-rabbit	goal	6	WaterAvoidingRandomStrollGoal	Rabbit.registerGoals:131	approx:RandomStroll	-
-rabbit	goal	11	LookAtPlayerGoal	Rabbit.registerGoals:132	pending	-
-rabbit	goal	4	MeleeAttackGoal	Rabbit.setVariant:374	pending	-
-rabbit	target	1	HurtByTargetGoal	Rabbit.setVariant:375	pending	-
-rabbit	target	2	NearestAttackableTargetGoal	Rabbit.setVariant:376	pending	-
-rabbit	target	2	NearestAttackableTargetGoal#2	Rabbit.setVariant:377	pending	-
-ravager	goal	0	FloatGoal	Ravager.registerGoals:77	pending	-
-ravager	goal	4	MeleeAttackGoal	Ravager.registerGoals:78	approx:MeleeChase	-
-ravager	goal	5	WaterAvoidingRandomStrollGoal	Ravager.registerGoals:79	approx:RandomStroll	-
-ravager	goal	6	LookAtPlayerGoal	Ravager.registerGoals:80	pending	-
-ravager	goal	10	LookAtPlayerGoal	Ravager.registerGoals:81	pending	-
-ravager	target	2	HurtByTargetGoal	Ravager.registerGoals:82	pending	-
-ravager	target	3	NearestAttackableTargetGoal	Ravager.registerGoals:83	approx:NearestPlayer	-
-ravager	target	4	NearestAttackableTargetGoal	Ravager.registerGoals:84	pending	-
-ravager	target	4	NearestAttackableTargetGoal#2	Ravager.registerGoals:85	pending	-
-ravager	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-ravager	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-ravager	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-ravager	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-ravager	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-salmon	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	pending	-
-salmon	goal	0	PanicGoal	AbstractFish.registerGoals:94	pending	-
-salmon	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	pending	-
-salmon	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	pending	-
-salmon	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-sheep	goal	0	FloatGoal	Sheep.registerGoals:77	pending	-
-sheep	goal	1	PanicGoal	Sheep.registerGoals:78	approx:Panic	-
-sheep	goal	2	BreedGoal	Sheep.registerGoals:79	approx:TemptAndBreed	-
-sheep	goal	3	TemptGoal	Sheep.registerGoals:80	approx:TemptAndBreed	-
-sheep	goal	4	FollowParentGoal	Sheep.registerGoals:81	pending	-
-sheep	goal	5	eatBlockGoal	Sheep.registerGoals:82	pending	-
-sheep	goal	6	WaterAvoidingRandomStrollGoal	Sheep.registerGoals:83	approx:RandomStroll	-
-sheep	goal	7	LookAtPlayerGoal	Sheep.registerGoals:84	pending	-
-sheep	goal	8	RandomLookAroundGoal	Sheep.registerGoals:85	pending	-
-shulker	goal	1	LookAtPlayerGoal	Shulker.registerGoals:101	pending	-
-shulker	goal	4	ShulkerAttackGoal	Shulker.registerGoals:102	pending	-
-shulker	goal	7	ShulkerPeekGoal	Shulker.registerGoals:103	pending	-
-shulker	goal	8	RandomLookAroundGoal	Shulker.registerGoals:104	pending	-
-shulker	target	1	HurtByTargetGoal	Shulker.registerGoals:105	pending	-
-shulker	target	2	ShulkerNearestAttackGoal	Shulker.registerGoals:106	approx:NearestPlayer	-
-shulker	target	3	ShulkerDefenseAttackGoal	Shulker.registerGoals:107	pending	-
-shulker	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-silverfish	goal	1	FloatGoal	Silverfish.registerGoals:43	pending	-
-silverfish	goal	1	ClimbOnTopOfPowderSnowGoal	Silverfish.registerGoals:44	pending	-
-silverfish	goal	3	friendsGoal	Silverfish.registerGoals:45	pending	-
-silverfish	goal	4	MeleeAttackGoal	Silverfish.registerGoals:46	approx:MeleeChase	-
-silverfish	goal	5	SilverfishMergeWithStoneGoal	Silverfish.registerGoals:47	pending	-
-silverfish	target	1	HurtByTargetGoal	Silverfish.registerGoals:48	pending	-
-silverfish	target	2	NearestAttackableTargetGoal	Silverfish.registerGoals:49	approx:NearestPlayer	-
-silverfish	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-skeleton	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	pending	-
-skeleton	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	pending	-
-skeleton	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	pending	-
-skeleton	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	approx:RandomStroll	-
-skeleton	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	pending	-
-skeleton	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	pending	-
-skeleton	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	approx:HurtBy	-
-skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	approx:NearestPlayer	-
-skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	approx:NearestIronGolem	-
-skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	pending	-
-skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	approx:RangedBow	-
-skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	approx:MeleeChase	-
-skeleton_horse	goal	1	skeletonTrapGoal	SkeletonHorse.setTrap:161	pending	-
-skeleton_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	pending	-
-skeleton_horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	pending	-
-skeleton_horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	pending	-
-skeleton_horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	approx:RandomStroll	-
-skeleton_horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	pending	-
-skeleton_horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	pending	-
-skeleton_horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	pending	-
-slime	goal	2	CubeMobAttackGoal	Slime.addBehaviourGoals:38	approx:MeleeChase	-
-slime	target	1	NearestAttackableTargetGoal	Slime.addTargetingGoals:43	approx:NearestPlayer	-
-slime	target	3	NearestAttackableTargetGoal	Slime.addTargetingGoals:45	pending	-
-slime	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	pending	-
-slime	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	approx:RandomStroll	-
-slime	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	pending	-
-sniffer	brain	-	-	Sniffer.makeBrain	pending	-
-sniffer	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-snow_golem	goal	1	RangedAttackGoal	SnowGolem.registerGoals:56	pending	-
-snow_golem	goal	2	WaterAvoidingRandomStrollGoal	SnowGolem.registerGoals:57	approx:RandomStroll	-
-snow_golem	goal	3	LookAtPlayerGoal	SnowGolem.registerGoals:58	pending	-
-snow_golem	goal	4	RandomLookAroundGoal	SnowGolem.registerGoals:59	pending	-
-snow_golem	target	1	NearestAttackableTargetGoal	SnowGolem.registerGoals:60	pending	-
-spider	goal	1	FloatGoal	Spider.registerGoals:58	pending	-
-spider	goal	2	AvoidEntityGoal	Spider.registerGoals:59	pending	-
-spider	goal	3	LeapAtTargetGoal	Spider.registerGoals:60	pending	-
-spider	goal	4	SpiderAttackGoal	Spider.registerGoals:61	approx:MeleeChase	-
-spider	goal	5	WaterAvoidingRandomStrollGoal	Spider.registerGoals:62	approx:RandomStroll	-
-spider	goal	6	LookAtPlayerGoal	Spider.registerGoals:63	pending	-
-spider	goal	6	RandomLookAroundGoal	Spider.registerGoals:64	pending	-
-spider	target	1	HurtByTargetGoal	Spider.registerGoals:65	approx:HurtBy	-
-spider	target	2	SpiderTargetGoal	Spider.registerGoals:66	approx:NearestPlayer	-
-spider	target	3	SpiderTargetGoal	Spider.registerGoals:67	approx:NearestIronGolem	-
-squid	goal	0	SquidRandomMovementGoal	Squid.registerGoals:60	approx:RandomStroll	-
-squid	goal	1	SquidFleeGoal	Squid.registerGoals:61	pending	-
-stray	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	pending	-
-stray	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	pending	-
-stray	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	pending	-
-stray	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	approx:RandomStroll	-
-stray	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	pending	-
-stray	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	pending	-
-stray	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	pending	-
-stray	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	approx:NearestPlayer	-
-stray	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	pending	-
-stray	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	pending	-
-stray	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	pending	-
-stray	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	approx:MeleeChase	-
-strider	goal	1	PanicGoal	Strider.registerGoals:151	pending	-
-strider	goal	2	BreedGoal	Strider.registerGoals:152	pending	-
-strider	goal	3	temptGoal	Strider.registerGoals:154	pending	-
-strider	goal	4	StriderGoToLavaGoal	Strider.registerGoals:155	pending	-
-strider	goal	5	FollowParentGoal	Strider.registerGoals:156	pending	-
-strider	goal	7	RandomStrollGoal	Strider.registerGoals:157	approx:RandomStroll	-
-strider	goal	8	LookAtPlayerGoal	Strider.registerGoals:158	pending	-
-strider	goal	8	RandomLookAroundGoal	Strider.registerGoals:159	pending	-
-strider	goal	9	LookAtPlayerGoal	Strider.registerGoals:160	pending	-
-sulfur_cube	goal	2	SulfurCubeTemptGoal	SulfurCube.addBehaviourGoals:122	pending	-
-sulfur_cube	goal	3	SulfurCubeSearchForItemsGoal	SulfurCube.addBehaviourGoals:129	pending	-
-sulfur_cube	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	pending	-
-sulfur_cube	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	approx:RandomStroll	-
-sulfur_cube	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	pending	-
-sulfur_cube	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-tadpole	goal	0	PanicGoal	AbstractFish.registerGoals:94	pending	-
-tadpole	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	pending	-
-tadpole	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	pending	-
-tadpole	brain	-	-	Tadpole.makeBrain	pending	-
-tadpole	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-trader_llama	goal	1	PanicGoal	TraderLlama.registerGoals:65	pending	-
-trader_llama	target	1	TraderLlamaDefendWanderingTraderGoal	TraderLlama.registerGoals:66	pending	-
-trader_llama	target	2	NearestAttackableTargetGoal	TraderLlama.registerGoals:67	pending	-
-trader_llama	target	2	NearestAttackableTargetGoal#2	TraderLlama.registerGoals:69	pending	-
-trader_llama	goal	0	FloatGoal	Llama.registerGoals:119	pending	-
-trader_llama	goal	1	RunAroundLikeCrazyGoal	Llama.registerGoals:120	pending	-
-trader_llama	goal	2	LlamaFollowCaravanGoal	Llama.registerGoals:121	pending	-
-trader_llama	goal	3	RangedAttackGoal	Llama.registerGoals:122	pending	-
-trader_llama	goal	3	PanicGoal	Llama.registerGoals:123	pending	-
-trader_llama	goal	4	BreedGoal	Llama.registerGoals:124	pending	-
-trader_llama	goal	5	TemptGoal	Llama.registerGoals:125	pending	-
-trader_llama	goal	6	FollowParentGoal	Llama.registerGoals:126	pending	-
-trader_llama	goal	7	WaterAvoidingRandomStrollGoal	Llama.registerGoals:127	approx:RandomStroll	-
-trader_llama	goal	8	LookAtPlayerGoal	Llama.registerGoals:128	pending	-
-trader_llama	goal	9	RandomLookAroundGoal	Llama.registerGoals:129	pending	-
-trader_llama	target	1	LlamaHurtByTargetGoal	Llama.registerGoals:130	pending	-
-trader_llama	target	2	LlamaAttackWolfGoal	Llama.registerGoals:131	pending	-
-trader_llama	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	pending	-
-trader_llama	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	pending	-
-trader_llama	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	pending	-
-tropical_fish	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	pending	-
-tropical_fish	goal	0	PanicGoal	AbstractFish.registerGoals:94	pending	-
-tropical_fish	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	pending	-
-tropical_fish	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	pending	-
-tropical_fish	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-turtle	goal	0	TurtlePanicGoal	Turtle.registerGoals:153	pending	-
-turtle	goal	1	TurtleBreedGoal	Turtle.registerGoals:154	pending	-
-turtle	goal	1	TurtleLayEggGoal	Turtle.registerGoals:155	pending	-
-turtle	goal	2	TemptGoal	Turtle.registerGoals:156	pending	-
-turtle	goal	3	TurtleGoToWaterGoal	Turtle.registerGoals:157	pending	-
-turtle	goal	4	TurtleGoHomeGoal	Turtle.registerGoals:158	pending	-
-turtle	goal	7	TurtleTravelGoal	Turtle.registerGoals:159	pending	-
-turtle	goal	8	LookAtPlayerGoal	Turtle.registerGoals:160	pending	-
-turtle	goal	9	TurtleRandomStrollGoal	Turtle.registerGoals:161	pending	-
-turtle	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-vex	goal	0	FloatGoal	Vex.registerGoals:88	pending	-
-vex	goal	4	VexChargeAttackGoal	Vex.registerGoals:89	approx:MeleeChase	-
-vex	goal	8	VexRandomMoveGoal	Vex.registerGoals:90	approx:RandomStroll	-
-vex	goal	9	LookAtPlayerGoal	Vex.registerGoals:91	pending	-
-vex	goal	10	LookAtPlayerGoal	Vex.registerGoals:92	pending	-
-vex	target	1	HurtByTargetGoal	Vex.registerGoals:93	pending	-
-vex	target	2	VexCopyOwnerTargetGoal	Vex.registerGoals:94	pending	-
-vex	target	3	NearestAttackableTargetGoal	Vex.registerGoals:95	approx:NearestPlayer	-
-villager	brain	-	-	Villager.makeBrain	pending	-
-villager	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-vindicator	goal	0	FloatGoal	Vindicator.registerGoals:63	pending	-
-vindicator	goal	1	AvoidEntityGoal	Vindicator.registerGoals:64	pending	-
-vindicator	goal	2	VindicatorBreakDoorGoal	Vindicator.registerGoals:65	pending	-
-vindicator	goal	3	RaiderOpenDoorGoal	Vindicator.registerGoals:66	pending	-
-vindicator	goal	4	HoldGroundAttackGoal	Vindicator.registerGoals:67	pending	-
-vindicator	goal	5	MeleeAttackGoal	Vindicator.registerGoals:68	approx:MeleeChase	-
-vindicator	target	1	HurtByTargetGoal	Vindicator.registerGoals:69	pending	-
-vindicator	target	2	NearestAttackableTargetGoal	Vindicator.registerGoals:70	approx:NearestPlayer	-
-vindicator	target	3	NearestAttackableTargetGoal	Vindicator.registerGoals:71	pending	-
-vindicator	target	3	NearestAttackableTargetGoal#2	Vindicator.registerGoals:72	pending	-
-vindicator	target	4	VindicatorJohnnyAttackGoal	Vindicator.registerGoals:73	pending	-
-vindicator	goal	8	RandomStrollGoal	Vindicator.registerGoals:74	approx:RandomStroll	-
-vindicator	goal	9	LookAtPlayerGoal	Vindicator.registerGoals:75	pending	-
-vindicator	goal	10	LookAtPlayerGoal	Vindicator.registerGoals:76	pending	-
-vindicator	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-vindicator	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-vindicator	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-vindicator	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-vindicator	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-wandering_trader	goal	0	FloatGoal	WanderingTrader.registerGoals:65	pending	-
-wandering_trader	goal	0	UseItemGoal	WanderingTrader.registerGoals:66	pending	-
-wandering_trader	goal	0	UseItemGoal#2	WanderingTrader.registerGoals:76	pending	-
-wandering_trader	goal	1	TradeWithPlayerGoal	WanderingTrader.registerGoals:83	pending	-
-wandering_trader	goal	1	AvoidEntityGoal	WanderingTrader.registerGoals:84	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#2	WanderingTrader.registerGoals:85	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#3	WanderingTrader.registerGoals:86	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#4	WanderingTrader.registerGoals:87	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#5	WanderingTrader.registerGoals:88	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#6	WanderingTrader.registerGoals:89	pending	-
-wandering_trader	goal	1	AvoidEntityGoal#7	WanderingTrader.registerGoals:90	pending	-
-wandering_trader	goal	1	PanicGoal	WanderingTrader.registerGoals:91	pending	-
-wandering_trader	goal	1	LookAtTradingPlayerGoal	WanderingTrader.registerGoals:92	pending	-
-wandering_trader	goal	2	WanderToPositionGoal	WanderingTrader.registerGoals:93	pending	-
-wandering_trader	goal	4	MoveTowardsRestrictionGoal	WanderingTrader.registerGoals:94	pending	-
-wandering_trader	goal	8	WaterAvoidingRandomStrollGoal	WanderingTrader.registerGoals:95	approx:RandomStroll	-
-wandering_trader	goal	9	InteractGoal	WanderingTrader.registerGoals:96	pending	-
-wandering_trader	goal	10	LookAtPlayerGoal	WanderingTrader.registerGoals:97	pending	-
-warden	brain	-	-	Warden.makeBrain	pending	-
-warden	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-warden	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-warden	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-witch	goal	1	FloatGoal	Witch.registerGoals:68	pending	-
-witch	goal	2	RangedAttackGoal	Witch.registerGoals:69	approx:RangedBow	-
-witch	goal	2	WaterAvoidingRandomStrollGoal	Witch.registerGoals:70	approx:RandomStroll	-
-witch	goal	3	LookAtPlayerGoal	Witch.registerGoals:71	pending	-
-witch	goal	3	RandomLookAroundGoal	Witch.registerGoals:72	pending	-
-witch	target	1	HurtByTargetGoal	Witch.registerGoals:73	pending	-
-witch	target	2	healRaidersGoal	Witch.registerGoals:74	pending	-
-witch	target	3	attackPlayersGoal	Witch.registerGoals:75	approx:NearestPlayer	-
-witch	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	pending	-
-witch	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	pending	-
-witch	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	pending	-
-witch	goal	5	RaiderCelebration	Raider.registerGoals:68	pending	-
-witch	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	pending	-
-wither	goal	0	WitherDoNothingGoal	WitherBoss.registerGoals:102	pending	-
-wither	goal	2	RangedAttackGoal	WitherBoss.registerGoals:103	pending	-
-wither	goal	5	WaterAvoidingRandomFlyingGoal	WitherBoss.registerGoals:104	approx:RandomStroll	-
-wither	goal	6	LookAtPlayerGoal	WitherBoss.registerGoals:105	pending	-
-wither	goal	7	RandomLookAroundGoal	WitherBoss.registerGoals:106	pending	-
-wither	target	1	HurtByTargetGoal	WitherBoss.registerGoals:107	pending	-
-wither	target	2	NearestAttackableTargetGoal	WitherBoss.registerGoals:108	pending	-
-wither	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-wither	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-wither_skeleton	target	3	NearestAttackableTargetGoal	WitherSkeleton.registerGoals:39	approx:NearestPiglin	-
-wither_skeleton	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	pending	-
-wither_skeleton	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	pending	-
-wither_skeleton	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	pending	-
-wither_skeleton	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	approx:RandomStroll	-
-wither_skeleton	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	pending	-
-wither_skeleton	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	pending	-
-wither_skeleton	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	approx:HurtBy	-
-wither_skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	approx:NearestPlayer	-
-wither_skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	approx:NearestIronGolem	-
-wither_skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	pending	-
-wither_skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	pending	-
-wither_skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	approx:MeleeChase	-
-wolf	goal	1	FloatGoal	Wolf.registerGoals:130	pending	-
-wolf	goal	1	TamableAnimalPanicGoal	Wolf.registerGoals:131	pending	-
-wolf	goal	2	SitWhenOrderedToGoal	Wolf.registerGoals:132	pending	-
-wolf	goal	3	WolfAvoidEntityGoal	Wolf.registerGoals:133	pending	-
-wolf	goal	4	LeapAtTargetGoal	Wolf.registerGoals:134	pending	-
-wolf	goal	5	MeleeAttackGoal	Wolf.registerGoals:135	approx:MeleeChase	-
-wolf	goal	6	FollowOwnerGoal	Wolf.registerGoals:136	approx:FollowOwner	-
-wolf	goal	7	BreedGoal	Wolf.registerGoals:137	pending	-
-wolf	goal	8	WaterAvoidingRandomStrollGoal	Wolf.registerGoals:138	approx:RandomStroll	-
-wolf	goal	9	BegGoal	Wolf.registerGoals:139	pending	-
-wolf	goal	10	LookAtPlayerGoal	Wolf.registerGoals:140	pending	-
-wolf	goal	10	RandomLookAroundGoal	Wolf.registerGoals:141	pending	-
-wolf	target	1	OwnerHurtByTargetGoal	Wolf.registerGoals:142	pending	-
-wolf	target	2	OwnerHurtTargetGoal	Wolf.registerGoals:143	pending	-
-wolf	target	3	HurtByTargetGoal	Wolf.registerGoals:144	pending	-
-wolf	target	4	NearestAttackableTargetGoal	Wolf.registerGoals:145	approx:NearestPlayer	-
-wolf	target	5	NonTameRandomTargetGoal	Wolf.registerGoals:146	pending	-
-wolf	target	6	NonTameRandomTargetGoal	Wolf.registerGoals:147	pending	-
-wolf	target	7	NearestAttackableTargetGoal	Wolf.registerGoals:148	pending	-
-wolf	target	8	ResetUniversalAngerTargetGoal	Wolf.registerGoals:149	pending	-
-zoglin	brain	-	-	Zoglin.makeBrain	pending	-
-zoglin	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-zoglin	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-zoglin	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	pending	-
-zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	pending	-
-zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	pending	-
-zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	pending	-
-zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	approx:MeleeChase	-
-zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	pending	-
-zombie	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	approx:RandomStroll	-
-zombie	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	approx:HurtBy	-
-zombie	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	approx:NearestPlayer	-
-zombie	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	approx:NearestVillager	-
-zombie	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	approx:NearestIronGolem	-
-zombie	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	pending	-
-zombie	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	pending	-
-zombie_horse	goal	0	FloatGoal	ZombieHorse.addBehaviourGoals:127	pending	-
-zombie_horse	goal	3	TemptGoal	ZombieHorse.addBehaviourGoals:128	pending	-
-zombie_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	pending	-
-zombie_horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	pending	-
-zombie_horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	pending	-
-zombie_horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	approx:RandomStroll	-
-zombie_horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	pending	-
-zombie_horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	pending	-
-zombie_horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	pending	-
-zombie_horse	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-zombie_nautilus	brain	-	-	ZombieNautilus.makeBrain	pending	-
-zombie_nautilus	custom	-	MeleeChase	zcraft	approx:MeleeChase	-
-zombie_nautilus	custom	-	RandomStroll	zcraft	approx:RandomStroll	-
-zombie_nautilus	custom	-	NearestPlayer	zcraft	approx:NearestPlayer	-
-zombie_villager	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	pending	-
-zombie_villager	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	pending	-
-zombie_villager	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	pending	-
-zombie_villager	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	pending	-
-zombie_villager	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	approx:MeleeChase	-
-zombie_villager	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	pending	-
-zombie_villager	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	approx:RandomStroll	-
-zombie_villager	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	approx:HurtBy	-
-zombie_villager	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	approx:NearestPlayer	-
-zombie_villager	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	approx:NearestVillager	-
-zombie_villager	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	approx:NearestIronGolem	-
-zombie_villager	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	pending	-
-zombie_villager	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	pending	-
-zombified_piglin	goal	1	SpearUseGoal	ZombifiedPiglin.addBehaviourGoals:73	pending	-
-zombified_piglin	goal	2	ZombieAttackGoal	ZombifiedPiglin.addBehaviourGoals:74	approx:MeleeChase	-
-zombified_piglin	goal	7	WaterAvoidingRandomStrollGoal	ZombifiedPiglin.addBehaviourGoals:75	approx:RandomStroll	-
-zombified_piglin	target	1	hurtByTargetGoal	ZombifiedPiglin.addBehaviourGoals:76	pending	-
-zombified_piglin	target	2	NearestAttackableTargetGoal	ZombifiedPiglin.addBehaviourGoals:77	approx:NearestPlayer	-
-zombified_piglin	target	3	ResetUniversalAngerTargetGoal	ZombifiedPiglin.addBehaviourGoals:78	pending	-
-zombified_piglin	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	pending	-
-zombified_piglin	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	pending	-
-zombified_piglin	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	pending	-
-zombified_piglin	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	pending	-
-zombified_piglin	custom	-	NetherMob	zcraft	approx:NetherMob	-
+# mob	selector	priority	goal	source	flags	status	evidence
+allay	brain	-	-	Allay.makeBrain	-	pending	-
+allay	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+armadillo	brain	-	-	Armadillo.makeBrain	-	pending	-
+armadillo	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+axolotl	brain	-	-	Axolotl.makeBrain	-	pending	-
+axolotl	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+bat	none	-	-	Bat	-	pending	-
+bat	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+bee	goal	0	BeeAttackGoal	Bee.registerGoals:193	MOVE|LOOK	pending	-
+bee	goal	1	BeeEnterHiveGoal	Bee.registerGoals:194	-	pending	-
+bee	goal	2	BreedGoal	Bee.registerGoals:195	MOVE|LOOK	pending	-
+bee	goal	3	TemptGoal	Bee.registerGoals:196	MOVE|LOOK	pending	-
+bee	goal	3	ValidateHiveGoal	Bee.registerGoals:197	-	pending	-
+bee	goal	3	ValidateFlowerGoal	Bee.registerGoals:198	-	pending	-
+bee	goal	4	beePollinateGoal	Bee.registerGoals:200	MOVE	pending	-
+bee	goal	5	FollowParentGoal	Bee.registerGoals:201	-	pending	-
+bee	goal	5	BeeLocateHiveGoal	Bee.registerGoals:202	-	pending	-
+bee	goal	5	goToHiveGoal	Bee.registerGoals:204	MOVE	pending	-
+bee	goal	6	goToKnownFlowerGoal	Bee.registerGoals:206	MOVE	pending	-
+bee	goal	7	BeeGrowCropGoal	Bee.registerGoals:207	-	pending	-
+bee	goal	8	BeeWanderGoal	Bee.registerGoals:208	MOVE	pending	-
+bee	goal	9	FloatGoal	Bee.registerGoals:209	JUMP	pending	-
+bee	target	1	BeeHurtByOtherGoal	Bee.registerGoals:210	TARGET	pending	-
+bee	target	2	BeeBecomeAngryTargetGoal	Bee.registerGoals:211	TARGET	pending	-
+bee	target	3	ResetUniversalAngerTargetGoal	Bee.registerGoals:212	-	pending	-
+bee	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+blaze	goal	4	BlazeAttackGoal	Blaze.registerGoals:46	MOVE|LOOK	pending	-
+blaze	goal	5	MoveTowardsRestrictionGoal	Blaze.registerGoals:47	MOVE	pending	-
+blaze	goal	7	WaterAvoidingRandomStrollGoal	Blaze.registerGoals:48	MOVE	approx:RandomStroll	-
+blaze	goal	8	LookAtPlayerGoal	Blaze.registerGoals:49	LOOK	pending	-
+blaze	goal	8	RandomLookAroundGoal	Blaze.registerGoals:50	MOVE|LOOK	pending	-
+blaze	target	1	HurtByTargetGoal	Blaze.registerGoals:51	TARGET	pending	-
+blaze	target	2	NearestAttackableTargetGoal	Blaze.registerGoals:52	TARGET	approx:NearestPlayer	-
+blaze	custom	-	NetherMob	zcraft	-	approx:NetherMob	-
+blaze	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+bogged	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	-	pending	-
+bogged	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	MOVE	pending	-
+bogged	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	MOVE	pending	-
+bogged	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	MOVE	approx:RandomStroll	-
+bogged	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	LOOK	pending	-
+bogged	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	MOVE|LOOK	pending	-
+bogged	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	pending	-
+bogged	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	approx:NearestPlayer	-
+bogged	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	pending	-
+bogged	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	pending	-
+bogged	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	pending	-
+bogged	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	approx:MeleeChase	-
+breeze	brain	-	-	Breeze.makeBrain	-	pending	-
+breeze	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+breeze	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+breeze	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+camel	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+camel	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+camel	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+camel	brain	-	-	Camel.makeBrain	-	pending	-
+camel	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+camel_husk	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+camel_husk	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+camel_husk	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+camel_husk	brain	-	-	Camel.makeBrain	-	pending	-
+camel_husk	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+camel_husk	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+cat	goal	1	FloatGoal	Cat.registerGoals:108	JUMP	pending	-
+cat	goal	1	TamableAnimalPanicGoal	Cat.registerGoals:109	MOVE	pending	-
+cat	goal	2	SitWhenOrderedToGoal	Cat.registerGoals:110	MOVE|JUMP	pending	-
+cat	goal	3	CatRelaxOnOwnerGoal	Cat.registerGoals:111	-	pending	-
+cat	goal	4	temptGoal	Cat.registerGoals:112	MOVE|LOOK	pending	-
+cat	goal	5	CatLieOnBlockGoal	Cat.registerGoals:113	MOVE|JUMP	pending	-
+cat	goal	6	FollowOwnerGoal	Cat.registerGoals:114	MOVE|LOOK	approx:FollowOwner	-
+cat	goal	7	CatSitOnBlockGoal	Cat.registerGoals:115	MOVE|JUMP	pending	-
+cat	goal	8	LeapAtTargetGoal	Cat.registerGoals:116	MOVE|JUMP	pending	-
+cat	goal	9	OcelotAttackGoal	Cat.registerGoals:117	MOVE|LOOK	pending	-
+cat	goal	10	BreedGoal	Cat.registerGoals:118	MOVE|LOOK	pending	-
+cat	goal	11	WaterAvoidingRandomStrollGoal	Cat.registerGoals:119	MOVE	approx:RandomStroll	-
+cat	goal	12	LookAtPlayerGoal	Cat.registerGoals:120	LOOK	pending	-
+cat	target	1	NonTameRandomTargetGoal	Cat.registerGoals:121	TARGET	pending	-
+cat	target	1	NonTameRandomTargetGoal#2	Cat.registerGoals:122	TARGET	pending	-
+cat	goal	4	avoidPlayersGoal	Cat.reassessTameGoals:486	MOVE	pending	-
+cave_spider	goal	1	FloatGoal	Spider.registerGoals:58	JUMP	pending	-
+cave_spider	goal	2	AvoidEntityGoal	Spider.registerGoals:59	MOVE	pending	-
+cave_spider	goal	3	LeapAtTargetGoal	Spider.registerGoals:60	MOVE|JUMP	pending	-
+cave_spider	goal	4	SpiderAttackGoal	Spider.registerGoals:61	MOVE|LOOK	approx:MeleeChase	-
+cave_spider	goal	5	WaterAvoidingRandomStrollGoal	Spider.registerGoals:62	MOVE	approx:RandomStroll	-
+cave_spider	goal	6	LookAtPlayerGoal	Spider.registerGoals:63	LOOK	pending	-
+cave_spider	goal	6	RandomLookAroundGoal	Spider.registerGoals:64	MOVE|LOOK	pending	-
+cave_spider	target	1	HurtByTargetGoal	Spider.registerGoals:65	TARGET	pending	-
+cave_spider	target	2	SpiderTargetGoal	Spider.registerGoals:66	TARGET	approx:NearestPlayer	-
+cave_spider	target	3	SpiderTargetGoal	Spider.registerGoals:67	TARGET	pending	-
+chicken	goal	0	FloatGoal	Chicken.registerGoals:86	JUMP	pending	-
+chicken	goal	1	PanicGoal	Chicken.registerGoals:87	MOVE	approx:Panic	-
+chicken	goal	2	BreedGoal	Chicken.registerGoals:88	MOVE|LOOK	approx:TemptAndBreed	-
+chicken	goal	3	TemptGoal	Chicken.registerGoals:89	MOVE|LOOK	approx:TemptAndBreed	-
+chicken	goal	4	FollowParentGoal	Chicken.registerGoals:90	-	pending	-
+chicken	goal	5	WaterAvoidingRandomStrollGoal	Chicken.registerGoals:91	MOVE	approx:RandomStroll	-
+chicken	goal	6	LookAtPlayerGoal	Chicken.registerGoals:92	LOOK	pending	-
+chicken	goal	7	RandomLookAroundGoal	Chicken.registerGoals:93	MOVE|LOOK	pending	-
+cod	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	-	pending	-
+cod	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	pending	-
+cod	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	pending	-
+cod	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	pending	-
+cod	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+copper_golem	brain	-	-	CopperGolem.makeBrain	-	pending	-
+copper_golem	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+cow	goal	0	FloatGoal	AbstractCow.registerGoals:41	JUMP	pending	-
+cow	goal	1	PanicGoal	AbstractCow.registerGoals:42	MOVE	approx:Panic	-
+cow	goal	2	BreedGoal	AbstractCow.registerGoals:43	MOVE|LOOK	approx:TemptAndBreed	-
+cow	goal	3	TemptGoal	AbstractCow.registerGoals:44	MOVE|LOOK	approx:TemptAndBreed	-
+cow	goal	4	FollowParentGoal	AbstractCow.registerGoals:45	-	pending	-
+cow	goal	5	WaterAvoidingRandomStrollGoal	AbstractCow.registerGoals:46	MOVE	approx:RandomStroll	-
+cow	goal	6	LookAtPlayerGoal	AbstractCow.registerGoals:47	LOOK	pending	-
+cow	goal	7	RandomLookAroundGoal	AbstractCow.registerGoals:48	MOVE|LOOK	pending	-
+creaking	brain	-	-	Creaking.makeBrain	-	pending	-
+creaking	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+creaking	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+creaking	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+creeper	goal	1	FloatGoal	Creeper.registerGoals:66	JUMP	pending	-
+creeper	goal	2	SwellGoal	Creeper.registerGoals:67	MOVE	approx:CreeperSwell	-
+creeper	goal	3	AvoidEntityGoal	Creeper.registerGoals:68	MOVE	approx:AvoidOcelot	-
+creeper	goal	3	AvoidEntityGoal#2	Creeper.registerGoals:69	MOVE	approx:AvoidCat	-
+creeper	goal	4	MeleeAttackGoal	Creeper.registerGoals:70	MOVE|LOOK	approx:MeleeChase	-
+creeper	goal	5	WaterAvoidingRandomStrollGoal	Creeper.registerGoals:71	MOVE	approx:RandomStroll	-
+creeper	goal	6	LookAtPlayerGoal	Creeper.registerGoals:72	LOOK	pending	-
+creeper	goal	6	RandomLookAroundGoal	Creeper.registerGoals:73	MOVE|LOOK	pending	-
+creeper	target	1	NearestAttackableTargetGoal	Creeper.registerGoals:74	TARGET	approx:NearestPlayer	-
+creeper	target	2	HurtByTargetGoal	Creeper.registerGoals:75	TARGET	approx:HurtBy	-
+dolphin	goal	0	BreathAirGoal	Dolphin.registerGoals:167	MOVE|LOOK	pending	-
+dolphin	goal	0	TryFindLiquidGoal	Dolphin.registerGoals:168	-	pending	-
+dolphin	goal	1	DolphinSwimToTreasureGoal	Dolphin.registerGoals:169	MOVE|LOOK	pending	-
+dolphin	goal	2	DolphinSwimWithPlayerGoal	Dolphin.registerGoals:170	MOVE|LOOK	pending	-
+dolphin	goal	4	RandomSwimmingGoal	Dolphin.registerGoals:171	MOVE	approx:RandomStroll	-
+dolphin	goal	4	RandomLookAroundGoal	Dolphin.registerGoals:172	MOVE|LOOK	pending	-
+dolphin	goal	5	LookAtPlayerGoal	Dolphin.registerGoals:173	LOOK	pending	-
+dolphin	goal	5	DolphinJumpGoal	Dolphin.registerGoals:174	MOVE|JUMP	pending	-
+dolphin	goal	6	MeleeAttackGoal	Dolphin.registerGoals:175	MOVE|LOOK	pending	-
+dolphin	goal	7	MoveToItemGoal	Dolphin.registerGoals:176	MOVE	pending	-
+dolphin	goal	8	PlayWithItemsGoal	Dolphin.registerGoals:177	-	pending	-
+dolphin	goal	8	FollowPlayerRiddenEntityGoal	Dolphin.registerGoals:178	-	pending	-
+dolphin	goal	8	FollowPlayerRiddenEntityGoal#2	Dolphin.registerGoals:179	-	pending	-
+dolphin	goal	9	AvoidEntityGoal	Dolphin.registerGoals:180	MOVE	pending	-
+dolphin	target	1	HurtByTargetGoal	Dolphin.registerGoals:181	TARGET	pending	-
+donkey	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	pending	-
+donkey	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	pending	-
+donkey	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	pending	-
+donkey	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	MOVE	approx:RandomStroll	-
+donkey	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	pending	-
+donkey	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	pending	-
+donkey	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	pending	-
+donkey	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+donkey	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+donkey	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+drowned	goal	1	DrownedGoToWaterGoal	Drowned.addBehaviourGoals:94	MOVE	pending	-
+drowned	goal	2	DrownedTridentAttackGoal	Drowned.addBehaviourGoals:95	MOVE|LOOK	pending	-
+drowned	goal	2	DrownedAttackGoal	Drowned.addBehaviourGoals:96	MOVE|LOOK	approx:MeleeChase	-
+drowned	goal	5	DrownedGoToBeachGoal	Drowned.addBehaviourGoals:97	MOVE|JUMP	pending	-
+drowned	goal	6	DrownedSwimUpGoal	Drowned.addBehaviourGoals:98	-	pending	-
+drowned	goal	7	RandomStrollGoal	Drowned.addBehaviourGoals:99	MOVE	approx:RandomStroll	-
+drowned	target	1	HurtByTargetGoal	Drowned.addBehaviourGoals:100	TARGET	approx:HurtBy	-
+drowned	target	2	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:101	TARGET	approx:NearestPlayer	-
+drowned	target	3	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:102	TARGET	approx:NearestVillager	-
+drowned	target	3	NearestAttackableTargetGoal#2	Drowned.addBehaviourGoals:103	TARGET	approx:NearestIronGolem	-
+drowned	target	3	NearestAttackableTargetGoal#3	Drowned.addBehaviourGoals:104	TARGET	pending	-
+drowned	target	5	NearestAttackableTargetGoal	Drowned.addBehaviourGoals:105	TARGET	pending	-
+drowned	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	pending	-
+drowned	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	pending	-
+drowned	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	pending	-
+drowned	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	pending	-
+elder_guardian	goal	4	guardianAttackGoal	Guardian.registerGoals:76	MOVE|LOOK	approx:MeleeChase	-
+elder_guardian	goal	5	goal	Guardian.registerGoals:77	MOVE|LOOK	pending	-
+elder_guardian	goal	7	randomStrollGoal	Guardian.registerGoals:78	MOVE|LOOK	approx:RandomStroll	-
+elder_guardian	goal	8	LookAtPlayerGoal	Guardian.registerGoals:79	LOOK	pending	-
+elder_guardian	goal	8	LookAtPlayerGoal#2	Guardian.registerGoals:80	LOOK	pending	-
+elder_guardian	goal	9	RandomLookAroundGoal	Guardian.registerGoals:81	MOVE|LOOK	pending	-
+elder_guardian	target	1	NearestAttackableTargetGoal	Guardian.registerGoals:84	TARGET	pending	-
+elder_guardian	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+ender_dragon	none	-	-	EnderDragon	-	absent	-
+enderman	goal	0	FloatGoal	Enderman.registerGoals:98	JUMP	pending	-
+enderman	goal	1	EndermanFreezeWhenLookedAt	Enderman.registerGoals:99	MOVE|JUMP	pending	-
+enderman	goal	2	MeleeAttackGoal	Enderman.registerGoals:100	MOVE|LOOK	approx:MeleeChase	-
+enderman	goal	7	WaterAvoidingRandomStrollGoal	Enderman.registerGoals:101	MOVE	approx:RandomStroll	-
+enderman	goal	8	LookAtPlayerGoal	Enderman.registerGoals:102	LOOK	pending	-
+enderman	goal	8	RandomLookAroundGoal	Enderman.registerGoals:103	MOVE|LOOK	pending	-
+enderman	goal	10	EndermanLeaveBlockGoal	Enderman.registerGoals:104	-	pending	-
+enderman	goal	11	EndermanTakeBlockGoal	Enderman.registerGoals:105	-	pending	-
+enderman	target	1	EndermanLookForPlayerGoal	Enderman.registerGoals:106	TARGET	approx:EndermanAnger	-
+enderman	target	2	HurtByTargetGoal	Enderman.registerGoals:107	TARGET	pending	-
+enderman	target	3	NearestAttackableTargetGoal	Enderman.registerGoals:108	TARGET	pending	-
+enderman	target	4	ResetUniversalAngerTargetGoal	Enderman.registerGoals:109	-	pending	-
+enderman	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+endermite	goal	1	FloatGoal	Endermite.registerGoals:41	JUMP	pending	-
+endermite	goal	1	ClimbOnTopOfPowderSnowGoal	Endermite.registerGoals:42	JUMP	pending	-
+endermite	goal	2	MeleeAttackGoal	Endermite.registerGoals:43	MOVE|LOOK	approx:MeleeChase	-
+endermite	goal	3	WaterAvoidingRandomStrollGoal	Endermite.registerGoals:44	MOVE	approx:RandomStroll	-
+endermite	goal	7	LookAtPlayerGoal	Endermite.registerGoals:45	LOOK	pending	-
+endermite	goal	8	RandomLookAroundGoal	Endermite.registerGoals:46	MOVE|LOOK	pending	-
+endermite	target	1	HurtByTargetGoal	Endermite.registerGoals:47	TARGET	pending	-
+endermite	target	2	NearestAttackableTargetGoal	Endermite.registerGoals:48	TARGET	approx:NearestPlayer	-
+evoker	goal	0	FloatGoal	Evoker.registerGoals:56	JUMP	pending	-
+evoker	goal	1	EvokerCastingSpellGoal	Evoker.registerGoals:57	MOVE|LOOK	pending	-
+evoker	goal	2	AvoidEntityGoal	Evoker.registerGoals:58	MOVE	pending	-
+evoker	goal	3	AvoidEntityGoal	Evoker.registerGoals:59	MOVE	pending	-
+evoker	goal	4	EvokerSummonSpellGoal	Evoker.registerGoals:60	-	pending	-
+evoker	goal	5	EvokerAttackSpellGoal	Evoker.registerGoals:61	-	pending	-
+evoker	goal	6	EvokerWololoSpellGoal	Evoker.registerGoals:62	-	pending	-
+evoker	goal	8	RandomStrollGoal	Evoker.registerGoals:63	MOVE	approx:RandomStroll	-
+evoker	goal	9	LookAtPlayerGoal	Evoker.registerGoals:64	LOOK	pending	-
+evoker	goal	10	LookAtPlayerGoal	Evoker.registerGoals:65	LOOK	pending	-
+evoker	target	1	HurtByTargetGoal	Evoker.registerGoals:66	TARGET	pending	-
+evoker	target	2	NearestAttackableTargetGoal	Evoker.registerGoals:67	TARGET	approx:NearestPlayer	-
+evoker	target	3	NearestAttackableTargetGoal	Evoker.registerGoals:68	TARGET	pending	-
+evoker	target	3	NearestAttackableTargetGoal#2	Evoker.registerGoals:69	TARGET	pending	-
+evoker	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+evoker	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+evoker	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+evoker	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+evoker	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+evoker	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+fox	goal	0	FoxFloatGoal	Fox.registerGoals:181	JUMP	pending	-
+fox	goal	0	ClimbOnTopOfPowderSnowGoal	Fox.registerGoals:182	JUMP	pending	-
+fox	goal	1	FaceplantGoal	Fox.registerGoals:183	MOVE|LOOK|JUMP	pending	-
+fox	goal	2	FoxPanicGoal	Fox.registerGoals:184	MOVE	pending	-
+fox	goal	3	FoxBreedGoal	Fox.registerGoals:185	MOVE|LOOK	pending	-
+fox	goal	4	AvoidEntityGoal	Fox.registerGoals:186	MOVE	pending	-
+fox	goal	4	AvoidEntityGoal#2	Fox.registerGoals:191	MOVE	pending	-
+fox	goal	4	AvoidEntityGoal#3	Fox.registerGoals:192	MOVE	pending	-
+fox	goal	5	StalkPreyGoal	Fox.registerGoals:193	MOVE|LOOK	pending	-
+fox	goal	6	FoxPounceGoal	Fox.registerGoals:194	MOVE|JUMP	pending	-
+fox	goal	6	SeekShelterGoal	Fox.registerGoals:195	MOVE	pending	-
+fox	goal	7	FoxMeleeAttackGoal	Fox.registerGoals:196	MOVE|LOOK	pending	-
+fox	goal	7	SleepGoal	Fox.registerGoals:197	MOVE|LOOK|JUMP	pending	-
+fox	goal	8	FoxFollowParentGoal	Fox.registerGoals:198	-	pending	-
+fox	goal	9	FoxStrollThroughVillageGoal	Fox.registerGoals:199	MOVE	pending	-
+fox	goal	10	FoxEatBerriesGoal	Fox.registerGoals:200	MOVE|JUMP	pending	-
+fox	goal	10	LeapAtTargetGoal	Fox.registerGoals:201	MOVE|JUMP	pending	-
+fox	goal	11	WaterAvoidingRandomStrollGoal	Fox.registerGoals:202	MOVE	approx:RandomStroll	-
+fox	goal	11	FoxSearchForItemsGoal	Fox.registerGoals:203	MOVE	pending	-
+fox	goal	12	FoxLookAtPlayerGoal	Fox.registerGoals:204	LOOK	pending	-
+fox	goal	13	PerchAndSearchGoal	Fox.registerGoals:205	MOVE|LOOK	pending	-
+fox	target	3	DefendTrustedTargetGoal	Fox.registerGoals:206	TARGET	pending	-
+fox	target	4	landTargetGoal	Fox.setTargetGoals:373	TARGET	pending	-
+fox	target	4	turtleEggTargetGoal	Fox.setTargetGoals:374	TARGET	pending	-
+fox	target	6	fishTargetGoal	Fox.setTargetGoals:375	TARGET	pending	-
+fox	target	4	fishTargetGoal	Fox.setTargetGoals:377	TARGET	pending	-
+fox	target	6	landTargetGoal	Fox.setTargetGoals:378	TARGET	pending	-
+fox	target	6	turtleEggTargetGoal	Fox.setTargetGoals:379	TARGET	pending	-
+frog	brain	-	-	Frog.makeBrain	-	pending	-
+frog	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+ghast	goal	5	RandomFloatAroundGoal	Ghast.registerGoals:58	MOVE	approx:RandomStroll	-
+ghast	goal	7	GhastLookGoal	Ghast.registerGoals:59	LOOK	pending	-
+ghast	goal	7	GhastShootFireballGoal	Ghast.registerGoals:60	-	approx:RangedBow	-
+ghast	target	1	NearestAttackableTargetGoal	Ghast.registerGoals:61	TARGET	approx:NearestPlayer	-
+giant	none	-	-	Giant	-	absent	-
+glow_squid	goal	0	SquidRandomMovementGoal	Squid.registerGoals:60	-	approx:RandomStroll	-
+glow_squid	goal	1	SquidFleeGoal	Squid.registerGoals:61	-	pending	-
+goat	brain	-	-	Goat.makeBrain	-	pending	-
+goat	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+guardian	goal	4	guardianAttackGoal	Guardian.registerGoals:76	MOVE|LOOK	approx:MeleeChase	-
+guardian	goal	5	goal	Guardian.registerGoals:77	MOVE|LOOK	pending	-
+guardian	goal	7	randomStrollGoal	Guardian.registerGoals:78	MOVE|LOOK	approx:RandomStroll	-
+guardian	goal	8	LookAtPlayerGoal	Guardian.registerGoals:79	LOOK	pending	-
+guardian	goal	8	LookAtPlayerGoal#2	Guardian.registerGoals:80	LOOK	pending	-
+guardian	goal	9	RandomLookAroundGoal	Guardian.registerGoals:81	MOVE|LOOK	pending	-
+guardian	target	1	NearestAttackableTargetGoal	Guardian.registerGoals:84	TARGET	pending	-
+guardian	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+happy_ghast	goal	3	HappyGhastFloatGoal	HappyGhast.registerGoals:103	JUMP	pending	-
+happy_ghast	goal	4	ForNonPathfinders	HappyGhast.registerGoals:104	MOVE|LOOK	pending	-
+happy_ghast	goal	5	RandomFloatAroundGoal	HappyGhast.registerGoals:117	MOVE	approx:RandomStroll	-
+happy_ghast	brain	-	-	HappyGhast.makeBrain	-	pending	-
+hoglin	brain	-	-	Hoglin.makeBrain	-	pending	-
+hoglin	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+hoglin	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+hoglin	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	pending	-
+horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	pending	-
+horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	pending	-
+horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	MOVE	approx:RandomStroll	-
+horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	pending	-
+horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	pending	-
+horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	pending	-
+horse	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+horse	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+horse	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+husk	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	pending	-
+husk	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	pending	-
+husk	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	pending	-
+husk	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	pending	-
+husk	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	approx:MeleeChase	-
+husk	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	pending	-
+husk	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	approx:RandomStroll	-
+husk	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	TARGET	pending	-
+husk	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	TARGET	approx:NearestPlayer	-
+husk	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	TARGET	pending	-
+husk	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	TARGET	pending	-
+husk	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	TARGET	pending	-
+husk	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	pending	-
+illusioner	goal	0	FloatGoal	Illusioner.registerGoals:65	JUMP	pending	-
+illusioner	goal	1	SpellcasterCastingSpellGoal	Illusioner.registerGoals:66	MOVE|LOOK	pending	-
+illusioner	goal	3	AvoidEntityGoal	Illusioner.registerGoals:67	MOVE	pending	-
+illusioner	goal	4	IllusionerMirrorSpellGoal	Illusioner.registerGoals:68	-	pending	-
+illusioner	goal	5	IllusionerBlindnessSpellGoal	Illusioner.registerGoals:69	-	pending	-
+illusioner	goal	6	RangedBowAttackGoal	Illusioner.registerGoals:70	MOVE|LOOK	approx:RangedBow	-
+illusioner	goal	8	RandomStrollGoal	Illusioner.registerGoals:71	MOVE	approx:RandomStroll	-
+illusioner	goal	9	LookAtPlayerGoal	Illusioner.registerGoals:72	LOOK	pending	-
+illusioner	goal	10	LookAtPlayerGoal	Illusioner.registerGoals:73	LOOK	pending	-
+illusioner	target	1	HurtByTargetGoal	Illusioner.registerGoals:74	TARGET	approx:HurtBy	-
+illusioner	target	2	NearestAttackableTargetGoal	Illusioner.registerGoals:75	TARGET	approx:NearestPlayer	-
+illusioner	target	3	NearestAttackableTargetGoal	Illusioner.registerGoals:76	TARGET	approx:NearestVillager	-
+illusioner	target	3	NearestAttackableTargetGoal#2	Illusioner.registerGoals:77	TARGET	approx:NearestIronGolem	-
+illusioner	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+illusioner	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+illusioner	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+illusioner	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+illusioner	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+iron_golem	goal	1	MeleeAttackGoal	IronGolem.registerGoals:69	MOVE|LOOK	approx:MeleeChase	-
+iron_golem	goal	2	MoveTowardsTargetGoal	IronGolem.registerGoals:70	MOVE	pending	-
+iron_golem	goal	2	MoveBackToVillageGoal	IronGolem.registerGoals:71	MOVE	pending	-
+iron_golem	goal	4	GolemRandomStrollInVillageGoal	IronGolem.registerGoals:72	MOVE	approx:RandomStroll	-
+iron_golem	goal	5	OfferFlowerGoal	IronGolem.registerGoals:73	MOVE|LOOK	pending	-
+iron_golem	goal	7	LookAtPlayerGoal	IronGolem.registerGoals:74	LOOK	pending	-
+iron_golem	goal	8	RandomLookAroundGoal	IronGolem.registerGoals:75	MOVE|LOOK	pending	-
+iron_golem	target	1	DefendVillageTargetGoal	IronGolem.registerGoals:76	TARGET	pending	-
+iron_golem	target	2	HurtByTargetGoal	IronGolem.registerGoals:77	TARGET	pending	-
+iron_golem	target	3	NearestAttackableTargetGoal	IronGolem.registerGoals:78	TARGET	pending	-
+iron_golem	target	3	NearestAttackableTargetGoal#2	IronGolem.registerGoals:79	TARGET	approx:NearestHostile	-
+iron_golem	target	4	ResetUniversalAngerTargetGoal	IronGolem.registerGoals:84	-	pending	-
+llama	goal	0	FloatGoal	Llama.registerGoals:119	JUMP	pending	-
+llama	goal	1	RunAroundLikeCrazyGoal	Llama.registerGoals:120	MOVE	pending	-
+llama	goal	2	LlamaFollowCaravanGoal	Llama.registerGoals:121	MOVE	pending	-
+llama	goal	3	RangedAttackGoal	Llama.registerGoals:122	MOVE|LOOK	pending	-
+llama	goal	3	PanicGoal	Llama.registerGoals:123	MOVE	pending	-
+llama	goal	4	BreedGoal	Llama.registerGoals:124	MOVE|LOOK	pending	-
+llama	goal	5	TemptGoal	Llama.registerGoals:125	MOVE|LOOK	pending	-
+llama	goal	6	FollowParentGoal	Llama.registerGoals:126	-	pending	-
+llama	goal	7	WaterAvoidingRandomStrollGoal	Llama.registerGoals:127	MOVE	approx:RandomStroll	-
+llama	goal	8	LookAtPlayerGoal	Llama.registerGoals:128	LOOK	pending	-
+llama	goal	9	RandomLookAroundGoal	Llama.registerGoals:129	MOVE|LOOK	pending	-
+llama	target	1	LlamaHurtByTargetGoal	Llama.registerGoals:130	TARGET	pending	-
+llama	target	2	LlamaAttackWolfGoal	Llama.registerGoals:131	TARGET	pending	-
+llama	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+llama	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+llama	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+magma_cube	goal	2	CubeMobAttackGoal	MagmaCube.addBehaviourGoals:39	LOOK	approx:MeleeChase	-
+magma_cube	target	1	NearestAttackableTargetGoal	MagmaCube.addTargetingGoals:44	TARGET	approx:NearestPlayer	-
+magma_cube	target	3	NearestAttackableTargetGoal	MagmaCube.addTargetingGoals:46	TARGET	pending	-
+magma_cube	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	MOVE|JUMP	pending	-
+magma_cube	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	LOOK	approx:RandomStroll	-
+magma_cube	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	MOVE|JUMP	pending	-
+mooshroom	goal	0	FloatGoal	AbstractCow.registerGoals:41	JUMP	pending	-
+mooshroom	goal	1	PanicGoal	AbstractCow.registerGoals:42	MOVE	pending	-
+mooshroom	goal	2	BreedGoal	AbstractCow.registerGoals:43	MOVE|LOOK	pending	-
+mooshroom	goal	3	TemptGoal	AbstractCow.registerGoals:44	MOVE|LOOK	pending	-
+mooshroom	goal	4	FollowParentGoal	AbstractCow.registerGoals:45	-	pending	-
+mooshroom	goal	5	WaterAvoidingRandomStrollGoal	AbstractCow.registerGoals:46	MOVE	approx:RandomStroll	-
+mooshroom	goal	6	LookAtPlayerGoal	AbstractCow.registerGoals:47	LOOK	pending	-
+mooshroom	goal	7	RandomLookAroundGoal	AbstractCow.registerGoals:48	MOVE|LOOK	pending	-
+mule	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	pending	-
+mule	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	pending	-
+mule	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	pending	-
+mule	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	MOVE	approx:RandomStroll	-
+mule	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	pending	-
+mule	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	pending	-
+mule	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	pending	-
+mule	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+mule	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+mule	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+nautilus	brain	-	-	Nautilus.makeBrain	-	pending	-
+nautilus	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+ocelot	goal	1	FloatGoal	Ocelot.registerGoals:106	JUMP	pending	-
+ocelot	goal	3	temptGoal	Ocelot.registerGoals:107	MOVE|LOOK	pending	-
+ocelot	goal	7	LeapAtTargetGoal	Ocelot.registerGoals:108	MOVE|JUMP	pending	-
+ocelot	goal	8	OcelotAttackGoal	Ocelot.registerGoals:109	MOVE|LOOK	pending	-
+ocelot	goal	9	BreedGoal	Ocelot.registerGoals:110	MOVE|LOOK	pending	-
+ocelot	goal	10	WaterAvoidingRandomStrollGoal	Ocelot.registerGoals:111	MOVE	approx:RandomStroll	-
+ocelot	goal	11	LookAtPlayerGoal	Ocelot.registerGoals:112	LOOK	pending	-
+ocelot	target	1	NearestAttackableTargetGoal	Ocelot.registerGoals:113	TARGET	pending	-
+ocelot	target	1	NearestAttackableTargetGoal#2	Ocelot.registerGoals:114	TARGET	pending	-
+ocelot	goal	4	ocelotAvoidPlayersGoal	Ocelot.reassessTrustingGoals:220	MOVE	pending	-
+panda	goal	0	FloatGoal	Panda.registerGoals:266	JUMP	pending	-
+panda	goal	2	PandaPanicGoal	Panda.registerGoals:267	MOVE	pending	-
+panda	goal	2	PandaBreedGoal	Panda.registerGoals:268	MOVE|LOOK	pending	-
+panda	goal	3	PandaAttackGoal	Panda.registerGoals:269	MOVE|LOOK	pending	-
+panda	goal	4	TemptGoal	Panda.registerGoals:270	MOVE|LOOK	pending	-
+panda	goal	6	PandaAvoidGoal	Panda.registerGoals:271	MOVE	pending	-
+panda	goal	6	PandaAvoidGoal#2	Panda.registerGoals:272	MOVE	pending	-
+panda	goal	7	PandaSitGoal	Panda.registerGoals:273	MOVE	pending	-
+panda	goal	8	PandaLieOnBackGoal	Panda.registerGoals:274	-	pending	-
+panda	goal	8	PandaSneezeGoal	Panda.registerGoals:275	-	pending	-
+panda	goal	9	lookAtPlayerGoal	Panda.registerGoals:277	LOOK	pending	-
+panda	goal	10	RandomLookAroundGoal	Panda.registerGoals:278	MOVE|LOOK	pending	-
+panda	goal	12	PandaRollGoal	Panda.registerGoals:279	MOVE|LOOK|JUMP	pending	-
+panda	goal	13	FollowParentGoal	Panda.registerGoals:280	-	pending	-
+panda	goal	14	WaterAvoidingRandomStrollGoal	Panda.registerGoals:281	MOVE	approx:RandomStroll	-
+panda	target	1	PandaHurtByTargetGoal	Panda.registerGoals:282	TARGET	pending	-
+parched	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	-	pending	-
+parched	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	MOVE	pending	-
+parched	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	MOVE	pending	-
+parched	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	MOVE	approx:RandomStroll	-
+parched	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	LOOK	pending	-
+parched	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	MOVE|LOOK	pending	-
+parched	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	pending	-
+parched	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	approx:NearestPlayer	-
+parched	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	pending	-
+parched	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	pending	-
+parched	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	pending	-
+parched	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	approx:MeleeChase	-
+parrot	goal	0	TamableAnimalPanicGoal	Parrot.registerGoals:165	MOVE	pending	-
+parrot	goal	0	FloatGoal	Parrot.registerGoals:166	JUMP	pending	-
+parrot	goal	1	LookAtPlayerGoal	Parrot.registerGoals:167	LOOK	pending	-
+parrot	goal	2	SitWhenOrderedToGoal	Parrot.registerGoals:168	MOVE|JUMP	pending	-
+parrot	goal	2	FollowOwnerGoal	Parrot.registerGoals:169	MOVE|LOOK	pending	-
+parrot	goal	2	ParrotWanderGoal	Parrot.registerGoals:170	MOVE	pending	-
+parrot	goal	3	LandOnOwnersShoulderGoal	Parrot.registerGoals:171	-	pending	-
+parrot	goal	3	FollowMobGoal	Parrot.registerGoals:172	MOVE|LOOK	pending	-
+parrot	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+phantom	goal	1	PhantomAttackStrategyGoal	Phantom.registerGoals:76	-	approx:MeleeChase	-
+phantom	goal	2	PhantomSweepAttackGoal	Phantom.registerGoals:77	MOVE	pending	-
+phantom	goal	3	PhantomCircleAroundAnchorGoal	Phantom.registerGoals:78	MOVE	approx:RandomStroll	-
+phantom	target	1	PhantomAttackPlayerTargetGoal	Phantom.registerGoals:79	-	approx:NearestPlayer	-
+pig	goal	0	FloatGoal	Pig.registerGoals:81	JUMP	pending	-
+pig	goal	1	PanicGoal	Pig.registerGoals:82	MOVE	approx:Panic	-
+pig	goal	3	BreedGoal	Pig.registerGoals:83	MOVE|LOOK	approx:TemptAndBreed	-
+pig	goal	4	TemptGoal	Pig.registerGoals:84	MOVE|LOOK	approx:TemptAndBreed	-
+pig	goal	4	TemptGoal#2	Pig.registerGoals:85	MOVE|LOOK	approx:TemptAndBreed	-
+pig	goal	5	FollowParentGoal	Pig.registerGoals:86	-	pending	-
+pig	goal	6	WaterAvoidingRandomStrollGoal	Pig.registerGoals:87	MOVE	approx:RandomStroll	-
+pig	goal	7	LookAtPlayerGoal	Pig.registerGoals:88	LOOK	pending	-
+pig	goal	8	RandomLookAroundGoal	Pig.registerGoals:89	MOVE|LOOK	pending	-
+piglin	brain	-	-	Piglin.makeBrain	-	pending	-
+piglin	custom	-	NetherMob	zcraft	-	approx:NetherMob	-
+piglin	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+piglin	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+piglin	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+piglin_brute	brain	-	-	PiglinBrute.makeBrain	-	pending	-
+piglin_brute	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+piglin_brute	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+piglin_brute	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+pillager	goal	0	FloatGoal	Pillager.registerGoals:71	JUMP	pending	-
+pillager	goal	1	AvoidEntityGoal	Pillager.registerGoals:72	MOVE	pending	-
+pillager	goal	2	HoldGroundAttackGoal	Pillager.registerGoals:73	MOVE|LOOK	pending	-
+pillager	goal	3	RangedCrossbowAttackGoal	Pillager.registerGoals:74	MOVE|LOOK	pending	-
+pillager	goal	8	RandomStrollGoal	Pillager.registerGoals:75	MOVE	approx:RandomStroll	-
+pillager	goal	9	LookAtPlayerGoal	Pillager.registerGoals:76	LOOK	pending	-
+pillager	goal	10	LookAtPlayerGoal	Pillager.registerGoals:77	LOOK	pending	-
+pillager	target	1	HurtByTargetGoal	Pillager.registerGoals:78	TARGET	pending	-
+pillager	target	2	NearestAttackableTargetGoal	Pillager.registerGoals:79	TARGET	approx:NearestPlayer	-
+pillager	target	3	NearestAttackableTargetGoal	Pillager.registerGoals:80	TARGET	pending	-
+pillager	target	3	NearestAttackableTargetGoal#2	Pillager.registerGoals:81	TARGET	pending	-
+pillager	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+pillager	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+pillager	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+pillager	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+pillager	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+pillager	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+polar_bear	goal	0	FloatGoal	PolarBear.registerGoals:88	JUMP	pending	-
+polar_bear	goal	1	PolarBearMeleeAttackGoal	PolarBear.registerGoals:89	MOVE|LOOK	pending	-
+polar_bear	goal	1	PanicGoal	PolarBear.registerGoals:90	MOVE	pending	-
+polar_bear	goal	4	FollowParentGoal	PolarBear.registerGoals:91	-	pending	-
+polar_bear	goal	5	RandomStrollGoal	PolarBear.registerGoals:92	MOVE	approx:RandomStroll	-
+polar_bear	goal	6	LookAtPlayerGoal	PolarBear.registerGoals:93	LOOK	pending	-
+polar_bear	goal	7	RandomLookAroundGoal	PolarBear.registerGoals:94	MOVE|LOOK	pending	-
+polar_bear	target	1	PolarBearHurtByTargetGoal	PolarBear.registerGoals:95	TARGET	pending	-
+polar_bear	target	2	PolarBearAttackPlayersGoal	PolarBear.registerGoals:96	TARGET	pending	-
+polar_bear	target	3	NearestAttackableTargetGoal	PolarBear.registerGoals:97	TARGET	pending	-
+polar_bear	target	4	NearestAttackableTargetGoal	PolarBear.registerGoals:98	TARGET	pending	-
+polar_bear	target	5	ResetUniversalAngerTargetGoal	PolarBear.registerGoals:99	-	pending	-
+pufferfish	goal	1	PufferfishPuffGoal	Pufferfish.registerGoals:93	-	pending	-
+pufferfish	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	pending	-
+pufferfish	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	pending	-
+pufferfish	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	pending	-
+pufferfish	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+rabbit	goal	1	FloatGoal	Rabbit.registerGoals:122	JUMP	pending	-
+rabbit	goal	1	ClimbOnTopOfPowderSnowGoal	Rabbit.registerGoals:123	JUMP	pending	-
+rabbit	goal	1	RabbitPanicGoal	Rabbit.registerGoals:124	MOVE	pending	-
+rabbit	goal	2	BreedGoal	Rabbit.registerGoals:125	MOVE|LOOK	pending	-
+rabbit	goal	3	TemptGoal	Rabbit.registerGoals:126	MOVE|LOOK	pending	-
+rabbit	goal	4	RabbitAvoidEntityGoal	Rabbit.registerGoals:127	MOVE	pending	-
+rabbit	goal	4	RabbitAvoidEntityGoal#2	Rabbit.registerGoals:128	MOVE	pending	-
+rabbit	goal	4	RabbitAvoidEntityGoal#3	Rabbit.registerGoals:129	MOVE	pending	-
+rabbit	goal	5	RaidGardenGoal	Rabbit.registerGoals:130	MOVE|JUMP	pending	-
+rabbit	goal	6	WaterAvoidingRandomStrollGoal	Rabbit.registerGoals:131	MOVE	approx:RandomStroll	-
+rabbit	goal	11	LookAtPlayerGoal	Rabbit.registerGoals:132	LOOK	pending	-
+rabbit	goal	4	MeleeAttackGoal	Rabbit.setVariant:374	MOVE|LOOK	pending	-
+rabbit	target	1	HurtByTargetGoal	Rabbit.setVariant:375	TARGET	pending	-
+rabbit	target	2	NearestAttackableTargetGoal	Rabbit.setVariant:376	TARGET	pending	-
+rabbit	target	2	NearestAttackableTargetGoal#2	Rabbit.setVariant:377	TARGET	pending	-
+ravager	goal	0	FloatGoal	Ravager.registerGoals:77	JUMP	pending	-
+ravager	goal	4	MeleeAttackGoal	Ravager.registerGoals:78	MOVE|LOOK	approx:MeleeChase	-
+ravager	goal	5	WaterAvoidingRandomStrollGoal	Ravager.registerGoals:79	MOVE	approx:RandomStroll	-
+ravager	goal	6	LookAtPlayerGoal	Ravager.registerGoals:80	LOOK	pending	-
+ravager	goal	10	LookAtPlayerGoal	Ravager.registerGoals:81	LOOK	pending	-
+ravager	target	2	HurtByTargetGoal	Ravager.registerGoals:82	TARGET	pending	-
+ravager	target	3	NearestAttackableTargetGoal	Ravager.registerGoals:83	TARGET	approx:NearestPlayer	-
+ravager	target	4	NearestAttackableTargetGoal	Ravager.registerGoals:84	TARGET	pending	-
+ravager	target	4	NearestAttackableTargetGoal#2	Ravager.registerGoals:85	TARGET	pending	-
+ravager	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+ravager	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+ravager	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+ravager	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+ravager	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+salmon	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	-	pending	-
+salmon	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	pending	-
+salmon	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	pending	-
+salmon	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	pending	-
+salmon	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+sheep	goal	0	FloatGoal	Sheep.registerGoals:77	JUMP	pending	-
+sheep	goal	1	PanicGoal	Sheep.registerGoals:78	MOVE	approx:Panic	-
+sheep	goal	2	BreedGoal	Sheep.registerGoals:79	MOVE|LOOK	approx:TemptAndBreed	-
+sheep	goal	3	TemptGoal	Sheep.registerGoals:80	MOVE|LOOK	approx:TemptAndBreed	-
+sheep	goal	4	FollowParentGoal	Sheep.registerGoals:81	-	pending	-
+sheep	goal	5	eatBlockGoal	Sheep.registerGoals:82	MOVE|LOOK|JUMP	pending	-
+sheep	goal	6	WaterAvoidingRandomStrollGoal	Sheep.registerGoals:83	MOVE	approx:RandomStroll	-
+sheep	goal	7	LookAtPlayerGoal	Sheep.registerGoals:84	LOOK	pending	-
+sheep	goal	8	RandomLookAroundGoal	Sheep.registerGoals:85	MOVE|LOOK	pending	-
+shulker	goal	1	LookAtPlayerGoal	Shulker.registerGoals:101	LOOK	pending	-
+shulker	goal	4	ShulkerAttackGoal	Shulker.registerGoals:102	MOVE|LOOK	pending	-
+shulker	goal	7	ShulkerPeekGoal	Shulker.registerGoals:103	-	pending	-
+shulker	goal	8	RandomLookAroundGoal	Shulker.registerGoals:104	MOVE|LOOK	pending	-
+shulker	target	1	HurtByTargetGoal	Shulker.registerGoals:105	TARGET	pending	-
+shulker	target	2	ShulkerNearestAttackGoal	Shulker.registerGoals:106	TARGET	approx:NearestPlayer	-
+shulker	target	3	ShulkerDefenseAttackGoal	Shulker.registerGoals:107	TARGET	pending	-
+shulker	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+silverfish	goal	1	FloatGoal	Silverfish.registerGoals:43	JUMP	pending	-
+silverfish	goal	1	ClimbOnTopOfPowderSnowGoal	Silverfish.registerGoals:44	JUMP	pending	-
+silverfish	goal	3	friendsGoal	Silverfish.registerGoals:45	-	pending	-
+silverfish	goal	4	MeleeAttackGoal	Silverfish.registerGoals:46	MOVE|LOOK	approx:MeleeChase	-
+silverfish	goal	5	SilverfishMergeWithStoneGoal	Silverfish.registerGoals:47	MOVE	pending	-
+silverfish	target	1	HurtByTargetGoal	Silverfish.registerGoals:48	TARGET	pending	-
+silverfish	target	2	NearestAttackableTargetGoal	Silverfish.registerGoals:49	TARGET	approx:NearestPlayer	-
+silverfish	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+skeleton	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	-	pending	-
+skeleton	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	MOVE	pending	-
+skeleton	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	MOVE	pending	-
+skeleton	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	MOVE	approx:RandomStroll	-
+skeleton	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	LOOK	pending	-
+skeleton	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	MOVE|LOOK	pending	-
+skeleton	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	approx:HurtBy	-
+skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	approx:NearestPlayer	-
+skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	approx:NearestIronGolem	-
+skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	pending	-
+skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	approx:RangedBow	-
+skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	approx:MeleeChase	-
+skeleton_horse	goal	1	skeletonTrapGoal	SkeletonHorse.setTrap:161	-	pending	-
+skeleton_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	pending	-
+skeleton_horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	pending	-
+skeleton_horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	pending	-
+skeleton_horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	MOVE	approx:RandomStroll	-
+skeleton_horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	pending	-
+skeleton_horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	pending	-
+skeleton_horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	pending	-
+slime	goal	2	CubeMobAttackGoal	Slime.addBehaviourGoals:38	LOOK	approx:MeleeChase	-
+slime	target	1	NearestAttackableTargetGoal	Slime.addTargetingGoals:43	TARGET	approx:NearestPlayer	-
+slime	target	3	NearestAttackableTargetGoal	Slime.addTargetingGoals:45	TARGET	pending	-
+slime	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	MOVE|JUMP	pending	-
+slime	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	LOOK	approx:RandomStroll	-
+slime	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	MOVE|JUMP	pending	-
+sniffer	brain	-	-	Sniffer.makeBrain	-	pending	-
+sniffer	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+snow_golem	goal	1	RangedAttackGoal	SnowGolem.registerGoals:56	MOVE|LOOK	pending	-
+snow_golem	goal	2	WaterAvoidingRandomStrollGoal	SnowGolem.registerGoals:57	MOVE	approx:RandomStroll	-
+snow_golem	goal	3	LookAtPlayerGoal	SnowGolem.registerGoals:58	LOOK	pending	-
+snow_golem	goal	4	RandomLookAroundGoal	SnowGolem.registerGoals:59	MOVE|LOOK	pending	-
+snow_golem	target	1	NearestAttackableTargetGoal	SnowGolem.registerGoals:60	TARGET	pending	-
+spider	goal	1	FloatGoal	Spider.registerGoals:58	JUMP	pending	-
+spider	goal	2	AvoidEntityGoal	Spider.registerGoals:59	MOVE	pending	-
+spider	goal	3	LeapAtTargetGoal	Spider.registerGoals:60	MOVE|JUMP	pending	-
+spider	goal	4	SpiderAttackGoal	Spider.registerGoals:61	MOVE|LOOK	approx:MeleeChase	-
+spider	goal	5	WaterAvoidingRandomStrollGoal	Spider.registerGoals:62	MOVE	approx:RandomStroll	-
+spider	goal	6	LookAtPlayerGoal	Spider.registerGoals:63	LOOK	pending	-
+spider	goal	6	RandomLookAroundGoal	Spider.registerGoals:64	MOVE|LOOK	pending	-
+spider	target	1	HurtByTargetGoal	Spider.registerGoals:65	TARGET	approx:HurtBy	-
+spider	target	2	SpiderTargetGoal	Spider.registerGoals:66	TARGET	approx:NearestPlayer	-
+spider	target	3	SpiderTargetGoal	Spider.registerGoals:67	TARGET	approx:NearestIronGolem	-
+squid	goal	0	SquidRandomMovementGoal	Squid.registerGoals:60	-	approx:RandomStroll	-
+squid	goal	1	SquidFleeGoal	Squid.registerGoals:61	-	pending	-
+stray	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	-	pending	-
+stray	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	MOVE	pending	-
+stray	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	MOVE	pending	-
+stray	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	MOVE	approx:RandomStroll	-
+stray	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	LOOK	pending	-
+stray	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	MOVE|LOOK	pending	-
+stray	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	pending	-
+stray	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	approx:NearestPlayer	-
+stray	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	pending	-
+stray	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	pending	-
+stray	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	pending	-
+stray	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	approx:MeleeChase	-
+strider	goal	1	PanicGoal	Strider.registerGoals:151	MOVE	pending	-
+strider	goal	2	BreedGoal	Strider.registerGoals:152	MOVE|LOOK	pending	-
+strider	goal	3	temptGoal	Strider.registerGoals:154	MOVE|LOOK	pending	-
+strider	goal	4	StriderGoToLavaGoal	Strider.registerGoals:155	MOVE|JUMP	pending	-
+strider	goal	5	FollowParentGoal	Strider.registerGoals:156	-	pending	-
+strider	goal	7	RandomStrollGoal	Strider.registerGoals:157	MOVE	approx:RandomStroll	-
+strider	goal	8	LookAtPlayerGoal	Strider.registerGoals:158	LOOK	pending	-
+strider	goal	8	RandomLookAroundGoal	Strider.registerGoals:159	MOVE|LOOK	pending	-
+strider	goal	9	LookAtPlayerGoal	Strider.registerGoals:160	LOOK	pending	-
+sulfur_cube	goal	2	SulfurCubeTemptGoal	SulfurCube.addBehaviourGoals:122	LOOK	pending	-
+sulfur_cube	goal	3	SulfurCubeSearchForItemsGoal	SulfurCube.addBehaviourGoals:129	LOOK	pending	-
+sulfur_cube	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	MOVE|JUMP	pending	-
+sulfur_cube	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	LOOK	approx:RandomStroll	-
+sulfur_cube	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	MOVE|JUMP	pending	-
+sulfur_cube	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+tadpole	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	pending	-
+tadpole	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	pending	-
+tadpole	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	pending	-
+tadpole	brain	-	-	Tadpole.makeBrain	-	pending	-
+tadpole	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+trader_llama	goal	1	PanicGoal	TraderLlama.registerGoals:65	MOVE	pending	-
+trader_llama	target	1	TraderLlamaDefendWanderingTraderGoal	TraderLlama.registerGoals:66	TARGET	pending	-
+trader_llama	target	2	NearestAttackableTargetGoal	TraderLlama.registerGoals:67	TARGET	pending	-
+trader_llama	target	2	NearestAttackableTargetGoal#2	TraderLlama.registerGoals:69	TARGET	pending	-
+trader_llama	goal	0	FloatGoal	Llama.registerGoals:119	JUMP	pending	-
+trader_llama	goal	1	RunAroundLikeCrazyGoal	Llama.registerGoals:120	MOVE	pending	-
+trader_llama	goal	2	LlamaFollowCaravanGoal	Llama.registerGoals:121	MOVE	pending	-
+trader_llama	goal	3	RangedAttackGoal	Llama.registerGoals:122	MOVE|LOOK	pending	-
+trader_llama	goal	3	PanicGoal	Llama.registerGoals:123	MOVE	pending	-
+trader_llama	goal	4	BreedGoal	Llama.registerGoals:124	MOVE|LOOK	pending	-
+trader_llama	goal	5	TemptGoal	Llama.registerGoals:125	MOVE|LOOK	pending	-
+trader_llama	goal	6	FollowParentGoal	Llama.registerGoals:126	-	pending	-
+trader_llama	goal	7	WaterAvoidingRandomStrollGoal	Llama.registerGoals:127	MOVE	approx:RandomStroll	-
+trader_llama	goal	8	LookAtPlayerGoal	Llama.registerGoals:128	LOOK	pending	-
+trader_llama	goal	9	RandomLookAroundGoal	Llama.registerGoals:129	MOVE|LOOK	pending	-
+trader_llama	target	1	LlamaHurtByTargetGoal	Llama.registerGoals:130	TARGET	pending	-
+trader_llama	target	2	LlamaAttackWolfGoal	Llama.registerGoals:131	TARGET	pending	-
+trader_llama	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	pending	-
+trader_llama	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	pending	-
+trader_llama	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	pending	-
+tropical_fish	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	-	pending	-
+tropical_fish	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	pending	-
+tropical_fish	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	pending	-
+tropical_fish	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	pending	-
+tropical_fish	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+turtle	goal	0	TurtlePanicGoal	Turtle.registerGoals:153	MOVE	pending	-
+turtle	goal	1	TurtleBreedGoal	Turtle.registerGoals:154	MOVE|LOOK	pending	-
+turtle	goal	1	TurtleLayEggGoal	Turtle.registerGoals:155	MOVE|JUMP	pending	-
+turtle	goal	2	TemptGoal	Turtle.registerGoals:156	MOVE|LOOK	pending	-
+turtle	goal	3	TurtleGoToWaterGoal	Turtle.registerGoals:157	MOVE|JUMP	pending	-
+turtle	goal	4	TurtleGoHomeGoal	Turtle.registerGoals:158	-	pending	-
+turtle	goal	7	TurtleTravelGoal	Turtle.registerGoals:159	-	pending	-
+turtle	goal	8	LookAtPlayerGoal	Turtle.registerGoals:160	LOOK	pending	-
+turtle	goal	9	TurtleRandomStrollGoal	Turtle.registerGoals:161	MOVE	pending	-
+turtle	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+vex	goal	0	FloatGoal	Vex.registerGoals:88	JUMP	pending	-
+vex	goal	4	VexChargeAttackGoal	Vex.registerGoals:89	MOVE	approx:MeleeChase	-
+vex	goal	8	VexRandomMoveGoal	Vex.registerGoals:90	MOVE	approx:RandomStroll	-
+vex	goal	9	LookAtPlayerGoal	Vex.registerGoals:91	LOOK	pending	-
+vex	goal	10	LookAtPlayerGoal	Vex.registerGoals:92	LOOK	pending	-
+vex	target	1	HurtByTargetGoal	Vex.registerGoals:93	TARGET	pending	-
+vex	target	2	VexCopyOwnerTargetGoal	Vex.registerGoals:94	-	pending	-
+vex	target	3	NearestAttackableTargetGoal	Vex.registerGoals:95	TARGET	approx:NearestPlayer	-
+villager	brain	-	-	Villager.makeBrain	-	pending	-
+villager	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+vindicator	goal	0	FloatGoal	Vindicator.registerGoals:63	JUMP	pending	-
+vindicator	goal	1	AvoidEntityGoal	Vindicator.registerGoals:64	MOVE	pending	-
+vindicator	goal	2	VindicatorBreakDoorGoal	Vindicator.registerGoals:65	MOVE	pending	-
+vindicator	goal	3	RaiderOpenDoorGoal	Vindicator.registerGoals:66	-	pending	-
+vindicator	goal	4	HoldGroundAttackGoal	Vindicator.registerGoals:67	MOVE|LOOK	pending	-
+vindicator	goal	5	MeleeAttackGoal	Vindicator.registerGoals:68	MOVE|LOOK	approx:MeleeChase	-
+vindicator	target	1	HurtByTargetGoal	Vindicator.registerGoals:69	TARGET	pending	-
+vindicator	target	2	NearestAttackableTargetGoal	Vindicator.registerGoals:70	TARGET	approx:NearestPlayer	-
+vindicator	target	3	NearestAttackableTargetGoal	Vindicator.registerGoals:71	TARGET	pending	-
+vindicator	target	3	NearestAttackableTargetGoal#2	Vindicator.registerGoals:72	TARGET	pending	-
+vindicator	target	4	VindicatorJohnnyAttackGoal	Vindicator.registerGoals:73	TARGET	pending	-
+vindicator	goal	8	RandomStrollGoal	Vindicator.registerGoals:74	MOVE	approx:RandomStroll	-
+vindicator	goal	9	LookAtPlayerGoal	Vindicator.registerGoals:75	LOOK	pending	-
+vindicator	goal	10	LookAtPlayerGoal	Vindicator.registerGoals:76	LOOK	pending	-
+vindicator	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+vindicator	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+vindicator	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+vindicator	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+vindicator	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+wandering_trader	goal	0	FloatGoal	WanderingTrader.registerGoals:65	JUMP	pending	-
+wandering_trader	goal	0	UseItemGoal	WanderingTrader.registerGoals:66	-	pending	-
+wandering_trader	goal	0	UseItemGoal#2	WanderingTrader.registerGoals:76	-	pending	-
+wandering_trader	goal	1	TradeWithPlayerGoal	WanderingTrader.registerGoals:83	MOVE|JUMP	pending	-
+wandering_trader	goal	1	AvoidEntityGoal	WanderingTrader.registerGoals:84	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#2	WanderingTrader.registerGoals:85	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#3	WanderingTrader.registerGoals:86	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#4	WanderingTrader.registerGoals:87	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#5	WanderingTrader.registerGoals:88	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#6	WanderingTrader.registerGoals:89	MOVE	pending	-
+wandering_trader	goal	1	AvoidEntityGoal#7	WanderingTrader.registerGoals:90	MOVE	pending	-
+wandering_trader	goal	1	PanicGoal	WanderingTrader.registerGoals:91	MOVE	pending	-
+wandering_trader	goal	1	LookAtTradingPlayerGoal	WanderingTrader.registerGoals:92	LOOK	pending	-
+wandering_trader	goal	2	WanderToPositionGoal	WanderingTrader.registerGoals:93	MOVE	pending	-
+wandering_trader	goal	4	MoveTowardsRestrictionGoal	WanderingTrader.registerGoals:94	MOVE	pending	-
+wandering_trader	goal	8	WaterAvoidingRandomStrollGoal	WanderingTrader.registerGoals:95	MOVE	approx:RandomStroll	-
+wandering_trader	goal	9	InteractGoal	WanderingTrader.registerGoals:96	MOVE|LOOK	pending	-
+wandering_trader	goal	10	LookAtPlayerGoal	WanderingTrader.registerGoals:97	LOOK	pending	-
+warden	brain	-	-	Warden.makeBrain	-	pending	-
+warden	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+warden	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+warden	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+witch	goal	1	FloatGoal	Witch.registerGoals:68	JUMP	pending	-
+witch	goal	2	RangedAttackGoal	Witch.registerGoals:69	MOVE|LOOK	approx:RangedBow	-
+witch	goal	2	WaterAvoidingRandomStrollGoal	Witch.registerGoals:70	MOVE	approx:RandomStroll	-
+witch	goal	3	LookAtPlayerGoal	Witch.registerGoals:71	LOOK	pending	-
+witch	goal	3	RandomLookAroundGoal	Witch.registerGoals:72	MOVE|LOOK	pending	-
+witch	target	1	HurtByTargetGoal	Witch.registerGoals:73	TARGET	pending	-
+witch	target	2	healRaidersGoal	Witch.registerGoals:74	TARGET	pending	-
+witch	target	3	attackPlayersGoal	Witch.registerGoals:75	TARGET	approx:NearestPlayer	-
+witch	goal	1	ObtainRaidLeaderBannerGoal	Raider.registerGoals:65	MOVE	pending	-
+witch	goal	3	PathfindToRaidGoal	Raider.registerGoals:66	MOVE	pending	-
+witch	goal	4	RaiderMoveThroughVillageGoal	Raider.registerGoals:67	MOVE	pending	-
+witch	goal	5	RaiderCelebration	Raider.registerGoals:68	MOVE	pending	-
+witch	goal	4	LongDistancePatrolGoal	PatrollingMonster.registerGoals:40	MOVE	pending	-
+wither	goal	0	WitherDoNothingGoal	WitherBoss.registerGoals:102	MOVE|LOOK|JUMP	pending	-
+wither	goal	2	RangedAttackGoal	WitherBoss.registerGoals:103	MOVE|LOOK	pending	-
+wither	goal	5	WaterAvoidingRandomFlyingGoal	WitherBoss.registerGoals:104	MOVE	approx:RandomStroll	-
+wither	goal	6	LookAtPlayerGoal	WitherBoss.registerGoals:105	LOOK	pending	-
+wither	goal	7	RandomLookAroundGoal	WitherBoss.registerGoals:106	MOVE|LOOK	pending	-
+wither	target	1	HurtByTargetGoal	WitherBoss.registerGoals:107	TARGET	pending	-
+wither	target	2	NearestAttackableTargetGoal	WitherBoss.registerGoals:108	TARGET	pending	-
+wither	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+wither	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+wither_skeleton	target	3	NearestAttackableTargetGoal	WitherSkeleton.registerGoals:39	TARGET	approx:NearestPiglin	-
+wither_skeleton	goal	2	RestrictSunGoal	AbstractSkeleton.registerGoals:78	-	pending	-
+wither_skeleton	goal	3	FleeSunGoal	AbstractSkeleton.registerGoals:79	MOVE	pending	-
+wither_skeleton	goal	3	AvoidEntityGoal	AbstractSkeleton.registerGoals:80	MOVE	pending	-
+wither_skeleton	goal	5	WaterAvoidingRandomStrollGoal	AbstractSkeleton.registerGoals:81	MOVE	approx:RandomStroll	-
+wither_skeleton	goal	6	LookAtPlayerGoal	AbstractSkeleton.registerGoals:82	LOOK	pending	-
+wither_skeleton	goal	6	RandomLookAroundGoal	AbstractSkeleton.registerGoals:83	MOVE|LOOK	pending	-
+wither_skeleton	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	approx:HurtBy	-
+wither_skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	approx:NearestPlayer	-
+wither_skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	approx:NearestIronGolem	-
+wither_skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	pending	-
+wither_skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	pending	-
+wither_skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	approx:MeleeChase	-
+wolf	goal	1	FloatGoal	Wolf.registerGoals:130	JUMP	pending	-
+wolf	goal	1	TamableAnimalPanicGoal	Wolf.registerGoals:131	MOVE	pending	-
+wolf	goal	2	SitWhenOrderedToGoal	Wolf.registerGoals:132	MOVE|JUMP	pending	-
+wolf	goal	3	WolfAvoidEntityGoal	Wolf.registerGoals:133	MOVE	pending	-
+wolf	goal	4	LeapAtTargetGoal	Wolf.registerGoals:134	MOVE|JUMP	pending	-
+wolf	goal	5	MeleeAttackGoal	Wolf.registerGoals:135	MOVE|LOOK	approx:MeleeChase	-
+wolf	goal	6	FollowOwnerGoal	Wolf.registerGoals:136	MOVE|LOOK	approx:FollowOwner	-
+wolf	goal	7	BreedGoal	Wolf.registerGoals:137	MOVE|LOOK	pending	-
+wolf	goal	8	WaterAvoidingRandomStrollGoal	Wolf.registerGoals:138	MOVE	approx:RandomStroll	-
+wolf	goal	9	BegGoal	Wolf.registerGoals:139	LOOK	pending	-
+wolf	goal	10	LookAtPlayerGoal	Wolf.registerGoals:140	LOOK	pending	-
+wolf	goal	10	RandomLookAroundGoal	Wolf.registerGoals:141	MOVE|LOOK	pending	-
+wolf	target	1	OwnerHurtByTargetGoal	Wolf.registerGoals:142	TARGET	pending	-
+wolf	target	2	OwnerHurtTargetGoal	Wolf.registerGoals:143	TARGET	pending	-
+wolf	target	3	HurtByTargetGoal	Wolf.registerGoals:144	TARGET	pending	-
+wolf	target	4	NearestAttackableTargetGoal	Wolf.registerGoals:145	TARGET	approx:NearestPlayer	-
+wolf	target	5	NonTameRandomTargetGoal	Wolf.registerGoals:146	TARGET	pending	-
+wolf	target	6	NonTameRandomTargetGoal	Wolf.registerGoals:147	TARGET	pending	-
+wolf	target	7	NearestAttackableTargetGoal	Wolf.registerGoals:148	TARGET	pending	-
+wolf	target	8	ResetUniversalAngerTargetGoal	Wolf.registerGoals:149	-	pending	-
+zoglin	brain	-	-	Zoglin.makeBrain	-	pending	-
+zoglin	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+zoglin	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+zoglin	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	pending	-
+zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	pending	-
+zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	pending	-
+zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	pending	-
+zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	approx:MeleeChase	-
+zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	pending	-
+zombie	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	approx:RandomStroll	-
+zombie	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	TARGET	approx:HurtBy	-
+zombie	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	TARGET	approx:NearestPlayer	-
+zombie	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	TARGET	approx:NearestVillager	-
+zombie	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	TARGET	approx:NearestIronGolem	-
+zombie	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	TARGET	pending	-
+zombie	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	pending	-
+zombie_horse	goal	0	FloatGoal	ZombieHorse.addBehaviourGoals:127	JUMP	pending	-
+zombie_horse	goal	3	TemptGoal	ZombieHorse.addBehaviourGoals:128	MOVE|LOOK	pending	-
+zombie_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	pending	-
+zombie_horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	pending	-
+zombie_horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	pending	-
+zombie_horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:139	MOVE	approx:RandomStroll	-
+zombie_horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	pending	-
+zombie_horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	pending	-
+zombie_horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	pending	-
+zombie_horse	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+zombie_nautilus	brain	-	-	ZombieNautilus.makeBrain	-	pending	-
+zombie_nautilus	custom	-	MeleeChase	zcraft	-	approx:MeleeChase	-
+zombie_nautilus	custom	-	RandomStroll	zcraft	-	approx:RandomStroll	-
+zombie_nautilus	custom	-	NearestPlayer	zcraft	-	approx:NearestPlayer	-
+zombie_villager	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	pending	-
+zombie_villager	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	pending	-
+zombie_villager	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	pending	-
+zombie_villager	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	pending	-
+zombie_villager	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	approx:MeleeChase	-
+zombie_villager	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	pending	-
+zombie_villager	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	approx:RandomStroll	-
+zombie_villager	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	TARGET	approx:HurtBy	-
+zombie_villager	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	TARGET	approx:NearestPlayer	-
+zombie_villager	target	3	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:142	TARGET	approx:NearestVillager	-
+zombie_villager	target	3	NearestAttackableTargetGoal#2	Zombie.addBehaviourGoals:143	TARGET	approx:NearestIronGolem	-
+zombie_villager	target	5	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:144	TARGET	pending	-
+zombie_villager	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	pending	-
+zombified_piglin	goal	1	SpearUseGoal	ZombifiedPiglin.addBehaviourGoals:73	MOVE|LOOK	pending	-
+zombified_piglin	goal	2	ZombieAttackGoal	ZombifiedPiglin.addBehaviourGoals:74	MOVE|LOOK	approx:MeleeChase	-
+zombified_piglin	goal	7	WaterAvoidingRandomStrollGoal	ZombifiedPiglin.addBehaviourGoals:75	MOVE	approx:RandomStroll	-
+zombified_piglin	target	1	hurtByTargetGoal	ZombifiedPiglin.addBehaviourGoals:76	TARGET	pending	-
+zombified_piglin	target	2	NearestAttackableTargetGoal	ZombifiedPiglin.addBehaviourGoals:77	TARGET	approx:NearestPlayer	-
+zombified_piglin	target	3	ResetUniversalAngerTargetGoal	ZombifiedPiglin.addBehaviourGoals:78	-	pending	-
+zombified_piglin	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	pending	-
+zombified_piglin	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	pending	-
+zombified_piglin	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	pending	-
+zombified_piglin	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	pending	-
+zombified_piglin	custom	-	NetherMob	zcraft	-	approx:NetherMob	-

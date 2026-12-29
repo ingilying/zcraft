@@ -34,7 +34,7 @@ def show_hooks(paths):
 
 CHAINS = {}
 MANIFEST = ROOT / "tests/fixtures/ai/goal_manifest.txt"
-MANIFEST_HEADER = "# mob\tselector\tpriority\tgoal\tsource\tstatus\tevidence"
+MANIFEST_HEADER = "# mob\tselector\tpriority\tgoal\tsource\tflags\tstatus\tevidence"
 STATUS = re.compile(r"^(pending|absent|approx:\w+|pass:\w+)$")
 # Four-space members of the top-level class. Nested goals sit deeper and are
 # reported as `?` so they still show up in the manifest.
@@ -42,6 +42,250 @@ MEMBER = re.compile(r"^    (?![}@ ]|return\b|if\b|for\b|while\b|switch\b|try\b|e
 ADD_GOAL = re.compile(
     r"\b(goalSelector|targetSelector)\s*\.addGoal\(\s*(-?\d+)\s*,\s*(?:new\s+([\w.]+)|this\.(\w+)|(\w+))"
 )
+MINECRAFT = ENTITY.parents[1]
+FLAG_ORDER = ("MOVE", "LOOK", "JUMP", "TARGET")
+# receiver.setFlags(...), receiver.addFlag(...), receiver.removeFlag(...)
+FLAG_CALL = re.compile(r"(?<![\w.])([\w.]+)\s*\.\s*(setFlags|addFlag|removeFlag)\s*\(")
+CLASS_DECL = r"(?m)^[ \t]*(?:(?:public|protected|private|static|final|abstract)\s+)*class\s+{}\b[^{{;]*"
+NEW_OF = r"new\s+([\w.]+)\s*(?:<[^()]*>)?\s*\("
+FLAGS_REPORT = {
+    "forms": Counter(),
+    "classes": set(),
+    "flagless": set(),
+    "conditional": set(),
+    "runtime": set(),
+    "overrides": set(),
+}
+_JAVA_FILES = {}
+_JAVA_TEXT = {}
+_CLASS_FLAGS = {}
+
+
+def java_files():
+    """Simple class name -> Paper source paths, for ambiguity checks."""
+    if not _JAVA_FILES:
+        for path in MINECRAFT.rglob("*.java"):
+            _JAVA_FILES.setdefault(path.stem, []).append(path)
+    return _JAVA_FILES
+
+
+def java_text(path):
+    if path not in _JAVA_TEXT:
+        _JAVA_TEXT[path] = path.read_text()
+    return _JAVA_TEXT[path]
+
+
+def block(text, start):
+    """Return (body, body_start, body_end) of the brace block opening at or after `start`."""
+    brace = text.index("{", start)
+    depth = 0
+    index = brace
+    while index < len(text):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:index + 1], brace, index + 1
+        index += 1
+    check(False, "Unbalanced braces in Paper source")
+
+
+def paren_end(text, start):
+    """Offset of the ')' that closes the '(' at `start`."""
+    depth = 0
+    index = start
+    while index < len(text):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    check(False, "Unbalanced parentheses in Paper source")
+
+
+def class_source(name):
+    """(path, text, declaration match) of a top-level or `Outer.Nested` Paper class."""
+    outer, simple = name.split(".")[0], name.split(".")[-1]
+    paths = java_files().get(outer, [])
+    check(paths, f"Unknown Paper class {name}")
+    check(len(paths) == 1, f"Ambiguous Paper class name {outer}: {paths}")
+    text = java_text(paths[0])
+    decl = re.search(CLASS_DECL.format(simple), text)
+    check(decl, f"Missing Paper class declaration for {name}")
+    return paths[0], text, decl
+
+
+def superclass(decl):
+    """Superclass of a class declaration, ignoring `extends` inside generic bounds."""
+    head = decl.group(0)
+    simple = re.search(r"class\s+(\w+)", head)[1]
+    index = head.index(f"class {simple}") + len(f"class {simple}")
+    if head[index:index + 1] == "<":
+        depth = 0
+        while index < len(head):
+            if head[index] == "<":
+                depth += 1
+            elif head[index] == ">":
+                depth -= 1
+                if depth == 0:
+                    index += 1
+                    break
+            index += 1
+    parent = re.search(r"\bextends\s+([\w.]+)", head[index:])
+    return parent[1] if parent else None
+
+
+def flag_list(argument):
+    """Flags of an `EnumSet` argument, or None when it is not a literal set."""
+    call = re.match(r"\s*EnumSet\s*\.\s*(\w+)\s*\(", argument)
+    if not call:
+        return None
+    inner = argument[call.end():paren_end(argument, call.end() - 1)]
+    if call[1] == "noneOf":
+        return []
+    if call[1] == "allOf":
+        return list(FLAG_ORDER)
+    if call[1] not in ("of", "copyOf") or re.search(r"\bclass\b", inner):
+        return None
+    return re.findall(r"(?:Goal\s*\.\s*Flag\s*\.\s*)?\b(MOVE|LOOK|JUMP|TARGET)\b", inner)
+
+
+def guarded(text, offset):
+    """True when `offset` sits inside control flow or a short-circuit/ternary expression."""
+    statement = re.split(r"[;{}]", text[max(0, offset - 400):offset])[-1]
+    if re.search(r"\?|&&|\|\|", statement):
+        return True
+    stack = []
+    for index, char in enumerate(text[:offset]):
+        if char == "{":
+            stack.append(index)
+        elif char == "}" and stack:
+            stack.pop()
+    for brace in stack:
+        head = re.split(r"[;{}]", text[max(0, brace - 400):brace])[-1]
+        if re.search(r"\b(?:if|else|for|while|switch|try|catch|finally|do)\b", head):
+            return True
+    return False
+
+
+def goal_class_flags(name):
+    """Flags of the nearest class in the `extends` chain, Goal excluded, whose constructor
+    calls setFlags. Chains that do not end at Goal are rejected."""
+    if name in _CLASS_FLAGS:
+        return _CLASS_FLAGS[name]
+    chain = []
+    current = name
+    while current.split(".")[-1] != "Goal":
+        path, text, decl = class_source(current)
+        body, start, end = block(text, decl.end())
+        chain.append((current, path, text, body, start))
+        check(len(chain) < 16, f"Goal chain for {name} does not terminate")
+        parent = superclass(decl)
+        check(parent, f"Goal chain for {name} does not end at Goal (stopped at {current})")
+        current = parent
+    flags = ()
+    for current, path, text, body, start in chain:
+        simple = current.split(".")[-1]
+        found = []
+        for ctor in re.finditer(rf"(?m)^[ \t]*(?:(?:public|protected|private)\s+)?{simple}\s*\(", body):
+            cbody, cstart, _ = block(body, ctor.end())
+            for call in re.finditer(r"\bsetFlags\s*\(", cbody):
+                site = f"{path.relative_to(ROOT)}:{text.count(chr(10), 0, start + cstart + call.start()) + 1}"
+                if guarded(cbody, call.start()):
+                    FLAGS_REPORT["conditional"].add(f"{current} {site}")
+                    continue
+                parsed = flag_list(cbody[call.end():paren_end(cbody, call.end() - 1)])
+                check(parsed is not None, f"Unparsed setFlags argument at {site}")
+                found.append(tuple(f for f in FLAG_ORDER if f in parsed))
+        if found:
+            check(len(set(found)) == 1, f"Conflicting constructor flags for {current}: {sorted(set(found))}")
+            flags = found[0]
+            break
+    FLAGS_REPORT["classes"].add(name)
+    if not flags:
+        FLAGS_REPORT["flagless"].add(name)
+    _CLASS_FLAGS[name] = flags
+    return flags
+
+
+def goal_class(name, path, text, span, match):
+    """Resolve an addGoal argument to the Paper class it instantiates."""
+    if match[3]:
+        FLAGS_REPORT["forms"]["inline"] += 1
+        return match[3]
+    ident = match[4] or match[5]
+    declared = rf"(?<![\w.])\w+(?:<[^;=()]*>)?\s+{ident}\s*=\s*\(?\s*{NEW_OF}"
+    assigned = rf"this\s*\.\s*{ident}\s*=\s*\(?\s*{NEW_OF}"
+    candidates = []
+    if match[4]:
+        call_end = paren_end(text, text.index("(", match.start()))
+        in_argument = re.search(rf"this\s*\.\s*{ident}\s*=\s*\(?\s*new\s", text[match.start():call_end])
+        FLAGS_REPORT["forms"]["assign-in-addGoal" if in_argument else "field"] += 1
+        for source in [text] + [java_text(p) for p in CHAINS[name] if p != path]:
+            candidates += re.findall(assigned, source)
+            candidates += re.findall(declared, source)
+    else:
+        candidates += re.findall(declared, text[span[0]:span[1]])
+        FLAGS_REPORT["forms"]["local"] += 1
+    check(candidates, f"Cannot resolve goal {ident} in {path.name}")
+    check(len(set(candidates)) == 1, f"Ambiguous goal class for {ident} in {path.name}: {sorted(set(candidates))}")
+    return candidates[0]
+
+
+def registration_flags(name, path, text, span, match):
+    """Canonical flag list of a registration, including post-registration overrides."""
+    flags = goal_class_flags(goal_class(name, path, text, span, match))
+    ident = match[4] or match[5]
+    if not ident or not span:
+        return flags
+    expected = f"this.{ident}" if match[4] else ident
+    for call in FLAG_CALL.finditer(text, span[0], span[1]):
+        if call.start() < match.end() or re.sub(r"\s+", "", call[1]) != expected:
+            continue
+        site = f"{path.relative_to(ROOT)}:{text.count(chr(10), 0, call.start()) + 1}"
+        if call[2] != "setFlags":
+            FLAGS_REPORT["runtime"].add(f"{call[1]}.{call[2]} {site}")
+            continue
+        parsed = flag_list(text[call.end():paren_end(text, call.end() - 1)])
+        check(parsed is not None, f"Unparsed setFlags argument at {site}")
+        flags = tuple(f for f in FLAG_ORDER if f in parsed)
+        FLAGS_REPORT["overrides"].add(f"{expected}.setFlags {site}")
+    return flags
+
+
+def flag_text(flags):
+    return "|".join(flags) if flags else "-"
+
+
+def check_flags(value, line):
+    parts = value.split("|")
+    check(value == "-" or parts == [f for f in FLAG_ORDER if f in parts], f"Bad manifest flags {line}")
+
+
+def runtime_flag_sites():
+    """Flag mutations outside goal constructors: reported, never guessed."""
+    paths = {p for chain in CHAINS.values() for p in chain}
+    paths |= set((MINECRAFT / "world/entity/ai/goal").rglob("*.java"))
+    for path in sorted(paths):
+        text = java_text(path)
+        if not FLAG_CALL.search(text):
+            continue
+        spans = []
+        for decl in re.finditer(CLASS_DECL.format(r"\w+"), text):
+            simple = re.search(r"class\s+(\w+)", decl.group(0))[1]
+            body, start, _ = block(text, decl.end())
+            for ctor in re.finditer(rf"(?m)^[ \t]*(?:(?:public|protected|private)\s+)?{simple}\s*\(", body):
+                _, cstart, cend = block(body, ctor.end())
+                spans.append((start + cstart, start + cend))
+        for call in FLAG_CALL.finditer(text):
+            if any(start <= call.start() <= end for start, end in spans):
+                continue
+            FLAGS_REPORT["runtime"].add(
+                f"{call[1]}.{call[2]} {path.relative_to(ROOT)}:{text.count(chr(10), 0, call.start()) + 1}"
+            )
 
 
 def members(text):
@@ -78,12 +322,13 @@ def goal_rows(name):
     hidden = set()
     brain = None
     for path in CHAINS[name]:
-        text = path.read_text()
+        text = java_text(path)
         spans = list(members(text))
         if brain is None and re.search(r"\bBrain<\w+>\s+makeBrain\(", text):
             brain = path.stem
         seen = Counter()
         for match in ADD_GOAL.finditer(text):
+            span = next(((start, end) for _, start, end in spans if start <= match.start() <= end), None)
             method = next((m for m, start, end in spans if start <= match.start() <= end), "?")
             if method in hidden:
                 continue
@@ -94,14 +339,15 @@ def goal_rows(name):
             if seen[key] > 1:
                 goal += f"#{seen[key]}"
             line = text.count("\n", 0, match.start()) + 1
-            rows.append([name, selector, match[2], goal, f"{path.stem}.{method}:{line}"])
+            flags = flag_text(registration_flags(name, path, text, span, match))
+            rows.append([name, selector, match[2], goal, f"{path.stem}.{method}:{line}", flags])
         for method, start, end in spans:
             if f"super.{method}(" not in text[start:end]:
                 hidden.add(method)
     if brain:
-        rows.append([name, "brain", "-", "-", f"{brain}.makeBrain"])
+        rows.append([name, "brain", "-", "-", f"{brain}.makeBrain", "-"])
     if not rows:
-        rows.append([name, "none", "-", "-", CHAINS[name][0].stem])
+        rows.append([name, "none", "-", "-", CHAINS[name][0].stem, "-"])
     return rows
 
 
@@ -118,9 +364,11 @@ def check_goal_manifest(write):
             if not line or line.startswith("#"):
                 continue
             cols = line.split("\t")
-            check(len(cols) == 7, f"Malformed manifest row {line}")
-            check(STATUS.match(cols[5]), f"Unknown manifest status {line}")
+            check(len(cols) == 8, f"Malformed manifest row {line}")
+            check_flags(cols[5], line)
+            check(STATUS.match(cols[6]), f"Unknown manifest status {line}")
             if cols[1] == "custom":
+                check(cols[5] == "-", f"Custom row must not claim Paper flags {line}")
                 custom.append(cols)
             else:
                 check(row_key(cols) not in current, f"Duplicate manifest row {line}")
@@ -129,7 +377,7 @@ def check_goal_manifest(write):
     for name in sorted(CHAINS):
         for cols in goal_rows(f"{name}"):
             old = current.pop(row_key(cols), None)
-            generated.append(cols + (old[5:] if old else ["pending", "-"]))
+            generated.append(cols + (old[6:] if old else ["pending", "-"]))
             check(write or old, f"Paper registration missing from manifest: {cols}")
             check(write or old[4] == cols[4], f"Stale source line for {cols}")
     check(write or not current, f"Manifest rows no longer in Paper: {sorted(current)}")
@@ -141,13 +389,20 @@ def check_goal_manifest(write):
     sources = "".join(p.read_text() for d in ("src", "tests") for p in (ROOT / d).rglob("*.rs"))
     tests = set(re.findall(r"\bfn (\w+)\(", sources))
     for cols in rows:
-        evidence = cols[6]
+        check_flags(cols[5], "\t".join(cols))
+        evidence = cols[7]
         check(evidence == "-" or evidence.startswith("test:") and evidence[5:] in tests,
               f"Unknown evidence {cols}")
-        check(not cols[5].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")
-        check(cols[1] != "custom" or cols[5] != "pending", f"Custom row needs a Rust goal {cols}")
-    statuses = Counter(c[5].split(":")[0] for c in rows)
+        check(not cols[6].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")
+        check(cols[1] != "custom" or cols[6] != "pending", f"Custom row needs a Rust goal {cols}")
+    statuses = Counter(c[6].split(":")[0] for c in rows)
     print(f"Goal manifest verified ({len(rows)} rows: {dict(sorted(statuses.items()))})")
+    runtime_flag_sites()
+    print(f"Goal flags resolved ({dict(sorted(FLAGS_REPORT['forms'].items()))}, "
+          f"{len(FLAGS_REPORT['classes'])} classes, {len(FLAGS_REPORT['flagless'])} flag-less)")
+    for kind in ("flagless", "conditional", "runtime", "overrides"):
+        for site in sorted(FLAGS_REPORT[kind]):
+            print(f"  {kind}: {site}")
 
 
 def paper_mobs(inspect):

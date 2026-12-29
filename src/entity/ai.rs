@@ -1399,7 +1399,7 @@ mod tests {
         let mut keys = BTreeSet::new();
         for row in manifest.lines().filter(|l| !l.starts_with('#')) {
             let cols: Vec<&str> = row.split('\t').collect();
-            assert_eq!(cols.len(), 7, "{row}");
+            assert_eq!(cols.len(), 8, "{row}");
             let source = cols[4].split(':').next().unwrap();
             if cols[1] != "custom" {
                 assert!(
@@ -1407,13 +1407,28 @@ mod tests {
                     "duplicate {row}"
                 );
             }
+            // Goal.Flag list in Paper order, or `-` when the goal claims no flags.
+            if cols[5] != "-" {
+                let mut previous: Option<usize> = None;
+                for flag in cols[5].split('|') {
+                    let index = ["MOVE", "LOOK", "JUMP", "TARGET"]
+                        .iter()
+                        .position(|known| *known == flag)
+                        .unwrap_or_else(|| panic!("unknown flag {flag} in {row}"));
+                    assert!(
+                        previous.is_none_or(|p| p < index),
+                        "flags out of order in {row}"
+                    );
+                    previous = Some(index);
+                }
+            }
             let entry = claims.entry(cols[0]).or_default();
-            if let Some((state, goal)) = cols[5].split_once(':') {
+            if let Some((state, goal)) = cols[6].split_once(':') {
                 assert!(matches!(state, "approx" | "pass"), "{row}");
-                assert!(state != "pass" || cols[6].starts_with("test:"), "{row}");
+                assert!(state != "pass" || cols[7].starts_with("test:"), "{row}");
                 entry.insert(goal);
             } else {
-                assert!(matches!(cols[5], "pending" | "absent"), "{row}");
+                assert!(matches!(cols[6], "pending" | "absent"), "{row}");
             }
         }
         let registry = include_str!("../../tests/fixtures/ai/mob_registry.txt");
