@@ -42,6 +42,13 @@
 - [x] [运行时队伍](../tests/phase6_smoke.rs#L1704) 复用 CollisionTeam 的队伍 ID，检查新目标、现有目标和延迟伤害。尚未接入持久化计分板。用 `cargo test --test phase6_smoke` 复验场景。当前行为证据为源码核对及本地测试，未采集真实专服追击轨迹。
 - [ ] 后续核对 inactiveTick、乘客控制、主人关系、可达性缓存、随机扫描间隔、非默认配置与实例级属性。现在只累计活跃 AI 刻，同类最近目标按类别区分，尚未覆盖同一类别多个条件实例和所有物种动作。表中「部分回归」仍需逐种映射和专服验收。
 
+### A0 进度与复现
+
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 217 近似、582 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L318) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
+- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L1507)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L686) 和 [target_goal_flags](../src/entity/ai.rs#L714) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
+- [ ] 清单仍缺触发与停止条件、构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
+
 ### A0　建立可核查清单与双端回放
 
 - [ ] 在 tools 下固化注册表与继承链扫描。核对注册 ID、工厂、父类、覆写和 super 调用，追踪 addGoal/removeGoal、嵌套目标、Brain 构造、活动包和独立 tick 分支。静态结果再与运行时注册快照交叉核对，覆盖幼体、装备、变体和骑手。给无行为、占位、不可达项附源码依据。
