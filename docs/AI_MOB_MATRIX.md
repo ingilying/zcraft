@@ -77,7 +77,7 @@
 | `turtle` | [Turtle](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/turtle/Turtle.java) | 通用 | 归巢产卵、寻水、成长 | 待核 |
 | `guardian` | [Guardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Guardian.java) | 枚举 | 光束蓄力、失去视线与水中移动 | [部分回归](../tests/phase6_smoke.rs#L1003) |
 | `elder_guardian` | [ElderGuardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/ElderGuardian.java) | 通用 | 继承光束、疲劳范围与周期 | 待核 |
-| `frog` | [Frog](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Frog.java)★ | 通用 | 舌击不可达记忆、长跳、产卵与蛙明灯 | 待核 |
+| `frog` | [Frog](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Frog.java)★ | 通用 | 舌击不可达记忆、长跳、产卵与蛙明灯 | [部分回归](../tests/phase6_smoke.rs#L3771) |
 | `tadpole` | [Tadpole](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Tadpole.java)★ | 通用 | 逃逸、诱食、成长后切换 Brain | 待核 |
 | `axolotl` | [Axolotl](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/axolotl/Axolotl.java)★ | 通用 | 捕猎冷却、装死中断与助攻 | 待核 |
 | `nautilus` | [Nautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/Nautilus.java)★ | 通用 | 驯服、潜水骑乘、冲刺与目标切换 | 待核 |
@@ -107,7 +107,7 @@
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `villager` | [Villager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/villager/Villager.java)★ | 枚举 | 床和工作站竞争、日程补货、繁殖、流言、恐慌 | 待核 |
+| `villager` | [Villager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/villager/Villager.java)★ | 枚举 | 床和工作站竞争、日程补货、繁殖、流言、恐慌 | [部分回归](../tests/phase6_smoke.rs#L4095) |
 | `wandering_trader` | [WanderingTrader](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/wanderingtrader/WanderingTrader.java) | 通用 | 交易中断、昼夜饮药、避敌与离场 | 待核 |
 | `iron_golem` | [IronGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/IronGolem.java) | 枚举 | 村庄防卫、声望、献花和玩家建造例外 | [部分回归](../tests/phase6_smoke.rs#L558) |
 | `snow_golem` | [SnowGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/SnowGolem.java) | 通用 | 雪球射击与留雪条件 | 待核 |

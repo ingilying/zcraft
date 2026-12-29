@@ -1,6 +1,6 @@
 # 生物 AI 全量对齐计划
 
-目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已完成 A1 与 A2 的公共模块对照与回归，物种级专服验证尚未开始。
+目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已完成 A1–A3 的公共模块对照与回归，物种级专服验证尚未开始。
 
 [逐种验收表](AI_MOB_MATRIX.md) 给出每种生物的源码、当前入口、批次和重点场景。生物主动行为涉及的方块、物品、战斗、载具、村庄、袭击、Boss 战、存档和客户端表现均在范围内。依赖机制缺失时在对应批次补齐。插件 API 二进制兼容和第三方自定义 AI 单独规划。影响 AI 的 Paper 配置分支须记录默认值、差异及开关测试。
 
@@ -110,9 +110,9 @@
 
 ### A3　Brain 与共享行为
 
-- [ ] 按物种注册类型化记忆，区分未注册、已注册为空和有值。对齐 TTL 边界、传感器初始相位与扫描周期、编解码和实体引用失效。仅持久化 Paper 可保存的字段，加载后重建瞬态缓存。
-- [ ] 按 Brain.tick 先清过期记忆，再运行传感器、启动行为、更新运行中行为。实现核心与非核心活动、进入条件、退出擦除、日程、行为时限、组合、权重及一次性行为。活动切换位置按各物种调用点确定。
-- [ ] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。
+- [x] 按物种注册类型化记忆，区分未注册、已注册为空和有值。对齐 TTL 边界、传感器初始相位与扫描周期、编解码和实体引用失效。仅持久化 Paper 可保存的字段，加载后重建瞬态缓存。实现见 [brain.rs](../src/entity/brain.rs#L1506)，回归见 [brain.rs 测试](../src/entity/brain.rs#L2882) 与 [该行](../src/entity/brain.rs#L2956)。
+- [x] 按 Brain.tick 先清过期记忆，再运行传感器、启动行为、更新运行中行为。实现核心与非核心活动、进入条件、退出擦除、日程、行为时限、组合、权重及一次性行为。活动切换位置按各物种调用点确定。实现见 [brain.rs tick_with](../src/entity/brain.rs#L1607) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1907)，行为顺序回归见 [brain.rs 测试](../src/entity/brain.rs#L3098)。
+- [x] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。运行时入口见 [mob_ai.rs](../src/server/level/mob_ai.rs#L1561) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1907)；回归见 [phase6_smoke.rs 活动竞争](../tests/phase6_smoke.rs#L3771)、[不可达猎物](../tests/phase6_smoke.rs#L3903)、[舌头同步与单次掉落](../tests/phase6_smoke.rs#L3983)、[村民日程与读档](../tests/phase6_smoke.rs#L4095) 和 [physics_fluid_p3.rs 舌头延迟](../tests/physics_fluid_p3.rs#L1471)。验证命令：`cargo test --lib`、`cargo test --test phase6_smoke`、`cargo test --test physics_fluid_p3`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`。
 
 ### A4–A10　逐族接入
 
