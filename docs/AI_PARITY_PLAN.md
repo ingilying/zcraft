@@ -11,7 +11,7 @@
 | 源码依据 | zcraft 现状与要补的差异 |
 |---|---|
 | [EntityTypes.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/EntityTypes.java) 的注册类型沿父类追至 Mob | 90 种。与 [刷怪蛋表](../src/entity/spawn_eggs.in) 和 [MobKind](../src/entity/ai.rs) 交叉核对，29 种独立枚举，61 种通用入口。末影龙使用统一实体存储，[龙战](../src/server/level/dragon.rs) 另有阶段逻辑。 |
-| [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L818)、ai/goal/GoalSelector、WrappedGoal | [MobGoal](../src/entity/ai.rs#L669) 有 10 类，已支持优先级和控制位。[tick_mobs](../src/server/level/mob_ai.rs#L1036) 已分开目标选择和动作选择，最近目标按候选类别区分实例。普通动作仍以 MobGoal 区分，需补齐各种动态注册和生命周期。 |
+| [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L818)、ai/goal/GoalSelector、WrappedGoal | [MobGoal](../src/entity/ai.rs#L676) 有 10 类，已支持优先级和控制位。[tick_mobs](../src/server/level/mob_ai.rs#L1035) 已分开目标选择和动作选择，最近目标按候选类别区分实例。普通动作仍以 MobGoal 区分，需补齐各种动态注册和生命周期。 |
 | ai/sensing、ai/targeting、ai/control、ai/navigation、../level/pathfinder | [感知网格](../src/server/level/systems/mob_ai.rs) 按物种基础跟随范围查询敌对目标，闲逛和引诱仍使用 16 格内的玩家快照。已有视线、A*、门、危险代价和 MoveIntent。需按目标条件查询候选、区分导航器与控制器，逐刻验证真实决策下的运动。 |
 | [Brain.tick](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/Brain.java)、ai/behavior、ai/memory、schedule/Activity | 21 种自身或父类有专用 makeBrain。MemoryModuleType、SensorType、Activity 分别有 115、24、26 个公开静态常量，含占位项。当前青蛙捕猎、美西螈装死等为专用逻辑，[村民交易](../src/server/level/villager.rs) 另行处理。需统一记忆、传感器、活动与行为执行。 |
 | 各物种 aiStep、tick、customServerAiStep、内部类及父类 | 注册列表之外还有蝙蝠倒挂、龙的阶段机、装备和年龄引发的行为切换等。检查受伤、交互、转化、骑乘、死亡与卸载回调，保留已有玩法回归。 |
@@ -28,32 +28,41 @@
 
 ### A1 第二批进度与复现
 
-- [x] [双选择器回放](../src/entity/ai.rs#L2020) 使用相同的探针命令。Java 驱动按 [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L833) 的分支依次调用两个 Paper GoalSelector。对照 [ID 100 与 101 各六刻](../tests/fixtures/ai/paired_selectors.txt) 的检查、启动、停止和执行顺序。这里的实体年龄和目标可用性由脚本给定，尚未在专服实体上采样。
+- [x] [双选择器回放](../src/entity/ai.rs#L2056) 使用相同的探针命令。Java 驱动按 [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L833) 的分支依次调用两个 Paper GoalSelector。对照 [ID 100 与 101 各六刻](../tests/fixtures/ai/paired_selectors.txt) 的检查、启动、停止和执行顺序。这里的实体年龄和目标可用性由脚本给定，尚未在专服实体上采样。
 - [x] 目标选择复用注册顺序和控制位仲裁，独立占用 TARGET。按 [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) 的受击、玩家、村民和铁傀儡顺序建模。后两项同优先级，保留有效的当前目标。玩家资格在距离比较中筛选，守卫者光束单独记录充能对象。
 - [x] 首个活跃 AI 刻全量选择，后续按年龄与 ID 奇偶交错。近战、远程、苦力怕蓄力继续逐刻运行。普通跟随沿用上一刻移动输入。目标失效会清路径，延迟攻击在结算前复核双方存活、维度及玩家模式。
-- [x] [NoAI 与 Bukkit.Aware 回归](../tests/phase6_smoke.rs#L607) 覆盖 NBT、悬空下落和迟加入观察者收到的 Mob 标志。两者均可关闭选择器，NoAI 还停止普通 travel 并同步 Mob 标志位。遵循默认 spawnerNerfedMobsShouldJump=false。运行 `cargo test --test phase6_smoke` 可复验本批地面战斗、换装、目标失效和禁用 AI 场景。
+- [x] [NoAI 与 Bukkit.Aware 回归](../tests/phase6_smoke.rs#L609) 覆盖 NBT、悬空下落和迟加入观察者收到的 Mob 标志。两者均可关闭选择器，NoAI 还停止普通 travel 并同步 Mob 标志位。遵循默认 spawnerNerfedMobsShouldJump=false。运行 `cargo test --test phase6_smoke` 可复验本批地面战斗、换装、目标失效和禁用 AI 场景。
 
 ### A1 第三批进度与复现
 
 - [x] 运行 `python3 tools/check_ai_parity.py` 从带补丁的 Paper JAR 启动注册表，核对 [90 种基础跟随范围](../tests/fixtures/ai/follow_ranges.txt) 和三份调度记录。运行 `cargo test --lib follow_ranges_match_patched_paper` 对比 Rust 表。90 种均验证名称查找和实际 MobKind 入口。范围不含生成时的随机属性修饰符。
-- [x] [跨网格追击](../tests/phase6_smoke.rs#L1689) 覆盖僵尸 35 格边界、超出旧寻路范围的实际路径、潜行缩短发现距离、锁定后进入隐身和超距清理。测试中创造玩家维持生物激活，默认怪物激活半径仍为 32 格。生物激活与跟随属性分开验收。
-- [x] 初次选敌按 [LivingEntity.getVisibilityPercent](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/LivingEntity.java) 和 [TargetingConditions](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/targeting/TargetingConditions.java) 计算。潜行乘 0.8，[隐身](../tests/phase6_smoke.rs#L1733) 乘 0.7 和护甲占比（最低 0.1），[对应物种头颅](../src/server/level/systems/mod.rs#L63) 再乘 0.5，发现距离最低 2 格。已锁定目标按完整跟随范围判断。只覆盖原版头部物品，未解析自定义 MOB_VISIBILITY 组件。
-- [x] 复用爆炸曝光的逐格碰撞射线。初次索敌与近战检查眼睛之间的视线，受击反击可在遮挡后启动。按 [TargetGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 区分持续追踪是否需要视线。[测试](../tests/phase6_smoke.rs#L1765) 验证连续 30 次完整检查被遮挡仍保留目标，第 31 次放弃，重新看见会重置计数。[玻璃板近战测试](../tests/phase6_smoke.rs#L1860) 验证遮挡时保留目标但无法命中，移除玻璃板后下一刻即可攻击。受击目标上限为 150 次，另受现有 300 刻受击记忆约束。
-- [x] [运行时队伍](../tests/phase6_smoke.rs#L1820) 复用 CollisionTeam 的队伍 ID，检查新目标、现有目标和延迟伤害。尚未接入持久化计分板。用 `cargo test --test phase6_smoke` 复验场景。当前行为证据为源码核对及本地测试，未采集真实专服追击轨迹。
+- [x] [跨网格追击](../tests/phase6_smoke.rs#L1699) 覆盖僵尸 35 格边界、超出旧寻路范围的实际路径、潜行缩短发现距离、锁定后进入隐身和超距清理。测试中创造玩家维持生物激活，默认怪物激活半径仍为 32 格。生物激活与跟随属性分开验收。
+- [x] 初次选敌按 [LivingEntity.getVisibilityPercent](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/LivingEntity.java) 和 [TargetingConditions](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/targeting/TargetingConditions.java) 计算。潜行乘 0.8，[隐身](../tests/phase6_smoke.rs#L1743) 乘 0.7 和护甲占比（最低 0.1），[对应物种头颅](../src/server/level/systems/mod.rs#L63) 再乘 0.5，发现距离最低 2 格。已锁定目标按完整跟随范围判断。只覆盖原版头部物品，未解析自定义 MOB_VISIBILITY 组件。
+- [x] 复用爆炸曝光的逐格碰撞射线。初次索敌与近战检查眼睛之间的视线，受击反击可在遮挡后启动。按 [TargetGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 区分持续追踪是否需要视线。[测试](../tests/phase6_smoke.rs#L1775) 验证连续 30 次完整检查被遮挡仍保留目标，第 31 次放弃，重新看见会重置计数。[玻璃板近战测试](../tests/phase6_smoke.rs#L1870) 验证遮挡时保留目标但无法命中，移除玻璃板后下一刻即可攻击。反击目标上限为 150 次，启动后与受击来源的 100 刻记忆独立。
+- [x] [运行时队伍](../tests/phase6_smoke.rs#L1830) 复用 CollisionTeam 的队伍 ID，检查新目标、现有目标和延迟伤害。尚未接入持久化计分板。用 `cargo test --test phase6_smoke` 复验场景。当前行为证据为源码核对及本地测试，未采集真实专服追击轨迹。
 
 ### A1 第四批进度与复现
 
 - [x] 注册优先级与控制位按物种核对。用 `cargo test --lib goal_manifest_tracks_rust_registrations` 对比已认领目标的原始参数。清单中 101 行有搜索间隔，141 行有视线记忆时长，含待实现项。工具沿构造器调用追踪间隔，解析默认值和 `setUnseenMemoryTicks`。717 处注册中有 569 处行为目标和 148 处选敌目标。
-- [x] [普通选敌](../src/server/level/mob_ai.rs#L65) 在启动前按向上取半的间隔抽样，受击反击跳过抽样。已锁定的目标持续运行，旧目标失效后即使同一轮重新启动也要抽样。[双玩家回归](../tests/phase6_smoke.rs#L2270) 验证失效与重选。抽样用世界刻、实体 ID 和目标类别的确定性哈希，尚未同步 Paper 实体随机数流。
-- [x] [非激活调度](../tests/phase6_smoke.rs#L2152) 每三次非激活更新执行一次目标选择。与活跃路径共用视线记忆逻辑。[边界测试](../src/server/level/mob_ai.rs#L3809) 验证普通目标和反击目标分别在第 31 和第 151 次遮挡检查失效。运行 `cargo test --lib inactive_sight_memory` 和 `cargo test --test phase6_smoke`。
-- [x] [幻翼](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) 使用独立的 `PhantomAttackPlayerTargetGoal`。首次跳过 10 次启动检查，以后跳过 30 次。[回归](../tests/phase6_smoke.rs#L2318) 覆盖首次锁定和失效后的重新搜索。玩家搜索区域、按高度排序、失眠条件和飞行动作仍待对齐。
-- [ ] 继续核对主人关系、可达性缓存、非默认配置与实例级属性。同类最近目标按类别区分，尚未覆盖同一类别多个条件实例和所有物种动作。表中「部分回归」仍需逐种映射和专服验收。
+- [x] [普通选敌](../src/server/level/mob_ai.rs#L67) 在启动前按向上取半的间隔抽样，受击反击跳过抽样。已锁定的目标持续运行，旧目标失效后即使同一轮重新启动也要抽样。[双玩家回归](../tests/phase6_smoke.rs#L2284) 验证失效与重选。第五批已切换到关卡内共享的选敌随机数流。
+- [x] [非激活调度](../tests/phase6_smoke.rs#L2162) 每三次非激活更新执行一次目标选择。与活跃路径共用视线记忆逻辑。[边界测试](../src/server/level/mob_ai.rs#L4051) 验证普通目标和反击目标分别在第 31 和第 151 次遮挡检查失效。运行 `cargo test --lib inactive_sight_memory` 和 `cargo test --test phase6_smoke`。
+- [x] [幻翼](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) 使用独立的 `PhantomAttackPlayerTargetGoal`。首次跳过 10 次启动检查，以后跳过 30 次。[回归](../tests/phase6_smoke.rs#L2327) 覆盖首次锁定和失效后的重新搜索。玩家搜索区域、按高度排序、失眠条件和飞行动作仍待对齐。
+
+### A1 第五批进度与复现
+
+- [x] [目标注册顺序](../src/entity/ai.rs#L1778) 与清单中已认领的目标行对照。凋灵骷髅先注册猪灵再调用父类。按实体 ID 遍历活跃与非激活列表，避免受伤增加 ECS 组件改变抽样顺序。ID 顺序对手动分配 ID 和跨维度迁移不保证等于 Paper 插入顺序。
+- [x] 执行 `python3 tools/check_ai_parity.py` 和 `cargo test --lib shared_target_scans`。用 Paper 的 ThreadUnsafeRandom 生成[三组固定种子](../tests/fixtures/ai/target_scans.txt)，交错普通目标与铁傀儡目标，每组 48 次。Rust 按 canUse 调用顺序消费随机数。关卡从世界种子初始化选敌流，Paper 的全局流使用独立种子并与其他实体行为共享。真实专服的抽样顺序仍需逐刻采样。
+- [x] [非激活顺序](../src/server/level/mob_ai.rs#L3556) 按 Mob.inactiveTick 先执行动作再选敌。活跃路径先选敌再执行动作。两条路径均检查[主人、根主人与队伍](../src/server/level/entity_access.rs#L63)。
+- [x] [狼的目标竞争](../tests/phase6_smoke.rs#L2409) 覆盖保护主人、协助主人攻击和自身反击。启动时消费对应的伤害事件。主人相关目标需要初次视线，直接反击可隔墙启动。呼救延后至反击启动，[狼群](../tests/phase6_smoke.rs#L2500) 限同主人，已被呼叫者不继续转发。
+- [x] [持续愤怒回归](../tests/phase6_smoke.rs#L2529) 覆盖僵尸猪灵、末影人、铁傀儡和狼，验证攻击者 UUID、400–780 刻的绝对到期时间、重载、排除旁观者、切换创造模式及过期。使用 26.3 的 `anger_end_time` 与 `angry_at`。旧版相对计时标签、全局愤怒规则、其他中立物种与特殊免疫仍待核对。
+- [x] 核对 [TargetGoal.canAttack](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 的可达性缓存入口。普通 [NearestAttackableTargetGoal.findTarget](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/NearestAttackableTargetGoal.java) 直接查 TargetingConditions。已接入的反击与护主构造器均关闭 mustReach。当前没有给这些目标增加路径检查。
+- [ ] 继续核对同类多实例、动态移除后的输入清理、独立移动与注视控制器、非默认配置、实例属性、特殊目标的可达性与专服轨迹。部分回归仅覆盖列出的场景。
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 217 近似、582 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 224 近似、575 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
-- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L1758)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L714) 和 [target_goal_flags](../src/entity/ai.rs#L955) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
+- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L1778)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L721) 和 [target_goal_flags](../src/entity/ai.rs#L959) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
 
 ### A0　建立可核查清单与双端回放

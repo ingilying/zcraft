@@ -8,43 +8,43 @@
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [部分回归](../tests/phase6_smoke.rs#L467) |
-| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | [部分回归](../tests/phase6_smoke.rs#L1955) |
+| `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [部分回归](../tests/phase6_smoke.rs#L523) |
+| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | [部分回归](../tests/phase6_smoke.rs#L2076) |
 | `chicken` | [Chicken](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java) | 枚举 | 种子引诱、幼体跟随、落地后继续寻路 | 待核 |
 | `sheep` | [Sheep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sheep/Sheep.java) | 枚举 | 啃草计时、剪毛后长毛、禁止破坏方块 | 待核 |
 | `mooshroom` | [MushroomCow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/MushroomCow.java) | 通用 | 继承牛的目标，剪毛转换后清理目标 | 待核 |
-| `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | [部分回归](../tests/phase6_smoke.rs#L1884) |
-| `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [部分回归](../tests/phase6_smoke.rs#L603) |
-| `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [部分回归](../tests/phase6_smoke.rs#L791) |
+| `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | [部分回归](../tests/phase6_smoke.rs#L2005) |
+| `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [部分回归](../tests/phase6_smoke.rs#L661) |
+| `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [部分回归](../tests/phase6_smoke.rs#L845) |
 
 ## A5
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
 | `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | 待核 |
-| `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L856) |
+| `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L922) |
 | `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | 待核 |
-| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [部分回归](../tests/phase6_smoke.rs#L1781) |
+| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [部分回归](../tests/phase6_smoke.rs#L1903) |
 | `bogged` | [Bogged](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java) | 通用 | 射毒箭、射击间隔和剪切状态 | 待核 |
 | `stray` | [Stray](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java) | 通用 | 远程减速与近战切换 | 待核 |
 | `parched` | [Parched](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Parched.java) | 通用 | 箭矢效果、射击节奏与日照 | 待核 |
-| `wither_skeleton` | [WitherSkeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/WitherSkeleton.java) | 枚举 | 石剑凋零、敌对目标优先级 | [部分回归](../tests/phase6_smoke.rs#L834) |
-| `spider` | [Spider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/Spider.java) | 枚举 | 亮度影响索敌与脱战、攀墙扑击 | [部分回归](../tests/phase6_smoke.rs#L238) |
+| `wither_skeleton` | [WitherSkeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/WitherSkeleton.java) | 枚举 | 石剑凋零、敌对目标优先级 | [部分回归](../tests/phase6_smoke.rs#L896) |
+| `spider` | [Spider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/Spider.java) | 枚举 | 亮度影响索敌与脱战、攀墙扑击 | [部分回归](../tests/phase6_smoke.rs#L299) |
 | `cave_spider` | [CaveSpider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/CaveSpider.java) | 通用 | 继承蜘蛛行为、难度影响中毒 | 待核 |
 | `silverfish` | [Silverfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Silverfish.java) | 通用 | 钻入方块、受伤唤醒同类 | 待核 |
 | `endermite` | [Endermite](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Endermite.java) | 枚举 | 寻敌、脱战与寿命 | 待核 |
-| `enderman` | [Enderman](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java) | 枚举 | 对视、南瓜头、受水伤害与瞬移落点 | 待核 |
+| `enderman` | [Enderman](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java) | 枚举 | 对视、南瓜头、受水伤害与瞬移落点 | [部分回归](../tests/phase6_smoke.rs#L2529) |
 | `slime` | [Slime](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/Slime.java) | 通用 | 尺寸限制攻击、转向跳跃、分裂 | 待核 |
 | `magma_cube` | [MagmaCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java) | 枚举 | 熔岩浮动、跳跃间隔、分裂 | 待核 |
 | `sulfur_cube` | [SulfurCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java) | 通用 | 搜索物品、吞食、引信状态与交互中断 | 待核 |
-| `phantom` | [Phantom](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) | 枚举 | 盘旋俯冲、怕猫、重新定位 | 待核 |
+| `phantom` | [Phantom](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) | 枚举 | 盘旋俯冲、怕猫、重新定位 | [部分回归](../tests/phase6_smoke.rs#L2327) |
 | `witch` | [Witch](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java) | 枚举 | 喝药与投掷互斥、袭击中治疗队友 | 待核 |
 
 ## A6
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 坐下、护主、群体反击与传送落点 | 待核 |
+| `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 坐下、护主、群体反击与传送落点 | [部分回归](../tests/phase6_smoke.rs#L2409) |
 | `cat` | [Cat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Cat.java) | 枚举 | 驯服前后避人、跟随与床边休息 | 待核 |
 | `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任改变避人、捕猎鸡 | 待核 |
 | `parrot` | [Parrot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) | 通用 | 跟随、模仿、落肩与离肩 | 待核 |
@@ -75,7 +75,7 @@
 | `glow_squid` | [GlowSquid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/GlowSquid.java) | 枚举 | 继承游动、受伤熄光再恢复 | 待核 |
 | `dolphin` | [Dolphin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/dolphin/Dolphin.java) | 通用 | 换气、捡物、喂食后引路 | 待核 |
 | `turtle` | [Turtle](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/turtle/Turtle.java) | 通用 | 归巢产卵、寻水、成长 | 待核 |
-| `guardian` | [Guardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Guardian.java) | 枚举 | 光束蓄力、失去视线与水中移动 | [部分回归](../tests/phase6_smoke.rs#L930) |
+| `guardian` | [Guardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Guardian.java) | 枚举 | 光束蓄力、失去视线与水中移动 | [部分回归](../tests/phase6_smoke.rs#L1003) |
 | `elder_guardian` | [ElderGuardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/ElderGuardian.java) | 通用 | 继承光束、疲劳范围与周期 | 待核 |
 | `frog` | [Frog](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Frog.java)★ | 通用 | 舌击不可达记忆、长跳、产卵与蛙明灯 | 待核 |
 | `tadpole` | [Tadpole](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Tadpole.java)★ | 通用 | 逃逸、诱食、成长后切换 Brain | 待核 |
@@ -97,7 +97,7 @@
 | `happy_ghast` | [HappyGhast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/happyghast/HappyGhast.java)★ | 通用 | 幼体 Brain 到成体目标切换、乘客与停留 | 待核 |
 | `blaze` | [Blaze](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Blaze.java) | 枚举 | 蓄力、连射节奏、高度控制 | 待核 |
 | `ghast` | [Ghast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ghast.java) | 枚举 | 漂浮、火球蓄力与视线丢失 | 待核 |
-| `zombified_piglin` | [ZombifiedPiglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java) | 枚举 | 群体激怒、传播范围、原谅 | 待核 |
+| `zombified_piglin` | [ZombifiedPiglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java) | 枚举 | 群体激怒、传播范围、原谅 | [部分回归](../tests/phase6_smoke.rs#L2529) |
 | `piglin` | [Piglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/Piglin.java)★ | 枚举 | 金甲、开箱激怒、以物易物与转化 | 待核 |
 | `piglin_brute` | [PiglinBrute](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/PiglinBrute.java)★ | 通用 | 守卫地点、群体敌意与金甲例外 | 待核 |
 | `hoglin` | [Hoglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/hoglin/Hoglin.java)★ | 通用 | 排斥物、群体战逃与转化 | 待核 |
@@ -109,7 +109,7 @@
 |---|---|---|---|---|
 | `villager` | [Villager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/villager/Villager.java)★ | 枚举 | 床和工作站竞争、日程补货、繁殖、流言、恐慌 | 待核 |
 | `wandering_trader` | [WanderingTrader](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/wanderingtrader/WanderingTrader.java) | 通用 | 交易中断、昼夜饮药、避敌与离场 | 待核 |
-| `iron_golem` | [IronGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/IronGolem.java) | 枚举 | 村庄防卫、声望、献花和玩家建造例外 | [部分回归](../tests/phase6_smoke.rs#L522) |
+| `iron_golem` | [IronGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/IronGolem.java) | 枚举 | 村庄防卫、声望、献花和玩家建造例外 | [部分回归](../tests/phase6_smoke.rs#L558) |
 | `snow_golem` | [SnowGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/SnowGolem.java) | 通用 | 雪球射击与留雪条件 | 待核 |
 | `pillager` | [Pillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Pillager.java) | 通用 | 弩装填、巡逻队长与袭击集结 | 待核 |
 | `vindicator` | [Vindicator](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Vindicator.java) | 通用 | 破门、持斧追击与特殊命名 | 待核 |
