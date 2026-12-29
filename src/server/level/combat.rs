@@ -1021,24 +1021,6 @@ impl ServerLevel {
                     nav.repath_cooldown = 0;
                 }
                 match mob_kind {
-                    crate::entity::MobKind::Enderman => {
-                        self.anger_enderman(victim_id);
-                    }
-                    crate::entity::MobKind::ZombifiedPiglin => {
-                        for (ident, tf, core, combat) in self.entities.query_mut::<(
-                            &EntityIdentity,
-                            &Transform,
-                            &MobCore,
-                            &mut MobCombatTarget,
-                        )>() {
-                            if ident.dimension == dim
-                                && tf.position.distance_squared(victim_pos) <= 1024.0
-                                && core.mob_kind == crate::entity::MobKind::ZombifiedPiglin
-                            {
-                                combat.angry_ticks = 600;
-                            }
-                        }
-                    }
                     crate::entity::MobKind::Pig
                     | crate::entity::MobKind::Cow
                     | crate::entity::MobKind::Sheep

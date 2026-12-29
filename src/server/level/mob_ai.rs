@@ -1080,7 +1080,6 @@ impl ServerLevel {
                 was_burning,
                 has_opened_doors,
                 hurt_by_target,
-                angry_ticks,
                 is_sitting,
                 owner_uuid,
                 leashed_to,
@@ -1130,7 +1129,6 @@ impl ServerLevel {
                 if let Some(ranged) = ranged {
                     ranged.ranged_cooldown = ranged.ranged_cooldown.saturating_sub(1);
                 }
-                combat.angry_ticks = combat.angry_ticks.saturating_sub(1);
                 combat.age_attacker_memory();
                 if let Some(fish) = aquatic {
                     if core.mob_kind.entity_type_name() == "minecraft:pufferfish" {
@@ -1181,7 +1179,6 @@ impl ServerLevel {
                     burning,
                     !nav.opened_doors.is_empty(),
                     combat.hurt_by_target,
-                    combat.angry_ticks,
                     tame.is_some_and(|t| t.sitting),
                     tame.and_then(|t| t.owner_uuid),
                     leash.and_then(|l| l.leashed_to),
@@ -1279,6 +1276,8 @@ impl ServerLevel {
                 false
             };
 
+            let neutral = mob_kind.uses_persistent_anger();
+            let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let can_target = match mob_kind {
                 MobKind::Giant => false,
                 MobKind::IronGolem => true,
@@ -1286,9 +1285,11 @@ impl ServerLevel {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
                         || previous_target.is_some()
-                        || angry_ticks > 0
+                        || angry_at.is_some()
                 }
-                MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
+                MobKind::ZombifiedPiglin | MobKind::Enderman => {
+                    angry_at.is_some() || hurt_by_target.is_some() || previous_target.is_some()
+                }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
             let range = mob_kind.follow_range();
@@ -1332,9 +1333,7 @@ impl ServerLevel {
                 .map(|grid| {
                     grid.nearest(mob_pos, mob_kind, |id, pos, gold| {
                         can_target
-                            && (mob_kind != MobKind::Wolf
-                                || (owner_uuid.is_none() && angry_ticks > 0))
-                            && mob_kind != MobKind::IronGolem
+                            && (!neutral || angry_at == Some(id))
                             && (mob_kind != MobKind::Piglin || !gold)
                             && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
                                 || (mob_pos.y - pos.y).abs() <= 4.0)
@@ -1357,6 +1356,7 @@ impl ServerLevel {
                     };
                     (can_target
                         && id != mob_id
+                        && !(neutral && player.is_some() && self.level_data.difficulty == 0)
                         && ident.dimension == dim_id
                         && !living.dead
                         && tf.position.distance_squared(mob_pos) <= range * range
@@ -1465,6 +1465,26 @@ impl ServerLevel {
                     nav.reset_navigation_progress();
                     active_waypoint = None;
                     needs_repath = true;
+                }
+            }
+            if neutral {
+                let target = nearest.map(|(id, _)| id);
+                if mob_kind == MobKind::Enderman && target.is_some() != previous_target.is_some() {
+                    metadata_broadcasts.push((
+                        dim_id.clone(),
+                        mob_id,
+                        vec![(
+                            DATA_ENDERMAN_CREEPY,
+                            EntityDataValue::Boolean(target.is_some()),
+                        )],
+                    ));
+                }
+                if let Some(uuid) = target.and_then(|id| self.entity_uuid(id))
+                    && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
+                {
+                    combat.angry_at = Some(uuid);
+                    combat.anger_end_time =
+                        self.current_tick + 400 + u64::from(target_random.next_u32_bounded(381));
                 }
             }
             if let Some(core) = self.entities.query_handle_mut::<&MobCore>(mob_handle)
@@ -2503,6 +2523,30 @@ impl ServerLevel {
         }
     }
 
+    /// NeutralMob.isAngryAt keys the player predicate by UUID. Missing
+    /// entities remain remembered until the absolute deadline.
+    fn anger_target(&self, mob: EntityId) -> Option<EntityId> {
+        let mut combat = self.entities.get_comp_mut::<MobCombatTarget>(mob)?;
+        let uuid = combat.angry_at?;
+        let target = self.entities.id_by_uuid(uuid);
+        if combat.anger_end_time <= self.current_tick
+            || target.is_some_and(|id| {
+                self.entities
+                    .get_comp::<LivingStats>(id)
+                    .is_none_or(|living| living.dead)
+                    || self.entities.get_comp::<PlayerState>(id).is_some_and(|p| {
+                        self.level_data.difficulty == 0
+                            || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                    })
+            })
+        {
+            combat.angry_at = None;
+            combat.anger_end_time = 0;
+            return None;
+        }
+        target
+    }
+
     /// HurtByTargetGoal.start broadcasts only for registrations with setAlertOthers.
     fn alert_nearby_mobs(
         &self,
@@ -2518,6 +2562,7 @@ impl ServerLevel {
                 | MobKind::ZombieVillager
                 | MobKind::Drowned
                 | MobKind::Wolf
+                | MobKind::ZombifiedPiglin
                 | MobKind::Illusioner
         ) {
             return;
@@ -2937,21 +2982,38 @@ impl ServerLevel {
             .map_or(15, |layer| layer.get(lx, ly, lz))
     }
 
-    /// Marks an Enderman as angry and broadcasts `DATA_ENDERMAN_CREEPY = 17`.
+    /// Explicit provocation has no damage source. Bind it to the nearest
+    /// eligible player once so that bystanders cannot inherit the anger.
     pub fn anger_enderman(&mut self, mob_id: EntityId) {
-        let dim = {
-            let Some((ident, core, combat)) =
-                self.entities
-                    .query_one_mut::<(&EntityIdentity, &MobCore, &mut MobCombatTarget)>(mob_id)
-            else {
-                return;
-            };
-            if core.mob_kind != MobKind::Enderman {
-                return;
-            }
-            combat.angry_ticks = 600;
-            ident.dimension.clone()
+        if self.mob_kind(mob_id) != Some(MobKind::Enderman) || self.level_data.difficulty == 0 {
+            return;
+        }
+        let (Some(dim), Some(pos)) = (
+            self.entities.dimension(mob_id),
+            self.entities.position(mob_id),
+        ) else {
+            return;
         };
+        let target = self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &PlayerState, &LivingStats)>()
+            .iter()
+            .filter(|(ident, _, player, health)| {
+                ident.dimension == dim
+                    && !health.dead
+                    && matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                    && !self.ai_allies(mob_id, ident.id)
+            })
+            .map(|(ident, tf, _, _)| (pos.distance_squared(tf.position), ident.uuid))
+            .filter(|(dist, _)| *dist <= MobKind::Enderman.follow_range().powi(2))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, uuid)) = target else {
+            return;
+        };
+        if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
+            combat.angry_at = Some(uuid);
+            combat.anger_end_time = self.current_tick + 600;
+        }
         if let Ok(body) = encode_set_entity_data(
             mob_id,
             &[(DATA_ENDERMAN_CREEPY, EntityDataValue::Boolean(true))],
@@ -3511,7 +3573,6 @@ impl ServerLevel {
                 goal_due,
                 previous_target,
                 hurt_by_target,
-                angry_ticks,
                 owner_uuid,
                 panic_ticks,
             )) = self
@@ -3557,7 +3618,6 @@ impl ServerLevel {
                             goal_due,
                             combat.target_entity,
                             combat.hurt_by_target,
-                            combat.angry_ticks,
                             tame.and_then(|t| t.owner_uuid),
                             panic,
                         )
@@ -3575,15 +3635,19 @@ impl ServerLevel {
                 continue;
             }
 
+            let neutral = mob_kind.uses_persistent_anger();
+            let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let can_target = match mob_kind {
                 MobKind::IronGolem => true,
                 MobKind::Wolf => {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
                         || previous_target.is_some()
-                        || angry_ticks > 0
+                        || angry_at.is_some()
                 }
-                MobKind::ZombifiedPiglin | MobKind::Enderman => angry_ticks > 0,
+                MobKind::ZombifiedPiglin | MobKind::Enderman => {
+                    angry_at.is_some() || hurt_by_target.is_some() || previous_target.is_some()
+                }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
             let range = mob_kind.follow_range();
@@ -3608,9 +3672,7 @@ impl ServerLevel {
                 .map(|grid| {
                     grid.nearest(mob_pos, mob_kind, |id, pos, gold| {
                         can_target
-                            && (mob_kind != MobKind::Wolf
-                                || (owner_uuid.is_none() && angry_ticks > 0))
-                            && mob_kind != MobKind::IronGolem
+                            && (!neutral || angry_at == Some(id))
                             && (mob_kind != MobKind::Piglin || !gold)
                             && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
                                 || (mob_pos.y - pos.y).abs() <= 4.0)
@@ -3705,6 +3767,7 @@ impl ServerLevel {
                     };
                     (can_target
                         && id != mob_id
+                        && !(neutral && player.is_some() && self.level_data.difficulty == 0)
                         && ident.dimension == dim_id
                         && !living.dead
                         && tf.position.distance_squared(mob_pos) <= range * range

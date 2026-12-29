@@ -171,10 +171,24 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             tag.insert("PersistenceRequired", NbtTag::Byte(1));
         }
     }
-    if let Some(combat) = entity.get::<&MobCombatTarget>()
-        && let Some(uuid) = combat.target_uuid
-    {
-        tag.insert("ZCraftTarget", NbtTag::IntArray(uuid_to_int_array(uuid)));
+    if let Some(combat) = entity.get::<&MobCombatTarget>() {
+        if let Some(uuid) = combat.target_uuid {
+            tag.insert("ZCraftTarget", NbtTag::IntArray(uuid_to_int_array(uuid)));
+        }
+        if entity
+            .get::<&MobCore>()
+            .is_some_and(|core| core.mob_kind.uses_persistent_anger())
+        {
+            let end = if combat.anger_end_time == 0 {
+                -1
+            } else {
+                combat.anger_end_time as i64
+            };
+            tag.insert("anger_end_time", NbtTag::Long(end));
+            if let Some(uuid) = combat.angry_at {
+                tag.insert("angry_at", NbtTag::IntArray(uuid_to_int_array(uuid)));
+            }
+        }
     }
     tag
 }
@@ -343,10 +357,14 @@ pub fn entity_from_nbt(
             core.persistence_required = persist != 0;
         }
     }
-    if let Some(combat) = out.get_mut::<&mut MobCombatTarget>()
-        && let Some(NbtTag::IntArray(values)) = tag.get("ZCraftTarget")
-    {
-        combat.target_uuid = uuid_from_int_array(values);
+    if let Some(combat) = out.get_mut::<&mut MobCombatTarget>() {
+        if let Some(NbtTag::IntArray(values)) = tag.get("ZCraftTarget") {
+            combat.target_uuid = uuid_from_int_array(values);
+        }
+        combat.anger_end_time = tag.get_long("anger_end_time").unwrap_or(-1).max(0) as u64;
+        if let Some(NbtTag::IntArray(values)) = tag.get("angry_at") {
+            combat.angry_at = uuid_from_int_array(values);
+        }
     }
 
     Some(uuid)

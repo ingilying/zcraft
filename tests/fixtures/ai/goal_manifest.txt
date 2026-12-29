@@ -183,7 +183,7 @@ enderman	goal	8	RandomLookAroundGoal	Enderman.registerGoals:103	MOVE|LOOK	-	-	pe
 enderman	goal	10	EndermanLeaveBlockGoal	Enderman.registerGoals:104	-	-	-	pending	-
 enderman	goal	11	EndermanTakeBlockGoal	Enderman.registerGoals:105	-	-	-	pending	-
 enderman	target	1	EndermanLookForPlayerGoal	Enderman.registerGoals:106	TARGET	10	60	approx:EndermanAnger	-
-enderman	target	2	HurtByTargetGoal	Enderman.registerGoals:107	TARGET	-	300	pending	-
+enderman	target	2	HurtByTargetGoal	Enderman.registerGoals:107	TARGET	-	300	approx:HurtBy	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
 enderman	target	3	NearestAttackableTargetGoal	Enderman.registerGoals:108	TARGET	10	60	pending	-
 enderman	target	4	ResetUniversalAngerTargetGoal	Enderman.registerGoals:109	-	-	-	pending	-
 enderman	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
@@ -319,8 +319,8 @@ iron_golem	goal	5	OfferFlowerGoal	IronGolem.registerGoals:73	MOVE|LOOK	-	-	pendi
 iron_golem	goal	7	LookAtPlayerGoal	IronGolem.registerGoals:74	LOOK	-	-	pending	-
 iron_golem	goal	8	RandomLookAroundGoal	IronGolem.registerGoals:75	MOVE|LOOK	-	-	pending	-
 iron_golem	target	1	DefendVillageTargetGoal	IronGolem.registerGoals:76	TARGET	-	60	pending	-
-iron_golem	target	2	HurtByTargetGoal	IronGolem.registerGoals:77	TARGET	-	300	pending	-
-iron_golem	target	3	NearestAttackableTargetGoal	IronGolem.registerGoals:78	TARGET	10	60	pending	-
+iron_golem	target	2	HurtByTargetGoal	IronGolem.registerGoals:77	TARGET	-	300	approx:HurtBy	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
+iron_golem	target	3	NearestAttackableTargetGoal	IronGolem.registerGoals:78	TARGET	10	60	approx:NearestPlayer	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
 iron_golem	target	3	NearestAttackableTargetGoal#2	IronGolem.registerGoals:79	TARGET	5	60	approx:NearestHostile	-
 iron_golem	target	4	ResetUniversalAngerTargetGoal	IronGolem.registerGoals:84	-	-	-	pending	-
 llama	goal	0	FloatGoal	Llama.registerGoals:119	JUMP	-	-	pending	-
@@ -740,7 +740,7 @@ wolf	goal	10	RandomLookAroundGoal	Wolf.registerGoals:141	MOVE|LOOK	-	-	pending	-
 wolf	target	1	OwnerHurtByTargetGoal	Wolf.registerGoals:142	TARGET	-	60	approx:OwnerHurtBy	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
 wolf	target	2	OwnerHurtTargetGoal	Wolf.registerGoals:143	TARGET	-	60	approx:OwnerHurt	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
 wolf	target	3	HurtByTargetGoal	Wolf.registerGoals:144	TARGET	-	300	approx:HurtBy	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
-wolf	target	4	NearestAttackableTargetGoal	Wolf.registerGoals:145	TARGET	10	60	approx:NearestPlayer	-
+wolf	target	4	NearestAttackableTargetGoal	Wolf.registerGoals:145	TARGET	10	60	approx:NearestPlayer	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
 wolf	target	5	NonTameRandomTargetGoal	Wolf.registerGoals:146	TARGET	10	60	pending	-
 wolf	target	6	NonTameRandomTargetGoal	Wolf.registerGoals:147	TARGET	10	60	pending	-
 wolf	target	7	NearestAttackableTargetGoal	Wolf.registerGoals:148	TARGET	10	60	pending	-
@@ -792,8 +792,8 @@ zombie_villager	goal	1	breakDoorGoal	Zombie.setCanBreakDoors:178	-	-	-	pending	-
 zombified_piglin	goal	1	SpearUseGoal	ZombifiedPiglin.addBehaviourGoals:73	MOVE|LOOK	-	-	pending	-
 zombified_piglin	goal	2	ZombieAttackGoal	ZombifiedPiglin.addBehaviourGoals:74	MOVE|LOOK	-	-	approx:MeleeChase	-
 zombified_piglin	goal	7	WaterAvoidingRandomStrollGoal	ZombifiedPiglin.addBehaviourGoals:75	MOVE	-	-	approx:RandomStroll	-
-zombified_piglin	target	1	hurtByTargetGoal	ZombifiedPiglin.addBehaviourGoals:76	TARGET	-	300	pending	-
-zombified_piglin	target	2	NearestAttackableTargetGoal	ZombifiedPiglin.addBehaviourGoals:77	TARGET	10	60	approx:NearestPlayer	-
+zombified_piglin	target	1	hurtByTargetGoal	ZombifiedPiglin.addBehaviourGoals:76	TARGET	-	300	approx:HurtBy	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
+zombified_piglin	target	2	NearestAttackableTargetGoal	ZombifiedPiglin.addBehaviourGoals:77	TARGET	10	60	approx:NearestPlayer	test:neutral_anger_survives_reload_without_targeting_a_closer_bystander
 zombified_piglin	target	3	ResetUniversalAngerTargetGoal	ZombifiedPiglin.addBehaviourGoals:78	-	-	-	pending	-
 zombified_piglin	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	pending	-
 zombified_piglin	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pending	-

@@ -326,6 +326,13 @@ impl MobKind {
         Self::base_follow_range(self.entity_type_name())
     }
 
+    pub(crate) fn uses_persistent_anger(self) -> bool {
+        matches!(
+            self,
+            Self::Enderman | Self::ZombifiedPiglin | Self::Wolf | Self::IronGolem
+        )
+    }
+
     fn base_follow_range(name: &str) -> f64 {
         match name {
             "minecraft:evoker" | "minecraft:vindicator" | "minecraft:piglin_brute" => 12.0,
@@ -896,15 +903,23 @@ const EVOKER: MobKind = generic_kind("minecraft:evoker");
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
     match (kind, goal) {
         // Creeper.registerGoals:75 at 2.
-        (MobKind::Creeper, TargetGoal::HurtBy) => 2,
+        (MobKind::Creeper | MobKind::Enderman | MobKind::IronGolem, TargetGoal::HurtBy) => 2,
         // Creeper.registerGoals:74, Ghast.registerGoals:61, MagmaCube.addTargetingGoals:44,
         // Slime.addTargetingGoals:43, Phantom.registerGoals:79 at 1.
         (
-            MobKind::Creeper | MobKind::Ghast | MobKind::MagmaCube | MobKind::Phantom | SLIME,
+            MobKind::Creeper
+            | MobKind::Enderman
+            | MobKind::Ghast
+            | MobKind::MagmaCube
+            | MobKind::Phantom
+            | SLIME,
             TargetGoal::Nearest(TargetClass::Player),
         ) => 1,
         // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83 at 3.
-        (MobKind::Witch | VEX | RAVAGER, TargetGoal::Nearest(TargetClass::Player)) => 3,
+        (
+            MobKind::Witch | MobKind::IronGolem | VEX | RAVAGER,
+            TargetGoal::Nearest(TargetClass::Player),
+        ) => 3,
         (MobKind::Wolf, TargetGoal::HurtBy) => 3,
         // Wolf.registerGoals:145 at 4.
         (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
@@ -1006,6 +1021,8 @@ impl TargetGoal {
         const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(MobKind::Zombie);
         const PIGLIN: GoalDefinition<TargetGoal> =
             Nearest(Piglin).register(MobKind::WitherSkeleton);
+        const GOLEM_PLAYER: GoalDefinition<TargetGoal> =
+            Nearest(Player).register(MobKind::IronGolem);
         const HOSTILE: GoalDefinition<TargetGoal> = Nearest(Hostile).register(MobKind::IronGolem);
         const PHANTOM_PLAYER: GoalDefinition<TargetGoal> =
             Nearest(Player).register(MobKind::Phantom);
@@ -1030,7 +1047,9 @@ impl TargetGoal {
             MobKind::Skeleton | MobKind::Spider => &[HURT, PLAYER, GOLEM],
             // WitherSkeleton.registerGoals adds piglins before calling super.
             MobKind::WitherSkeleton => &[PIGLIN, HURT, PLAYER, GOLEM],
-            MobKind::IronGolem => &[HOSTILE],
+            MobKind::IronGolem => &[CREEPER_HURT, GOLEM_PLAYER, HOSTILE],
+            MobKind::ZombifiedPiglin => &[HURT, PLAYER],
+            MobKind::Enderman => &[CREEPER_PLAYER, CREEPER_HURT],
             MobKind::Phantom => &[PHANTOM_PLAYER],
             MobKind::Ghast => &[GHAST_PLAYER],
             MobKind::MagmaCube => &[MAGMA_CUBE_PLAYER],

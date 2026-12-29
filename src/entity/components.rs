@@ -489,8 +489,9 @@ pub struct MobCombatTarget {
     pub(crate) pending_retaliation: Option<Retaliation>,
     /// UUID of the persisted target, resolved to a live `target_entity` after loading.
     pub target_uuid: Option<Uuid>,
-    /// Remaining ticks of anger state (Enderman, ZombifiedPiglin, Wolf).
-    pub angry_ticks: u16,
+    /// NeutralMob uses world game time, including time spent unloaded.
+    pub anger_end_time: u64,
+    pub angry_at: Option<Uuid>,
 }
 
 impl MobCombatTarget {

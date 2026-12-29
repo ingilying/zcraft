@@ -557,6 +557,8 @@ async fn panic_preempts_temptation_and_stroll() {
 #[tokio::test]
 async fn iron_golem_attacks_nearby_zombie() {
     let (mut level, handle) = make_level();
+    // The second draw (hostile mobs after players) succeeds at bound 3.
+    level.level_data.seed = 2;
     let _rx = join(&mut level, &handle, 1, "Builder").await;
     level.day_time = 18_000;
     level
@@ -705,6 +707,8 @@ async fn target_selector_retains_equal_priority_and_invalidates_before_attacking
 #[tokio::test]
 async fn zombie_prefers_villager_target_over_nearer_golem() {
     let (mut level, handle) = make_level();
+    // Both the villager and golem rolls would succeed, so registration order decides.
+    level.level_data.seed = 3;
     let _rx = join(&mut level, &handle, 1, "Builder").await;
     level.day_time = 18_000;
     level
@@ -715,14 +719,15 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
     let golem = level
         .spawn_mob(MobKind::IronGolem, Vec3::new(7.5, -48.0, 8.5))
         .unwrap();
-    level.set_entity_active(golem, false);
+    assert!(level.set_mob_no_ai(golem, true));
     let villager = level
         .spawn_mob(MobKind::Villager, Vec3::new(10.5, -48.0, 8.5))
         .unwrap();
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    tick_until_target(&mut level, zombie, villager).await;
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
     for _ in 0..4 {
         level.tick().await;
     }
@@ -2518,4 +2523,73 @@ async fn wolf_alerts_only_idle_packmates_with_the_same_owner() {
     tick_until_target(&mut level, packmate, cow).await;
     assert_eq!(level.mob_hurt_by_target(stranger), Some(None));
     assert_eq!(level.mob_target(stranger), Some(None));
+}
+
+#[tokio::test]
+async fn neutral_anger_survives_reload_without_targeting_a_closer_bystander() {
+    let (mut level, handle) = make_level();
+    let _a = join(&mut level, &handle, 1, "Attacker").await;
+    let _b = join(&mut level, &handle, 2, "Bystander").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for (id, x) in [(1, 10.5), (2, 5.5)] {
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(id, Vec3::new(x, -48., 8.5), None, None, true);
+    }
+    for kind in [
+        MobKind::ZombifiedPiglin,
+        MobKind::Enderman,
+        MobKind::IronGolem,
+        MobKind::Wolf,
+    ] {
+        let mob = level.spawn_mob(kind, Vec3::new(2.5, -48., 8.5)).unwrap();
+        assert!(level.hurt(mob, Some(1), DamageKind::Melee, 1.0));
+        level.tick().await;
+        assert_eq!(level.mob_target(mob), Some(Some(1)), "{kind:?}");
+        let mut tag = level.entity_to_nbt(mob).unwrap();
+        let remaining = tag.get_long("anger_end_time").unwrap() - level.current_tick as i64;
+        assert!((400..=780).contains(&remaining));
+        assert!(tag.get("angry_at").is_some());
+        level.remove_entity(mob);
+        assert!(level.spawn_entity_from_nbt(mob, &tag));
+        for _ in 0..ACQUIRE_TICK_BOUND {
+            level.tick().await;
+            assert_ne!(level.mob_target(mob), Some(Some(2)), "{kind:?}");
+            if level.mob_target(mob) == Some(Some(1)) {
+                break;
+            }
+        }
+        assert_eq!(level.mob_target(mob), Some(Some(1)), "{kind:?}");
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.tick().await;
+        assert_eq!(level.mob_target(mob), Some(None));
+        assert!(level.entity_to_nbt(mob).unwrap().get("angry_at").is_none());
+        level.remove_entity(mob);
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        tag.insert(
+            "anger_end_time",
+            zcraft::nbt::NbtTag::Long(level.current_tick as i64),
+        );
+        assert!(level.spawn_entity_from_nbt(mob, &tag));
+        for _ in 0..10 {
+            level.tick().await;
+        }
+        assert_eq!(level.mob_target(mob), Some(None));
+        assert_eq!(
+            level.entity_to_nbt(mob).unwrap().get_long("anger_end_time"),
+            Some(-1)
+        );
+        level.remove_entity(mob);
+    }
 }
