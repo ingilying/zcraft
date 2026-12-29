@@ -662,6 +662,7 @@ def check_trace():
             ("paired_selectors", ["paired"]),
             ("goal_instances", ["instances"]),
             ("target_scans", ["scans"]),
+            ("controls", ["controls"]),
         ]:
             output = subprocess.check_output(
                 ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiGoalTrace.java", *args],

@@ -1,6 +1,11 @@
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.control.Control;
+import net.minecraft.world.entity.ai.control.MoveControl;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
 import static net.minecraft.world.entity.ai.goal.Goal.Flag.*;
@@ -31,6 +36,84 @@ public class AiGoalTrace {
         public void stop() { events.add("-" + name); }
         public boolean requiresUpdateEveryTick() { return name.equals("melee"); }
         public void tick() { events.add("*" + name); }
+        static int delay(int ticks) { return reducedTickDelay(ticks); }
+    }
+
+    static void controls() {
+        var move = new MoveControl<Mob>(null) {
+            float step(float a, float b, float max) { return rotlerp(a, b, max); }
+        };
+        Control control = new Control() {};
+        float[][] rotlerpCases = {
+            {0.0F, 180.0F, 90.0F},
+            {0.0F, -180.0F, 90.0F},
+            {350.0F, 20.0F, 90.0F},
+            {10.0F, 340.0F, 90.0F},
+            {45.0F, 225.0F, 90.0F},
+            {170.0F, -170.0F, 15.0F},
+            {-10.0F, 10.0F, 90.0F},
+        };
+        for (float[] c : rotlerpCases) {
+            System.out.printf(Locale.ROOT, "rotlerp %.4f %.4f %.4f %.4f%n",
+                c[0], c[1], c[2], move.step(c[0], c[1], c[2]));
+        }
+        float[][] rotateCases = {
+            {0.0F, 90.0F, 10.0F},
+            {170.0F, -170.0F, 15.0F},
+            {-170.0F, 170.0F, 15.0F},
+            {0.0F, -45.0F, 40.0F},
+            {30.0F, 35.0F, 10.0F},
+        };
+        for (float[] c : rotateCases) {
+            System.out.printf(Locale.ROOT, "rotateTowards %.4f %.4f %.4f %.4f%n",
+                c[0], c[1], c[2], control.rotateTowards(c[0], c[1], c[2]));
+        }
+        float[][] clampCases = {
+            {120.0F, 0.0F, 75.0F},
+            {-120.0F, 0.0F, 75.0F},
+            {50.0F, 0.0F, 75.0F},
+            {170.0F, -170.0F, 75.0F},
+            {-170.0F, 10.0F, 75.0F},
+        };
+        for (float[] c : clampCases) {
+            System.out.printf(Locale.ROOT, "rotateIfNecessary %.4f %.4f %.4f %.4f%n",
+                c[0], c[1], c[2], Mth.rotateIfNecessary(c[0], c[1], c[2]));
+        }
+        // Replay LookControl's 2-tick cooldown, pitch reset, 10 deg/tick return, and 75 deg nav clamp.
+        float headYaw = 0.0F;
+        float bodyYaw = 0.0F;
+        float pitch = 15.0F;
+        int lookCooldown = 2;
+        double xd = 3.0;
+        double yd = 2.0;
+        double zd = 3.0;
+        double sd = Math.sqrt(xd * xd + zd * zd);
+        float yRotD = (float)(Mth.atan2(zd, xd) * 180.0F / (float)Math.PI) - 90.0F;
+        float xRotD = (float)(-(Mth.atan2(yd, sd) * 180.0F / (float)Math.PI));
+        for (int step = 1; step <= 5; step++) {
+            boolean navDone = step != 4;
+            if (!navDone) {
+                bodyYaw = 150.0F;
+            }
+            pitch = 0.0F;
+            if (lookCooldown > 0) {
+                lookCooldown--;
+                headYaw = control.rotateTowards(headYaw, yRotD, 60.0F);
+                pitch = control.rotateTowards(pitch, xRotD, 40.0F);
+            } else {
+                headYaw = control.rotateTowards(headYaw, bodyYaw, 10.0F);
+            }
+            if (!navDone) {
+                headYaw = Mth.rotateIfNecessary(headYaw, bodyYaw, 75.0F);
+            }
+            System.out.printf(Locale.ROOT, "look %d %.4f %.4f %.4f%n", step, bodyYaw, headYaw, pitch);
+        }
+        StringBuilder delays = new StringBuilder();
+        for (int t = 0; t <= 15; t++) {
+            if (t > 0) delays.append(',');
+            delays.append(Probe.delay(t));
+        }
+        System.out.println("reducedTickDelay " + delays);
     }
 
     // Dispatch mirrors Mob.serverAiStep. The selectors and their callbacks run
@@ -124,6 +207,10 @@ public class AiGoalTrace {
         }
         if (args.length > 0 && args[0].equals("instances")) {
             instances();
+            return;
+        }
+        if (args.length > 0 && args[0].equals("controls")) {
+            controls();
             return;
         }
         var selector = new GoalSelector();

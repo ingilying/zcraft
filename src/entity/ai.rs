@@ -3466,4 +3466,96 @@ mod tests {
             assert!(!scratch.visited.contains_key(&blocked));
         }
     }
+
+    #[test]
+    fn controls_replay_patched_paper() {
+        let trace = include_str!("../../tests/fixtures/ai/controls.txt");
+        let mut look = LookControl::default();
+        look.set_look_at(Vec3::new(3.0, 3.0, 3.0), 60.0, 40.0);
+        let mut head_yaw = 0.0_f32;
+        let mut body_yaw = 0.0_f32;
+        let mut pitch = 15.0_f32;
+        let mut look_steps = 0_u32;
+
+        for line in trace.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts[0] {
+                "rotlerp" => {
+                    let a: f32 = parts[1].parse().unwrap();
+                    let b: f32 = parts[2].parse().unwrap();
+                    let max: f32 = parts[3].parse().unwrap();
+                    let expected: f32 = parts[4].parse().unwrap();
+                    let actual = rotlerp(a, b, max);
+                    assert!(
+                        (actual - expected).abs() < 1e-4,
+                        "{line}: rust={actual} vs paper={expected}"
+                    );
+                }
+                "rotateTowards" => {
+                    let from: f32 = parts[1].parse().unwrap();
+                    let to: f32 = parts[2].parse().unwrap();
+                    let max: f32 = parts[3].parse().unwrap();
+                    let expected: f32 = parts[4].parse().unwrap();
+                    let actual = rotate_towards(from, to, max);
+                    assert!(
+                        (actual - expected).abs() < 1e-4,
+                        "{line}: rust={actual} vs paper={expected}"
+                    );
+                }
+                "rotateIfNecessary" => {
+                    let base: f32 = parts[1].parse().unwrap();
+                    let target: f32 = parts[2].parse().unwrap();
+                    let max: f32 = parts[3].parse().unwrap();
+                    let expected: f32 = parts[4].parse().unwrap();
+                    let actual = rotate_if_necessary(base, target, max);
+                    assert!(
+                        (actual - expected).abs() < 1e-4,
+                        "{line}: rust={actual} vs paper={expected}"
+                    );
+                }
+                "look" => {
+                    let step: u32 = parts[1].parse().unwrap();
+                    let exp_body: f32 = parts[2].parse().unwrap();
+                    let exp_head: f32 = parts[3].parse().unwrap();
+                    let exp_pitch: f32 = parts[4].parse().unwrap();
+                    look_steps += 1;
+                    assert_eq!(step, look_steps);
+                    let nav_done = step != 4;
+                    if !nav_done {
+                        body_yaw = 150.0;
+                    }
+                    look.tick(
+                        Vec3::ZERO,
+                        1.0,
+                        nav_done,
+                        body_yaw,
+                        &mut head_yaw,
+                        &mut pitch,
+                        LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                        true,
+                    );
+                    assert!((body_yaw - exp_body).abs() < 1e-4, "{line}");
+                    assert!(
+                        (head_yaw - exp_head).abs() < 1e-3,
+                        "{line}: rust_head={head_yaw} vs paper_head={exp_head}"
+                    );
+                    assert!(
+                        (pitch - exp_pitch).abs() < 1e-3,
+                        "{line}: rust_pitch={pitch} vs paper_pitch={exp_pitch}"
+                    );
+                }
+                "reducedTickDelay" => {
+                    let expected: Vec<u32> = parts[1]
+                        .split(',')
+                        .map(|n| n.parse::<u32>().unwrap())
+                        .collect();
+                    let actual: Vec<u32> =
+                        (0..expected.len() as u32).map(reduced_tick_delay).collect();
+                    assert_eq!(actual, expected);
+                }
+                other => panic!("unexpected trace entry: {other}"),
+            }
+        }
+        assert_eq!(look_steps, 5);
+    }
 }
