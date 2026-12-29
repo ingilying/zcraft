@@ -1995,6 +1995,16 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if self
+            .entities
+            .get_comp::<crate::entity::SheepState>(target_id)
+            .is_some_and(|s| s.sheared)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_SHEEP_WOOL,
+                crate::protocol::entity_data::EntityDataValue::Byte(16),
+            ));
+        }
         if let Some(mob) = mob_opt
             && mob.synced_flags() != 0
         {

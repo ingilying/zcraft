@@ -1618,6 +1618,7 @@ impl ServerLevel {
             if let Some(sheep) = self.entities.query_one_mut::<&mut SheepState>(target_id) {
                 sheep.sheared = true;
             }
+            self.sync_sheep_wool(&target_dim, target_id, true);
             if let Some(wool_id) = regs.item_id("minecraft:white_wool") {
                 self.spawn_item_entity_in(&target_dim, ItemStack::new(wool_id, 2), target_pos, 10);
             }

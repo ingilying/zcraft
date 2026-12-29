@@ -133,6 +133,11 @@
 - [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5281) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5249)及[繁殖](../tests/phase6_smoke.rs#L2684)回归。
 - [ ] 跟亲不占控制标志。当前恐慌和引诱优先驱动移动，跟亲期间暂停随机漫步寻路。多目标同时写入导航的顺序、哞菇剪毛转换和专服轨迹仍待核验，清单保留 `approx`。
 
+### A4 第三批　注视、环顾和啃草
+
+- 八种生物接入 [LookAtPlayerGoal 和 RandomLookAroundGoal](../tests/phase6_smoke.rs#L5416)。注视只占 LOOK，随机环顾同时占 MOVE 和 LOOK，逐刻更新。使用种子、实体编号和刻数产生独立抽样，尚未复现 Paper 的全局抽样顺序。
+- [羊啃草](../tests/phase6_smoke.rs#L5467) 按完整选择器更新计时，啃草事件触发后重新核对食物。持久化 `mob_griefing`（默认开启），关闭时保留方块并恢复羊毛。补充剪毛和迟加入元数据，客户端动画仍需实测。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |

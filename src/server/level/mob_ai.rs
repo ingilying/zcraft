@@ -154,6 +154,7 @@ fn tick_float(controls: &mut MobControls, rng: &mut LegacyRandomSource) {
 }
 
 struct ActionGoalInputs<'a> {
+    eye: Vec3,
     mob_id: EntityId,
     kind: MobKind,
     dim: &'a str,
@@ -172,6 +173,8 @@ struct ActionGoalInputs<'a> {
 
 #[derive(Default)]
 struct ActionGoalState {
+    eat_start: bool,
+    eat_now: bool,
     parent: Option<EntityId>,
     floating: bool,
     creeper_swell: bool,
@@ -944,7 +947,9 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any && goal == MobGoal::Float {
+            if stopped_any && goal == MobGoal::LookAtPlayer {
+                // LOOK owns no navigation. Its next start replaces the previous target.
+            } else if stopped_any && goal == MobGoal::Float {
                 intent.jump = false;
                 if let Some(controls) = controls {
                     controls.jump_control.clear();
@@ -1134,6 +1139,20 @@ impl ServerLevel {
         let partner = (full_ai && has_breed && !inputs.has_target)
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
             .flatten();
+        let mut rng = LegacyRandomSource::new(crate::world::noise::coord_hash(
+            self.level_data.seed,
+            id,
+            self.current_tick as i32,
+            41,
+        ) as i64);
+        let range: f64 = if kind.is_hostile() { 8. } else { 6. };
+        let eye = inputs.eye;
+        let mut idle = self
+            .entities
+            .get_comp_mut::<crate::entity::components::IdleLook>(id);
+        let mut empty = crate::entity::components::IdleLook::default();
+        let look = idle.as_deref_mut().unwrap_or(&mut empty);
+        let mut state = ActionGoalState::default();
         let Some(mut core) = self.entities.get_comp_mut::<MobCore>(id) else {
             return ActionGoalState::default();
         };
@@ -1147,6 +1166,29 @@ impl ServerLevel {
         let targets = [Cell::new(None), Cell::new(None)];
 
         if full_ai {
+            let watching = Cell::new(look.look_player);
+            let remaining = look.look_ticks;
+            let try_watch = rng.next_f32() < 0.02;
+            let try_turn = rng.next_f32() < 0.02;
+            let turning = definitions.iter().any(|d| {
+                d.goal == MobGoal::RandomLookAround && core.goal_selector.is_slot_running(d.slot)
+            });
+            // Stroll used to reserve MOVE even while waiting for its cooldown.
+            let yield_stroll = (try_turn || (turning && remaining >= 0))
+                && core.stroll_cooldown > 0
+                && definitions
+                    .iter()
+                    .any(|d| d.goal == MobGoal::RandomLookAround)
+                && self
+                    .entities
+                    .get_comp::<MobNavigation>(id)
+                    .is_some_and(|nav| nav.is_done());
+            let eat_roll = kind == MobKind::Sheep
+                && rng.next_u32_bounded(if age.as_ref().is_some_and(|a| a.is_baby) {
+                    25
+                } else {
+                    500
+                }) == 0;
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
                 if let Some(slot) = goal.tempt_slot() {
@@ -1166,6 +1208,58 @@ impl ServerLevel {
                     return target.is_some();
                 }
                 match goal {
+                    MobGoal::LookAtPlayer if running => {
+                        remaining > 0
+                            && watching.get().is_some_and(|pid| {
+                                self.entities
+                                    .get_comp::<LivingStats>(pid)
+                                    .is_some_and(|s| !s.dead)
+                                    && self.entity_dimension(pid) == inputs.dim
+                                    && self.entities.position(pid).is_some_and(|p| {
+                                        p.distance_squared(inputs.pos) <= range * range
+                                    })
+                            })
+                    }
+                    MobGoal::LookAtPlayer => {
+                        if !try_watch {
+                            return false;
+                        }
+                        let rider = self
+                            .entities
+                            .get_comp::<MobMount>(id)
+                            .and_then(|m| m.passenger_id);
+                        let player = inputs.perception.players.get(inputs.dim).and_then(|grid| {
+                            grid.nearest_matching(inputs.pos, range, |pid, p| {
+                                Some(pid) != rider
+                                    && BlockCollisionTable::global().clear_ray(
+                                        eye,
+                                        self.target_eye(pid, p),
+                                        |b| self.get_world_block_sync(inputs.dim, b),
+                                    )
+                            })
+                        });
+                        watching.set(player.map(|(id, _)| id));
+                        player.is_some()
+                    }
+                    MobGoal::RandomLookAround => {
+                        if running {
+                            remaining >= 0
+                        } else {
+                            try_turn
+                        }
+                    }
+                    MobGoal::EatBlock => {
+                        if running {
+                            self.entities
+                                .get_comp::<crate::entity::SheepState>(id)
+                                .is_some_and(|s| s.eat_ticks > 0)
+                        } else {
+                            eat_roll
+                                && self
+                                    .sheep_food(inputs.dim, inputs.pos.block_pos())
+                                    .is_some()
+                        }
+                    }
                     MobGoal::Float => inputs.can_float,
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
@@ -1192,7 +1286,8 @@ impl ServerLevel {
                                 .is_some_and(|d| if running { d > 4.0 } else { d >= 100.0 })
                     }
                     MobGoal::RandomStroll => {
-                        !inputs.is_sitting
+                        !yield_stroll
+                            && !inputs.is_sitting
                             && (!running || kind != MobKind::Witch || !inputs.has_target)
                     }
                     MobGoal::EndermanAnger | MobGoal::NetherMob => false,
@@ -1226,11 +1321,39 @@ impl ServerLevel {
                     }
                 },
             );
-            if changes.stopped.iter().any(|&slot| {
-                all_defs
-                    .iter()
-                    .any(|d| d.slot == slot && d.flags & GOAL_MOVE != 0)
-            }) {
+            for d in definitions {
+                let started = changes.started.contains(&d.slot);
+                if !started && !changes.stopped.contains(&d.slot) {
+                    continue;
+                }
+                match d.goal {
+                    MobGoal::LookAtPlayer if started => {
+                        look.look_player = watching.get();
+                        look.look_ticks = reduced_tick_delay(40 + rng.next_u32_bounded(40)) as i8;
+                    }
+                    MobGoal::LookAtPlayer => look.look_player = None,
+                    MobGoal::RandomLookAround if started => {
+                        look.look_angle = (rng.next_f64() * std::f64::consts::TAU) as f32;
+                        look.look_ticks = 20 + rng.next_u32_bounded(20) as i8;
+                    }
+                    MobGoal::EatBlock => {
+                        if let Some(mut sheep) =
+                            self.entities.get_comp_mut::<crate::entity::SheepState>(id)
+                        {
+                            sheep.eat_ticks = if started { 20 } else { 0 };
+                            state.eat_start = started;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if state.eat_start
+                || changes.stopped.iter().any(|&slot| {
+                    all_defs
+                        .iter()
+                        .any(|d| d.slot == slot && d.flags & GOAL_MOVE != 0)
+                })
+            {
                 if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
                     nav.stop();
                 }
@@ -1269,12 +1392,37 @@ impl ServerLevel {
             }
         }
 
-        let mut state = ActionGoalState::default();
         for def in definitions {
             if !core.goal_selector.is_slot_running(def.slot) {
                 continue;
             }
             match def.goal {
+                MobGoal::LookAtPlayer | MobGoal::RandomLookAround
+                    if core.goal_selector.should_tick(def, full_ai) =>
+                {
+                    let target = if def.goal == MobGoal::LookAtPlayer {
+                        look.look_player.and_then(|pid| {
+                            self.entities.position(pid).map(|p| self.target_eye(pid, p))
+                        })
+                    } else {
+                        let (z, x) = f64::from(look.look_angle).sin_cos();
+                        Some(Vec3::new(eye.x + x, eye.y, eye.z + z))
+                    };
+                    if let Some(pos) = target
+                        && let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(id)
+                    {
+                        controls.look_control.set_look_at_default(pos);
+                        look.look_ticks -= 1;
+                    }
+                }
+                MobGoal::EatBlock if full_ai => {
+                    if let Some(mut sheep) =
+                        self.entities.get_comp_mut::<crate::entity::SheepState>(id)
+                    {
+                        sheep.eat_ticks = sheep.eat_ticks.saturating_sub(1);
+                        state.eat_now = sheep.eat_ticks == 2;
+                    }
+                }
                 MobGoal::FollowParent => {
                     state.parent = age.as_ref().and_then(|a| a.follow_parent).map(|(id, _)| id)
                 }
@@ -2095,6 +2243,7 @@ impl ServerLevel {
                 let nearest_visible = nearby.visible;
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        eye,
                         mob_id,
                         kind: mob_kind,
                         dim: &dim_id,
@@ -2113,6 +2262,10 @@ impl ServerLevel {
                     full_ai,
                 );
 
+                if action_state.eat_start || action_state.eat_now {
+                    self.sheep_graze(mob_id, &dim_id, mob_pos.block_pos(), action_state.eat_start)
+                        .await;
+                }
                 if action_state.floating
                     && let Some(controls) = self
                         .entities
@@ -3123,7 +3276,9 @@ impl ServerLevel {
             }
         }
 
+        let mut grazing = Vec::new();
         self.tick_inactive_mobs(
+            &mut grazing,
             &perception,
             &mut dim_cache,
             is_daytime,
@@ -3133,6 +3288,9 @@ impl ServerLevel {
             sensing,
             &mut brain_side_effects,
         );
+        for (id, dim, pos, start) in grazing {
+            self.sheep_graze(id, &dim, pos, start).await;
+        }
         self.target_random = Some(target_random);
         self.forward_mounted_mob_intents();
 
@@ -4666,6 +4824,7 @@ impl ServerLevel {
     #[allow(clippy::too_many_arguments)]
     fn tick_inactive_mobs(
         &mut self,
+        grazing: &mut Vec<(EntityId, String, BlockPos, bool)>,
         perception: &Perception,
         dim_cache: &mut OwnedDimChunkCache,
         is_daytime: bool,
@@ -4892,6 +5051,7 @@ impl ServerLevel {
                     .is_some_and(|t| t.sitting);
                 let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        eye,
                         mob_id,
                         kind: mob_kind,
                         dim: &dim_id,
@@ -4909,6 +5069,9 @@ impl ServerLevel {
                     },
                     true,
                 );
+                if state.eat_start || state.eat_now {
+                    grazing.push((mob_id, dim_id.clone(), mob_pos.block_pos(), state.eat_start));
+                }
                 if matches!(state.idle_goal, None | Some(MobGoal::RandomStroll)) {
                     parent = state.parent;
                 }
@@ -5341,6 +5504,81 @@ mod target_memory_tests {
                     );
                 }
                 assert_eq!(u32::from(combat.unseen_checks), tick / 3);
+            }
+        }
+    }
+}
+
+impl ServerLevel {
+    pub(super) fn sync_sheep_wool(&mut self, dim: &str, id: EntityId, sheared: bool) {
+        if let Ok(body) = encode_set_entity_data(
+            id,
+            &[(
+                crate::protocol::entity_data::DATA_SHEEP_WOOL,
+                EntityDataValue::Byte(if sheared { 16 } else { 0 }),
+            )],
+        ) {
+            self.broadcast_to_observers(
+                dim,
+                id,
+                false,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
+        }
+    }
+
+    fn sheep_food(&self, dim: &str, pos: BlockPos) -> Option<(BlockPos, u32)> {
+        let regs = GameRegistries::global();
+        let name = |p| regs.block_name_from_state(self.get_world_block_sync(dim, p));
+        if matches!(
+            name(pos).as_deref(),
+            Some(
+                "minecraft:short_grass"
+                    | "minecraft:fern"
+                    | "minecraft:short_dry_grass"
+                    | "minecraft:tall_dry_grass"
+            )
+        ) {
+            return Some((pos, 0));
+        }
+        let below = pos.offset(0, -1, 0);
+        (name(below).as_deref() == Some("minecraft:grass_block"))
+            .then_some((below, regs.block_state_id("minecraft:dirt")?))
+    }
+
+    async fn sheep_graze(&mut self, id: EntityId, dim: &str, pos: BlockPos, start: bool) {
+        if start {
+            self.broadcast_to_observers(
+                dim,
+                id,
+                false,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(id, 10),
+                ),
+            );
+            return;
+        }
+        let Some((block, replacement)) = self.sheep_food(dim, pos) else {
+            return;
+        };
+        if self.level_data.mob_griefing {
+            self.set_world_block_in(dim, block, replacement).await;
+        }
+        if let Some(sheep) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::SheepState>(id)
+            && sheep.sheared
+        {
+            sheep.sheared = false;
+            self.sync_sheep_wool(dim, id, false);
+        }
+        if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id)
+            && age.age_ticks < 0
+        {
+            age.age_ticks = (age.age_ticks + 1200).min(0);
+            if age.age_ticks == 0 {
+                self.set_mob_baby(id, false);
             }
         }
     }

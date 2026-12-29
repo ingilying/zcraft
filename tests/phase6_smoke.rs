@@ -5397,3 +5397,128 @@ async fn follow_parent_checks_nearest_before_distance_and_keeps_its_target() {
     assert!(level.mob_path(baby).unwrap().is_empty());
     assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
 }
+
+// Select reproducible first-pass draws without depending on simulation time or entity UUIDs.
+fn a4_seed(id: i32, tick: u64, draw: usize) -> i64 {
+    use zcraft::world::noise::{LegacyRandomSource, coord_hash};
+    (0..100000)
+        .find(|&seed| {
+            let mut r = LegacyRandomSource::new(coord_hash(seed, id, tick as i32, 41) as i64);
+            let watch = r.next_f32() < 0.02;
+            let turn = r.next_f32() < 0.02;
+            let eat = r.next_u32_bounded(500) == 0;
+            [watch && !turn && !eat, !watch && turn && !eat, eat][draw]
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a4_look_goals_track_and_release_players() {
+    for name in [
+        "pig",
+        "sheep",
+        "cow",
+        "chicken",
+        "mooshroom",
+        "zombie",
+        "creeper",
+        "skeleton",
+    ] {
+        let (mut level, h) = make_level();
+        let _rx = join(&mut level, &h, 1, "Observer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.day_time = 18000;
+        level
+            .with_player_mut(1, |p| p.game_mode = zcraft::entity::GameMode::Creative)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(9.5, -48., 8.5), None, None, true);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.level_data.seed = a4_seed(id, level.current_tick + 1, 0);
+        level.tick().await;
+        assert!(
+            level.mob_is_goal_running(id, MobGoal::LookAtPlayer),
+            "{name}"
+        );
+        assert_eq!(level.mob_controls(id).unwrap().look_control.wanted.x, 9.5);
+        level.set_entity_transform(1, Vec3::new(14.5, -48., 8.5), None, None, true);
+        for _ in 0..2 {
+            level.level_data.seed = a4_seed(id, level.current_tick + 1, 1);
+            level.tick().await;
+        }
+        assert!(
+            !level.mob_is_goal_running(id, MobGoal::LookAtPlayer),
+            "{name}"
+        );
+        assert!(
+            level.mob_is_goal_running(id, MobGoal::RandomLookAround),
+            "{name}"
+        );
+        assert!(!level.mob_is_goal_running(id, MobGoal::RandomStroll));
+    }
+}
+
+#[tokio::test]
+async fn sheep_regrow_wool_with_and_without_griefing() {
+    for enabled in [true, false] {
+        let (mut level, h) = make_level();
+        let _rx = join(&mut level, &h, 1, "Farmer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.level_data.mob_griefing = enabled;
+        level.set_entity_transform(1, Vec3::new(7.5, -48., 8.5), None, None, true);
+        level
+            .with_player_mut(1, |p| {
+                p.inventory
+                    .set(36, ItemStack::from_name("minecraft:shears", 1).unwrap())
+            })
+            .unwrap();
+        let id = level
+            .spawn_mob(MobKind::Sheep, Vec3::new(5.5, -48., 8.5))
+            .unwrap();
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        let pos = BlockPos::new(5, -49, 8);
+        let regs = GameRegistries::global();
+        let grass = regs.block_state_id("minecraft:grass_block").unwrap();
+        level.set_world_block(pos, grass).await;
+        level.level_data.seed = a4_seed(id, level.current_tick + 1, 2);
+        level.tick().await;
+        assert!(level.mob_is_goal_running(id, MobGoal::EatBlock));
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_byte("Sheared"),
+            Some(1)
+        );
+        for _ in 0..32 {
+            level.tick().await;
+        }
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_byte("Sheared"),
+            Some(1)
+        );
+        level.tick().await;
+        assert_ne!(
+            level.entity_to_nbt(id).unwrap().get_byte("Sheared"),
+            Some(1)
+        );
+        assert_eq!(
+            level.get_world_block(pos).await,
+            if enabled {
+                regs.block_state_id("minecraft:dirt").unwrap()
+            } else {
+                grass
+            }
+        );
+    }
+}

@@ -731,6 +731,10 @@ pub enum AvoidSpecies {
 /// Modular AI goal types evaluated by `GoalSelector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
+    LookAtPlayer,
+    RandomLookAround,
+    EatBlock,
+
     #[default]
     RandomStroll,
     Float,
@@ -761,7 +765,11 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::Float | Self::MeleeChase | Self::RangedBow | Self::CreeperSwell
+            Self::RandomLookAround
+                | Self::Float
+                | Self::MeleeChase
+                | Self::RangedBow
+                | Self::CreeperSwell
         )
     }
 }
@@ -797,6 +805,9 @@ pub const GOAL_TARGET: u8 = 8;
 /// Default control flags claimed by a goal (`Goal.Flag` set in Paper).
 pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::LookAtPlayer => GOAL_LOOK,
+        MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::Float => GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
@@ -846,6 +857,9 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 /// goal definitions used before the per-species lookup existed.
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::LookAtPlayer => 6,
+        MobGoal::RandomLookAround => 7,
+        MobGoal::EatBlock => 5,
         MobGoal::Float => 0,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
@@ -866,6 +880,10 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
     match (kind.entity_type_name(), goal) {
+        ("minecraft:pig" | "minecraft:sheep", MobGoal::LookAtPlayer) => 7,
+        ("minecraft:pig" | "minecraft:sheep", MobGoal::RandomLookAround) => 8,
+        ("minecraft:creeper" | "minecraft:skeleton", MobGoal::RandomLookAround) => 6,
+        ("minecraft:zombie", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 8,
         ("minecraft:creeper", MobGoal::Float) => 1,
         ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
@@ -1509,14 +1527,29 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::TemptFood,
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
         ],
-        MobKind::Cow | MobKind::Sheep | MobKind::Chicken => &[
+        MobKind::Sheep => &[
+            MobGoal::Float,
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::FollowParent,
+            MobGoal::EatBlock,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
+        MobKind::Cow | MobKind::Chicken => &[
             MobGoal::Float,
             MobGoal::Panic,
             MobGoal::Breed,
             MobGoal::TemptFood,
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
         ],
         MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
         MobKind::Cat => &[MobGoal::FollowOwner, MobGoal::RandomStroll],
@@ -1526,8 +1559,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
         ],
         MobKind::IronGolem => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
-        MobKind::Zombie
-        | MobKind::ZombieVillager
+        MobKind::Zombie => &[
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+        ],
+        MobKind::ZombieVillager
         | MobKind::Spider
         | MobKind::Endermite
         | MobKind::WitherSkeleton
@@ -1539,6 +1577,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RangedBow,
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
         ],
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
@@ -1550,6 +1590,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
         ],
         MobKind::Enderman => &[
             MobGoal::EndermanAnger,
@@ -1676,19 +1718,18 @@ pub fn active_mob_goal_definitions(
     if kind == MobKind::Skeleton {
         // Paper `AbstractSkeleton`: `registerGoals` adds stroll first, then
         // `reassessWeaponGoal` appends either `bowGoal` or `meleeGoal`.
-        static SKELETON_BOW: [GoalDefinition<MobGoal>; 2] = [
-            GoalDefinition::new(2, MobGoal::RandomStroll, 5, GOAL_MOVE, true),
-            GoalDefinition::new(0, MobGoal::RangedBow, 4, GOAL_MOVE | GOAL_LOOK, true),
-        ];
-        static SKELETON_MELEE: [GoalDefinition<MobGoal>; 2] = [
-            GoalDefinition::new(2, MobGoal::RandomStroll, 5, GOAL_MOVE, true),
-            GoalDefinition::new(1, MobGoal::MeleeChase, 4, GOAL_MOVE | GOAL_LOOK, true),
-        ];
-        return if holds_bow {
-            &SKELETON_BOW
-        } else {
-            &SKELETON_MELEE
-        };
+        static WEAPONS: std::sync::LazyLock<[Vec<GoalDefinition>; 2]> =
+            std::sync::LazyLock::new(|| {
+                let all = mob_goal_definitions(MobKind::Skeleton);
+                std::array::from_fn(|slot| {
+                    all[2..]
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(all[slot]))
+                        .collect()
+                })
+            });
+        return &WEAPONS[usize::from(!holds_bow)];
     }
     mob_goal_definitions(kind)
 }
@@ -3158,6 +3199,10 @@ mod tests {
 
     fn goal_manifest_name(goal: MobGoal) -> &'static str {
         match goal {
+            MobGoal::LookAtPlayer => "LookAtPlayer",
+            MobGoal::RandomLookAround => "RandomLookAround",
+            MobGoal::EatBlock => "EatBlock",
+
             MobGoal::Float => "Float",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
@@ -3178,6 +3223,9 @@ mod tests {
 
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::EatBlock,
             MobGoal::Float,
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
@@ -3822,13 +3870,19 @@ mod tests {
         }
         let bow = active_mob_goal_definitions(MobKind::Skeleton, true);
         let melee = active_mob_goal_definitions(MobKind::Skeleton, false);
-        assert_eq!(bow.len(), 2);
-        assert_eq!(melee.len(), 2);
+        assert_eq!(bow.len(), goals_for_mob(MobKind::Skeleton).len() - 1);
+        assert_eq!(melee.len(), bow.len());
         // Stroll keeps its stable slot 2 across weapon swaps; bow=0, melee=1.
         assert_eq!(bow[0].slot, 2);
         assert_eq!(melee[0].slot, 2);
-        assert_eq!((bow[1].slot, bow[1].goal), (0, MobGoal::RangedBow));
-        assert_eq!((melee[1].slot, melee[1].goal), (1, MobGoal::MeleeChase));
+        assert_eq!(
+            (bow.last().unwrap().slot, bow.last().unwrap().goal),
+            (0, MobGoal::RangedBow)
+        );
+        assert_eq!(
+            (melee.last().unwrap().slot, melee.last().unwrap().goal),
+            (1, MobGoal::MeleeChase)
+        );
     }
 
     #[test]

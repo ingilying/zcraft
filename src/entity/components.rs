@@ -703,6 +703,7 @@ impl Default for CreeperState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SheepState {
     pub sheared: bool,
+    pub(crate) eat_ticks: u8,
 }
 
 /// Layer 4 ranged attack state mounted on ranged mobs (`Skeleton`, `Blaze`, `Ghast`, `Witch`).
@@ -856,6 +857,9 @@ pub fn build_mob_entity(
         builder.add(CubeSize(1));
     }
     builder.add(MobCore::new(mob_kind));
+    if super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer) {
+        builder.add(IdleLook::default());
+    }
     builder.add(MoveIntent::default());
     builder.add(MobControls::default());
     builder.add(MobNavigation::default());
@@ -945,4 +949,11 @@ mod spawn_bonus_tests {
         assert!(mean.abs() < 0.005, "mean {mean}");
         assert!(distinct.len() > 9_900, "distinct {}", distinct.len());
     }
+}
+
+#[derive(Default)]
+pub(crate) struct IdleLook {
+    pub(crate) look_player: Option<EntityId>,
+    pub(crate) look_ticks: i8,
+    pub(crate) look_angle: f32,
 }

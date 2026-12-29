@@ -35,6 +35,7 @@ pub struct LevelData {
     pub forgive_dead_players: bool,
     /// Vanilla `universal_anger` game rule (default `false`).
     pub universal_anger: bool,
+    pub mob_griefing: bool,
 }
 
 impl Default for LevelData {
@@ -57,6 +58,7 @@ impl Default for LevelData {
             thunder_time: 36000,
             forgive_dead_players: true,
             universal_anger: false,
+            mob_griefing: true,
         }
     }
 }
@@ -114,6 +116,10 @@ impl LevelData {
         game_rules.insert(
             "universal_anger",
             NbtTag::String(self.universal_anger.to_string()),
+        );
+        game_rules.insert(
+            "mob_griefing",
+            NbtTag::String(self.mob_griefing.to_string()),
         );
         data.insert("GameRules", NbtTag::Compound(game_rules));
 
@@ -190,6 +196,8 @@ impl LevelData {
                 "forgiveDeadPlayers",
             )
             .unwrap_or(defaults.forgive_dead_players),
+            mob_griefing: parse_game_rule_bool(data, "mob_griefing", "mobGriefing")
+                .unwrap_or(defaults.mob_griefing),
             universal_anger: parse_game_rule_bool(data, "universal_anger", "universalAnger")
                 .unwrap_or(defaults.universal_anger),
         })
@@ -293,6 +301,7 @@ mod tests {
             dragon_killed: true,
             forgive_dead_players: false,
             universal_anger: true,
+            mob_griefing: false,
             ..LevelData::default()
         };
         original.save(&path).unwrap();
@@ -323,6 +332,7 @@ mod tests {
         assert_eq!(loaded.game_type, original.game_type);
         assert_eq!(loaded.hardcore, original.hardcore);
         assert_eq!(loaded.forgive_dead_players, original.forgive_dead_players);
+        assert_eq!(loaded.mob_griefing, original.mob_griefing);
         assert_eq!(loaded.universal_anger, original.universal_anger);
         assert!(loaded.last_played_ms > 0);
 
