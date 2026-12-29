@@ -491,6 +491,7 @@ impl ServerLevel {
         let Some(previous_block) = previous else {
             return;
         };
+        self.notify_block_changed_for_navigation(dim_id, pos, previous_block, block_state_id);
         if let Some(name) = GameRegistries::global().block_name_from_state(block_state_id)
             && matches!(
                 name.as_str(),

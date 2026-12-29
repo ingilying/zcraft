@@ -1727,10 +1727,12 @@ async fn zombie_tracks_across_cells_and_uses_full_range_after_acquisition() {
     assert_eq!(level.mob_target(zombie), Some(None));
     level.with_player_mut(1, |p| p.sneaking = false).unwrap();
     tick_until_target(&mut level, zombie, 1).await;
-    assert_eq!(
-        level.mob_path(zombie).unwrap().last(),
-        Some(&target.block_pos())
-    );
+    // Paper `PathFinder.findPath` checks `neighbor.walkedDistance < maxPathLength` (35.0):
+    // from x=31 to x=66 (exact distance 35.0), the initial partial path reaches x=65 (34 blocks)
+    // and completes to x=66 once the zombie closes inside 35 blocks.
+    let initial_path = level.mob_path(zombie).unwrap();
+    assert_eq!(initial_path.len(), 34);
+    assert_eq!(initial_path.last(), Some(&BlockPos::new(65, -48, 8)));
     level.apply_effect(1, "minecraft:invisibility", 80, 0);
     level.tick().await;
     level.tick().await;
@@ -3756,5 +3758,181 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
     assert!(
         level.mob_is_goal_slot_running(villager_paused, 0),
         "tick_inactive_villagers=true must tick inactive villager goalSelector"
+    );
+}
+
+#[tokio::test]
+async fn skeleton_trims_sunlit_path_when_shaded_and_pursues_when_already_sunlit() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 6_000;
+    level.level_data.raining = false;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Shade roof at y=-45 over x=2..=5, z=6..=10; x=6..=13 is sunlit.
+    for x in 2..=5 {
+        for z in 6..=10 {
+            level.set_world_block(BlockPos::new(x, -45, z), stone).await;
+        }
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, -48.0, 8.5), None, None, true);
+
+    let shaded = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, shaded, 1).await;
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let shaded_path = level.mob_path(shaded).unwrap();
+    assert!(
+        shaded_path.iter().all(|p| p.x <= 5),
+        "Paper GroundPathNavigation.trimPath (avoidSun) must truncate sunlit waypoints when shaded: {shaded_path:?}"
+    );
+    let shaded_pos = level.entity_position(shaded).unwrap();
+    assert!(
+        shaded_pos.x < 6.0,
+        "shaded skeleton must not walk out into sunlight: {shaded_pos:?}"
+    );
+
+    // A skeleton that is ALREADY in sunlight does NOT truncate its path (`trimPath` early return).
+    level.remove_entity(shaded);
+    let sunlit = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(7.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, sunlit, 1).await;
+    let sunlit_path = level.mob_path(sunlit).unwrap();
+    assert!(
+        !sunlit_path.is_empty() && sunlit_path.last().unwrap().x >= 10,
+        "already-sunlit skeleton must keep sunlit waypoints: {sunlit_path:?}"
+    );
+}
+
+#[tokio::test]
+async fn unloaded_chunk_boundary_returns_no_path_without_loading_chunk() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    // Load only chunk (0, 0); chunk (1, 0) remains unloaded.
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(20.5, -48.0, 8.5), None, None, true);
+
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(12.5, -48.0, 8.5))
+        .unwrap();
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    assert!(
+        !level.chunks.is_loaded_sync(ChunkPos::new(1, 0)),
+        "pathfinding must never force-load an unloaded chunk"
+    );
+    assert!(
+        level.mob_path(zombie).unwrap().is_empty(),
+        "target in unloaded chunk must produce no path"
+    );
+}
+
+#[tokio::test]
+async fn block_change_triggers_delayed_recompute_and_reroutes_around_new_wall() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(13.5, -48.0, 8.5), None, None, true);
+
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, zombie, 1).await;
+    assert!(
+        !level.mob_path(zombie).unwrap().is_empty(),
+        "zombie should initially path straight east"
+    );
+
+    // Build a 3-wide solid wall directly across the zombie's active path at x=8, z=7..=9.
+    for z in 7..=9 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(8, y, z), stone).await;
+        }
+    }
+
+    // Tick enough for delayed recompute (<= 20 ticks) and physical traversal around the wall.
+    let mut bypassed_wall = false;
+    for _ in 0..140 {
+        level.tick().await;
+        let pos = level.entity_position(zombie).unwrap();
+        if pos.x > 9.5 {
+            bypassed_wall = true;
+            break;
+        }
+    }
+    assert!(
+        bypassed_wall,
+        "zombie must recompute after mid-path block placement and navigate around the wall (pos={:?})",
+        level.entity_position(zombie)
+    );
+}
+
+#[tokio::test]
+async fn wall_climber_navigation_steers_directly_up_wall_to_perched_target() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // 3-block-tall solid wall at x=8, z=6..=10, y=-48..=-46 with a platform behind it at x=9.
+    for z in 6..=10 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(8, y, z), stone).await;
+            level.set_world_block(BlockPos::new(9, y, z), stone).await;
+        }
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    // Player perched on top of the 3-block wall at y=-45.
+    level.set_entity_transform(1, Vec3::new(9.5, -45.0, 8.5), None, None, true);
+
+    let spider = level
+        .spawn_mob(MobKind::Spider, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, spider, 1).await;
+    let path = level.mob_path(spider).unwrap();
+    assert!(
+        path.iter().any(|p| p.y >= -46),
+        "WallClimberNavigation must produce vertical climbing nodes along the wall: {path:?}"
     );
 }

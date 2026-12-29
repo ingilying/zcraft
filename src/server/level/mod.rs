@@ -21,6 +21,7 @@ mod explosion;
 mod inventory;
 mod mob_ai;
 mod mob_physics;
+mod navigation;
 mod net;
 mod player_actions;
 mod player_data;

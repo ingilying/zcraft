@@ -10,12 +10,11 @@ use uuid::Uuid;
 use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
-    AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition, LookControl,
-    MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, TargetClass, TargetGoal,
-    active_mob_goal_definitions, goals_for_mob, mob_goal_definitions, reduced_tick_delay,
-    rotate_towards, target_goal_interval, target_goal_unseen_ticks,
+    AvoidSpecies, DoorVisit, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition,
+    LookControl, MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, PaperPath, TargetClass,
+    TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
+    reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
-use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::components::Retaliation;
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
@@ -35,6 +34,11 @@ use crate::world::noise::LegacyRandomSource;
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
+use super::navigation::{
+    NavEvalScratch, PathEvalConfig, can_update_path, create_mob_path, get_floor_level_static,
+    max_mob_fall_distance, mob_avoids_sun, mob_max_up_step, should_advance_waypoint,
+};
+pub(super) use super::navigation::{NavigationKind, can_open_wooden_door, navigation_kind};
 use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
@@ -214,102 +218,6 @@ fn path_block(state: u32) -> PathBlock {
 fn is_hazard_block(state: u32) -> bool {
     path_block(state) == PathBlock::Hazard
 }
-fn is_burning_block(state: u32) -> bool {
-    path_block(state) == PathBlock::Burning
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NavigationKind {
-    Ground,
-    Water,
-    Air,
-    Amphibious,
-    Climber,
-}
-
-pub(super) fn navigation_kind(kind: MobKind) -> NavigationKind {
-    match kind {
-        MobKind::GlowSquid | MobKind::Guardian => NavigationKind::Water,
-        MobKind::Bat | MobKind::Blaze | MobKind::Ghast | MobKind::Phantom => NavigationKind::Air,
-        MobKind::Drowned => NavigationKind::Amphibious,
-        MobKind::Spider => NavigationKind::Climber,
-        _ => NavigationKind::Ground,
-    }
-}
-
-pub(super) fn can_open_wooden_door(kind: MobKind) -> bool {
-    matches!(kind, MobKind::Villager | MobKind::Piglin)
-}
-
-/// `Mob.getMaxFallDistance` with the Creeper override, using the world's difficulty ID.
-fn max_mob_fall_distance(
-    kind: MobKind,
-    health: f32,
-    max_health: f32,
-    difficulty: u8,
-    has_target: bool,
-) -> i32 {
-    if !has_target {
-        return 3;
-    }
-    if kind == MobKind::Creeper {
-        return (health - 1.0 + 3.0).floor().max(3.0) as i32;
-    }
-    let sacrifice =
-        ((health - max_health * 0.33) as i32 - (3 - i32::from(difficulty.min(3))) * 4).max(0);
-    3 + sacrifice
-}
-
-impl NavigationKind {
-    fn neighbors(self, current: BlockPos, out: &mut Vec<BlockPos>) {
-        match self {
-            Self::Ground | Self::Climber => {
-                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                    for dy in [0, 1, -1, -2, -3] {
-                        out.push(current.offset(dx, dy, dz));
-                    }
-                }
-                if self == Self::Climber {
-                    out.push(current.offset(0, -1, 0));
-                    out.push(current.offset(0, 1, 0));
-                }
-            }
-            Self::Water => {
-                // SwimNodeEvaluator permits swimming in all three axes.
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if dx != 0 || dy != 0 || dz != 0 {
-                                out.push(current.offset(dx, dy, dz));
-                            }
-                        }
-                    }
-                }
-            }
-            Self::Air => {
-                // FlyNodeEvaluator explores diagonals as well as axis-aligned cells.
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if dx != 0 || dy != 0 || dz != 0 {
-                                out.push(current.offset(dx, dy, dz));
-                            }
-                        }
-                    }
-                }
-            }
-            Self::Amphibious => {
-                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                    for dy in [0, 1, -1] {
-                        out.push(current.offset(dx, dy, dz));
-                    }
-                }
-                out.push(current.offset(0, -1, 0));
-                out.push(current.offset(0, 1, 0));
-            }
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 struct NavigationBody {
@@ -466,84 +374,12 @@ fn mob_node_y_cached(
     support
 }
 
-#[inline]
-fn mob_node_y_memoized(
-    cache: &mut OwnedChunkReadCache,
-    body_spec: NavigationBody,
-    pos: BlockPos,
-    heights: &mut HashMap<BlockPos, Option<f64>>,
-) -> Option<f64> {
-    if let Some(&cached) = heights.get(&pos) {
-        return cached;
-    }
-    let y = mob_node_y_cached(cache, body_spec, pos);
-    heights.insert(pos, y);
-    y
-}
-
-fn mob_ground_edge_clear_cached(
-    cache: &mut OwnedChunkReadCache,
-    body_spec: NavigationBody,
-    from: BlockPos,
-    to: BlockPos,
-    max_fall: i32,
-    heights: &mut HashMap<BlockPos, Option<f64>>,
-) -> bool {
-    let Some(from_y) = mob_node_y_memoized(cache, body_spec, from, heights) else {
-        return false;
-    };
-    let Some(to_y) = mob_node_y_memoized(cache, body_spec, to, heights) else {
-        return false;
-    };
-    let rise = to_y - from_y;
-    if rise > 1.125 || rise < -f64::from(max_fall) {
-        return false;
-    }
-    if rise < -1.0 {
-        for y in (to.y + 1)..=from.y {
-            let mut center = mob_node_center_cached(cache, body_spec, BlockPos::new(to.x, y, to.z));
-            center.y = f64::from(y);
-            if !mob_body_clear_at_cached(cache, body_spec, center) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn mob_transition_clear_cached(
-    cache: &mut OwnedChunkReadCache,
-    body_spec: NavigationBody,
-    from: BlockPos,
-    to: BlockPos,
-    heights: &mut HashMap<BlockPos, Option<f64>>,
-) -> bool {
-    let Some(from_y) = mob_node_y_memoized(cache, body_spec, from, heights) else {
-        return false;
-    };
-    let Some(to_y) = mob_node_y_memoized(cache, body_spec, to, heights) else {
-        return false;
-    };
-    for fraction in [0.25, 0.5, 0.75] {
-        let center = Vec3::new(
-            f64::from(from.x) + 0.5 + f64::from(to.x - from.x) * fraction,
-            from_y + (to_y - from_y) * fraction,
-            f64::from(from.z) + 0.5 + f64::from(to.z - from.z) * fraction,
-        );
-        if !mob_body_clear_at_cached(cache, body_spec, center) {
-            return false;
-        }
-    }
-    true
-}
-
 /// Checks the mob's actual bounding box against every intersecting Paper collision shape,
 /// returning `Some(feet_state)` when passable so callers avoid re-reading `pos`.
 fn mob_can_occupy_feet_cached(
     cache: &mut OwnedChunkReadCache,
     body_spec: NavigationBody,
     pos: BlockPos,
-    heights: Option<&mut HashMap<BlockPos, Option<f64>>>,
 ) -> Option<u32> {
     let feet = cache.get_block(pos);
     let nav = match navigation_kind(body_spec.kind) {
@@ -551,10 +387,7 @@ fn mob_can_occupy_feet_cached(
         NavigationKind::Amphibious => NavigationKind::Ground,
         other => other,
     };
-    let feet_y = match heights {
-        Some(h) => mob_node_y_memoized(cache, body_spec, pos, h)?,
-        None => mob_node_y_cached(cache, body_spec, pos)?,
-    };
+    let feet_y = mob_node_y_cached(cache, body_spec, pos)?;
     let path_types = BlockPathTypeTable::global();
     if matches!(nav, NavigationKind::Ground | NavigationKind::Climber) {
         let pt = path_types.type_id(feet);
@@ -572,7 +405,11 @@ fn mob_can_occupy_feet_cached(
             return None;
         }
     }
-    let center = mob_node_center_cached(cache, body_spec, pos);
+    let center = if nav == NavigationKind::Climber {
+        mob_node_center_cached(cache, body_spec, pos)
+    } else {
+        PaperPath::entity_pos_at_node(body_spec.collider.half_width * 2.0, pos)
+    };
     let body = body_spec
         .collider
         .bounding_box(Vec3::new(center.x, feet_y, center.z));
@@ -618,53 +455,6 @@ fn mob_can_occupy_feet_cached(
     Some(feet)
 }
 
-/// Integer form of the relevant Paper `PathType` malus values.
-fn mob_path_cost_cached(
-    cache: &mut OwnedChunkReadCache,
-    body_spec: NavigationBody,
-    pos: BlockPos,
-    on_rail: bool,
-    heights: &mut HashMap<BlockPos, Option<f64>>,
-) -> Option<i32> {
-    let feet = mob_can_occupy_feet_cached(cache, body_spec, pos, Some(heights))?;
-    if BlockPathTypeTable::global().type_id(feet) == path_type::RAIL && !on_rail {
-        return None;
-    }
-    if navigation_kind(body_spec.kind) == NavigationKind::Air {
-        return Some(1);
-    }
-    let in_water = path_block(feet) == PathBlock::Water;
-    let swims = matches!(
-        navigation_kind(body_spec.kind),
-        NavigationKind::Water | NavigationKind::Amphibious
-    );
-    let mut malus = if in_water && !swims { 8 } else { 0 };
-    let ground = cache.get_block(pos.offset(0, -1, 0));
-    if is_burning_block(feet) || is_burning_block(ground) {
-        malus = malus.max(16);
-    }
-    if path_block(ground) == PathBlock::Honey {
-        malus = malus.max(8);
-    }
-    if !swims {
-        for neighbor in [
-            pos.offset(1, 0, 0),
-            pos.offset(-1, 0, 0),
-            pos.offset(0, 0, 1),
-            pos.offset(0, 0, -1),
-        ] {
-            let state = cache.get_block(neighbor);
-            if matches!(
-                path_block(state),
-                PathBlock::Hazard | PathBlock::Burning | PathBlock::Water
-            ) {
-                malus = malus.max(8);
-            }
-        }
-    }
-    Some(1 + malus)
-}
-
 fn mob_has_line_of_sight_cached(cache: &mut OwnedChunkReadCache, from: Vec3, to: Vec3) -> bool {
     from.distance_squared(to) <= 128.0 * 128.0
         && BlockCollisionTable::global().clear_ray(from, to, |block| cache.get_block(block))
@@ -673,16 +463,8 @@ fn mob_has_line_of_sight_cached(cache: &mut OwnedChunkReadCache, from: Vec3, to:
 // Retain capacity across ticks. Each search clears all terrain and path data.
 #[derive(Default)]
 pub(super) struct NavigationScratch {
-    cost_cache: HashMap<BlockPos, Option<i32>>,
-    heights: HashMap<BlockPos, Option<f64>>,
-    path_scratch: PathScratch,
+    nav_eval: NavEvalScratch,
     sensing: MobSensing,
-}
-
-struct PathSearchCtx<'a> {
-    cache: &'a mut OwnedChunkReadCache,
-    cost_cache: &'a mut HashMap<BlockPos, Option<i32>>,
-    heights: &'a mut HashMap<BlockPos, Option<f64>>,
 }
 
 impl ServerLevel {
@@ -1489,12 +1271,7 @@ impl ServerLevel {
 
         let mut dim_cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
         let mut scratch = std::mem::take(&mut self.navigation_scratch);
-        let NavigationScratch {
-            cost_cache,
-            heights,
-            path_scratch,
-            sensing,
-        } = &mut scratch;
+        let NavigationScratch { nav_eval, sensing } = &mut scratch;
         let mut dim_id = String::new();
 
         self.path_queue.begin(self.ai_budget.max_path_searches);
@@ -1617,7 +1394,10 @@ impl ServerLevel {
                     follow_range,
                     *collider,
                     tf.position,
-                    nav.repath_cooldown == 0 || nav.path_index >= nav.path.len(),
+                    nav.repath_cooldown == 0
+                        || nav.path_index >= nav.path.len()
+                        || (nav.delayed_recompute
+                            && self.current_tick.saturating_sub(nav.last_recompute_tick) > 20),
                     burning,
                     !nav.opened_doors.is_empty(),
                     combat.hurt_by_target,
@@ -1778,7 +1558,6 @@ impl ServerLevel {
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
             let range = follow_range;
-            let path_radius = range as i32 + 2;
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
 
@@ -2250,135 +2029,116 @@ impl ServerLevel {
                         skip_navigation = true;
                     }
                 } else if needs_repath {
-                    let start_block = navigation_node(mob_pos, nav_kind);
-                    let goal_block = navigation_node(target_pos, nav_kind);
-                    cost_cache.clear();
-                    heights.clear();
-                    // Mid-jump or straddling a ledge, the block under the node center
-                    // may be air even though part of the actual collider has support.
-                    if matches!(
-                        nav_kind,
-                        NavigationKind::Ground | NavigationKind::Amphibious
-                    ) {
-                        heights.insert(start_block, Some(mob_pos.y));
-                    }
-                    let max_fall = self
+                    let failure_backed_off = self
                         .entities
-                        .query_handle::<&LivingStats>(mob_handle)
+                        .query_handle::<&MobNavigation>(mob_handle)
                         .get()
                         .ok()
-                        .map(|living| {
-                            max_mob_fall_distance(
-                                mob_kind,
-                                living.health,
-                                living.max_health,
-                                self.level_data.difficulty,
-                                true,
-                            )
-                        })
-                        .unwrap_or(3);
-                    let vertical_limit = max_fall.max(5) + 2;
-                    let cache = dim_cache.for_dim(&dim_id);
-                    let on_rail =
-                        [start_block, start_block.offset(0, -1, 0)]
-                            .into_iter()
-                            .any(|p| {
-                                BlockPathTypeTable::global().type_id(cache.get_block(p))
-                                    == path_type::RAIL
-                            });
-                    let mut search_ctx = PathSearchCtx {
-                        cache,
-                        cost_cache,
-                        heights,
-                    };
-                    let path_start = self.profile.start_path();
-                    let path = find_path_with_context(
-                        start_block,
-                        goal_block,
-                        512,
-                        &mut search_ctx,
-                        path_scratch,
-                        |ctx, p| {
-                            if (p.x - start_block.x).abs() > path_radius
-                                || (p.z - start_block.z).abs() > path_radius
-                                || (p.y - start_block.y).abs() > vertical_limit
-                            {
-                                return None;
+                        .is_some_and(|nav| {
+                            nav.pathfind_failures > 10
+                                && nav.path.is_empty()
+                                && self.current_tick < nav.last_failure_tick.saturating_add(40)
+                        });
+                    if failure_backed_off {
+                        skip_navigation = active_waypoint.is_none();
+                    } else {
+                        let goal_block = navigation_node(target_pos, nav_kind);
+                        let max_fall = self
+                            .entities
+                            .query_handle::<&LivingStats>(mob_handle)
+                            .get()
+                            .ok()
+                            .map(|living| {
+                                max_mob_fall_distance(
+                                    mob_kind,
+                                    living.health,
+                                    living.max_health,
+                                    self.level_data.difficulty,
+                                    true,
+                                )
+                            })
+                            .unwrap_or(3);
+                        let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
+                        let avoid_sun = mob_avoids_sun(mob_kind)
+                            && is_daytime
+                            && !self.level_data.raining
+                            && dim_id == DIM_OVERWORLD;
+                        let cache = dim_cache.for_dim(&dim_id);
+                        let in_water = crate::entity::physics::body_fluid(
+                            collider.bounding_box(mob_pos),
+                            |p| cache.get_block(p),
+                        )
+                        .water();
+                        let eval_cfg = PathEvalConfig::new(
+                            mob_kind,
+                            collider,
+                            mob_pos,
+                            on_ground,
+                            in_water,
+                            follow_range,
+                            max_fall,
+                            sea_level,
+                            avoid_sun,
+                            0,
+                        );
+                        let path_start = self.profile.start_path();
+                        let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
+                        self.profile.end_path(path_start);
+                        if let Some(paper_path) = path
+                            && let Some(nav) = self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            // Strip leading start node so nav.path[0] is the next waypoint to move to.
+                            let skip_first = usize::from(
+                                paper_path.nodes.len() > 1
+                                    || paper_path.nodes.first().is_some_and(|n| {
+                                        n.pos == navigation_node(mob_pos, nav_kind)
+                                            || n.pos == mob_pos.block_pos()
+                                    }),
+                            );
+                            nav.path.clear();
+                            nav.path_types.clear();
+                            for node in paper_path.nodes.iter().skip(skip_first) {
+                                nav.path.push(node.pos);
+                                nav.path_types.push(node.path_type);
                             }
-                            if let Some(&cached) = ctx.cost_cache.get(&p) {
-                                return cached;
+                            nav.path_index = 0;
+                            nav.target_pos = Some(paper_path.target);
+                            nav.path_reached = paper_path.reached;
+                            nav.delayed_recompute = false;
+                            nav.last_recompute_tick = self.current_tick;
+                            if nav_kind == NavigationKind::Climber {
+                                nav.climb_target = Some(goal_block);
                             }
-                            let cost =
-                                mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
-                            ctx.cost_cache.insert(p, cost);
-                            cost
-                        },
-                        |ctx, current, out| {
-                            nav_kind.neighbors(current, out);
-                            if matches!(nav_kind, NavigationKind::Ground | NavigationKind::Climber)
-                                && max_fall > 3
-                            {
-                                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                                    for fall in 4..=max_fall {
-                                        let next = current.offset(dx, -fall, dz);
-                                        if mob_node_y_memoized(
-                                            ctx.cache,
-                                            body_spec,
-                                            next,
-                                            ctx.heights,
-                                        )
-                                        .is_some()
-                                        {
-                                            out.push(next);
-                                            break;
-                                        }
-                                    }
-                                }
+                            if !nav.path.is_empty() {
+                                nav.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
+                                nav.pathfind_failures = 0;
+                                nav.last_failure_tick = 0;
+                            } else {
+                                nav.repath_cooldown = 10;
+                                nav.pathfind_failures = nav.pathfind_failures.saturating_add(1);
+                                nav.last_failure_tick = self.current_tick;
+                                nav.reset_navigation_progress();
                             }
-                            if matches!(nav_kind, NavigationKind::Air | NavigationKind::Water) {
-                                out.retain(|&next| {
-                                    mob_transition_clear_cached(
-                                        ctx.cache,
-                                        body_spec,
-                                        current,
-                                        next,
-                                        ctx.heights,
-                                    )
-                                });
-                            } else if matches!(
-                                nav_kind,
-                                NavigationKind::Ground | NavigationKind::Climber
-                            ) {
-                                out.retain(|&next| {
-                                    mob_ground_edge_clear_cached(
-                                        ctx.cache,
-                                        body_spec,
-                                        current,
-                                        next,
-                                        max_fall,
-                                        ctx.heights,
-                                    )
-                                });
-                            }
-                        },
-                    );
-                    self.profile.end_path(path_start);
-                    if let Some(path) = path
-                        && let Some(nav) = self
+                        } else if let Some(nav) = self
                             .entities
                             .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                    {
-                        nav.path = path;
-                        nav.path_index = 0;
-                        nav.repath_cooldown = 10 + (mob_id.unsigned_abs() as u16 % 5);
-                    } else if let Some(nav) = self
-                        .entities
-                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                    {
-                        nav.path.clear();
-                        nav.path_index = 0;
-                        nav.repath_cooldown = 10;
-                        nav.reset_navigation_progress();
+                        {
+                            nav.path.clear();
+                            nav.path_types.clear();
+                            nav.path_index = 0;
+                            nav.path_reached = false;
+                            nav.delayed_recompute = false;
+                            nav.last_recompute_tick = self.current_tick;
+                            if nav_kind == NavigationKind::Climber {
+                                nav.climb_target = Some(goal_block);
+                            }
+                            nav.repath_cooldown = 10;
+                            nav.pathfind_failures = nav.pathfind_failures.saturating_add(1);
+                            nav.last_failure_tick = self.current_tick;
+                            nav.reset_navigation_progress();
+                        }
                     }
                 }
             } else if nearest.is_none() || combat_goal.is_none() {
@@ -2584,7 +2344,6 @@ impl ServerLevel {
                                 dim_cache.for_dim(&dim_id),
                                 body_spec,
                                 navigation_node(probe, nav_kind),
-                                None,
                             )
                             .is_some()
                             {
@@ -2633,12 +2392,9 @@ impl ServerLevel {
                                 });
                             }
                         }
-                        if let Some(feet_state) = mob_can_occupy_feet_cached(
-                            dim_cache.for_dim(&dim_id),
-                            body_spec,
-                            wp,
-                            None,
-                        ) {
+                        if let Some(feet_state) =
+                            mob_can_occupy_feet_cached(dim_cache.for_dim(&dim_id), body_spec, wp)
+                        {
                             water_landing = path_block(feet_state) == PathBlock::Water;
                             let stuck = self
                                 .entities
@@ -2646,46 +2402,100 @@ impl ServerLevel {
                                 .is_some_and(|nav| {
                                     nav.navigation_stuck(mob_pos, mob_kind.move_speed(), wp)
                                 });
-                            if !stuck
-                                && let Some(wp_pos) = {
-                                    let cache = dim_cache.for_dim(&dim_id);
-                                    mob_node_y_cached(cache, body_spec, wp).map(|y| {
-                                        let mut center =
-                                            mob_node_center_cached(cache, body_spec, wp);
-                                        center.y = y;
+                            if !stuck {
+                                let bb_width = collider.half_width * 2.0;
+                                let cache = dim_cache.for_dim(&dim_id);
+                                let node_target_pos =
+                                    |cache: &mut OwnedChunkReadCache, node: BlockPos| -> Vec3 {
+                                        let mut center = if nav_kind == NavigationKind::Climber {
+                                            mob_node_center_cached(cache, body_spec, node)
+                                        } else {
+                                            PaperPath::entity_pos_at_node(bb_width, node)
+                                        };
+                                        center.y = match nav_kind {
+                                            NavigationKind::Water | NavigationKind::Air => {
+                                                f64::from(node.y)
+                                            }
+                                            NavigationKind::Amphibious
+                                                if path_block(cache.get_block(node))
+                                                    == PathBlock::Water =>
+                                            {
+                                                f64::from(node.y)
+                                            }
+                                            _ => {
+                                                if cache.get_block(node.offset(0, -1, 0)) == 0 {
+                                                    f64::from(node.y)
+                                                } else {
+                                                    get_floor_level_static(cache, node)
+                                                }
+                                            }
+                                        };
                                         center
+                                    };
+                                let in_fluid_now = crate::entity::physics::body_fluid(
+                                    collider.bounding_box(mob_pos),
+                                    |p| cache.get_block(p),
+                                ) != crate::entity::physics::Fluid::Dry;
+                                let is_passenger = self
+                                    .entities
+                                    .get_comp::<MobMount>(mob_id)
+                                    .is_some_and(|m| m.vehicle_id.is_some());
+                                let wp_pos = node_target_pos(cache, wp);
+                                let (wp_pt, next_wp) = self
+                                    .entities
+                                    .get_comp::<MobNavigation>(mob_id)
+                                    .map(|nav| {
+                                        (
+                                            nav.path_types
+                                                .get(nav.path_index)
+                                                .copied()
+                                                .unwrap_or(path_type::WALKABLE),
+                                            nav.path.get(nav.path_index + 1).copied(),
+                                        )
                                     })
-                                }
-                            {
-                                let dx = wp_pos.x - mob_pos.x;
-                                let dy = wp_pos.y - mob_pos.y;
-                                let dz = wp_pos.z - mob_pos.z;
-                                let grounded_nav = nav_kind == NavigationKind::Ground
-                                    || (nav_kind == NavigationKind::Amphibious
-                                        && !crate::entity::physics::is_water(
-                                            dim_cache
-                                                .for_dim(&dim_id)
-                                                .get_block(mob_pos.block_pos()),
-                                        ));
-                                let horiz = dx.hypot(dz);
-                                let dist = if grounded_nav { horiz } else { horiz.hypot(dy) };
-                                let speed = mob_kind.move_speed() * nav_speed_modifier;
-                                if dist <= (speed * 0.5).max(0.2)
-                                    && (!grounded_nav || dy.abs() <= 0.5)
-                                {
+                                    .unwrap_or((path_type::WALKABLE, None));
+                                let next_center = next_wp.map(|n| node_target_pos(cache, n));
+                                let can_update = can_update_path(
+                                    nav_kind,
+                                    mob_kind,
+                                    on_ground,
+                                    in_fluid_now,
+                                    is_passenger,
+                                );
+                                let advanced = if can_update {
+                                    should_advance_waypoint(
+                                        nav_kind,
+                                        bb_width,
+                                        mob_pos,
+                                        wp_pos,
+                                        wp_pt,
+                                        next_center,
+                                    )
+                                } else {
+                                    mob_pos.y > wp_pos.y
+                                        && !on_ground
+                                        && mob_pos.x.floor() == wp_pos.x.floor()
+                                        && mob_pos.z.floor() == wp_pos.z.floor()
+                                };
+                                let steer_pos = if advanced {
                                     if let Some(nav) = self
                                         .entities
                                         .query_handle_mut::<&mut MobNavigation>(mob_handle)
                                     {
                                         nav.path_index += 1;
                                     }
-                                } else if let Some(controls) = self
-                                    .entities
-                                    .query_handle_mut::<&mut MobControls>(mob_handle)
+                                    next_center
+                                } else {
+                                    Some(wp_pos)
+                                };
+                                if let Some(target_wp) = steer_pos
+                                    && let Some(controls) = self
+                                        .entities
+                                        .query_handle_mut::<&mut MobControls>(mob_handle)
                                 {
                                     controls
                                         .move_control
-                                        .set_wanted_position(wp_pos, nav_speed_modifier);
+                                        .set_wanted_position(target_wp, nav_speed_modifier);
                                 }
                             }
                         } else if let Some(nav) = self
@@ -2693,10 +2503,45 @@ impl ServerLevel {
                             .query_handle_mut::<&mut MobNavigation>(mob_handle)
                         {
                             nav.path.clear();
+                            nav.path_types.clear();
                             nav.path_index = 0;
                             nav.repath_cooldown = 0;
                             nav.reset_navigation_progress();
                         }
+                    }
+                } else if nav_kind == NavigationKind::Climber
+                    && let Some(climb) = self
+                        .entities
+                        .get_comp::<MobNavigation>(mob_id)
+                        .and_then(|nav| nav.climb_target)
+                {
+                    // Paper WallClimberNavigation.tick(): when path is done, climb straight
+                    // toward pathToPosition until within bbWidth.
+                    let bb_width = collider.half_width * 2.0;
+                    let climb_center = Vec3::new(
+                        f64::from(climb.x) + 0.5,
+                        f64::from(climb.y),
+                        f64::from(climb.z) + 0.5,
+                    );
+                    let horiz_close =
+                        (mob_pos.x - climb_center.x).hypot(mob_pos.z - climb_center.z) < bb_width;
+                    let reached_climb = mob_pos.distance_squared(climb_center)
+                        < bb_width * bb_width
+                        || (mob_pos.y > f64::from(climb.y) && horiz_close);
+                    if reached_climb {
+                        if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.climb_target = None;
+                        }
+                    } else if let Some(controls) = self
+                        .entities
+                        .query_handle_mut::<&mut MobControls>(mob_handle)
+                    {
+                        controls
+                            .move_control
+                            .set_wanted_position(climb_center, nav_speed_modifier);
                     }
                 } else if let Some((target_pos, speed_mult)) = self
                     .entities
@@ -2724,7 +2569,6 @@ impl ServerLevel {
                             dim_cache.for_dim(&dim_id),
                             body_spec,
                             navigation_node(probe, nav_kind),
-                            None,
                         )
                         .is_some()
                         {
@@ -2886,7 +2730,7 @@ impl ServerLevel {
                     on_ground,
                     in_fluid,
                     mob_kind.move_speed(),
-                    0.6,
+                    mob_max_up_step(mob_kind),
                     bb_width,
                     ground_mode,
                     water_landing,
@@ -2899,7 +2743,6 @@ impl ServerLevel {
                             cache,
                             body_spec,
                             navigation_node(step, nav_kind),
-                            None,
                         )
                         .is_some()
                             && mob_body_clear_at_cached(cache, body_spec, step)
@@ -3460,10 +3303,36 @@ impl ServerLevel {
         true
     }
 
+    /// Paper `ServerLevel.sendBlockUpdated` -> `PathNavigation.shouldRecomputePath`: marks
+    /// navigating mobs whose active path region intersects a collision-changing block edit.
+    pub(super) fn notify_block_changed_for_navigation(
+        &mut self,
+        dim_id: &str,
+        pos: BlockPos,
+        old_state: u32,
+        new_state: u32,
+    ) {
+        if old_state == new_state {
+            return;
+        }
+        let shapes = BlockCollisionTable::global();
+        if shapes.boxes(old_state) == shapes.boxes(new_state) {
+            return;
+        }
+        for (ident, tf, nav) in self
+            .entities
+            .query_mut::<(&EntityIdentity, &Transform, &mut MobNavigation)>()
+        {
+            if ident.dimension == dim_id && nav.should_recompute_path(tf.position, pos) {
+                nav.delayed_recompute = true;
+            }
+        }
+    }
+
     /// Paper `TargetGoal.canAttack` reachability probe (`mustReach == true`) backed by
-    /// the mob's `TargetReachCache` and A* pathfinder.
+    /// the mob's `TargetReachCache` and Paper `PathFinder`.
     pub fn mob_can_reach_target(&mut self, mob_id: EntityId, target_id: EntityId) -> bool {
-        let Some((dim_id, mob_kind, mob_pos, collider, follow_range, max_fall)) = self
+        let Some((dim_id, mob_kind, mob_pos, on_ground, collider, follow_range, max_fall)) = self
             .entities
             .query_one::<(
                 &EntityIdentity,
@@ -3479,6 +3348,7 @@ impl ServerLevel {
                     ident.dimension.clone(),
                     core.mob_kind,
                     tf.position,
+                    tf.on_ground,
                     *col,
                     core.follow_range,
                     max_mob_fall_distance(
@@ -3519,78 +3389,32 @@ impl ServerLevel {
         let mut dim_cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
         let mut scratch = std::mem::take(&mut self.navigation_scratch);
         let nav_kind = navigation_kind(mob_kind);
-        let body_spec = NavigationBody {
-            kind: mob_kind,
-            collider,
-        };
+        let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
         let target_block = target_pos.block_pos();
         let reachable = reach_cache.check(
             || target_random.next_u32_bounded(5),
             || {
-                let start_block = navigation_node(mob_pos, nav_kind);
                 let goal_block = navigation_node(target_pos, nav_kind);
-                if start_block == goal_block {
-                    return Some(start_block);
-                }
-                let path_radius = follow_range as i32 + 2;
-                let vertical_limit = max_fall.max(5) + 2;
-                scratch.cost_cache.clear();
-                scratch.heights.clear();
-                if matches!(
-                    nav_kind,
-                    NavigationKind::Ground | NavigationKind::Amphibious
-                ) {
-                    scratch.heights.insert(start_block, Some(mob_pos.y));
-                }
                 let cache = dim_cache.for_dim(&dim_id);
-                let on_rail = [start_block, start_block.offset(0, -1, 0)]
-                    .into_iter()
-                    .any(|p| {
-                        BlockPathTypeTable::global().type_id(cache.get_block(p)) == path_type::RAIL
-                    });
-                let mut search_ctx = PathSearchCtx {
-                    cache,
-                    cost_cache: &mut scratch.cost_cache,
-                    heights: &mut scratch.heights,
-                };
-                find_path_with_context(
-                    start_block,
-                    goal_block,
-                    512,
-                    &mut search_ctx,
-                    &mut scratch.path_scratch,
-                    |ctx, p| {
-                        if (p.x - start_block.x).abs() > path_radius
-                            || (p.z - start_block.z).abs() > path_radius
-                            || (p.y - start_block.y).abs() > vertical_limit
-                        {
-                            return None;
-                        }
-                        if let Some(&cached) = ctx.cost_cache.get(&p) {
-                            return cached;
-                        }
-                        let cost =
-                            mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
-                        ctx.cost_cache.insert(p, cost);
-                        cost
-                    },
-                    |ctx, current, out| {
-                        nav_kind.neighbors(current, out);
-                        if matches!(nav_kind, NavigationKind::Ground | NavigationKind::Climber) {
-                            out.retain(|&next| {
-                                mob_ground_edge_clear_cached(
-                                    ctx.cache,
-                                    body_spec,
-                                    current,
-                                    next,
-                                    max_fall,
-                                    ctx.heights,
-                                )
-                            });
-                        }
-                    },
-                )
-                .and_then(|path| path.last().copied())
+                let in_water =
+                    crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
+                        cache.get_block(p)
+                    })
+                    .water();
+                let cfg = PathEvalConfig::new(
+                    mob_kind,
+                    collider,
+                    mob_pos,
+                    on_ground,
+                    in_water,
+                    follow_range,
+                    max_fall,
+                    sea_level,
+                    false,
+                    0,
+                );
+                create_mob_path(cache, cfg, goal_block, &mut scratch.nav_eval)
+                    .and_then(|path| path.end_pos())
             },
             target_block,
         );
@@ -4959,37 +4783,31 @@ mod navigation_tests {
     }
 
     #[test]
-    fn species_use_distinct_navigation_neighbors() {
-        let center = BlockPos::new(0, 64, 0);
-        let mut nodes = Vec::new();
+    fn species_use_distinct_navigation_kinds() {
         assert_eq!(navigation_kind(MobKind::Zombie), NavigationKind::Ground);
-        NavigationKind::Ground.neighbors(center, &mut nodes);
-        assert!(!nodes.contains(&center.offset(0, 1, 0)));
-
-        nodes.clear();
         assert_eq!(navigation_kind(MobKind::Guardian), NavigationKind::Water);
-        NavigationKind::Water.neighbors(center, &mut nodes);
-        assert!(nodes.contains(&center.offset(0, 1, 0)));
-        assert!(nodes.contains(&center.offset(1, 1, 1)));
-
-        nodes.clear();
+        assert_eq!(
+            navigation_kind(MobKind::by_name("minecraft:dolphin").unwrap()),
+            NavigationKind::Water
+        );
         assert_eq!(navigation_kind(MobKind::Phantom), NavigationKind::Air);
-        NavigationKind::Air.neighbors(center, &mut nodes);
-        assert!(nodes.contains(&center.offset(1, 1, 1)));
-
-        nodes.clear();
+        assert_eq!(
+            navigation_kind(MobKind::by_name("minecraft:bee").unwrap()),
+            NavigationKind::Air
+        );
         assert_eq!(
             navigation_kind(MobKind::Drowned),
             NavigationKind::Amphibious
         );
-        NavigationKind::Amphibious.neighbors(center, &mut nodes);
-        assert!(nodes.contains(&center.offset(0, 1, 0)));
-        assert!(!nodes.contains(&center.offset(1, 1, 1)));
-
-        nodes.clear();
+        assert_eq!(
+            navigation_kind(MobKind::by_name("minecraft:axolotl").unwrap()),
+            NavigationKind::Amphibious
+        );
         assert_eq!(navigation_kind(MobKind::Spider), NavigationKind::Climber);
-        NavigationKind::Climber.neighbors(center, &mut nodes);
-        assert!(nodes.contains(&center.offset(0, 1, 0)));
+        assert_eq!(
+            navigation_kind(MobKind::by_name("minecraft:cave_spider").unwrap()),
+            NavigationKind::Climber
+        );
     }
     use crate::world::{ChunkManager, SuperflatGenerator};
     use std::sync::Arc;
@@ -5024,23 +4842,25 @@ mod navigation_tests {
         let pos = Vec3::new(3.5, -47.5, 3.5);
         let node = navigation_node(pos, NavigationKind::Ground);
         for kind in [MobKind::Skeleton, MobKind::Cow] {
-            assert!(
-                mob_can_occupy_feet_cached(&mut cache, body(kind, false), node, None).is_some()
-            );
+            assert!(mob_can_occupy_feet_cached(&mut cache, body(kind, false), node).is_some());
         }
         let tunnel = BlockPos::new(6, -48, 3);
+        let mut scratch = NavEvalScratch::default();
         for baby in [true, false] {
-            assert_eq!(
-                mob_path_cost_cached(
-                    &mut cache,
-                    body(MobKind::Zombie, baby),
-                    tunnel,
-                    false,
-                    &mut HashMap::new()
-                )
-                .is_some(),
-                baby
+            let cfg = PathEvalConfig::new(
+                MobKind::Zombie,
+                Collider::for_mob(MobKind::Zombie, baby),
+                Vec3::new(5.5, -48.0, 3.5),
+                true,
+                false,
+                16.0,
+                3,
+                63,
+                false,
+                0,
             );
+            let path = create_mob_path(&mut cache, cfg, tunnel, &mut scratch).unwrap();
+            assert_eq!(path.reached, baby, "baby={baby}, path={:?}", path.nodes);
         }
     }
 }

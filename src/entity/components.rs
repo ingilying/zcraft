@@ -446,9 +446,24 @@ pub struct MoveIntent {
 #[derive(Debug, Clone, Default)]
 pub struct MobNavigation {
     pub path: Vec<BlockPos>,
+    /// Paper `PathType` parallel to `path` (drives `canCutCorner` and hazard checks).
+    pub path_types: Vec<u8>,
     pub path_index: usize,
     pub repath_cooldown: u16,
-    /// Runtime progress check for Paper's 100-tick stuck detection.
+    /// Target block this path was planned for (`PathNavigation.targetPos`).
+    pub target_pos: Option<BlockPos>,
+    /// Whether the active path reached its target (`Path.isReached`) vs partial fallback.
+    pub path_reached: bool,
+    /// `WallClimberNavigation.pathToPosition`: direct climb target when no ground path exists.
+    pub climb_target: Option<BlockPos>,
+    /// `PathNavigation.hasDelayedRecomputation` / `timeLastRecompute` (20-tick cooldown).
+    pub delayed_recompute: bool,
+    pub last_recompute_tick: u64,
+    /// Paper `PathNavigation` consecutive failure backoff (`>10` failures -> 40-tick pause).
+    pub pathfind_failures: u16,
+    pub last_failure_tick: u64,
+    /// Runtime progress check for Paper's 100-tick stuck detection (`PathNavigation.isStuck`).
+    pub is_stuck: bool,
     pub stuck_check_pos: Option<Vec3>,
     pub stuck_check_ticks: u16,
     pub timeout_node: Option<BlockPos>,
@@ -466,14 +481,45 @@ pub struct MobNavigation {
 impl MobNavigation {
     pub(crate) fn stop(&mut self) {
         self.path.clear();
+        self.path_types.clear();
         self.path_index = 0;
         self.repath_cooldown = 0;
+        self.target_pos = None;
+        self.path_reached = false;
+        self.climb_target = None;
+        self.delayed_recompute = false;
         self.direct_move = None;
         self.reset_navigation_progress();
     }
 
     pub(crate) fn is_done(&self) -> bool {
-        self.path_index >= self.path.len() && self.direct_move.is_none()
+        self.path_index >= self.path.len()
+            && self.direct_move.is_none()
+            && self.climb_target.is_none()
+    }
+
+    /// Paper `PathNavigation.shouldRecomputePath(BlockPos)`: checks whether a block edit sits
+    /// within the midpoint sphere covering the remaining nodes of the active path.
+    pub fn should_recompute_path(&self, mob_pos: Vec3, changed: BlockPos) -> bool {
+        if self.delayed_recompute || self.path.is_empty() || self.path_index >= self.path.len() {
+            return false;
+        }
+        let Some(&end) = self.path.last() else {
+            return false;
+        };
+        let remaining = (self.path.len() - self.path_index) as f64;
+        let mid = Vec3::new(
+            (f64::from(end.x) + mob_pos.x) * 0.5,
+            (f64::from(end.y) + mob_pos.y) * 0.5,
+            (f64::from(end.z) + mob_pos.z) * 0.5,
+        );
+        Vec3::new(
+            f64::from(changed.x) + 0.5,
+            f64::from(changed.y) + 0.5,
+            f64::from(changed.z) + 0.5,
+        )
+        .distance_squared(mid)
+            < remaining * remaining
     }
 
     pub fn navigation_stuck(&mut self, pos: Vec3, speed: f64, waypoint: BlockPos) -> bool {
@@ -496,14 +542,19 @@ impl MobNavigation {
             f64::INFINITY
         };
         let timed_out = f64::from(self.timeout_ticks) > timeout_limit;
-        let stalled = self.stuck_check_ticks > 100
-            && pos.distance_squared(anchor) < (speed.min(1.0).powi(2) * 25.0).powi(2);
+        // Paper PathNavigation.doStuckDetection: effectiveSpeed = speed >= 1 ? speed : speed*speed.
+        let effective_speed = if speed >= 1.0 { speed } else { speed * speed };
+        let threshold = effective_speed * 25.0;
+        let stalled =
+            self.stuck_check_ticks > 100 && pos.distance_squared(anchor) < threshold * threshold;
         if self.stuck_check_ticks > 100 {
             self.stuck_check_ticks = 0;
             self.stuck_check_pos = Some(pos);
+            self.is_stuck = stalled;
         }
         if stalled || timed_out {
             self.path.clear();
+            self.path_types.clear();
             self.path_index = 0;
             self.repath_cooldown = 0;
             self.timeout_node = None;
@@ -514,6 +565,7 @@ impl MobNavigation {
     }
 
     pub fn reset_navigation_progress(&mut self) {
+        self.is_stuck = false;
         self.stuck_check_pos = None;
         self.stuck_check_ticks = 0;
         self.timeout_node = None;
