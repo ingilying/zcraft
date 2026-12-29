@@ -455,6 +455,8 @@ pub struct MobNavigation {
     pub timeout_ticks: u16,
     /// Doors opened while following a path; closed after the mob passes through.
     pub opened_doors: Vec<DoorVisit>,
+    /// Bitmask of registration slots dynamically removed on this mob (`removeGoal` / `removeFreeWill`).
+    pub(crate) removed_goal_slots: u16,
 }
 
 impl MobNavigation {

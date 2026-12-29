@@ -403,9 +403,33 @@ impl ServerLevel {
 
     /// Returns whether a mob's goal selector is currently running `goal`.
     pub fn mob_is_goal_running(&self, id: EntityId, goal: MobGoal) -> bool {
+        self.entities.get_comp::<MobCore>(id).is_some_and(|m| {
+            m.goal_selector
+                .is_running_in(crate::entity::ai::mob_goal_definitions(m.mob_kind), goal)
+        })
+    }
+
+    /// Returns whether a mob's goal selector is currently running registration `slot`.
+    pub fn mob_is_goal_slot_running(&self, id: EntityId, slot: u8) -> bool {
         self.entities
             .get_comp::<MobCore>(id)
-            .is_some_and(|m| m.goal_selector.is_running(goal))
+            .is_some_and(|m| m.goal_selector.is_slot_running(slot))
+    }
+
+    /// Dynamically removes all registrations of `goal` on `id` (`GoalSelector.removeGoal`).
+    /// If running, stops each registration once and clears residual navigation/movement state.
+    pub fn remove_mob_goal(&mut self, id: EntityId, goal: MobGoal) -> bool {
+        self.remove_mob_goal_internal(id, goal)
+    }
+
+    /// Restores dynamically removed action goals on `id` so future selector passes see them again.
+    pub fn restore_mob_goals(&mut self, id: EntityId) -> bool {
+        if let Some(nav) = self.entities.query_one_mut::<&mut MobNavigation>(id) {
+            nav.removed_goal_slots = 0;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns the bitmask of disabled `GOAL_*` control flags on a mob's `GoalSelector`.

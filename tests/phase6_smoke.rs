@@ -2850,3 +2850,115 @@ async fn pinned_follow_range_controls_zombie_player_acquisition() {
         Some(Some(1))
     );
 }
+
+#[tokio::test]
+async fn dynamic_goal_removal_stops_once_and_clears_residual_inputs() {
+    use zcraft::entity::{MoveIntent, SkeletonRangedState};
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_stroll_starts = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, -48.0, 8.5), None, None, true);
+
+    // 1. Removing MeleeChase from an actively chasing zombie clears its path, MoveIntent, and aggressive flag.
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, zombie, 1).await;
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    assert!(!level.mob_path(zombie).unwrap().is_empty());
+    assert!(level.mob_is_aggressive(zombie) == Some(true));
+
+    assert!(level.remove_mob_goal(zombie, MobGoal::MeleeChase));
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    assert!(level.mob_path(zombie).unwrap().is_empty());
+    assert_eq!(
+        level
+            .entities
+            .get_comp::<MoveIntent>(zombie)
+            .unwrap()
+            .velocity,
+        Vec3::ZERO
+    );
+    assert_eq!(level.mob_is_aggressive(zombie), Some(false));
+
+    // Subsequent ticks do not restart the removed goal until restored.
+    for _ in 0..4 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    }
+    assert!(level.restore_mob_goals(zombie));
+    for _ in 0..4 {
+        level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::MeleeChase) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    level.remove_entity(zombie);
+
+    // 2. Removing CreeperSwell mid-swell resets swell_dir to -1 immediately.
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(9.0, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, creeper, 1).await;
+    for _ in 0..4 {
+        level.tick().await;
+        if level.mob_is_goal_running(creeper, MobGoal::CreeperSwell) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(creeper, MobGoal::CreeperSwell));
+    assert_eq!(level.mob_creeper_state(creeper).unwrap().1, 1);
+    assert!(level.remove_mob_goal(creeper, MobGoal::CreeperSwell));
+    assert!(!level.mob_is_goal_running(creeper, MobGoal::CreeperSwell));
+    assert_eq!(level.mob_creeper_state(creeper).unwrap().1, -1);
+    level.remove_entity(creeper);
+
+    // 3. Skeleton bow->sword swap mid-draw immediately clears bow draw/see/strafe ticks and MoveIntent.
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, skeleton, 1).await;
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    let ranged_before = *level
+        .entities
+        .get_comp::<SkeletonRangedState>(skeleton)
+        .unwrap();
+    assert!(ranged_before.bow_draw_ticks > 0 || ranged_before.bow_see_ticks > 0);
+    assert!(level.set_mob_main_hand(
+        skeleton,
+        ItemStack::from_name("minecraft:stone_sword", 1).unwrap()
+    ));
+    assert!(!level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    let ranged_after = *level
+        .entities
+        .get_comp::<SkeletonRangedState>(skeleton)
+        .unwrap();
+    assert_eq!(ranged_after.bow_draw_ticks, 0);
+    assert_eq!(ranged_after.bow_see_ticks, 0);
+    assert_eq!(ranged_after.bow_strafe_ticks, 0);
+    assert_eq!(
+        level
+            .entities
+            .get_comp::<MoveIntent>(skeleton)
+            .unwrap()
+            .velocity,
+        Vec3::ZERO
+    );
+}
