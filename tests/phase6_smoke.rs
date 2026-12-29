@@ -1776,6 +1776,7 @@ async fn target_memory_resets_on_sight_and_expires_after_thirty_failed_checks() 
         .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
         .unwrap();
     level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    let spawn_tick = level.current_tick;
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
         .unwrap();
@@ -1798,19 +1799,21 @@ async fn target_memory_resets_on_sight_and_expires_after_thirty_failed_checks() 
         "sight must reset the unseen counter"
     );
     level.set_world_block(wall, glass).await;
-    let mut retained = 0;
-    while level.mob_target(zombie) == Some(Some(1)) {
+    // Acquisition can happen on either parity on the first AI tick. After
+    // the reset, count only full passes using age and entity ID.
+    let mut failed_checks = 0;
+    while failed_checks < 31 {
         level.tick().await;
-        retained += 1;
-        assert!(
-            retained <= ACQUIRE_TICK_BOUND,
-            "zombie never forgot the hidden target"
+        let age = level.current_tick - spawn_tick;
+        if age % 2 == (zombie as u64) % 2 {
+            failed_checks += 1;
+        }
+        assert_eq!(
+            level.mob_target(zombie),
+            Some((failed_checks <= 30).then_some(1)),
+            "unexpected target after {failed_checks} failed checks"
         );
     }
-    assert!(
-        retained >= 30,
-        "unseen memory must survive reducedTickDelay(60) failed checks, got {retained}"
-    );
 }
 
 #[tokio::test]
