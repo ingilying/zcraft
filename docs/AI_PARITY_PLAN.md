@@ -130,18 +130,25 @@
 ### A4 第二批　幼体跟亲和哞菇
 
 - [x] 牛、猪、鸡、羊、哞菇注册 [FollowParentGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FollowParentGoal.java)。按幼体碰撞箱水平扩展 8 格、垂直扩展 4 格查找同种成年个体。先选最近者，距离不足 3 格时不启动。续跟范围为 3 至 16 格，首次及之后每 5 次完整目标更新请求一次导航，搜索复用全局预算。
-- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5281) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5249)及[繁殖](../tests/phase6_smoke.rs#L2684)回归。
-- [ ] 跟亲不占控制标志。当前恐慌和引诱优先驱动移动，跟亲期间暂停随机漫步寻路。多目标同时写入导航的顺序、哞菇剪毛转换和专服轨迹仍待核验，清单保留 `approx`。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5384) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5249)及[繁殖](../tests/phase6_smoke.rs#L2684)回归。
+- [x] 跟亲不占控制标志（`mob_goal_flags = 0`）。当前恐慌和引诱优先驱动移动，跟亲期间暂停随机漫步寻路。多目标同时写入导航的顺序由[跟亲让位回归](../tests/phase6_smoke.rs#L5336)验证；哞菇剪毛转换为牛、掉落五朵蘑菇并由新实体清理目标由[剪毛转换回归](../tests/phase6_smoke.rs#L5281)验证。专服轨迹尚未接入，清单保留 `approx`。
 
 ### A4 第三批　注视、环顾和啃草
 
-- 八种生物接入 [LookAtPlayerGoal 和 RandomLookAroundGoal](../tests/phase6_smoke.rs#L5416)。注视只占 LOOK，随机环顾同时占 MOVE 和 LOOK，逐刻更新。使用种子、实体编号和刻数产生独立抽样，尚未复现 Paper 的全局抽样顺序。
-- [羊啃草](../tests/phase6_smoke.rs#L5467) 按完整选择器更新计时，啃草事件触发后重新核对食物。持久化 `mob_griefing`（默认开启），关闭时保留方块并恢复羊毛。补充剪毛和迟加入元数据，客户端动画仍需实测。
+- 八种生物接入 [LookAtPlayerGoal 和 RandomLookAroundGoal](../tests/phase6_smoke.rs#L5519)。注视只占 LOOK，随机环顾同时占 MOVE 和 LOOK，逐刻更新。使用种子、实体编号和刻数产生独立抽样，尚未复现 Paper 的全局抽样顺序。
+- [羊啃草](../tests/phase6_smoke.rs#L5570) 按完整选择器更新计时，啃草事件触发后重新核对食物。持久化 `mob_griefing`（默认开启），关闭时保留方块并恢复羊毛。补充剪毛和迟加入元数据，客户端动画仍需实测。
 
 ### A4 第四批　骷髅避光、避狼和幼海龟
 
-- [骷髅](../tests/phase6_smoke.rs#L5570) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。阴影采样、逃跑路线和头部装备分支尚未完成 Paper 对照。
-- [骷髅和僵尸](../tests/phase6_smoke.rs#L5527) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
+- [骷髅](../tests/phase6_smoke.rs#L5673) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。阴影采样、逃跑路线和头部装备分支尚未完成 Paper 对照。
+- [骷髅和僵尸](../tests/phase6_smoke.rs#L5630) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
+
+### A4 第五批　僵尸专用目标
+
+- 僵尸在困难难度、`mobGriefing` 和 `CanBreakDoors` 权限同时满足时破门，按 NBT 与实体类型配置难度过滤；[破门进度和广播回归](../tests/phase6_smoke.rs#L5745)覆盖权限、难度和配置列表负例。
+- `ZombieAttackTurtleEggGoal` 在 `mobGriefing` 与 `zombies-target-turtle-eggs` 允许时搜索、接近并踩碎海龟蛋；[海龟蛋规则回归](../tests/phase6_smoke.rs#L5833)覆盖禁用分支和距离要求。
+- `SpearUseGoal` 按长矛物品的蓄力/持续刻数与移速倍率切换近战，目标丢失或换装普通物品立即退出；[长矛切换回归](../tests/phase6_smoke.rs#L5886)。
+- `MoveThroughVillageGoal` 仅夜间寻找僵尸村庄已占用床位并暂停随机漫步；[夜间村庄回归](../tests/phase6_smoke.rs#L5924)。清单状态保留 `approx`。
 
 ### A4–A10　逐族接入
 
