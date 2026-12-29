@@ -32,6 +32,124 @@ def show_hooks(paths):
                 print(f"  {number}  {line.strip()}")
 
 
+CHAINS = {}
+MANIFEST = ROOT / "tests/fixtures/ai/goal_manifest.txt"
+MANIFEST_HEADER = "# mob\tselector\tpriority\tgoal\tsource\tstatus\tevidence"
+STATUS = re.compile(r"^(pending|absent|approx:\w+|pass:\w+)$")
+# Four-space members of the top-level class. Nested goals sit deeper and are
+# reported as `?` so they still show up in the manifest.
+MEMBER = re.compile(r"^    (?![}@ ]|return\b|if\b|for\b|while\b|switch\b|try\b|else\b)[^=;]*?\b(\w+)\s*\(")
+ADD_GOAL = re.compile(
+    r"\b(goalSelector|targetSelector)\s*\.addGoal\(\s*(-?\d+)\s*,\s*(?:new\s+([\w.]+)|this\.(\w+)|(\w+))"
+)
+
+
+def members(text):
+    """Yield (name, start, end) character spans for top-level class members with bodies."""
+    offset = 0
+    lines = text.splitlines(keepends=True)
+    starts = []
+    for line in lines:
+        match = MEMBER.match(line)
+        if match and not line.rstrip().endswith(";"):
+            starts.append((match[1], offset))
+        offset += len(line)
+    for name, start in starts:
+        brace = text.find("{", start)
+        semicolon = text.find(";", start)
+        if brace < 0 or 0 <= semicolon < brace and "(" not in text[start:semicolon]:
+            continue
+        depth, index = 0, brace
+        while index < len(text):
+            if text[index] == "{":
+                depth += 1
+            elif text[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            index += 1
+        yield name, start, index
+
+
+def goal_rows(name):
+    """Static addGoal registrations along the Mob ancestry. A subclass method that
+    does not call super hides the ancestors' registrations in that method."""
+    rows = []
+    hidden = set()
+    brain = None
+    for path in CHAINS[name]:
+        text = path.read_text()
+        spans = list(members(text))
+        if brain is None and re.search(r"\bBrain<\w+>\s+makeBrain\(", text):
+            brain = path.stem
+        seen = Counter()
+        for match in ADD_GOAL.finditer(text):
+            method = next((m for m, start, end in spans if start <= match.start() <= end), "?")
+            if method in hidden:
+                continue
+            selector = "goal" if match[1] == "goalSelector" else "target"
+            goal = (match[3] or match[4] or match[5]).split(".")[-1]
+            key = (selector, match[2], goal, method)
+            seen[key] += 1
+            if seen[key] > 1:
+                goal += f"#{seen[key]}"
+            line = text.count("\n", 0, match.start()) + 1
+            rows.append([name, selector, match[2], goal, f"{path.stem}.{method}:{line}"])
+        for method, start, end in spans:
+            if f"super.{method}(" not in text[start:end]:
+                hidden.add(method)
+    if brain:
+        rows.append([name, "brain", "-", "-", f"{brain}.makeBrain"])
+    if not rows:
+        rows.append([name, "none", "-", "-", CHAINS[name][0].stem])
+    return rows
+
+
+def row_key(cols):
+    return tuple(cols[:4]) + (cols[4].split(":", 1)[0],)
+
+
+def check_goal_manifest(write):
+    """Generated columns must match Paper. Status and evidence columns are maintained by hand."""
+    current = {}
+    custom = []
+    if MANIFEST.is_file():
+        for line in MANIFEST.read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            check(len(cols) == 7, f"Malformed manifest row {line}")
+            check(STATUS.match(cols[5]), f"Unknown manifest status {line}")
+            if cols[1] == "custom":
+                custom.append(cols)
+            else:
+                check(row_key(cols) not in current, f"Duplicate manifest row {line}")
+                current[row_key(cols)] = cols
+    generated = []
+    for name in sorted(CHAINS):
+        for cols in goal_rows(f"{name}"):
+            old = current.pop(row_key(cols), None)
+            generated.append(cols + (old[5:] if old else ["pending", "-"]))
+            check(write or old, f"Paper registration missing from manifest: {cols}")
+            check(write or old[4] == cols[4], f"Stale source line for {cols}")
+    check(write or not current, f"Manifest rows no longer in Paper: {sorted(current)}")
+    rows = sorted(generated + custom, key=lambda c: (c[0], c[1] == "custom"))
+    text = "\n".join([MANIFEST_HEADER] + ["\t".join(c) for c in rows]) + "\n"
+    if write:
+        MANIFEST.write_text(text)
+    check(MANIFEST.read_text() == text, "Goal manifest is not in canonical order")
+    sources = "".join(p.read_text() for d in ("src", "tests") for p in (ROOT / d).rglob("*.rs"))
+    tests = set(re.findall(r"\bfn (\w+)\(", sources))
+    for cols in rows:
+        evidence = cols[6]
+        check(evidence == "-" or evidence.startswith("test:") and evidence[5:] in tests,
+              f"Unknown evidence {cols}")
+        check(not cols[5].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")
+        check(cols[1] != "custom" or cols[5] != "pending", f"Custom row needs a Rust goal {cols}")
+    statuses = Counter(c[5].split(":")[0] for c in rows)
+    print(f"Goal manifest verified ({len(rows)} rows: {dict(sorted(statuses.items()))})")
+
+
 def paper_mobs(inspect):
     check((ENTITY / "EntityTypes.java").is_file(), "Run ./gradlew applyPatches in Paper first")
     ids = dict(re.findall(r'(\w+) = create\("(\w+)"\)', (ENTITY / "EntityTypeIds.java").read_text()))
@@ -66,6 +184,7 @@ def paper_mobs(inspect):
             check(name not in mobs, f"Duplicate mob {name}")
             check(f"{chain[0]}::new" in builder, f"Review changed factory for {name}")
             mobs[name] = (files[chain[0]][0].relative_to(ROOT), brain, has_goal)
+            CHAINS[name] = [files[cls.split(".")[0]][0] for cls in chain]
             if inspect == name:
                 show_hooks([files[cls][0] for cls in chain])
     check(not inspect or inspect in mobs, f"Unknown mob {inspect}")
@@ -159,7 +278,10 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--mob", help="List candidate AI hooks in a species and its ancestors")
     parser.add_argument("--source-only", action="store_true", help="Skip the built JAR probe")
+    parser.add_argument("--write-goals", action="store_true",
+                        help="Regenerate goal_manifest.txt, keeping status and evidence columns")
     options = parser.parse_args()
     check_matrix(options.mob)
+    check_goal_manifest(options.write_goals)
     if not options.source_only:
         check_trace()

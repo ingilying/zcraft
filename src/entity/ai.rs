@@ -1361,6 +1361,90 @@ mod tests {
         }
     }
 
+    fn goal_manifest_name(goal: MobGoal) -> &'static str {
+        match goal {
+            MobGoal::RandomStroll => "RandomStroll",
+            MobGoal::Panic => "Panic",
+            MobGoal::TemptAndBreed => "TemptAndBreed",
+            MobGoal::FollowOwner => "FollowOwner",
+            MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
+            MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
+            MobGoal::MeleeChase => "MeleeChase",
+            MobGoal::RangedBow => "RangedBow",
+            MobGoal::CreeperSwell => "CreeperSwell",
+            MobGoal::EndermanAnger => "EndermanAnger",
+            MobGoal::NetherMob => "NetherMob",
+        }
+    }
+
+    fn target_manifest_name(goal: TargetGoal) -> &'static str {
+        match goal {
+            TargetGoal::HurtBy => "HurtBy",
+            TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
+            TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
+            TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
+            TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
+            TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
+        }
+    }
+
+    /// Every modelled Rust registration must be claimed by a manifest row and every
+    /// claim must name a registration that the species really has. Paper-side
+    /// completeness and evidence are checked by `tools/check_ai_parity.py`.
+    #[test]
+    fn goal_manifest_tracks_rust_registrations() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let manifest = include_str!("../../tests/fixtures/ai/goal_manifest.txt");
+        let mut claims: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut keys = BTreeSet::new();
+        for row in manifest.lines().filter(|l| !l.starts_with('#')) {
+            let cols: Vec<&str> = row.split('\t').collect();
+            assert_eq!(cols.len(), 7, "{row}");
+            let source = cols[4].split(':').next().unwrap();
+            if cols[1] != "custom" {
+                assert!(
+                    keys.insert((cols[0], cols[1], cols[2], cols[3], source)),
+                    "duplicate {row}"
+                );
+            }
+            let entry = claims.entry(cols[0]).or_default();
+            if let Some((state, goal)) = cols[5].split_once(':') {
+                assert!(matches!(state, "approx" | "pass"), "{row}");
+                assert!(state != "pass" || cols[6].starts_with("test:"), "{row}");
+                entry.insert(goal);
+            } else {
+                assert!(matches!(cols[5], "pending" | "absent"), "{row}");
+            }
+        }
+        let registry = include_str!("../../tests/fixtures/ai/mob_registry.txt");
+        assert_eq!(claims.len(), registry.lines().count());
+        for row in registry.lines() {
+            let id = row.split('\t').next().unwrap();
+            let kind = MobKind::by_name(id).unwrap();
+            let name = id.trim_start_matches("minecraft:");
+            let targeting = kind.is_hostile()
+                || matches!(
+                    kind,
+                    MobKind::Wolf | MobKind::IronGolem | MobKind::ZombifiedPiglin
+                );
+            let rust: BTreeSet<&str> = goals_for_mob(kind)
+                .iter()
+                .map(|g| goal_manifest_name(*g))
+                .chain(
+                    TargetGoal::registrations(kind)
+                        .iter()
+                        .filter(|_| targeting)
+                        .map(|d| target_manifest_name(d.goal)),
+                )
+                .collect();
+            let claimed = claims.get(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(
+                &rust, claimed,
+                "{name}: Rust registrations vs manifest claims"
+            );
+        }
+    }
+
     #[test]
     fn mob_registry_matches_patched_paper() {
         let registry = include_str!("../../tests/fixtures/ai/mob_registry.txt");
