@@ -567,6 +567,126 @@ impl MemoryModuleType {
         }
     }
 
+    /// Runtime shapes include transient slots without an NBT codec. HurtBy currently
+    /// records damage presence. Dummy and the unimplemented spear status have no value.
+    fn accepts(self, value: &MemoryValue) -> bool {
+        match self {
+            Self::Dummy | Self::SpearStatus => false,
+            Self::Home
+            | Self::JobSite
+            | Self::PotentialJobSite
+            | Self::MeetingPoint
+            | Self::HidingPlace
+            | Self::LikedNoteblockPosition => matches!(value, MemoryValue::GlobalPos(_)),
+            Self::SecondaryJobSite
+            | Self::DoorsToClose
+            | Self::VisitedBlockPositions
+            | Self::UnreachableTransportBlockPositions
+            | Self::SnifferExploredPositions => matches!(value, MemoryValue::GlobalPosList(_)),
+            Self::NearestLivingEntities
+            | Self::NearestVisibleLivingEntities
+            | Self::VisibleVillagerBabies
+            | Self::NearestPlayers
+            | Self::NearestVisibleAttackablePlayers
+            | Self::NearbyAdultPiglins
+            | Self::NearestVisibleAdultPiglins
+            | Self::NearestVisibleAdultHoglins => matches!(value, MemoryValue::EntityList(_)),
+            Self::NearestVisiblePlayer
+            | Self::NearestVisibleAttackablePlayer
+            | Self::AttackTarget
+            | Self::InteractionTarget
+            | Self::BreedTarget
+            | Self::RideTarget
+            | Self::HurtByEntity
+            | Self::AvoidTarget
+            | Self::NearestHostile
+            | Self::NearestAttackable
+            | Self::NearestVisibleAdult
+            | Self::NearestVisibleWantedItem
+            | Self::NearestVisibleNemesis
+            | Self::TemptingPlayer
+            | Self::NearestVisibleHuntableHoglin
+            | Self::NearestVisibleBabyHoglin
+            | Self::NearestTargetablePlayerNotWearingGold
+            | Self::NearestVisibleAdultPiglin
+            | Self::NearestVisibleZombified
+            | Self::NearestPlayerHoldingWantedItem
+            | Self::RoarTarget => matches!(value, MemoryValue::Entity(_)),
+            Self::WalkTarget => matches!(value, MemoryValue::WalkTarget(_)),
+            Self::LookTarget => matches!(value, MemoryValue::LookTarget(_)),
+            Self::AttackCoolingDown
+            | Self::HurtBy
+            | Self::GolemDetectedRecently
+            | Self::DangerDetectedRecently
+            | Self::LongJumpMidJump
+            | Self::HasHuntingCooldown
+            | Self::IsPanicking
+            | Self::UniversalAnger
+            | Self::AdmiringItem
+            | Self::DisableWalkToAdmireItem
+            | Self::AdmiringDisabled
+            | Self::HuntedRecently
+            | Self::Dancing
+            | Self::AteRecently
+            | Self::Pacified
+            | Self::SnifferDigging
+            | Self::SnifferHappy => matches!(value, MemoryValue::Bool(_)),
+            Self::Path => matches!(value, MemoryValue::PathPresent),
+            Self::NearestBed
+            | Self::CelebrateLocation
+            | Self::NearestRepellent
+            | Self::DisturbanceLocation
+            | Self::SnifferSniffingTarget
+            | Self::BreezeJumpTarget => matches!(value, MemoryValue::BlockPos(_)),
+            Self::HeardBellTime
+            | Self::CantReachWalkTargetSince
+            | Self::LastSlept
+            | Self::LastWoken
+            | Self::LastWorkedAtPoi => matches!(value, MemoryValue::Long(_)),
+            Self::PlayDeadTicks
+            | Self::TemptationCooldownTicks
+            | Self::GazeCooldownTicks
+            | Self::LongJumpCooldownTicks
+            | Self::RamCooldownTicks
+            | Self::TransportItemsCooldownTicks
+            | Self::ChargeCooldownTicks
+            | Self::AttackTargetCooldown
+            | Self::SpearFleeingTime
+            | Self::SpearEngageTime
+            | Self::TimeTryingToReachAdmireItem
+            | Self::VisibleAdultPiglinCount
+            | Self::VisibleAdultHoglinCount
+            | Self::LikedNoteblockCooldownTicks
+            | Self::ItemPickupCooldownTicks => matches!(value, MemoryValue::Int(_)),
+            Self::RamTarget | Self::SpearFleeingPosition | Self::SpearChargePosition => {
+                matches!(value, MemoryValue::Vec3(_))
+            }
+            Self::IsInWater
+            | Self::IsPregnant
+            | Self::RecentProjectile
+            | Self::IsSniffing
+            | Self::IsEmerging
+            | Self::RoarSoundDelay
+            | Self::DigCooldown
+            | Self::RoarSoundCooldown
+            | Self::SniffCooldown
+            | Self::TouchCooldown
+            | Self::VibrationCooldown
+            | Self::SonicBoomCooldown
+            | Self::SonicBoomSoundCooldown
+            | Self::SonicBoomSoundDelay
+            | Self::BreezeJumpCooldown
+            | Self::BreezeShoot
+            | Self::BreezeShootCharging
+            | Self::BreezeShootRecovering
+            | Self::BreezeShootCooldown
+            | Self::BreezeJumpInhaling
+            | Self::BreezeLeavingWater => matches!(value, MemoryValue::Unit),
+            Self::UnreachableTongueTargets => matches!(value, MemoryValue::UuidList(_)),
+            Self::AngryAt | Self::LikedPlayer => matches!(value, MemoryValue::Uuid(_)),
+        }
+    }
+
     /// Paper `MemoryModuleType.canSerialize()`.
     #[inline]
     pub const fn can_serialize(self) -> bool {
@@ -1504,7 +1624,7 @@ pub trait BrainExecutor {
 /// prioritized behavior tree, and schedule state (`net.minecraft.world.entity.ai.Brain`).
 #[derive(Debug, Clone)]
 pub struct MobBrain {
-    pub memories: HashMap<MemoryModuleType, MemorySlot>,
+    memories: HashMap<MemoryModuleType, MemorySlot>,
     pub sensors: Vec<SensorInstance>,
     pub behaviors: BTreeMap<i32, Vec<(Activity, Vec<BehaviorNode>)>>,
     pub schedule: Option<BrainSchedule>,
@@ -1711,24 +1831,26 @@ impl MobBrain {
 
     /// Paper `Brain.setMemoryInternal(type, value)`: ignores unregistered memories; clears on empty collections.
     pub fn set_memory(&mut self, ty: MemoryModuleType, value: MemoryValue) {
-        if let Some(slot) = self.memories.get_mut(&ty) {
-            if value.is_empty_collection() {
-                slot.clear();
-            } else {
-                slot.set(value);
-            }
-        }
+        self.try_write(ty, value, MemorySlot::NEVER_EXPIRE);
     }
 
-    /// Paper `Brain.setMemoryWithExpiry(type, value, ttl)`.
     pub fn set_memory_with_expiry(&mut self, ty: MemoryModuleType, value: MemoryValue, ttl: i64) {
-        if let Some(slot) = self.memories.get_mut(&ty) {
-            if value.is_empty_collection() {
-                slot.clear();
-            } else {
-                slot.set_with_ttl(value, ttl);
-            }
+        self.try_write(ty, value, ttl);
+    }
+
+    pub(crate) fn try_write(&mut self, ty: MemoryModuleType, value: MemoryValue, ttl: i64) -> bool {
+        let Some(slot) = self.memories.get_mut(&ty) else {
+            return false;
+        };
+        if !ty.accepts(&value) {
+            return false;
         }
+        if value.is_empty_collection() {
+            slot.clear();
+        } else {
+            slot.set_with_ttl(value, ttl);
+        }
+        true
     }
 
     pub fn erase_memory(&mut self, ty: MemoryModuleType) {
@@ -2880,6 +3002,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_memory_writes_preserve_value_and_expiry() {
+        let mut brain = MobBrain::default();
+        let ty = MemoryModuleType::AttackTarget;
+        assert!(!brain.try_write(ty, MemoryValue::Entity(1), 3));
+        brain.register_memory(ty);
+        assert!(brain.try_write(ty, MemoryValue::Entity(1), 3));
+        brain.set_memory(ty, MemoryValue::EntityList(vec![]));
+        brain.set_memory_with_expiry(ty, MemoryValue::Int(1), 7);
+        assert_eq!(brain.get_memory(ty), Some(&MemoryValue::Entity(1)));
+        assert_eq!(brain.time_until_expiry(ty), Some(3));
+    }
+
+    #[test]
     fn memory_three_states_ttl_boundary_and_empty_collection_clear_match_paper() {
         let mut brain = MobBrain::default();
         // Unregistered memory returns false for ALL three MemoryStatus values.
@@ -3094,99 +3229,132 @@ mod tests {
         assert!(!brain.has_memory_value(MemoryModuleType::NearestLivingEntities));
     }
 
+    #[derive(Default)]
+    struct TraceExec {
+        events: Vec<String>,
+        allow_ids: HashSet<u16>,
+        still_use_ids: HashSet<u16>,
+    }
+
+    impl BrainExecutor for TraceExec {
+        fn run_sensor(&mut self, brain: &mut MobBrain, sensor: SensorType, _game_time: i64) {
+            self.events.push(format!("sensor:{sensor:?}"));
+            if sensor == SensorType::Dummy {
+                brain.set_memory(MemoryModuleType::IsPanicking, MemoryValue::Bool(true));
+            }
+        }
+
+        fn check_extra_start_conditions(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+        ) -> bool {
+            match *kind {
+                BehaviorKind::Custom(id) => self.allow_ids.contains(&id),
+                _ => true,
+            }
+        }
+
+        fn start_behavior(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+            _rng: &mut LegacyRandomSource,
+        ) {
+            if let BehaviorKind::Custom(id) = *kind {
+                self.events.push(format!("+{id}"));
+            }
+        }
+
+        fn can_still_use(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+        ) -> bool {
+            match *kind {
+                BehaviorKind::Custom(id) => self.still_use_ids.contains(&id),
+                _ => false,
+            }
+        }
+
+        fn tick_behavior(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+            _rng: &mut LegacyRandomSource,
+        ) {
+            if let BehaviorKind::Custom(id) = *kind {
+                self.events.push(format!("*{id}"));
+            }
+        }
+
+        fn stop_behavior(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+            _rng: &mut LegacyRandomSource,
+        ) {
+            if let BehaviorKind::Custom(id) = *kind {
+                self.events.push(format!("-{id}"));
+            }
+        }
+
+        fn trigger_one_shot(
+            &mut self,
+            _brain: &mut MobBrain,
+            kind: &mut BehaviorKind,
+            _game_time: i64,
+            _rng: &mut LegacyRandomSource,
+        ) -> bool {
+            match *kind {
+                BehaviorKind::Custom(id) if self.allow_ids.contains(&id) => {
+                    self.events.push(format!("!{id}"));
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    #[test]
+    fn brain_replays_patched_paper() {
+        use std::fmt::Write;
+        let mut brain = MobBrain::default();
+        let mut exec = TraceExec::default();
+        let mut rng = LegacyRandomSource::new(1);
+        let mut trace = String::new();
+        let panic = MemoryModuleType::IsPanicking;
+        let slept = MemoryModuleType::LastSlept;
+        brain.register_activity(Activity::Idle, vec![], vec![]);
+        brain.register_activity(
+            Activity::Panic,
+            vec![(panic, MemoryStatus::ValuePresent)],
+            vec![slept],
+        );
+        brain.set_memory_with_expiry(panic, MemoryValue::Bool(true), 2);
+        brain.set_memory(slept, MemoryValue::Long(41));
+        for t in 0..4 {
+            brain.tick_with(t, &mut rng, &mut exec);
+            brain.set_active_activity_to_first_valid(&[Activity::Panic, Activity::Idle]);
+            writeln!(
+                trace,
+                "{t} {} {} {}",
+                brain.is_active(Activity::Panic),
+                brain.time_until_expiry(panic).unwrap(),
+                brain.has_memory_value(slept)
+            )
+            .unwrap();
+        }
+        assert_eq!(trace, include_str!("../../tests/fixtures/ai/brain.txt"));
+    }
+
     #[test]
     fn brain_tick_order_timeout_one_shot_gate_and_exit_erasure_match_paper() {
-        struct TraceExec {
-            events: Vec<String>,
-            allow_ids: HashSet<u16>,
-            still_use_ids: HashSet<u16>,
-        }
-
-        impl BrainExecutor for TraceExec {
-            fn run_sensor(&mut self, brain: &mut MobBrain, sensor: SensorType, _game_time: i64) {
-                self.events.push(format!("sensor:{sensor:?}"));
-                if sensor == SensorType::Dummy {
-                    brain.set_memory(MemoryModuleType::IsPanicking, MemoryValue::Bool(true));
-                }
-            }
-
-            fn check_extra_start_conditions(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-            ) -> bool {
-                match *kind {
-                    BehaviorKind::Custom(id) => self.allow_ids.contains(&id),
-                    _ => true,
-                }
-            }
-
-            fn start_behavior(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-                _rng: &mut LegacyRandomSource,
-            ) {
-                if let BehaviorKind::Custom(id) = *kind {
-                    self.events.push(format!("+{id}"));
-                }
-            }
-
-            fn can_still_use(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-            ) -> bool {
-                match *kind {
-                    BehaviorKind::Custom(id) => self.still_use_ids.contains(&id),
-                    _ => false,
-                }
-            }
-
-            fn tick_behavior(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-                _rng: &mut LegacyRandomSource,
-            ) {
-                if let BehaviorKind::Custom(id) = *kind {
-                    self.events.push(format!("*{id}"));
-                }
-            }
-
-            fn stop_behavior(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-                _rng: &mut LegacyRandomSource,
-            ) {
-                if let BehaviorKind::Custom(id) = *kind {
-                    self.events.push(format!("-{id}"));
-                }
-            }
-
-            fn trigger_one_shot(
-                &mut self,
-                _brain: &mut MobBrain,
-                kind: &mut BehaviorKind,
-                _game_time: i64,
-                _rng: &mut LegacyRandomSource,
-            ) -> bool {
-                match *kind {
-                    BehaviorKind::Custom(id) if self.allow_ids.contains(&id) => {
-                        self.events.push(format!("!{id}"));
-                        true
-                    }
-                    _ => false,
-                }
-            }
-        }
-
         let mut brain = MobBrain::default();
         brain.register_memory(MemoryModuleType::IsPanicking);
         brain.register_memory(MemoryModuleType::AttackTarget);

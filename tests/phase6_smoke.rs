@@ -1541,25 +1541,45 @@ async fn idle_strolls_have_an_independent_start_budget() {
         .encode_chunk_cached(ChunkPos::ZERO)
         .await
         .unwrap();
-    for x in 5..8 {
+    let pigs = [5, 6, 7].map(|x| {
         level
             .spawn_mob(MobKind::Pig, Vec3::new(f64::from(x) + 0.5, -48.0, 8.5))
-            .unwrap();
-    }
+            .unwrap()
+    });
     level.ai_budget.max_stroll_starts = 1;
     level.ai_budget.max_path_searches = 0;
     for _ in 0..39 {
         level.tick().await;
     }
-    for pending in (0..3).rev() {
+    let mut started = std::collections::HashSet::new();
+    for age in 40..=45 {
         level.tick().await;
-        assert_eq!(level.ai_work().stroll_starts, 1);
-        assert_eq!(level.ai_work().strolls_deferred, pending);
-        assert_eq!(
-            level.ai_work().oldest_stroll_ticks,
-            if pending > 0 { 3 - pending as u32 } else { 0 }
-        );
+        let before = started.len();
+        for id in pigs {
+            if !level.mob_path(id).unwrap().is_empty() && started.insert(id) {
+                assert_eq!(
+                    (age + id) % 2,
+                    0,
+                    "stroll must start on a full selector pass"
+                );
+            }
+        }
+        let work = level.ai_work();
+        assert_eq!(work.stroll_starts, started.len() - before);
+        assert!(work.stroll_starts <= 1);
+        if age == 40 {
+            assert_eq!(work.strolls_deferred, 1);
+            assert_eq!(work.oldest_stroll_ticks, 1);
+        }
+        if age == 41 {
+            assert!(
+                work.oldest_stroll_ticks >= 2,
+                "reduced pass must retain the reservation"
+            );
+        }
     }
+    assert_eq!(started.len(), 3);
+    assert_eq!(level.ai_work().strolls_deferred, 0);
 }
 
 #[tokio::test]
@@ -3229,6 +3249,32 @@ async fn target_reach_cache_blocks_sealed_target_and_rechecks_after_cooldown() {
         .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
         .unwrap();
 
+    level.day_time = 18000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.ai_budget.max_path_searches = 0;
+    assert!(level.set_mob_retaliation_must_reach(mob, true));
+    assert!(level.hurt(mob, Some(1), DamageKind::Melee, 1.));
+    level.tick().await;
+    assert_eq!(level.ai_work().paths_deferred, 1);
+    assert_eq!(level.mob_target(mob), Some(None));
+    level.ai_budget.max_path_searches = 1;
+    for _ in 0..2 {
+        level.tick().await;
+        if level.ai_work().path_searches == 1 {
+            break;
+        }
+    }
+    assert_eq!(level.ai_work().path_searches, 1);
+    assert_eq!(level.mob_target(mob), Some(None));
+    // Turning off the optional gate restores Paper's through-wall retaliation.
+    assert!(level.set_mob_retaliation_must_reach(mob, false));
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(mob), Some(Some(1)));
+
     // First probe fails and caches CANT_REACH for 5..=7 passes.
     assert!(!level.mob_can_reach_target(mob, 1));
     // Open a doorway on the west wall immediately: cached CANT_REACH still returns false while active.
@@ -3314,6 +3360,19 @@ async fn legacy_anger_time_nbt_and_all_neutral_species_restore_anger() {
             Some(Some(1)),
             "{name} must acquire legacy AngryAt player"
         );
+        if name == "minecraft:bee" {
+            level.tick().await;
+            assert_eq!(
+                level
+                    .entity_to_nbt(seed_mob)
+                    .unwrap()
+                    .get_long("anger_end_time"),
+                Some((load_tick + 200) as i64)
+            );
+            level.current_tick = load_tick + 200;
+            level.tick().await;
+            assert_eq!(level.mob_target(seed_mob), Some(None));
+        }
         level.remove_entity(seed_mob);
     }
 }
@@ -5008,4 +5067,106 @@ async fn ai_budget_prevents_cross_dimension_starvation_between_overworld_and_net
         .filter(|&&z| !level.mob_path(z).unwrap().is_empty())
         .count();
     assert_eq!(ow_pathed, 1);
+}
+
+#[tokio::test]
+async fn brain_paths_wait_for_budget_then_apply_speed_after_navigation_and_stop_on_refresh() {
+    use zcraft::entity::{BrainPositionTarget, BrainWalkTarget};
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 6000;
+    let id = level
+        .spawn_mob(MobKind::Villager, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    let walk = |x| {
+        MemoryValue::WalkTarget(BrainWalkTarget {
+            target: BrainPositionTarget::Block(BlockPos::new(x, -48, 8)),
+            speed_modifier: 0.45,
+            close_enough_dist: 0,
+        })
+    };
+    level.ai_budget.max_path_searches = 0;
+    for x in [10, 12] {
+        assert!(level.set_mob_brain_memory(id, MemoryModuleType::WalkTarget, walk(x)));
+        level.tick().await;
+        assert!(level.mob_path(id).unwrap().is_empty());
+        assert_eq!(level.ai_work().path_searches, 0);
+        assert_eq!(level.ai_work().paths_deferred, 1);
+        assert_eq!(
+            level.mob_brain_memory(id, MemoryModuleType::WalkTarget),
+            Some(walk(x))
+        );
+    }
+    assert_eq!(level.ai_work().paths_dropped_stale, 1);
+    level.ai_budget.max_path_searches = 1;
+    level.tick().await;
+    assert_eq!(level.ai_work().path_searches, 1);
+    assert_eq!(level.mob_path(id).unwrap().last().unwrap().x, 12);
+    assert_eq!(
+        level.mob_controls(id).unwrap().move_control.speed_modifier,
+        1.
+    );
+    level.tick().await;
+    assert_eq!(
+        level.mob_controls(id).unwrap().move_control.speed_modifier,
+        0.45_f32 as f64
+    );
+    assert!(level.set_mob_baby(id, true));
+    assert!(level.mob_path(id).unwrap().is_empty());
+    assert!(!level.set_mob_brain_memory(id, MemoryModuleType::Home, MemoryValue::Bool(true)));
+}
+
+#[tokio::test]
+async fn tongue_probe_waits_for_budget_without_blacklisting_prey() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let frog = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:frog").unwrap(),
+            Vec3::new(5.5, -48., 8.5),
+        )
+        .unwrap();
+    let slime = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:slime").unwrap(),
+            Vec3::new(7.5, -48., 8.5),
+        )
+        .unwrap();
+    assert!(level.set_mob_no_ai(slime, true));
+    assert!(level.set_mob_brain_memory(
+        frog,
+        MemoryModuleType::AttackTarget,
+        MemoryValue::Entity(slime)
+    ));
+    level.ai_budget.max_path_searches = 0;
+    for _ in 0..4 {
+        level.tick().await;
+        assert_eq!(level.ai_work().path_searches, 0);
+        assert_eq!(level.mob_brain_activity(frog), Some(Activity::Tongue));
+        assert_eq!(
+            level.mob_brain_memory(frog, MemoryModuleType::UnreachableTongueTargets),
+            None
+        );
+        assert_eq!(level.mob_frog_tongue_target(frog), Some(None));
+    }
+    assert_eq!(level.ai_work().paths_deferred, 1);
+    level.ai_budget.max_path_searches = 1;
+    for _ in 0..20 {
+        level.tick().await;
+        assert!(level.ai_work().path_searches <= 1);
+        if level.mob_frog_tongue_target(frog) == Some(Some(slime)) {
+            return;
+        }
+    }
+    panic!("frog failed to resume after path admission");
 }

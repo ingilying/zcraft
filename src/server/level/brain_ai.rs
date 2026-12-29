@@ -21,6 +21,7 @@ use crate::world::path_type::kind as pt;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD};
 
 use super::ServerLevel;
+use super::ai_budget::RequestKey;
 use super::mob_ai::{MetadataBroadcast, mob_has_line_of_sight_cached, navigation_node};
 use super::navigation::{
     NavEvalScratch, PathEvalConfig, create_mob_path, max_mob_fall_distance, mob_avoids_sun,
@@ -125,7 +126,11 @@ fn is_frog_preferred_jump_block(state: u32) -> bool {
     )
 }
 
+/// A deferred search has no path result yet and must not mark a target unreachable.
+struct Deferred;
+
 struct BrainTickContext<'a> {
+    path_deferred: bool,
     level: &'a mut ServerLevel,
     mob_id: EntityId,
     mob_handle: hecs::Entity,
@@ -220,11 +225,27 @@ impl<'a> BrainTickContext<'a> {
         }
     }
 
+    fn walk_request(target: BrainPositionTarget, goal_block: BlockPos) -> RequestKey {
+        match target {
+            BrainPositionTarget::Entity { id, .. } => RequestKey::WalkEntity(id),
+            _ => RequestKey::WalkBlock(goal_block),
+        }
+    }
+
     fn compute_path_to(
         &mut self,
         goal_block: BlockPos,
-        reach_range: i32,
-    ) -> Option<crate::entity::PaperPath> {
+        key: RequestKey,
+    ) -> Result<Option<crate::entity::PaperPath>, Deferred> {
+        if self.path_deferred
+            || !self
+                .nav_eval
+                .path_queue
+                .admit(self.mob_handle, &self.dim_id, key)
+        {
+            self.path_deferred = true;
+            return Err(Deferred);
+        }
         let mob_pos = self.mob_pos();
         let on_ground = self.mob_on_ground();
         let in_water = self.is_in_water();
@@ -263,9 +284,14 @@ impl<'a> BrainTickContext<'a> {
             max_fall,
             sea_level,
             avoid_sun,
-            reach_range,
+            0,
         );
-        create_mob_path(self.cache, eval_cfg, goal_block, self.nav_eval)
+        Ok(create_mob_path(
+            self.cache,
+            eval_cfg,
+            goal_block,
+            self.nav_eval,
+        ))
     }
 
     fn install_path(&mut self, paper_path: &crate::entity::PaperPath, speed_modifier: f32) {
@@ -277,7 +303,6 @@ impl<'a> BrainTickContext<'a> {
                     n.pos == navigation_node(mob_pos, nav_kind) || n.pos == mob_pos.block_pos()
                 }),
         );
-        let mut first_wp = None;
         if let Some(nav) = self
             .level
             .entities
@@ -295,22 +320,8 @@ impl<'a> BrainTickContext<'a> {
             nav.delayed_recompute = false;
             nav.last_recompute_tick = self.level.current_tick;
             nav.reset_navigation_progress();
-            first_wp = nav.path.first().cloned();
-        }
-        if let Some(wp) = first_wp
-            && let Some(controls) = self
-                .level
-                .entities
-                .query_handle_mut::<&mut MobControls>(self.mob_handle)
-        {
-            let target_pos = Vec3::new(
-                f64::from(wp.x) + 0.5,
-                f64::from(wp.y),
-                f64::from(wp.z) + 0.5,
-            );
-            controls
-                .move_control
-                .set_wanted_position(target_pos, f64::from(speed_modifier));
+            // Only navigation.tick() steers the mob, starting on the next tick.
+            nav.path_speed_modifier = Some(speed_modifier);
         }
     }
 
@@ -861,7 +872,11 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     brain.erase_memory(MemoryModuleType::CantReachWalkTargetSince);
                     return false;
                 }
-                let path = self.compute_path_to(goal_block, 0);
+                let Ok(path) =
+                    self.compute_path_to(goal_block, Self::walk_request(wt.target, goal_block))
+                else {
+                    return false;
+                };
                 if let Some(paper_path) = path {
                     if paper_path.reached {
                         brain.erase_memory(MemoryModuleType::CantReachWalkTargetSince);
@@ -914,7 +929,11 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 else {
                     return false;
                 };
-                let path = self.compute_path_to(target_pos.block_pos(), 0);
+                let Ok(path) =
+                    self.compute_path_to(target_pos.block_pos(), RequestKey::Tongue(target_id))
+                else {
+                    return false;
+                };
                 let can_path = path.is_some_and(|p| p.dist_to_target < 1.75);
                 if !can_path {
                     brain.erase_memory(MemoryModuleType::AttackTarget);
@@ -1332,7 +1351,8 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     let dy = f64::from(goal_block.y - prev.y);
                     let dz = f64::from(goal_block.z - prev.z);
                     if dx * dx + dy * dy + dz * dz > 4.0
-                        && let Some(new_path) = self.compute_path_to(goal_block, 0)
+                        && let Ok(Some(new_path)) = self
+                            .compute_path_to(goal_block, Self::walk_request(wt.target, goal_block))
                     {
                         *last_target = Some(goal_block);
                         *speed_modifier = wt.speed_modifier;
@@ -1944,6 +1964,7 @@ impl ServerLevel {
         let game_time = self.current_tick as i64;
         {
             let mut ctx = BrainTickContext {
+                path_deferred: false,
                 level: self,
                 mob_id,
                 mob_handle,
@@ -1997,17 +2018,53 @@ impl ServerLevel {
         if mob_kind != MobKind::Villager {
             return;
         }
-        let packed = self
-            .entities
-            .query_handle::<&MobBrain>(mob_handle)
-            .get()
-            .ok()
-            .map(MobBrain::to_nbt);
+        let Some((ident, core, collider, brain)) =
+            self.entities
+                .query_handle_mut::<(&EntityIdentity, &MobCore, &Collider, &mut MobBrain)>(
+                    mob_handle,
+                )
+        else {
+            return;
+        };
+        let dim_id = ident.dimension.clone();
+        let follow_range = core.follow_range;
+        let collider = *collider;
+        let mut old = std::mem::take(brain);
+        let game_time = self.current_tick as i64;
         let mut rng = LegacyRandomSource::new((self.current_tick ^ mob_id as u64) as i64);
+        if old.running_behavior_count() != 0 {
+            let chunks = self
+                .dimensions
+                .get(&dim_id)
+                .map_or(&self.chunks, |d| &d.chunks)
+                .clone();
+            let is_daytime = (0..12_500).contains(&self.day_time.rem_euclid(24_000));
+            let mut ctx = BrainTickContext {
+                level: self,
+                mob_id,
+                mob_handle,
+                mob_kind,
+                dim_id,
+                collider,
+                follow_range,
+                is_daytime,
+                path_deferred: false,
+                cache: &mut OwnedChunkReadCache::new(chunks),
+                nav_eval: &mut NavEvalScratch::default(),
+                sensing: &mut MobSensing::default(),
+                melee_attacks: &mut Vec::new(),
+                metadata_broadcasts: &mut Vec::new(),
+                side_effects: &mut BrainSideEffects::default(),
+            };
+            old.stop_all(game_time, &mut rng, &mut ctx);
+        }
+        self.navigation_scratch
+            .nav_eval
+            .path_queue
+            .cancel(mob_handle);
+        let packed = old.to_nbt();
         if let Some(mut fresh) = MobBrain::for_species(MobKind::Villager, is_baby, Some(&mut rng)) {
-            if let Some(nbt) = packed {
-                fresh.load_nbt(&nbt);
-            }
+            fresh.load_nbt(&packed);
             fresh.update_activity_from_schedule(self.day_time, self.current_tick as i64);
             if let Some(slot) = self.entities.query_handle_mut::<&mut MobBrain>(mob_handle) {
                 *slot = fresh;

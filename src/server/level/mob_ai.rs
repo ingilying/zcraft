@@ -34,6 +34,7 @@ use crate::world::noise::LegacyRandomSource;
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
+use super::ai_budget::RequestKey;
 use super::brain_ai::BrainSideEffects;
 use super::navigation::{
     NavEvalScratch, PathEvalConfig, can_update_path, create_mob_path, flying_control_params,
@@ -469,7 +470,7 @@ pub(super) fn mob_has_line_of_sight_cached(
 // Retain capacity across ticks. Each search clears all terrain and path data.
 #[derive(Default)]
 pub(super) struct NavigationScratch {
-    nav_eval: NavEvalScratch,
+    pub(super) nav_eval: NavEvalScratch,
     sensing: MobSensing,
 }
 
@@ -1281,7 +1282,7 @@ impl ServerLevel {
         let NavigationScratch { nav_eval, sensing } = &mut scratch;
         let mut dim_id = String::new();
 
-        self.path_queue.begin(self.ai_budget.max_path_searches);
+        nav_eval.path_queue.begin(self.ai_budget.max_path_searches);
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
         let mut grown_babies = Vec::new();
         let mut births = Vec::new();
@@ -1537,6 +1538,14 @@ impl ServerLevel {
             let can_target = match mob_kind {
                 MobKind::Giant => false,
                 MobKind::IronGolem => true,
+                _ if mob_kind.entity_type_name() == "minecraft:bee" => {
+                    angry_at.is_some()
+                        || is_universally_angry
+                        || self
+                            .entities
+                            .get_comp::<MobCombatTarget>(mob_id)
+                            .is_some_and(|c| c.pending_retaliation.is_some())
+                }
                 MobKind::Wolf => {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
@@ -1556,27 +1565,14 @@ impl ServerLevel {
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
 
+            if !full_ai && let Some(id) = hurt_by_target {
+                nav_eval
+                    .path_queue
+                    .renew(mob_handle, &dim_id, RequestKey::Reach(id));
+            }
             // Stage 1: Sensing.tick() — clear per-mob per-tick line-of-sight cache.
             sensing.tick();
             let brain_driven = mob_uses_brain(mob_kind);
-            if brain_driven {
-                self.tick_brain_mob(
-                    mob_id,
-                    mob_handle,
-                    mob_kind,
-                    &dim_id,
-                    collider,
-                    follow_range,
-                    is_daytime,
-                    dim_cache.for_dim(&dim_id),
-                    nav_eval,
-                    sensing,
-                    &mut target_random,
-                    &mut melee_attacks,
-                    &mut metadata_broadcasts,
-                    &mut brain_side_effects,
-                );
-            }
             let mut nearby = NearestPlayers::default();
             let mut nearest: Option<(EntityId, Vec3)> = None;
             if !brain_driven {
@@ -1721,6 +1717,21 @@ impl ServerLevel {
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
                                 };
+                                if goal == TargetGoal::HurtBy
+                                    && combat.retaliation_must_reach
+                                    && let Some((id, _)) = candidate
+                                {
+                                    if !self.check_target_reach(
+                                        mob_id,
+                                        id,
+                                        &mut combat.reach_cache,
+                                        &mut target_random,
+                                        nav_eval,
+                                        Some(mob_handle),
+                                    ) {
+                                        return false;
+                                    }
+                                }
                                 if candidate.is_some() {
                                     nearest = candidate;
                                 }
@@ -1816,10 +1827,17 @@ impl ServerLevel {
             let mut action_state = ActionGoalState::default();
             let mut combat_goal: Option<MobGoal> = None;
             let mut skip_navigation = false;
-            let mut nav_speed_modifier = 1.0_f64;
+            let mut nav_speed_modifier = if brain_driven {
+                self.entities
+                    .get_comp::<MobNavigation>(mob_id)
+                    .and_then(|nav| nav.path_speed_modifier)
+                    .map_or(1.0, f64::from)
+            } else {
+                1.0
+            };
             let mut is_stroll_path = false;
             // Stage 3: goalSelector (unified per-species definitions; odd ticks run requiresUpdateEveryTick only).
-            // Brain-driven mobs already ran their Brain above and bypass GoalSelector/targetSelector.
+            // Brain-driven mobs run in customServerAiStep after navigation.
             if !brain_driven {
                 let (can_swell, avoid_ocelot, avoid_cat) =
                     if mob_kind == crate::entity::MobKind::Creeper {
@@ -2053,7 +2071,11 @@ impl ServerLevel {
                         }
                         skip_navigation = true;
                     } else if needs_repath
-                        && !self.path_queue.admit(mob_handle, &dim_id, target_id as u64)
+                        && !nav_eval.path_queue.admit(
+                            mob_handle,
+                            &dim_id,
+                            RequestKey::Chase(target_id),
+                        )
                     {
                         if active_waypoint.is_none()
                             || self.mob_target(mob_id).flatten() != Some(target_id)
@@ -2175,7 +2197,7 @@ impl ServerLevel {
                         }
                     }
                 } else if nearest.is_none() || combat_goal.is_none() {
-                    self.path_queue.cancel(mob_handle);
+                    // Unrenewed chase reservations expire at finish(), independently of reach probes.
                     if skeleton_uses_bow {
                         self.tick_ranged_attack(
                             mob_id,
@@ -2200,9 +2222,16 @@ impl ServerLevel {
                         {
                             nav.direct_move = None;
                         }
+                        if !full_ai && active_waypoint.is_none() && stroll_ready {
+                            self.stroll_queue
+                                .renew(mob_handle, &dim_id, RequestKey::Stroll);
+                        }
                         if active_waypoint.is_none()
                             && stroll_ready
-                            && self.stroll_queue.admit(mob_handle, &dim_id, 0)
+                            && full_ai
+                            && self
+                                .stroll_queue
+                                .admit(mob_handle, &dim_id, RequestKey::Stroll)
                         {
                             let h = crate::world::noise::coord_hash(
                                 self.current_tick as i64,
@@ -2643,9 +2672,14 @@ impl ServerLevel {
                 if let Some(uuid) = target.and_then(|id| self.entity_uuid(id))
                     && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
                 {
-                    combat.angry_at = Some(uuid);
-                    combat.anger_end_time =
-                        self.current_tick + 400 + u64::from(target_random.next_u32_bounded(381));
+                    if mob_kind.entity_type_name() != "minecraft:bee"
+                        || combat.angry_at != Some(uuid)
+                    {
+                        combat.angry_at = Some(uuid);
+                        combat.anger_end_time = self.current_tick
+                            + 400
+                            + u64::from(target_random.next_u32_bounded(381));
+                    }
                 }
             }
             if matches!(
@@ -2727,6 +2761,24 @@ impl ServerLevel {
                 }
             }
 
+            if brain_driven {
+                self.tick_brain_mob(
+                    mob_id,
+                    mob_handle,
+                    mob_kind,
+                    &dim_id,
+                    collider,
+                    follow_range,
+                    is_daytime,
+                    dim_cache.for_dim(&dim_id),
+                    nav_eval,
+                    sensing,
+                    &mut target_random,
+                    &mut melee_attacks,
+                    &mut metadata_broadcasts,
+                    &mut brain_side_effects,
+                );
+            }
             // Stage 6: Controls in Paper order — moveControl -> lookControl -> jumpControl.
             let cache = dim_cache.for_dim(&dim_id);
             let fluid = crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
@@ -2895,7 +2947,7 @@ impl ServerLevel {
             self.ai_work.paths_deferred,
             self.ai_work.oldest_path_ticks,
             self.ai_work.paths_dropped_stale,
-        ) = self.path_queue.finish();
+        ) = nav_eval.path_queue.finish();
         (
             self.ai_work.stroll_starts,
             self.ai_work.strolls_deferred,
@@ -3462,9 +3514,57 @@ impl ServerLevel {
         }
     }
 
-    /// Paper `TargetGoal.canAttack` reachability probe (`mustReach == true`) backed by
-    /// the mob's `TargetReachCache` and Paper `PathFinder`.
+    /// Paper HurtByTargetGoal defaults to mustReach=false. Custom registrations
+    /// can opt in without changing nearest-target acquisition or line of sight.
+    pub fn set_mob_retaliation_must_reach(&mut self, id: EntityId, enabled: bool) -> bool {
+        if !self.mob_kind(id).is_some_and(|kind| {
+            TargetGoal::registrations(kind)
+                .iter()
+                .any(|d| d.goal == TargetGoal::HurtBy)
+        }) {
+            return false;
+        }
+        let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) else {
+            return false;
+        };
+        combat.retaliation_must_reach = enabled;
+        combat.reach_cache.reset();
+        true
+    }
+
+    /// Explicit out-of-tick query. Gameplay probes use the same check with tick admission.
     pub fn mob_can_reach_target(&mut self, mob_id: EntityId, target_id: EntityId) -> bool {
+        let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) else {
+            return false;
+        };
+        let mut rng = self
+            .target_random
+            .take()
+            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
+        let mut scratch = std::mem::take(&mut self.navigation_scratch);
+        let result = self.check_target_reach(
+            mob_id,
+            target_id,
+            &mut combat.reach_cache,
+            &mut rng,
+            &mut scratch.nav_eval,
+            None,
+        );
+        self.navigation_scratch = scratch;
+        self.target_random = Some(rng);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_target_reach(
+        &self,
+        mob_id: EntityId,
+        target_id: EntityId,
+        reach_cache: &mut crate::entity::ai::TargetReachCache,
+        target_random: &mut LegacyRandomSource,
+        scratch: &mut NavEvalScratch,
+        budgeted: Option<hecs::Entity>,
+    ) -> bool {
         let Some((dim_id, mob_kind, mob_pos, on_ground, collider, follow_range, max_fall)) = self
             .entities
             .query_one::<(
@@ -3508,27 +3608,27 @@ impl ServerLevel {
         if dim_id != target_dim {
             return false;
         }
-        let Some(mut reach_cache) = self
-            .entities
-            .get_comp::<MobCombatTarget>(mob_id)
-            .map(|c| c.reach_cache)
-        else {
+        reach_cache.select_target(target_id);
+        if let Some(handle) = budgeted
+            && reach_cache.remaining_passes() <= 1
+            && !scratch
+                .path_queue
+                .admit(handle, &dim_id, RequestKey::Reach(target_id))
+        {
             return false;
-        };
-        let mut target_random = self
-            .target_random
-            .take()
-            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
-        let mut dim_cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
-        let mut scratch = std::mem::take(&mut self.navigation_scratch);
+        }
         let nav_kind = navigation_kind(mob_kind);
         let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
         let target_block = target_pos.block_pos();
-        let reachable = reach_cache.check(
+        reach_cache.check(
             || target_random.next_u32_bounded(5),
             || {
                 let goal_block = navigation_node(target_pos, nav_kind);
-                let cache = dim_cache.for_dim(&dim_id);
+                let chunks = self
+                    .dimensions
+                    .get(&dim_id)
+                    .map_or(&self.chunks, |d| &d.chunks);
+                let cache = &mut OwnedChunkReadCache::new(chunks.clone());
                 let in_water =
                     crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
                         cache.get_block(p)
@@ -3546,17 +3646,10 @@ impl ServerLevel {
                     false,
                     0,
                 );
-                create_mob_path(cache, cfg, goal_block, &mut scratch.nav_eval)
-                    .and_then(|path| path.end_pos())
+                create_mob_path(cache, cfg, goal_block, scratch).and_then(|path| path.end_pos())
             },
             target_block,
-        );
-        self.navigation_scratch = scratch;
-        self.target_random = Some(target_random);
-        if let Some(combat) = self.entities.query_one_mut::<&mut MobCombatTarget>(mob_id) {
-            combat.reach_cache = reach_cache;
-        }
-        reachable
+        )
     }
 
     /// Earlier queued hits can kill or convert either participant in this tick.
@@ -4482,6 +4575,11 @@ impl ServerLevel {
                 }
                 continue;
             }
+            if !target_due && let Some(id) = hurt_by_target {
+                nav_eval
+                    .path_queue
+                    .renew(mob_handle, &dim_id, RequestKey::Reach(id));
+            }
             let is_throttled = self
                 .dimensions
                 .get(&dim_id)
@@ -4512,6 +4610,14 @@ impl ServerLevel {
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 MobKind::IronGolem => true,
+                _ if mob_kind.entity_type_name() == "minecraft:bee" => {
+                    angry_at.is_some()
+                        || is_universally_angry
+                        || self
+                            .entities
+                            .get_comp::<MobCombatTarget>(mob_id)
+                            .is_some_and(|c| c.pending_retaliation.is_some())
+                }
                 MobKind::Wolf => {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
@@ -4679,6 +4785,21 @@ impl ServerLevel {
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
                             };
+                            if goal == TargetGoal::HurtBy
+                                && combat.retaliation_must_reach
+                                && let Some((id, _)) = candidate
+                            {
+                                if !self.check_target_reach(
+                                    mob_id,
+                                    id,
+                                    &mut combat.reach_cache,
+                                    target_random,
+                                    nav_eval,
+                                    Some(mob_handle),
+                                ) {
+                                    return false;
+                                }
+                            }
                             if candidate.is_some() {
                                 nearest = candidate;
                             }

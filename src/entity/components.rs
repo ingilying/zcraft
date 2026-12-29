@@ -450,6 +450,7 @@ pub struct MobNavigation {
     /// Paper `PathType` parallel to `path` (drives `canCutCorner` and hazard checks).
     pub path_types: Vec<u8>,
     pub path_index: usize,
+    pub(crate) path_speed_modifier: Option<f32>,
     pub repath_cooldown: u16,
     /// Target block this path was planned for (`PathNavigation.targetPos`).
     pub target_pos: Option<BlockPos>,
@@ -485,6 +486,7 @@ impl MobNavigation {
         self.path_types.clear();
         self.path_index = 0;
         self.repath_cooldown = 0;
+        self.path_speed_modifier = None;
         self.target_pos = None;
         self.path_reached = false;
         self.climb_target = None;
@@ -591,6 +593,7 @@ pub struct MobCombatTarget {
     pub(crate) unseen_checks: u8,
     /// Paper `TargetGoal` reachability cache for `mustReach` target registrations.
     pub(crate) reach_cache: TargetReachCache,
+    pub(crate) retaliation_must_reach: bool,
     /// PhantomAttackPlayerTargetGoal.nextScanTick, initialized on first canUse.
     pub(crate) phantom_scan_delay: Option<u8>,
     pub target_entity: Option<EntityId>,

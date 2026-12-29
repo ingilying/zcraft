@@ -1,0 +1,158 @@
+import com.google.common.collect.ImmutableList;
+import com.mojang.datafixers.util.Pair;
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.util.*;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.*;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.memory.*;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.entity.schedule.Activity;
+import net.minecraft.world.level.*;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.pathfinder.*;
+import net.minecraft.world.level.storage.WritableLevelData;
+import net.minecraft.world.phys.*;
+
+// Standalone JAR probe. No world, chunk generator or server thread is started.
+public class AiRuntimeTrace {
+    // Only the two fixture objects need to bypass constructors requiring a live server.
+    static <T> T fixture(Class<T> type) throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
+    }
+
+    static void set(Class<?> owner, Object object, String name, Object value) throws Exception {
+        var field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(object, value);
+    }
+
+    static class TestBrain extends Brain<LivingEntity> {
+        TestBrain() {
+            super(List.of(MemoryModuleType.IS_PANICKING, MemoryModuleType.LAST_SLEPT),
+                List.of(), List.of(), MemoryMap.EMPTY, RandomSource.create(1));
+            addActivity(Activity.IDLE, ImmutableList.of(), Set.of(), Set.of());
+            addActivity(Activity.PANIC, ImmutableList.of(),
+                Set.of(Pair.of(MemoryModuleType.IS_PANICKING, MemoryStatus.VALUE_PRESENT)),
+                Set.of(MemoryModuleType.LAST_SLEPT));
+        }
+    }
+
+    static String brain() throws Exception {
+        var level = fixture(ServerLevel.class);
+        long[] time = {0};
+        var data = Proxy.newProxyInstance(AiRuntimeTrace.class.getClassLoader(),
+            new Class[]{WritableLevelData.class}, (obj, method, args) -> {
+                if (method.getName().equals("getGameTime")) return time[0];
+                throw new AssertionError(method);
+            });
+        set(Level.class, level, "levelData", data);
+        var brain = new TestBrain();
+        brain.setMemoryWithExpiry(MemoryModuleType.IS_PANICKING, true, 2);
+        brain.setMemory(MemoryModuleType.LAST_SLEPT, 41L);
+        var lines = new StringBuilder();
+        for (; time[0] < 4; time[0]++) {
+            brain.tick(level, null);
+            brain.setActiveActivityToFirstValid(List.of(Activity.PANIC, Activity.IDLE));
+            lines.append(time[0]).append(" ").append(brain.isActive(Activity.PANIC)).append(" ")
+                .append(brain.getTimeUntilExpiry(MemoryModuleType.IS_PANICKING)).append(" ")
+                .append(brain.hasMemoryValue(MemoryModuleType.LAST_SLEPT)).append("\n");
+        }
+        return lines.toString();
+    }
+
+    static class Body extends Zombie {
+        Body() { super(null); }
+        boolean wet;
+        EnumMap<PathType, Float> costs;
+        public float maxUpStep() { return 0.6f; }
+        public boolean isInWater() { return wet; }
+        public float getPathfindingMalus(PathType type) { return costs.getOrDefault(type, type.getMalus()); }
+        public void setPathfindingMalus(PathType type, float cost) { costs.put(type, cost); }
+    }
+
+    static PathfindingContext context(Body body) {
+        var level = (CollisionGetter) Proxy.newProxyInstance(AiRuntimeTrace.class.getClassLoader(),
+            new Class[]{CollisionGetter.class}, (obj, method, args) -> {
+                switch (method.getName()) {
+                    case "getMinY": return -64;
+                    case "getBlockStateIfLoaded":
+                    case "getBlockState":
+                    case "getFluidState":
+                        var p = (BlockPos) args[0];
+                        int x = p.getX(), y = p.getY(), z = p.getZ();
+                        var block = y < -48 || (x == 6 && z == 6 && y < -43) ? Blocks.STONE
+                            : body.wet && x >= 2 && x <= 12 && z >= 2 && z <= 10 && y <= -45
+                            ? Blocks.WATER : Blocks.AIR;
+                        var state = block.defaultBlockState();
+                        return method.getName().equals("getFluidState") ? state.getFluidState() : state;
+                    default: throw new AssertionError(method);
+                }
+            });
+        return new PathfindingContext(level, body);
+    }
+
+    static String terrain(String name, NodeEvaluator evaluator, float width, float height, int y, boolean wet) throws Exception {
+        var body = fixture(Body.class);
+        body.costs = new EnumMap<>(PathType.class);
+        // WaterAnimal sets WATER to zero for cod. AmphibiousNodeEvaluator
+        // configures the corresponding costs in prepare().
+        if (evaluator instanceof SwimNodeEvaluator) body.setPathfindingMalus(PathType.WATER, 0);
+        body.wet = wet;
+        body.onGround = y == -48;
+        var start = new Vec3(3.5, y, 6.5);
+        set(Entity.class, body, "position", start);
+        set(Entity.class, body, "blockPosition", BlockPos.containing(start));
+        set(Entity.class, body, "dimensions", EntityDimensions.scalable(width, height));
+        set(Entity.class, body, "bb", EntityDimensions.scalable(width, height).makeBoundingBox(start));
+        var path = new PathFinder(evaluator, 512).findPath(null, body, Set.of(new BlockPos(10, y, 6)), 32, 0, 1);
+        var line = new StringBuilder(name);
+        for (int i = 0; i < path.getNodeCount(); ++i) {
+            var node = path.getNode(i);
+            line.append(" ").append(node.x).append(",").append(node.y).append(",").append(node.z);
+        }
+        return line.append("\n").toString();
+    }
+
+    public static void main(String[] args) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var dir = java.nio.file.Path.of(args[0]);
+        Files.writeString(dir.resolve("brain.txt"), brain());
+        // Bootstrap alone does not load datapack fluid tags.
+        var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
+        bind.setAccessible(true);
+        bind.invoke(Fluids.WATER.builtInRegistryHolder(), List.of(FluidTags.WATER));
+        var lines = terrain("walk", new WalkNodeEvaluator() {
+            public void prepare(PathNavigationRegion level, Mob mob) {
+                super.prepare(level, mob);
+                currentContext = context((Body) mob);
+            }
+        }, 0.6f, 1.95f, -48, false) + terrain("swim", new SwimNodeEvaluator(false) {
+            public void prepare(PathNavigationRegion level, Mob mob) {
+                super.prepare(level, mob);
+                currentContext = context((Body) mob);
+            }
+        }, 0.5f, 0.3f, -47, true) + terrain("amphibious", new AmphibiousNodeEvaluator(false) {
+            public void prepare(PathNavigationRegion level, Mob mob) {
+                super.prepare(level, mob);
+                currentContext = context((Body) mob);
+            }
+        }, 0.6f, 1.95f, -47, true) + terrain("fly", new FlyNodeEvaluator() {
+            public void prepare(PathNavigationRegion level, Mob mob) {
+                super.prepare(level, mob);
+                currentContext = context((Body) mob);
+            }
+        }, 0.6f, 1.8f, -46, false);
+        Files.writeString(dir.resolve("terrain.txt"), lines);
+    }
+}

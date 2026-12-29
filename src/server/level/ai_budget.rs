@@ -25,9 +25,19 @@ impl ServerLevel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequestKey {
+    Stroll,
+    Chase(crate::entity::EntityId),
+    Reach(crate::entity::EntityId),
+    WalkBlock(crate::core::BlockPos),
+    WalkEntity(crate::entity::EntityId),
+    Tongue(crate::entity::EntityId),
+}
+
 struct Request {
     dim: String,
-    key: u64,
+    key: RequestKey,
     rank: usize,
     renewed: bool,
     admitted: bool,
@@ -70,14 +80,25 @@ impl WorkQueue {
         }
     }
 
+    /// Keep a waiting request across a reduced selector pass without admitting new work.
+    pub fn renew(&mut self, handle: Entity, dim: &str, key: RequestKey) {
+        if let Some(request) = self.requests.get_mut(&handle)
+            && request.dim == dim
+            && request.key == key
+            && !request.admitted
+        {
+            request.renewed = true;
+        }
+    }
+
     /// Admits `handle` in `dim` for `request_key`, or queues it fairly under the per-tick limit.
     /// If `handle` already held a queued reservation for a different `request_key` or dimension,
     /// the stale reservation is dropped immediately and re-evaluated fresh.
-    pub fn admit(&mut self, handle: Entity, dim: &str, request_key: u64) -> bool {
+    pub fn admit(&mut self, handle: Entity, dim: &str, request_key: RequestKey) -> bool {
         if !self.requests.is_empty()
             && let Some(request) = self.requests.get_mut(&handle)
         {
-            if request.key == request_key && request.dim == dim {
+            if !request.admitted && request.key == request_key && request.dim == dim {
                 if request.rank >= self.limit {
                     request.renewed = true;
                     return false;
@@ -216,17 +237,18 @@ mod tests {
             for i in 0..5 {
                 let idx = if tick == 0 { i } else { 4 - i };
                 assert_eq!(
-                    queue.admit(mobs[idx], "minecraft:overworld", 1),
+                    queue.admit(mobs[idx], "minecraft:overworld", RequestKey::Chase(1)),
                     idx == tick
                 );
             }
             assert_eq!(queue.finish(), (1, 4, (tick as u32 + 1).min(4), 0));
         }
         queue.begin(usize::MAX);
-        assert!(
-            mobs.into_iter()
-                .all(|handle| queue.admit(handle, "minecraft:overworld", 1))
-        );
+        assert!(mobs.into_iter().all(|handle| queue.admit(
+            handle,
+            "minecraft:overworld",
+            RequestKey::Chase(1)
+        )));
         assert_eq!(queue.finish(), (5, 0, 0, 0));
     }
 
@@ -237,17 +259,17 @@ mod tests {
         let cancelled = world.spawn(());
         let mut queue = WorkQueue::default();
         queue.begin(0);
-        assert!(!queue.admit(old, "minecraft:overworld", 1));
-        assert!(!queue.admit(cancelled, "minecraft:overworld", 1));
+        assert!(!queue.admit(old, "minecraft:overworld", RequestKey::Chase(1)));
+        assert!(!queue.admit(cancelled, "minecraft:overworld", RequestKey::Chase(1)));
         assert_eq!(queue.finish(), (0, 2, 1, 0));
         world.despawn(old).unwrap();
         let replacement = world.spawn(());
         assert_eq!(old.id(), replacement.id());
         queue.begin(1);
-        assert!(!queue.admit(replacement, "minecraft:overworld", 1));
+        assert!(!queue.admit(replacement, "minecraft:overworld", RequestKey::Chase(1)));
         assert_eq!(queue.finish(), (0, 1, 1, 2));
         queue.begin(1);
-        assert!(queue.admit(replacement, "minecraft:overworld", 1));
+        assert!(queue.admit(replacement, "minecraft:overworld", RequestKey::Chase(1)));
         assert_eq!(queue.finish(), (1, 0, 0, 0));
         assert!(queue.requests.is_empty());
     }
@@ -261,21 +283,21 @@ mod tests {
 
         // Both queued on tick 0 for target 10.
         queue.begin(0);
-        assert!(!queue.admit(a, "minecraft:overworld", 10));
-        assert!(!queue.admit(b, "minecraft:overworld", 10));
+        assert!(!queue.admit(a, "minecraft:overworld", RequestKey::Chase(10)));
+        assert!(!queue.admit(b, "minecraft:overworld", RequestKey::Chase(10)));
         assert_eq!(queue.finish(), (0, 2, 1, 0));
 
         // Tick 1: `a` switches target from 10 -> 20 while queued; stale request dropped immediately.
         // `b` keeps waiting for target 10 and is promoted cleanly on tick 2.
         queue.begin(1);
-        assert!(!queue.admit(a, "minecraft:overworld", 20));
-        assert!(!queue.admit(b, "minecraft:overworld", 10));
+        assert!(!queue.admit(a, "minecraft:overworld", RequestKey::Chase(20)));
+        assert!(!queue.admit(b, "minecraft:overworld", RequestKey::Chase(10)));
         assert_eq!(queue.finish(), (0, 2, 2, 1));
 
         // Tick 2: `b` (older, rank 0) is admitted first; `a` (fresh key=20) waits at rank 1.
         queue.begin(1);
-        assert!(queue.admit(b, "minecraft:overworld", 10));
-        assert!(!queue.admit(a, "minecraft:overworld", 20));
+        assert!(queue.admit(b, "minecraft:overworld", RequestKey::Chase(10)));
+        assert!(!queue.admit(a, "minecraft:overworld", RequestKey::Chase(20)));
         assert_eq!(queue.finish(), (1, 1, 2, 0));
 
         // Explicit cancel drops `a` as stale without executing it.
@@ -296,10 +318,10 @@ mod tests {
         // Queue 30 Overworld mobs before 1 Nether and 1 End mob under an exhausted budget.
         queue.begin(0);
         for &m in &overworld {
-            assert!(!queue.admit(m, "minecraft:overworld", 1));
+            assert!(!queue.admit(m, "minecraft:overworld", RequestKey::Chase(1)));
         }
-        assert!(!queue.admit(nether, "minecraft:the_nether", 2));
-        assert!(!queue.admit(end, "minecraft:the_end", 3));
+        assert!(!queue.admit(nether, "minecraft:the_nether", RequestKey::Chase(2)));
+        assert!(!queue.admit(end, "minecraft:the_end", RequestKey::Chase(3)));
         assert_eq!(queue.finish(), (0, 32, 1, 0));
 
         // With limit=2, Tick 1 must admit 1 Overworld + 1 Nether (not 2 Overworld!),
@@ -307,10 +329,10 @@ mod tests {
         queue.begin(2);
         let ow_admitted_t1 = overworld
             .iter()
-            .filter(|&&m| queue.admit(m, "minecraft:overworld", 1))
+            .filter(|&&m| queue.admit(m, "minecraft:overworld", RequestKey::Chase(1)))
             .count();
-        let nether_admitted_t1 = queue.admit(nether, "minecraft:the_nether", 2);
-        let end_admitted_t1 = queue.admit(end, "minecraft:the_end", 3);
+        let nether_admitted_t1 = queue.admit(nether, "minecraft:the_nether", RequestKey::Chase(2));
+        let end_admitted_t1 = queue.admit(end, "minecraft:the_end", RequestKey::Chase(3));
         assert_eq!(ow_admitted_t1, 1);
         assert!(
             nether_admitted_t1,
@@ -321,10 +343,10 @@ mod tests {
 
         queue.begin(2);
         for &m in &overworld[1..] {
-            let _ = queue.admit(m, "minecraft:overworld", 1);
+            let _ = queue.admit(m, "minecraft:overworld", RequestKey::Chase(1));
         }
         assert!(
-            queue.admit(end, "minecraft:the_end", 3),
+            queue.admit(end, "minecraft:the_end", RequestKey::Chase(3)),
             "End must be admitted on tick 2 without waiting behind 29 remaining Overworld mobs"
         );
         assert_eq!(queue.finish().0, 2);

@@ -657,6 +657,15 @@ def check_trace():
         check(registry.read_text() == (ROOT / "tests/fixtures/ai/mob_registry.txt").read_text(),
               "Paper mob registry snapshot changed")
         print(f"Paper mob registry verified ({len(registry.read_text().splitlines())} types)")
+        subprocess.run(
+            ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiRuntimeTrace.java", work],
+            cwd=work, check=True, timeout=90,
+        )
+        for name in ("terrain", "brain"):
+            actual = (Path(work) / f"{name}.txt").read_text()
+            expected = (ROOT / f"tests/fixtures/ai/{name}.txt").read_text()
+            check(actual == expected, f"Paper {name} trace changed:\n{actual}")
+            print(f"Paper {name} trace verified ({len(actual.splitlines())} steps)")
         for name, args in [
             ("goal_selector", []),
             ("paired_selectors", ["paired"]),

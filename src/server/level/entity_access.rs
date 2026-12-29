@@ -524,8 +524,11 @@ impl ServerLevel {
         value: crate::entity::MemoryValue,
     ) -> bool {
         if let Some(mut brain) = self.entities.get_comp_mut::<crate::entity::MobBrain>(id) {
-            brain.set_memory(memory, value);
-            true
+            brain.try_write(
+                memory,
+                value,
+                crate::entity::brain::MemorySlot::NEVER_EXPIRE,
+            )
         } else {
             false
         }
@@ -540,8 +543,7 @@ impl ServerLevel {
         ttl: i64,
     ) -> bool {
         if let Some(mut brain) = self.entities.get_comp_mut::<crate::entity::MobBrain>(id) {
-            brain.set_memory_with_expiry(memory, value, ttl);
-            true
+            brain.try_write(memory, value, ttl)
         } else {
             false
         }

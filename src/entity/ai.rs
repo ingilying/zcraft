@@ -2258,6 +2258,7 @@ impl MobControls {
 /// `CANT_REACH_CACHE = 2`) with `reducedTickDelay(10 + random.nextInt(5))` expiry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TargetReachCache {
+    target: Option<crate::entity::EntityId>,
     state: u8,
     remaining_passes: u8,
 }
@@ -2271,6 +2272,13 @@ impl TargetReachCache {
     pub fn reset(&mut self) {
         self.state = Self::EMPTY;
         self.remaining_passes = 0;
+    }
+
+    pub(crate) fn select_target(&mut self, id: crate::entity::EntityId) {
+        if self.target != Some(id) {
+            self.reset();
+            self.target = Some(id);
+        }
     }
 
     pub fn cached_state(&self) -> u8 {

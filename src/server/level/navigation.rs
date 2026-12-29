@@ -333,6 +333,7 @@ impl PathEvalConfig {
 /// Reusable caches cleared at the start of every Paper path search.
 #[derive(Default)]
 pub(super) struct NavEvalScratch {
+    pub(super) path_queue: super::ai_budget::WorkQueue,
     pub paper_scratch: PaperPathScratch,
     path_type_cache: HashMap<BlockPos, u8>,
     floor_cache: HashMap<BlockPos, f64>,
@@ -1631,6 +1632,68 @@ mod tests {
             .write()
             .unwrap()
             .set_block(usize::from(lx), pos.y, usize::from(lz), state);
+    }
+
+    #[tokio::test]
+    async fn terrain_replays_patched_paper() {
+        use std::fmt::Write;
+        let mut trace = String::new();
+        let mut scratch = NavEvalScratch::default();
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        let water = GameRegistries::global()
+            .block_state_id("minecraft:water")
+            .unwrap();
+        for (name, kind, y, wet) in [
+            ("walk", MobKind::Zombie, -48, false),
+            (
+                "swim",
+                MobKind::by_name("minecraft:cod").unwrap(),
+                -47,
+                true,
+            ),
+            ("amphibious", MobKind::Drowned, -47, true),
+            ("fly", MobKind::Blaze, -46, false),
+        ] {
+            let (mgr, mut cache) = flat_cache(&[ChunkPos::ZERO]).await;
+            if wet {
+                for x in 2..=12 {
+                    for z in 2..=10 {
+                        for h in -48..=-45 {
+                            set_block(&mgr, BlockPos::new(x, h, z), water).await;
+                        }
+                    }
+                }
+            }
+            for h in -48..-43 {
+                set_block(&mgr, BlockPos::new(6, h, 6), stone).await;
+            }
+            let cfg = PathEvalConfig::new(
+                kind,
+                Collider::for_mob(kind, false),
+                Vec3::new(3.5, f64::from(y), 6.5),
+                y == -48,
+                wet,
+                32.0,
+                3,
+                63,
+                false,
+                0,
+            );
+            let path =
+                create_mob_path(&mut cache, cfg, BlockPos::new(10, y, 6), &mut scratch).unwrap();
+            assert!(path.reached);
+            trace.push_str(name);
+            for n in path.nodes {
+                write!(trace, " {},{},{}", n.pos.x, n.pos.y, n.pos.z).unwrap();
+            }
+            trace.push('\n');
+        }
+        assert_eq!(
+            trace,
+            include_str!("../../../tests/fixtures/ai/terrain.txt")
+        );
     }
 
     #[tokio::test]
