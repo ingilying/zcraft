@@ -4,8 +4,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use tinyvec::ArrayVec;
-
 use crate::core::{BlockPos, Direction, MobCategory, Vec3};
 
 struct EggSpec {
@@ -1081,15 +1079,27 @@ impl GoalSelector {
 
 /// Paper-style priority arbitration for registered goals. A running goal keeps its controls
 /// until it fails `can_continue` or a strictly higher-priority goal replaces it.
-#[derive(Debug, Clone, Default)]
-pub struct RegisteredGoals<G: Default, const N: usize>
-where
-    [G; N]: tinyvec::Array<Item = G>,
-{
-    // G identifies a registration, including its parameters. Keep insertion order for callbacks and stop_all.
-    running: ArrayVec<[G; N]>,
+#[derive(Debug, Clone)]
+pub struct RegisteredGoals<G, const N: usize> {
+    // Only the prefix is live. One byte for its length keeps the action
+    // selector within the MobCore inline storage budget.
+    running: [G; N],
+    len: u8,
     // Lower 4 bits store disabled GOAL_* control flags; bits 4..=5 store EAR 2 curRate mod 3.
     control_and_rate: u8,
+}
+
+impl<G: Copy + Default, const N: usize> Default for RegisteredGoals<G, N> {
+    fn default() -> Self {
+        const {
+            assert!(N <= u8::MAX as usize);
+        }
+        Self {
+            running: [G::default(); N],
+            len: 0,
+            control_and_rate: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1098,10 +1108,23 @@ pub struct GoalChanges<G = MobGoal> {
     pub stopped: Vec<G>,
 }
 
-impl<G: Copy + Default + Eq, const N: usize> RegisteredGoals<G, N>
-where
-    [G; N]: tinyvec::Array<Item = G>,
-{
+impl<G: Copy + Default + Eq, const N: usize> RegisteredGoals<G, N> {
+    fn active(&self) -> &[G] {
+        &self.running[..usize::from(self.len)]
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(G) -> bool) {
+        let mut count = 0;
+        for i in 0..self.len {
+            let goal = self.running[usize::from(i)];
+            if keep(goal) {
+                self.running[usize::from(count)] = goal;
+                count += 1;
+            }
+        }
+        self.len = count;
+    }
+
     pub fn set_control_enabled(&mut self, flags: u8, enabled: bool) {
         let masked = flags & 0x0F;
         if enabled {
@@ -1117,10 +1140,10 @@ where
 
     /// Stops any currently running goal whose `flags_of(goal)` overlaps `disabled_flags`.
     pub fn stop_disabled(&mut self, mut flags_of: impl FnMut(G) -> u8) -> bool {
-        let before = self.running.len();
+        let before = self.len;
         let disabled = self.disabled_flags();
-        self.running.retain(|goal| flags_of(*goal) & disabled == 0);
-        self.running.len() != before
+        self.retain(|goal| flags_of(goal) & disabled == 0);
+        self.len != before
     }
 
     /// Paper EAR 2 `GoalSelector.inactiveTick`: increments `curRate` and ticks every 3rd inactive pass.
@@ -1131,25 +1154,29 @@ where
     }
 
     pub fn is_running(&self, goal: G) -> bool {
-        self.running.contains(&goal)
+        self.active().contains(&goal)
     }
 
     pub fn remove(&mut self, goal: G) -> bool {
-        let Some(index) = self.running.iter().position(|g| *g == goal) else {
+        let Some(index) = self.active().iter().position(|g| *g == goal) else {
             return false;
         };
-        self.running.remove(index);
+        self.running
+            .copy_within(index + 1..usize::from(self.len), index);
+        self.len -= 1;
         true
     }
 
     pub fn has_running_goal(&self) -> bool {
-        !self.running.is_empty()
+        self.len != 0
     }
 
     pub fn stop_all(&mut self) -> GoalChanges<G> {
+        let stopped = self.active().to_vec();
+        self.len = 0;
         GoalChanges {
             started: Vec::new(),
-            stopped: self.running.drain(..).collect(),
+            stopped,
         }
     }
 
@@ -1172,11 +1199,11 @@ where
     ) -> GoalChanges<G> {
         let mut changes = GoalChanges::default();
         // Dynamic removal precedes cleanup of the remaining registrations.
-        self.running.retain(|goal| {
-            let registered = definitions.iter().any(|d| d.goal == *goal);
+        self.retain(|goal| {
+            let registered = definitions.iter().any(|d| d.goal == goal);
             if !registered {
-                changes.stopped.push(*goal);
-                on_change(*goal, false);
+                changes.stopped.push(goal);
+                on_change(goal, false);
             }
             registered
         });
@@ -1220,7 +1247,8 @@ where
                     on_change(owner.goal, false);
                 }
             }
-            self.running.push(candidate.goal);
+            self.running[usize::from(self.len)] = candidate.goal;
+            self.len += 1;
             changes.started.push(candidate.goal);
             on_change(candidate.goal, true);
         }
@@ -1640,7 +1668,7 @@ mod tests {
             interruptible: true,
         });
         let mut selector = GoalSelector::default();
-        assert!(selector.running.capacity() >= goals.len());
+        assert!(selector.running.len() >= goals.len());
         assert_eq!(
             selector.update(&definitions, |_| true, |_| true).started,
             goals
