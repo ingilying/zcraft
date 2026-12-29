@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
 
-use super::ai::{DoorVisit, GoalSelector, MobControls, TargetSelector};
+use super::ai::{DoorVisit, GoalSelector, MobControls, TargetReachCache, TargetSelector};
 use super::{
     EntityId, EntityKind, ExperienceOrbData, FallingBlockData, GameMode, Inventory, ItemEntityData,
     ItemStack, LivingStats, MobKind, PlayerData, PrimedTntData, ProjectileData, Transform,
@@ -534,6 +534,8 @@ pub struct MobCombatTarget {
     pub(crate) ai_ticks: u32,
     /// Consecutive failed sight checks on full target-selector passes.
     pub(crate) unseen_checks: u8,
+    /// Paper `TargetGoal` reachability cache for `mustReach` target registrations.
+    pub(crate) reach_cache: TargetReachCache,
     /// PhantomAttackPlayerTargetGoal.nextScanTick, initialized on first canUse.
     pub(crate) phantom_scan_delay: Option<u8>,
     pub target_entity: Option<EntityId>,

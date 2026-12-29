@@ -3046,3 +3046,204 @@ async fn look_control_tracks_head_and_pitch_independently_and_broadcasts_head_ro
         ctrl_after.head_yaw
     );
 }
+
+#[tokio::test]
+async fn target_death_prevents_double_damage_and_dimension_change_clears_pursuit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zcraft::api::{EntityDamageEvent, EventPriority};
+    use zcraft::world::DIM_THE_NETHER;
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Victim").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+
+    // 1. Two zombies both in melee range of a 1-HP villager in the same tick: the first hit kills
+    //    the villager and the second queued hit must be skipped via valid_mob_attack (no double damage).
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(8.5, -48.0, 12.5))
+        .unwrap();
+    level.with_living_mut(villager, |l| l.health = 1.0).unwrap();
+    let z1 = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(8.0, -48.0, 12.5))
+        .unwrap();
+    let z2 = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(9.0, -48.0, 12.5))
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+
+    let hits_on_villager = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits_on_villager);
+    level.events.register(
+        EventPriority::Monitor,
+        false,
+        move |ev: &mut EntityDamageEvent| {
+            if ev.victim_id == villager {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        },
+    );
+
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.tick().await;
+        if hits_on_villager.load(Ordering::Relaxed) > 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        hits_on_villager.load(Ordering::Relaxed),
+        1,
+        "second queued melee hit must not damage an already-dead target"
+    );
+    level.tick().await;
+    level.tick().await;
+    assert_eq!(level.mob_target(z1), Some(None));
+    assert_eq!(level.mob_target(z2), Some(None));
+
+    // 2. Cross-dimension transfer of a chased player immediately invalidates the target and clears path.
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14.5, -48.0, 8.5), None, None, true);
+    let chaser = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, chaser, 1).await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(!level.mob_path(chaser).unwrap().is_empty());
+
+    assert!(level.set_entity_dimension(1, DIM_THE_NETHER));
+    level.tick().await;
+    assert_eq!(level.mob_target(chaser), Some(None));
+    assert!(level.mob_path(chaser).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mob_can_attack_excludes_peaceful_players_ghasts_creepers_for_golems_and_baby_villagers() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "PeacefulPlayer").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+
+    // 1. Peaceful difficulty blocks player targeting for regular hostiles (LivingEntity.canAttack).
+    level.level_data.difficulty = 0;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    for _ in 0..16 {
+        level.tick().await;
+        assert_eq!(level.mob_target(zombie), Some(None));
+    }
+    level.level_data.difficulty = 2;
+
+    // 2. Mob.canAttack excludes Ghasts even on retaliation; IronGolem.canAttack excludes Creepers.
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(4.5, -48.0, 12.5))
+        .unwrap();
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(6.5, -48.0, 12.5))
+        .unwrap();
+    let ghast = level
+        .spawn_mob(MobKind::Ghast, Vec3::new(6.5, -46.0, 4.5))
+        .unwrap();
+    level.set_mob_no_ai(creeper, true);
+    level.set_mob_no_ai(ghast, true);
+    assert!(level.hurt(golem, Some(creeper), DamageKind::Melee, 1.0));
+    assert!(level.hurt(zombie, Some(ghast), DamageKind::Melee, 1.0));
+    for _ in 0..8 {
+        level.tick().await;
+        assert_ne!(level.mob_target(golem), Some(Some(creeper)));
+        assert_ne!(level.mob_target(zombie), Some(Some(ghast)));
+    }
+
+    // 3. AbstractIllager.canAttack ignores baby villagers.
+    let baby_villager = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Villager,
+            Vec3::new(12.5, -48.0, 4.5),
+        )
+        .unwrap();
+    let illusioner = level
+        .spawn_mob(MobKind::Illusioner, Vec3::new(10.5, -48.0, 4.5))
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    for _ in 0..24 {
+        level.tick().await;
+        assert_ne!(level.mob_target(illusioner), Some(Some(baby_villager)));
+    }
+}
+
+#[tokio::test]
+async fn target_reach_cache_blocks_sealed_target_and_rechecks_after_cooldown() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, -48.0, 8.5), None, None, true);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Seal the player inside a 3x3x3 box so no ground path can reach within 1.5 blocks.
+    for x in 8..=12 {
+        for z in 6..=10 {
+            if x == 8 || x == 12 || z == 6 || z == 10 {
+                for y in -48..=-45 {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    let mob = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+
+    // First probe fails and caches CANT_REACH for 5..=7 passes.
+    assert!(!level.mob_can_reach_target(mob, 1));
+    // Open a doorway on the west wall immediately: cached CANT_REACH still returns false while active.
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(8, y, 8), 0).await;
+    }
+    let mut still_cached = 0;
+    let mut became_reachable = false;
+    for _ in 0..10 {
+        if level.mob_can_reach_target(mob, 1) {
+            became_reachable = true;
+            break;
+        }
+        still_cached += 1;
+    }
+    assert!(
+        (4..=6).contains(&still_cached),
+        "expected 4..=6 cached negative checks before expiry, got {still_cached}"
+    );
+    assert!(
+        became_reachable,
+        "must become reachable after cache expires"
+    );
+}

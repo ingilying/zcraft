@@ -1909,6 +1909,66 @@ impl MobControls {
     }
 }
 
+/// Paper `TargetGoal` 3-state reachability cache (`EMPTY_REACH_CACHE = 0`, `CAN_REACH_CACHE = 1`,
+/// `CANT_REACH_CACHE = 2`) with `reducedTickDelay(10 + random.nextInt(5))` expiry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetReachCache {
+    state: u8,
+    remaining_passes: u8,
+}
+
+impl TargetReachCache {
+    pub const EMPTY: u8 = 0;
+    pub const CAN_REACH: u8 = 1;
+    pub const CANT_REACH: u8 = 2;
+
+    /// Paper `TargetGoal.start()`: resets cached reachability state and countdown.
+    pub fn reset(&mut self) {
+        self.state = Self::EMPTY;
+        self.remaining_passes = 0;
+    }
+
+    pub fn cached_state(&self) -> u8 {
+        self.state
+    }
+
+    pub fn remaining_passes(&self) -> u8 {
+        self.remaining_passes
+    }
+
+    /// Paper `TargetGoal.canReach` endpoint check: horizontal squared distance `<= 2.25` blocks.
+    pub fn endpoint_reaches(end_node: BlockPos, target_block: BlockPos) -> bool {
+        let dx = i64::from(end_node.x - target_block.x);
+        let dz = i64::from(end_node.z - target_block.z);
+        (dx * dx + dz * dz) as f64 <= 2.25
+    }
+
+    /// Paper `TargetGoal.canAttack` reachability gate when `mustReach == true`.
+    /// `next_random_0_to_4` supplies `mob.getRandom().nextInt(5)` only when a cache miss runs `probe`.
+    pub fn check(
+        &mut self,
+        next_random_0_to_4: impl FnOnce() -> u32,
+        probe: impl FnOnce() -> Option<BlockPos>,
+        target_block: BlockPos,
+    ) -> bool {
+        self.remaining_passes = self.remaining_passes.saturating_sub(1);
+        if self.remaining_passes == 0 {
+            self.state = Self::EMPTY;
+        }
+        if self.state == Self::EMPTY {
+            self.remaining_passes = reduced_tick_delay(10 + (next_random_0_to_4() % 5)) as u8;
+            let reachable =
+                probe().is_some_and(|end_node| Self::endpoint_reaches(end_node, target_block));
+            self.state = if reachable {
+                Self::CAN_REACH
+            } else {
+                Self::CANT_REACH
+            };
+        }
+        self.state != Self::CANT_REACH
+    }
+}
+
 /// Paper `net.minecraft.world.entity.ai.sensing.Sensing`: per-mob per-tick line-of-sight cache
 /// cleared at the start of `Mob.serverAiStep`.
 #[derive(Debug, Default)]
@@ -3212,6 +3272,68 @@ mod tests {
             false
         }));
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn target_reach_cache_matches_paper_cooldown_and_endpoint_radius() {
+        let target = BlockPos::new(10, 64, 10);
+        // Horizontal squared distance <= 2.25 allows |dx|<=1, |dz|<=1 (max 1^2 + 1^2 = 2 <= 2.25)
+        // and rejects dx=2 (4 > 2.25).
+        assert!(TargetReachCache::endpoint_reaches(
+            BlockPos::new(11, 64, 11),
+            target
+        ));
+        assert!(!TargetReachCache::endpoint_reaches(
+            BlockPos::new(12, 64, 10),
+            target
+        ));
+
+        let mut cache = TargetReachCache::default();
+        let mut probes = 0;
+        // Miss 1: random=2 -> reducedTickDelay(12) = 6 passes; path fails -> CANT_REACH.
+        assert!(!cache.check(
+            || 2,
+            || {
+                probes += 1;
+                None
+            },
+            target
+        ));
+        assert_eq!(probes, 1);
+        assert_eq!(cache.cached_state(), TargetReachCache::CANT_REACH);
+        assert_eq!(cache.remaining_passes(), 6);
+
+        // Next 5 passes hit cache without calling probe (remaining: 5, 4, 3, 2, 1).
+        for expected_rem in (1..=5).rev() {
+            assert!(!cache.check(
+                || panic!("must not consume RNG on cache hit"),
+                || {
+                    probes += 1;
+                    Some(target)
+                },
+                target
+            ));
+            assert_eq!(cache.remaining_passes(), expected_rem);
+        }
+        assert_eq!(probes, 1);
+
+        // 6th pass decrements 1 -> 0 -> cache clears -> re-probes and succeeds!
+        assert!(cache.check(
+            || 0, // reducedTickDelay(10) = 5
+            || {
+                probes += 1;
+                Some(BlockPos::new(9, 64, 11))
+            },
+            target
+        ));
+        assert_eq!(probes, 2);
+        assert_eq!(cache.cached_state(), TargetReachCache::CAN_REACH);
+        assert_eq!(cache.remaining_passes(), 5);
+
+        // TargetGoal.start() resets cache completely.
+        cache.reset();
+        assert_eq!(cache.cached_state(), TargetReachCache::EMPTY);
+        assert_eq!(cache.remaining_passes(), 0);
     }
 
     #[test]

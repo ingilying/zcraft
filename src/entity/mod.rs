@@ -23,7 +23,7 @@ use crate::core::{ChunkPos, ProfileProperty, Vec3};
 
 pub use ai::{
     AvoidSpecies, JumpControl, LookControl, MobControls, MobKind, MobSensing, MoveControl,
-    MoveOperation, find_path,
+    MoveOperation, TargetReachCache, find_path,
 };
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,

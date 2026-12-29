@@ -1741,7 +1741,7 @@ impl ServerLevel {
             // Stage 1: Sensing.tick() — clear per-mob per-tick line-of-sight cache.
             sensing.tick();
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
-                if self.ai_allies(mob_id, id) {
+                if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
                 }
                 if mob_kind == crate::entity::MobKind::Creeper
@@ -1795,7 +1795,7 @@ impl ServerLevel {
                     };
                     (can_target
                         && id != mob_id
-                        && !(neutral && player.is_some() && self.level_data.difficulty == 0)
+                        && self.mob_can_attack(mob_kind, id)
                         && ident.dimension == dim_id
                         && !living.dead
                         && tf.position.distance_squared(mob_pos) <= range * range
@@ -1887,6 +1887,7 @@ impl ServerLevel {
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
                         combat.unseen_checks = 0;
+                        combat.reach_cache.reset();
                     }
                     if !combat.target_selector.has_running_goal() {
                         nearest = None;
@@ -3167,6 +3168,195 @@ impl ServerLevel {
         }
     }
 
+    /// Paper `Mob.canAttack` + `LivingEntity.canAttack` + species overrides
+    /// (`IronGolem.canAttack`, `AbstractIllager.canAttack`).
+    pub(super) fn mob_can_attack(&self, mob_kind: MobKind, target_id: EntityId) -> bool {
+        let mut q = self.entities.query_one::<(
+            &LivingStats,
+            Option<&PlayerState>,
+            Option<&MobCore>,
+            Option<&Ageable>,
+        )>(target_id);
+        let Ok((living, player, target_mob, target_age)) = q.get() else {
+            return false;
+        };
+        if living.dead {
+            return false;
+        }
+        if let Some(player) = player {
+            if self.level_data.difficulty == 0
+                || !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+            {
+                return false;
+            }
+        }
+        if let Some(target_mob) = target_mob {
+            // Mob.canAttack: `!target.is(EntityTypes.GHAST)`.
+            if target_mob.mob_kind == MobKind::Ghast {
+                return false;
+            }
+            // IronGolem.canAttack: `!target.is(EntityTypes.CREEPER)`.
+            if mob_kind == MobKind::IronGolem && target_mob.mob_kind == MobKind::Creeper {
+                return false;
+            }
+            // AbstractIllager.canAttack: `!(target instanceof AbstractVillager && target.isBaby())`.
+            let is_illager = matches!(mob_kind, MobKind::Illusioner)
+                || matches!(
+                    mob_kind.entity_type_name(),
+                    "minecraft:evoker" | "minecraft:vindicator" | "minecraft:pillager"
+                );
+            if is_illager
+                && target_mob.mob_kind == MobKind::Villager
+                && target_age.is_some_and(|a| a.is_baby)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Paper `TargetGoal.canAttack` reachability probe (`mustReach == true`) backed by
+    /// the mob's `TargetReachCache` and A* pathfinder.
+    pub fn mob_can_reach_target(&mut self, mob_id: EntityId, target_id: EntityId) -> bool {
+        let Some((dim_id, mob_kind, mob_pos, collider, follow_range, max_fall)) = self
+            .entities
+            .query_one::<(
+                &EntityIdentity,
+                &MobCore,
+                &Transform,
+                &Collider,
+                &LivingStats,
+            )>(mob_id)
+            .get()
+            .ok()
+            .map(|(ident, core, tf, col, living)| {
+                (
+                    ident.dimension.clone(),
+                    core.mob_kind,
+                    tf.position,
+                    *col,
+                    core.follow_range,
+                    max_mob_fall_distance(
+                        core.mob_kind,
+                        living.health,
+                        living.max_health,
+                        self.level_data.difficulty,
+                        true,
+                    ),
+                )
+            })
+        else {
+            return false;
+        };
+        let Some((target_dim, target_pos)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform)>(target_id)
+            .get()
+            .ok()
+            .map(|(ident, tf)| (ident.dimension.clone(), tf.position))
+        else {
+            return false;
+        };
+        if dim_id != target_dim {
+            return false;
+        }
+        let Some(mut reach_cache) = self
+            .entities
+            .get_comp::<MobCombatTarget>(mob_id)
+            .map(|c| c.reach_cache)
+        else {
+            return false;
+        };
+        let mut target_random = self
+            .target_random
+            .take()
+            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
+        let mut dim_cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
+        let mut scratch = std::mem::take(&mut self.navigation_scratch);
+        let nav_kind = navigation_kind(mob_kind);
+        let body_spec = NavigationBody {
+            kind: mob_kind,
+            collider,
+        };
+        let target_block = target_pos.block_pos();
+        let reachable = reach_cache.check(
+            || target_random.next_u32_bounded(5),
+            || {
+                let start_block = navigation_node(mob_pos, nav_kind);
+                let goal_block = navigation_node(target_pos, nav_kind);
+                if start_block == goal_block {
+                    return Some(start_block);
+                }
+                let path_radius = follow_range as i32 + 2;
+                let vertical_limit = max_fall.max(5) + 2;
+                scratch.cost_cache.clear();
+                scratch.heights.clear();
+                if matches!(
+                    nav_kind,
+                    NavigationKind::Ground | NavigationKind::Amphibious
+                ) {
+                    scratch.heights.insert(start_block, Some(mob_pos.y));
+                }
+                let cache = dim_cache.for_dim(&dim_id);
+                let on_rail = [start_block, start_block.offset(0, -1, 0)]
+                    .into_iter()
+                    .any(|p| {
+                        BlockPathTypeTable::global().type_id(cache.get_block(p)) == path_type::RAIL
+                    });
+                let mut search_ctx = PathSearchCtx {
+                    cache,
+                    cost_cache: &mut scratch.cost_cache,
+                    heights: &mut scratch.heights,
+                };
+                find_path_with_context(
+                    start_block,
+                    goal_block,
+                    512,
+                    &mut search_ctx,
+                    &mut scratch.path_scratch,
+                    |ctx, p| {
+                        if (p.x - start_block.x).abs() > path_radius
+                            || (p.z - start_block.z).abs() > path_radius
+                            || (p.y - start_block.y).abs() > vertical_limit
+                        {
+                            return None;
+                        }
+                        if let Some(&cached) = ctx.cost_cache.get(&p) {
+                            return cached;
+                        }
+                        let cost =
+                            mob_path_cost_cached(ctx.cache, body_spec, p, on_rail, ctx.heights);
+                        ctx.cost_cache.insert(p, cost);
+                        cost
+                    },
+                    |ctx, current, out| {
+                        nav_kind.neighbors(current, out);
+                        if matches!(nav_kind, NavigationKind::Ground | NavigationKind::Climber) {
+                            out.retain(|&next| {
+                                mob_ground_edge_clear_cached(
+                                    ctx.cache,
+                                    body_spec,
+                                    current,
+                                    next,
+                                    max_fall,
+                                    ctx.heights,
+                                )
+                            });
+                        }
+                    },
+                )
+                .and_then(|path| path.last().copied())
+            },
+            target_block,
+        );
+        self.navigation_scratch = scratch;
+        self.target_random = Some(target_random);
+        if let Some(combat) = self.entities.query_one_mut::<&mut MobCombatTarget>(mob_id) {
+            combat.reach_cache = reach_cache;
+        }
+        reachable
+    }
+
     /// Earlier queued hits can kill or convert either participant in this tick.
     fn valid_mob_attack(&self, attacker: EntityId, target: EntityId) -> bool {
         let mut source = self
@@ -4215,7 +4405,7 @@ impl ServerLevel {
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
-                if self.ai_allies(mob_id, id) {
+                if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
                 }
                 let cache = dim_cache.for_dim(&dim_id);
@@ -4286,7 +4476,7 @@ impl ServerLevel {
                     };
                     (can_target
                         && id != mob_id
-                        && !(neutral && player.is_some() && self.level_data.difficulty == 0)
+                        && self.mob_can_attack(mob_kind, id)
                         && ident.dimension == dim_id
                         && !living.dead
                         && tf.position.distance_squared(mob_pos) <= range * range
@@ -4370,6 +4560,7 @@ impl ServerLevel {
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
                         combat.unseen_checks = 0;
+                        combat.reach_cache.reset();
                     }
                     if !combat.target_selector.has_running_goal() {
                         nearest = None;
