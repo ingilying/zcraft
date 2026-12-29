@@ -747,6 +747,8 @@ impl ServerLevel {
     }
 
     /// Spawns a mob in `dim_id` and registers it in `SpatialEntityTracker` for observer delivery.
+    ///
+    /// Models Paper `EntityType.create`: no `Mob.finalizeSpawn`, so no spawn follow-range bonus.
     pub fn spawn_mob_in(
         &mut self,
         dim_id: &str,
@@ -754,6 +756,24 @@ impl ServerLevel {
         position: Vec3,
     ) -> Option<EntityId> {
         self.spawn_mob_initialized(dim_id, mob_kind, position, |_| {})
+    }
+
+    /// Spawns a mob with Paper `EntityType.spawn` / `Mob.finalizeSpawn` semantics,
+    /// adding its permanent `minecraft:random_spawn_bonus` follow-range modifier.
+    pub fn spawn_mob_finalized_in(
+        &mut self,
+        dim_id: &str,
+        mob_kind: MobKind,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        self.spawn_mob_initialized(dim_id, mob_kind, position, |builder| {
+            let uuid = builder.get::<&EntityIdentity>().map(|ident| ident.uuid);
+            if let Some(uuid) = uuid
+                && let Some(core) = builder.get_mut::<&mut MobCore>()
+            {
+                core.apply_random_spawn_bonus(uuid);
+            }
+        })
     }
 
     pub(super) fn spawn_mob_initialized(
@@ -1212,6 +1232,7 @@ impl ServerLevel {
         for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
                 mob_kind,
+                follow_range,
                 collider,
                 mob_pos,
                 mut needs_repath,
@@ -1293,6 +1314,7 @@ impl ServerLevel {
                         }
                     }
                 }
+                let follow_range = core.follow_range;
                 let panic_ticks = if let Some(age) = age {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
                     age.love_ticks = age.love_ticks.saturating_sub(1);
@@ -1318,6 +1340,7 @@ impl ServerLevel {
                 dim_id.clone_from(&ident.dimension);
                 (
                     core.mob_kind,
+                    follow_range,
                     *collider,
                     tf.position,
                     nav.repath_cooldown == 0 || nav.path_index >= nav.path.len(),
@@ -1436,7 +1459,7 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
-            let range = mob_kind.follow_range();
+            let range = follow_range;
             let path_radius = range as i32 + 2;
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
@@ -1475,7 +1498,7 @@ impl ServerLevel {
                 .then(|| perception.players.get(&dim_id))
                 .flatten()
                 .map(|grid| {
-                    grid.nearest(mob_pos, mob_kind, |id, pos, gold| {
+                    grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
                         can_target
                             && (!neutral || angry_at == Some(id))
                             && (mob_kind != MobKind::Piglin || !gold)
@@ -2685,7 +2708,13 @@ impl ServerLevel {
             return;
         }
         let owner = self.tame_owner(source);
-        let range = kind.follow_range();
+        let Some(range) = self
+            .entities
+            .get_comp::<MobCore>(source)
+            .map(|core| core.follow_range)
+        else {
+            return;
+        };
         for (ident, tf, core, living) in self
             .entities
             .query::<(&EntityIdentity, &Transform, &MobCore, &LivingStats)>()
@@ -3111,6 +3140,13 @@ impl ServerLevel {
         ) else {
             return;
         };
+        let Some(range) = self
+            .entities
+            .get_comp::<MobCore>(mob_id)
+            .map(|core| core.follow_range)
+        else {
+            return;
+        };
         let target = self
             .entities
             .query::<(&EntityIdentity, &Transform, &PlayerState, &LivingStats)>()
@@ -3122,7 +3158,7 @@ impl ServerLevel {
                     && !self.ai_allies(mob_id, ident.id)
             })
             .map(|(ident, tf, _, _)| (pos.distance_squared(tf.position), ident.uuid))
-            .filter(|(dist, _)| *dist <= MobKind::Enderman.follow_range().powi(2))
+            .filter(|(dist, _)| *dist <= range.powi(2))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, uuid)) = target else {
             return;
@@ -3694,6 +3730,7 @@ impl ServerLevel {
             let Some((
                 dim_id,
                 mob_kind,
+                follow_range,
                 collider,
                 mob_pos,
                 aware,
@@ -3739,6 +3776,7 @@ impl ServerLevel {
                         (
                             ident.dimension.clone(),
                             core.mob_kind,
+                            core.follow_range,
                             *col,
                             tf.position,
                             core.aware,
@@ -3779,7 +3817,7 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
-            let range = mob_kind.follow_range();
+            let range = follow_range;
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
@@ -3799,7 +3837,7 @@ impl ServerLevel {
                 .players
                 .get(&dim_id)
                 .map(|grid| {
-                    grid.nearest(mob_pos, mob_kind, |id, pos, gold| {
+                    grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
                         can_target
                             && (!neutral || angry_at == Some(id))
                             && (mob_kind != MobKind::Piglin || !gold)

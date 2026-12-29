@@ -2710,3 +2710,143 @@ async fn breeding_preempts_food_and_requires_thirty_full_checks() {
         assert_eq!(level.find_mobs_by_kind(kind).len(), 3);
     }
 }
+
+#[tokio::test]
+async fn summon_applies_spawn_bonus_but_spawn_mob_keeps_species_base() {
+    use zcraft::entity::MobCore;
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Summoner").await;
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    zcraft::server::execute_command(&mut level, 1, "/summon zombie").await;
+    let summoned = level.find_mobs_by_kind(MobKind::Zombie)[0];
+    let summoned_range = level
+        .entities
+        .get_comp::<MobCore>(summoned)
+        .unwrap()
+        .follow_range;
+    let base = MobKind::Zombie.follow_range();
+    assert_ne!(summoned_range, base);
+
+    let plain = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(10.5, -48., 8.5))
+        .unwrap();
+    assert_eq!(
+        level
+            .entities
+            .get_comp::<MobCore>(plain)
+            .unwrap()
+            .follow_range,
+        base
+    );
+
+    let tag = level.entity_to_nbt(summoned).unwrap();
+    let attributes = tag.get_list("attributes").expect("attributes");
+    let zcraft::nbt::NbtTag::Compound(attribute) = &attributes[0] else {
+        panic!("attribute compound");
+    };
+    assert_eq!(attribute.get_string("id"), Some("minecraft:follow_range"));
+    let modifiers = attribute.get_list("modifiers").unwrap();
+    let zcraft::nbt::NbtTag::Compound(modifier) = &modifiers[0] else {
+        panic!("modifier compound");
+    };
+    assert_eq!(
+        modifier.get_string("id"),
+        Some("minecraft:random_spawn_bonus")
+    );
+    assert_eq!(
+        modifier.get_string("operation"),
+        Some("add_multiplied_base")
+    );
+
+    assert!(level.spawn_entity_from_nbt(300, &tag));
+    let restored_range = level
+        .entities
+        .get_comp::<MobCore>(300)
+        .unwrap()
+        .follow_range;
+    assert!((restored_range - summoned_range).abs() < 1e-12);
+}
+
+async fn acquire_zombie_at_distance(level: &mut ServerLevel, zombie: i32) -> Option<Option<i32>> {
+    let player_pos = Vec3::new(33.5, -48.0, 8.5);
+    let zombie_pos = Vec3::new(0.5, -48.0, 8.5);
+    let mut target = None;
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.set_entity_transform(1, player_pos, None, None, true);
+        level.set_entity_transform(zombie, zombie_pos, None, None, true);
+        level.tick().await;
+        target = level.mob_target(zombie);
+        if target == Some(Some(1)) {
+            break;
+        }
+    }
+    target
+}
+
+#[tokio::test]
+async fn pinned_follow_range_controls_zombie_player_acquisition() {
+    use zcraft::entity::MobCore;
+    use zcraft::world::DIM_OVERWORLD;
+
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for cx in 1..=2 {
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::new(cx, 0))
+            .await
+            .unwrap();
+    }
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level.ai_budget.max_stroll_starts = 0;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level
+        .dimensions
+        .get_mut(DIM_OVERWORLD)
+        .unwrap()
+        .entity_activation
+        .monsters = 64;
+    let base = MobKind::Zombie.follow_range();
+    let spread = MobCore::RANDOM_SPAWN_BONUS_SPREAD;
+
+    let negative = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(0.5, -48.0, 8.5))
+        .unwrap();
+    level
+        .entities
+        .get_comp_mut::<MobCore>(negative)
+        .unwrap()
+        .follow_range = base * (1.0 - spread);
+    assert_ne!(
+        acquire_zombie_at_distance(&mut level, negative).await,
+        Some(Some(1))
+    );
+    level.remove_entity(negative);
+
+    let positive = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(0.5, -48.0, 8.5))
+        .unwrap();
+    level
+        .entities
+        .get_comp_mut::<MobCore>(positive)
+        .unwrap()
+        .follow_range = base * (1.0 + spread);
+    assert_eq!(
+        acquire_zombie_at_distance(&mut level, positive).await,
+        Some(Some(1))
+    );
+}

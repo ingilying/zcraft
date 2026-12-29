@@ -107,16 +107,26 @@ pub(in crate::server::level) struct NearestPlayers {
 }
 
 impl PlayerGrid {
-    // Both selections share the same position and distance. Cell traversal order
-    // must not break ties differently from the original player query.
+    #[cfg(test)]
     pub fn nearest(
         &self,
         pos: Vec3,
         kind: MobKind,
+        eligible: impl FnMut(EntityId, Vec3, bool) -> bool,
+    ) -> NearestPlayers {
+        self.nearest_with_range(pos, kind, kind.follow_range(), eligible)
+    }
+
+    // Both selections share the same position and distance. Cell traversal order
+    // must not break ties differently from the original player query.
+    pub fn nearest_with_range(
+        &self,
+        pos: Vec3,
+        kind: MobKind,
+        range: f64,
         mut eligible: impl FnMut(EntityId, Vec3, bool) -> bool,
     ) -> NearestPlayers {
         // The noncombat lookup remains local even for long-range hostiles.
-        let range = kind.follow_range();
         let radius = range.max(16.0);
         let mut visible = None;
         let mut attackable = None;

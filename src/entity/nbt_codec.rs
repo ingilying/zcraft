@@ -173,6 +173,30 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         if core.persistence_required {
             tag.insert("PersistenceRequired", NbtTag::Byte(1));
         }
+        let base = core.mob_kind.follow_range();
+        if core.follow_range != base {
+            let mut modifier = NbtCompound::new();
+            modifier.insert(
+                "id",
+                NbtTag::String(MobCore::RANDOM_SPAWN_BONUS_ID.to_owned()),
+            );
+            modifier.insert("amount", NbtTag::Double(core.follow_range / base - 1.0));
+            modifier.insert(
+                "operation",
+                NbtTag::String("add_multiplied_base".to_owned()),
+            );
+            let mut attribute = NbtCompound::new();
+            attribute.insert(
+                "id",
+                NbtTag::String(MobCore::FOLLOW_RANGE_ATTRIBUTE_ID.to_owned()),
+            );
+            attribute.insert("base", NbtTag::Double(base));
+            attribute.insert("modifiers", NbtTag::List(vec![NbtTag::Compound(modifier)]));
+            tag.insert(
+                "attributes",
+                NbtTag::List(vec![NbtTag::Compound(attribute)]),
+            );
+        }
     }
     if let Some(combat) = entity.get::<&MobCombatTarget>() {
         if let Some(uuid) = combat.target_uuid {
@@ -364,6 +388,44 @@ pub fn entity_from_nbt(
         core.attack_cooldown = tag.get_short("ZCraftAttackCooldown").unwrap_or(0).max(0) as u16;
         if let Some(persist) = tag.get_byte("PersistenceRequired") {
             core.persistence_required = persist != 0;
+        }
+        if let Some(attributes) = tag.get_list("attributes") {
+            for attribute in attributes {
+                let NbtTag::Compound(attribute) = attribute else {
+                    continue;
+                };
+                if attribute.get_string("id") != Some(MobCore::FOLLOW_RANGE_ATTRIBUTE_ID) {
+                    continue;
+                }
+                let mut base = attribute.get_double("base").unwrap_or(0.0);
+                let modifiers: Vec<&NbtCompound> = attribute
+                    .get_list("modifiers")
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|modifier| match modifier {
+                        NbtTag::Compound(modifier) => Some(modifier),
+                        _ => None,
+                    })
+                    .collect();
+                for modifier in &modifiers {
+                    if modifier.get_string("operation") == Some("add_value") {
+                        base += modifier.get_double("amount").unwrap_or(0.0);
+                    }
+                }
+                let mut value = base;
+                for modifier in &modifiers {
+                    if modifier.get_string("operation") == Some("add_multiplied_base") {
+                        value += base * modifier.get_double("amount").unwrap_or(0.0);
+                    }
+                }
+                for modifier in &modifiers {
+                    if modifier.get_string("operation") == Some("add_multiplied_total") {
+                        value *= 1.0 + modifier.get_double("amount").unwrap_or(0.0);
+                    }
+                }
+                core.follow_range = value;
+                break;
+            }
         }
     }
     if let Some(combat) = out.get_mut::<&mut MobCombatTarget>() {
@@ -619,5 +681,97 @@ mod tests {
             Some("Excalibur")
         );
         assert_eq!(data.pickup_delay_ticks, 10);
+    }
+
+    #[test]
+    fn follow_range_attributes_roundtrip_and_missing_attributes_default_to_base() {
+        let kind = MobKind::Zombie;
+        let base = kind.follow_range();
+        let uuid = Uuid::from_u128(0x1234_5678);
+        let mut store = EntityStore::new();
+        store.with_spawn_builder(1, uuid, |b| {
+            build_mob_entity(b, 1, uuid, DIM_OVERWORLD.to_owned(), kind, Vec3::ZERO);
+        });
+        store
+            .get_comp_mut::<MobCore>(1)
+            .unwrap()
+            .apply_random_spawn_bonus(uuid);
+        let expected = store.get_comp::<MobCore>(1).unwrap().follow_range;
+        assert_ne!(expected, base);
+
+        let tag = entity_to_nbt(store.entity_ref(1).unwrap());
+        let attributes = tag.get_list("attributes").expect("attributes list");
+        assert_eq!(attributes.len(), 1);
+        let NbtTag::Compound(attribute) = &attributes[0] else {
+            panic!("attribute must be a compound");
+        };
+        assert_eq!(
+            attribute.get_string("id"),
+            Some(MobCore::FOLLOW_RANGE_ATTRIBUTE_ID)
+        );
+        assert_eq!(attribute.get_double("base"), Some(base));
+        let modifiers = attribute.get_list("modifiers").unwrap();
+        assert_eq!(modifiers.len(), 1);
+        let NbtTag::Compound(modifier) = &modifiers[0] else {
+            panic!("modifier must be a compound");
+        };
+        assert_eq!(
+            modifier.get_string("id"),
+            Some(MobCore::RANDOM_SPAWN_BONUS_ID)
+        );
+        assert_eq!(
+            modifier.get_string("operation"),
+            Some("add_multiplied_base")
+        );
+        assert!((modifier.get_double("amount").unwrap() - (expected / base - 1.0)).abs() < 1e-12);
+
+        let mut builder = hecs::EntityBuilder::new();
+        let restored_uuid = entity_from_nbt(2, DIM_OVERWORLD, &tag, &mut builder).unwrap();
+        store.spawn_builder(2, restored_uuid, &mut builder);
+        assert!((store.get_comp::<MobCore>(2).unwrap().follow_range - expected).abs() < 1e-12);
+
+        let mut without_attributes = tag.clone();
+        without_attributes.remove("attributes");
+        let mut builder = hecs::EntityBuilder::new();
+        let base_uuid =
+            entity_from_nbt(3, DIM_OVERWORLD, &without_attributes, &mut builder).unwrap();
+        store.spawn_builder(3, base_uuid, &mut builder);
+        assert_eq!(store.get_comp::<MobCore>(3).unwrap().follow_range, base);
+
+        // Modifier operations follow Paper's
+        // ADD_VALUE -> ADD_MULTIPLIED_BASE -> ADD_MULTIPLIED_TOTAL evaluation.
+        let mut modifiers = Vec::new();
+        for (id, amount, operation) in [
+            ("a", 2.0, "add_value"),
+            ("b", 0.5, "add_multiplied_base"),
+            ("c", 0.2, "add_multiplied_total"),
+        ] {
+            let mut m = NbtCompound::new();
+            m.insert("id", NbtTag::String(id.to_owned()));
+            m.insert("amount", NbtTag::Double(amount));
+            m.insert("operation", NbtTag::String(operation.to_owned()));
+            modifiers.push(NbtTag::Compound(m));
+        }
+        let mut attribute = NbtCompound::new();
+        attribute.insert(
+            "id",
+            NbtTag::String(MobCore::FOLLOW_RANGE_ATTRIBUTE_ID.to_owned()),
+        );
+        attribute.insert("base", NbtTag::Double(base));
+        attribute.insert("modifiers", NbtTag::List(modifiers));
+        let mut with_modifiers = without_attributes.clone();
+        with_modifiers.insert(
+            "attributes",
+            NbtTag::List(vec![NbtTag::Compound(attribute)]),
+        );
+        let mut builder = hecs::EntityBuilder::new();
+        let modified_uuid =
+            entity_from_nbt(4, DIM_OVERWORLD, &with_modifiers, &mut builder).unwrap();
+        store.spawn_builder(4, modified_uuid, &mut builder);
+        let expected_modified = (base + 2.0) + (base + 2.0) * 0.5;
+        assert!(
+            (store.get_comp::<MobCore>(4).unwrap().follow_range - expected_modified * 1.2).abs()
+                < 1e-12
+        );
     }
 }

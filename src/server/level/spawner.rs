@@ -223,7 +223,7 @@ impl ServerLevel {
                     {
                         continue;
                     }
-                    if self.spawn_mob_in(&dim_id, kind, center).is_some() {
+                    if self.spawn_mob_finalized_in(&dim_id, kind, center).is_some() {
                         occupied.push(Collider::for_mob(kind, false).bounding_box(center));
                         remaining -= 1;
                     }

@@ -834,7 +834,7 @@ fn handle_summon(level: &mut ServerLevel, entity_id: EntityId, args: &[&str]) {
     else {
         return;
     };
-    match level.spawn_mob_in(&dim, mob_kind, pos) {
+    match level.spawn_mob_finalized_in(&dim, mob_kind, pos) {
         Some(mob_id) => send_reply(
             level,
             entity_id,

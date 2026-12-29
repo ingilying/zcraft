@@ -566,7 +566,7 @@ impl ServerLevel {
             });
             if in_reach
                 && is_in_world_bounds(target, min_y, max_y)
-                && self.spawn_mob_in(&dim, kind, spawn).is_some()
+                && self.spawn_mob_finalized_in(&dim, kind, spawn).is_some()
             {
                 if let Some(slot) = self.with_player(entity_id, |p| {
                     if hand == 1 {

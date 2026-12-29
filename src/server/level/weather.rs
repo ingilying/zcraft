@@ -220,10 +220,11 @@ impl ServerLevel {
                     let _ = self.spawn_mob_in(dim, MobKind::ZombifiedPiglin, tpos);
                 }
                 Some(MobKind::Villager) => {
-                    // Lightning converts Villager -> Witch.
+                    // Lightning converts Villager -> Witch. Unlike the pig
+                    // conversion, Villager.thunderHit calls finalizeSpawn.
                     self.entities.despawn(tid);
                     self.untrack_and_notify_removed(dim, &[tid]);
-                    let _ = self.spawn_mob_in(dim, MobKind::Witch, tpos);
+                    let _ = self.spawn_mob_finalized_in(dim, MobKind::Witch, tpos);
                 }
                 _ => {
                     self.hurt(tid, None, DamageKind::LightningBolt, 5.0);

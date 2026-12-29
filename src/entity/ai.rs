@@ -1733,7 +1733,7 @@ mod tests {
         assert!(selector.stop_all().stopped.is_empty());
         assert_eq!(size_of::<MobGoal>(), 1);
         assert!(size_of::<GoalSelector>() <= 16);
-        assert!(size_of::<crate::entity::MobCore>() <= 32);
+        assert!(size_of::<crate::entity::MobCore>() <= 40);
     }
 
     #[test]

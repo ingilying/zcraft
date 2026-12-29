@@ -355,6 +355,8 @@ pub(crate) struct CubeSize(pub u8);
 #[derive(Debug, Clone)]
 pub struct MobCore {
     pub mob_kind: MobKind,
+    /// Per-entity FOLLOW_RANGE attribute value, including spawn/conversion modifiers.
+    pub follow_range: f64,
     /// Runtime goal ownership; rebuilt from current conditions after loading.
     pub goal_selector: GoalSelector,
     pub no_ai: bool,
@@ -373,6 +375,10 @@ pub struct MobCore {
 }
 
 impl MobCore {
+    pub const FOLLOW_RANGE_ATTRIBUTE_ID: &'static str = "minecraft:follow_range";
+    pub const RANDOM_SPAWN_BONUS_ID: &'static str = "minecraft:random_spawn_bonus";
+    pub const RANDOM_SPAWN_BONUS_SPREAD: f64 = 0.11485000000000001;
+
     pub(crate) fn synced_flags(&self) -> u8 {
         u8::from(self.no_ai) | (u8::from(self.aggressive) << 2)
     }
@@ -380,6 +386,7 @@ impl MobCore {
     pub fn new(mob_kind: MobKind) -> Self {
         Self {
             mob_kind,
+            follow_range: mob_kind.follow_range(),
             goal_selector: GoalSelector::default(),
             no_ai: false,
             aware: true,
@@ -393,6 +400,37 @@ impl MobCore {
             stroll_cooldown: 40,
         }
     }
+
+    /// Applies Paper `Mob.finalizeSpawn`'s permanent random-spawn follow-range bonus once.
+    ///
+    /// `random.triangle(0.0, 0.11485000000000001)` becomes `spread * (u1 - u2)`, using
+    /// deterministic uniforms derived from the entity UUID instead of a shared random stream.
+    pub fn apply_random_spawn_bonus(&mut self, uuid: Uuid) {
+        let base = self.mob_kind.follow_range();
+        if self.follow_range != base {
+            return;
+        }
+        let (u1, u2) = uuid_spawn_bonus_uniforms(uuid);
+        let bonus = Self::RANDOM_SPAWN_BONUS_SPREAD * (u1 - u2);
+        self.follow_range = base * (1.0 + bonus);
+    }
+}
+
+fn uuid_spawn_bonus_uniforms(uuid: Uuid) -> (f64, f64) {
+    let (hi, lo) = uuid.as_u64_pair();
+    let mut state = hi ^ lo.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
+    let u1 = splitmix_uniform(&mut state);
+    let u2 = splitmix_uniform(&mut state);
+    (u1, u2)
+}
+
+fn splitmix_uniform(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Desired movement produced by AI goals for this tick's physics integration.
@@ -798,4 +836,33 @@ pub fn build_mob_entity(
     }
 
     entity_type_id
+}
+
+#[cfg(test)]
+mod spawn_bonus_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn random_spawn_bonus_matches_paper_triangle_distribution() {
+        let kind = MobKind::Zombie;
+        let base = kind.follow_range();
+        let spread = MobCore::RANDOM_SPAWN_BONUS_SPREAD;
+        let mut sum = 0.0;
+        let mut distinct = HashSet::new();
+        for i in 1..=10_000u128 {
+            let mut core = MobCore::new(kind);
+            core.apply_random_spawn_bonus(Uuid::from_u128(i));
+            let bonus = core.follow_range / base - 1.0;
+            assert!(bonus > -spread && bonus < spread, "bonus {bonus}");
+            sum += bonus;
+            distinct.insert(core.follow_range.to_bits());
+            let again = core.follow_range;
+            core.apply_random_spawn_bonus(Uuid::from_u128(i));
+            assert_eq!(core.follow_range.to_bits(), again.to_bits());
+        }
+        let mean = sum / 10_000.0;
+        assert!(mean.abs() < 0.005, "mean {mean}");
+        assert!(distinct.len() > 9_900, "distinct {}", distinct.len());
+    }
 }
