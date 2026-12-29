@@ -22,10 +22,9 @@ use crate::world::{BlockLightTable, BlockPathTypeTable};
 
 use super::ServerLevel;
 use super::mob_ai::{NavigationKind, can_open_wooden_door, navigation_kind};
+use super::navigation::{flying_control_params, mob_max_up_step};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 
-/// Vanilla `LivingEntity#getMaxUpStep` for mobs (blocks).
-const STEP_HEIGHT: f64 = 0.6;
 /// Vanilla jump impulse (`0.42` blocks/tick) that clears a one-block obstacle (`~1.252` peak).
 const JUMP_VELOCITY: f64 = 0.42;
 
@@ -49,17 +48,27 @@ impl ServerLevel {
                         continue;
                     };
                     if mob {
-                        let Some((col, tf, velocity, core, intent, living, effects, mount)) =
-                            self.entities.query_one_mut::<(
-                                &Collider,
-                                &mut Transform,
-                                &mut Velocity,
-                                &MobCore,
-                                &MoveIntent,
-                                &mut LivingStats,
-                                Option<&mut super::effects::MobMotionEffects>,
-                                Option<&crate::entity::MobMount>,
-                            )>(id)
+                        let Some((
+                            col,
+                            tf,
+                            velocity,
+                            core,
+                            intent,
+                            living,
+                            effects,
+                            mount,
+                            controls,
+                        )) = self.entities.query_one_mut::<(
+                            &Collider,
+                            &mut Transform,
+                            &mut Velocity,
+                            &MobCore,
+                            &MoveIntent,
+                            &mut LivingStats,
+                            Option<&mut super::effects::MobMotionEffects>,
+                            Option<&crate::entity::MobMount>,
+                            Option<&mut crate::entity::MobControls>,
+                        )>(id)
                         else {
                             continue;
                         };
@@ -100,13 +109,16 @@ impl ServerLevel {
                         // mob still travels; NoAI suppresses travel but not effects.
                         // EnderDragon runs its own flight phase physics without gravity.
                         let is_passenger = mount.is_some_and(|m| m.vehicle_id.is_some());
+                        let old_pos = tf.position;
+                        let air_hovers = controls.as_deref().is_none_or(|c| c.no_gravity)
+                            || flying_control_params(core.mob_kind).is_some_and(|(_, h)| h);
                         if is_passenger {
                             velocity.0 = Vec3::ZERO;
                             living.fall_distance = 0.0;
                         } else if !core.no_ai
                             && core.mob_kind.entity_type_name() != "minecraft:ender_dragon"
                         {
-                            step_mob(
+                            step_mob_inner(
                                 cache,
                                 id,
                                 *col,
@@ -116,8 +128,30 @@ impl ServerLevel {
                                 *intent,
                                 effects,
                                 Some(living),
+                                air_hovers,
                                 &mut fall_damage,
                             );
+                            if let Some(controls) = controls {
+                                let old_body_yaw = controls.body_yaw;
+                                let old_head_yaw = controls.head_yaw;
+                                let moved_horiz_sq = (tf.position.x - old_pos.x).powi(2)
+                                    + (tf.position.z - old_pos.z).powi(2);
+                                let carrying_passenger =
+                                    mount.is_some_and(|m| m.passenger_id.is_some());
+                                controls.body_control.tick(
+                                    moved_horiz_sq,
+                                    carrying_passenger,
+                                    tf.yaw,
+                                    &mut controls.body_yaw,
+                                    &mut controls.head_yaw,
+                                    crate::entity::ai::LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                                );
+                                if (controls.body_yaw - old_body_yaw).abs() > 0.01
+                                    || (controls.head_yaw - old_head_yaw).abs() > 0.01
+                                {
+                                    tf.dirty = true;
+                                }
+                            }
                         }
                         grid.moved(
                             i,
@@ -221,6 +255,7 @@ fn fluid_fall(y: f64, gravity: f64, falling: bool) -> f64 {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn step_mob(
     cache: &mut OwnedChunkReadCache,
@@ -231,7 +266,36 @@ fn step_mob(
     kind: crate::entity::MobKind,
     move_intent: MoveIntent,
     effects: &[crate::entity::ActiveEffect],
+    living: Option<&mut LivingStats>,
+    fall_damage: &mut Vec<(EntityId, f32)>,
+) {
+    step_mob_inner(
+        cache,
+        id,
+        collider,
+        tf,
+        velocity,
+        kind,
+        move_intent,
+        effects,
+        living,
+        true,
+        fall_damage,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_mob_inner(
+    cache: &mut OwnedChunkReadCache,
+    id: EntityId,
+    collider: Collider,
+    tf: &mut Transform,
+    velocity: &mut Velocity,
+    kind: crate::entity::MobKind,
+    move_intent: MoveIntent,
+    effects: &[crate::entity::ActiveEffect],
     mut living: Option<&mut LivingStats>,
+    air_no_gravity: bool,
     fall_damage: &mut Vec<(EntityId, f32)>,
 ) {
     let old_pos = tf.position;
@@ -311,11 +375,23 @@ fn step_mob(
                         vel.y += f64::from(0.04_f32);
                     }
                 }
+                // Paper `LivingEntity.travelInWater` calls `moveRelative(0.02F, unitInput)`
+                // where input is normalized to unit length (not scaled by `MOVEMENT_SPEED`).
                 let speed = f64::from(0.02_f32);
-                vel.x += intent.x * speed;
-                vel.z += intent.z * speed;
                 if nav == NavigationKind::Amphibious {
-                    vel.y += intent.y * speed;
+                    let len3 =
+                        (intent.x * intent.x + intent.y * intent.y + intent.z * intent.z).sqrt();
+                    if len3 > 1.0e-6 {
+                        vel.x += (intent.x / len3) * speed;
+                        vel.y += (intent.y / len3) * speed;
+                        vel.z += (intent.z / len3) * speed;
+                    }
+                } else {
+                    let horiz_len = intent.x.hypot(intent.z);
+                    if horiz_len > 1.0e-6 {
+                        vel.x += (intent.x / horiz_len) * speed;
+                        vel.z += (intent.z / horiz_len) * speed;
+                    }
                 }
                 if fluid.water() {
                     let drag = if !effects.is_empty()
@@ -335,7 +411,11 @@ fn step_mob(
                 let (friction, scale) = land_parameters(cache);
                 vel.x += intent.x * scale;
                 vel.z += intent.z * scale;
-                vel.y = vel.y * 0.6 + intent.y * 0.4;
+                if intent.y > 0.01 {
+                    vel.y = (vel.y * 0.6 + intent.y * 0.4).max(0.2);
+                } else {
+                    vel.y = vel.y * 0.6 + intent.y * 0.4;
+                }
                 PostMoveMode::Climb { friction }
             } else {
                 let (friction, scale) = land_parameters(cache);
@@ -357,6 +437,9 @@ fn step_mob(
             vel.x += intent.x * (1.0 - drag);
             vel.y += intent.y * (1.0 - drag);
             vel.z += intent.z * (1.0 - drag);
+            if !air_no_gravity && intent.y.abs() < 1.0e-6 {
+                vel.y -= gravity(vel.y) * 0.5;
+            }
             PostMoveMode::FluidOrAir { drag }
         }
         NavigationKind::Water => {
@@ -369,10 +452,12 @@ fn step_mob(
     };
 
     let aabb = collider.bounding_box(old_pos);
-    let step = if matches!(nav, NavigationKind::Ground | NavigationKind::Amphibious)
-        && fluid == Fluid::Dry
+    let step = if matches!(
+        nav,
+        NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
+    ) && fluid == Fluid::Dry
     {
-        STEP_HEIGHT
+        mob_max_up_step(kind)
     } else {
         0.
     };
@@ -475,7 +560,13 @@ fn step_mob(
         }
         PostMoveMode::Climb { friction } => Vec3::new(
             remaining.x * friction,
-            if on_ground { 0.0 } else { moved.y },
+            if res.horizontal_collision && intent.y >= -0.01 {
+                0.2
+            } else if on_ground {
+                0.0
+            } else {
+                moved.y
+            },
             remaining.z * friction,
         ),
         PostMoveMode::Lava => {

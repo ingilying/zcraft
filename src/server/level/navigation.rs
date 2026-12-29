@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Vec3};
-use crate::entity::ai::{PaperNeighbor, PaperPath, PaperPathScratch, paper_find_path};
+use crate::entity::ai::{
+    PaperNeighbor, PaperPath, PaperPathScratch, SmoothSwimParams, paper_find_path,
+};
 use crate::entity::{Collider, MobKind};
 use crate::world::path_type::{self, BlockPathTypeTable, kind as pt};
 use crate::world::{BlockCollisionTable, BlockLightTable};
@@ -110,6 +112,39 @@ pub(super) fn mob_required_path_length(kind: MobKind) -> f32 {
             _ => 16.0,
         },
         _ => 16.0,
+    }
+}
+
+/// Paper `FlyingMoveControl(mob, maxTurn, hoversInPlace)` parameters for flying species.
+pub(super) fn flying_control_params(kind: MobKind) -> Option<(f32, bool)> {
+    if navigation_kind(kind) != NavigationKind::Air {
+        return None;
+    }
+    Some(match kind.entity_type_name() {
+        "minecraft:happy_ghast" => (180.0, true),
+        "minecraft:parrot" | "minecraft:wither" => (10.0, false),
+        _ => (20.0, true),
+    })
+}
+
+/// Paper `SmoothSwimmingMoveControl` + optional `SmoothSwimmingLookControl(maxYRotFromCenter)`
+/// parameters for smooth-swimming aquatic and semi-aquatic species.
+pub(super) fn smooth_swim_params(kind: MobKind) -> Option<(SmoothSwimParams, Option<f32>)> {
+    match kind.entity_type_name() {
+        "minecraft:dolphin" | "minecraft:tadpole" => Some((SmoothSwimParams::DOLPHIN, Some(10.0))),
+        "minecraft:nautilus" | "minecraft:zombie_nautilus" => Some((
+            SmoothSwimParams {
+                max_turn_x: 85.0,
+                max_turn_y: 10.0,
+                in_water_speed_modifier: 1.0,
+                outside_water_speed_modifier: 0.0,
+                apply_gravity: true,
+            },
+            Some(10.0),
+        )),
+        "minecraft:axolotl" => Some((SmoothSwimParams::AXOLOTL, Some(20.0))),
+        "minecraft:frog" => Some((SmoothSwimParams::DOLPHIN, None)),
+        _ => None,
     }
 }
 
@@ -435,7 +470,7 @@ pub(super) fn get_floor_level_static(cache: &mut OwnedChunkReadCache, pos: Block
     f64::from(below.y) + max_y
 }
 
-fn has_wall_adjacent(cache: &mut OwnedChunkReadCache, pos: BlockPos) -> bool {
+pub(super) fn has_wall_adjacent(cache: &mut OwnedChunkReadCache, pos: BlockPos) -> bool {
     let light = BlockLightTable::global();
     HORIZONTAL_DIRS
         .iter()
@@ -505,6 +540,8 @@ impl<'a> EvalContext<'a> {
             && is_water_state(self.cache.get_block(pos))
         {
             f64::from(pos.y) + 0.5
+        } else if self.cfg.nav == NavigationKind::Climber && has_wall_adjacent(self.cache, pos) {
+            get_floor_level_static(self.cache, pos).max(f64::from(pos.y))
         } else {
             get_floor_level_static(self.cache, pos)
         };
@@ -755,7 +792,13 @@ impl<'a> EvalContext<'a> {
                         steps += 1;
                     }
                     y - 1
-                } else if self.cfg.on_ground {
+                } else if self.cfg.on_ground
+                    || (self.cfg.nav == NavigationKind::Climber
+                        && has_wall_adjacent(
+                            self.cache,
+                            BlockPos::new(bx, (self.cfg.mob_pos.y + 0.5).floor() as i32, bz),
+                        ))
+                {
                     (self.cfg.mob_pos.y + 0.5).floor() as i32
                 } else {
                     // Airborne: walk down to first non-air supporting block (max 64 blocks).
@@ -1498,9 +1541,9 @@ pub(super) fn should_advance_waypoint(
     nav: NavigationKind,
     bb_width: f64,
     mob_pos: Vec3,
-    current_center: Vec3,
+    current_node: BlockPos,
     current_path_type: u8,
-    next_center: Option<Vec3>,
+    next_node: Option<BlockPos>,
 ) -> bool {
     let max_dist = if bb_width > 0.75 {
         bb_width * 0.5
@@ -1512,6 +1555,11 @@ pub(super) fn should_advance_waypoint(
     } else {
         1.0
     };
+    let current_center = Vec3::new(
+        f64::from(current_node.x) + 0.5,
+        f64::from(current_node.y),
+        f64::from(current_node.z) + 0.5,
+    );
     let close_enough = (mob_pos.x - current_center.x).abs() < max_dist
         && (mob_pos.z - current_center.z).abs() < max_dist
         && (mob_pos.y - current_center.y).abs() < max_vert;
@@ -1521,9 +1569,14 @@ pub(super) fn should_advance_waypoint(
     if !path_type::can_cut_corner(current_path_type) {
         return false;
     }
-    let Some(next) = next_center else {
+    let Some(next_bp) = next_node else {
         return false;
     };
+    let next = Vec3::new(
+        f64::from(next_bp.x) + 0.5,
+        f64::from(next_bp.y),
+        f64::from(next_bp.z) + 0.5,
+    );
     if mob_pos.distance_squared(current_center) >= 4.0 {
         return false;
     }

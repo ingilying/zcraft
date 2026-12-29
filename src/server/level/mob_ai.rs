@@ -35,8 +35,9 @@ use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
 use super::navigation::{
-    NavEvalScratch, PathEvalConfig, can_update_path, create_mob_path, get_floor_level_static,
-    max_mob_fall_distance, mob_avoids_sun, mob_max_up_step, should_advance_waypoint,
+    NavEvalScratch, PathEvalConfig, can_update_path, create_mob_path, flying_control_params,
+    get_floor_level_static, has_wall_adjacent, max_mob_fall_distance, mob_avoids_sun,
+    mob_max_up_step, should_advance_waypoint, smooth_swim_params,
 };
 pub(super) use super::navigation::{NavigationKind, can_open_wooden_door, navigation_kind};
 use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
@@ -2461,21 +2462,17 @@ impl ServerLevel {
                                     on_ground,
                                     in_fluid_now,
                                     is_passenger,
-                                );
+                                ) || (nav_kind == NavigationKind::Climber
+                                    && has_wall_adjacent(cache, mob_pos.block_pos()));
                                 let advanced = if can_update {
                                     should_advance_waypoint(
-                                        nav_kind,
-                                        bb_width,
-                                        mob_pos,
-                                        wp_pos,
-                                        wp_pt,
-                                        next_center,
+                                        nav_kind, bb_width, mob_pos, wp, wp_pt, next_wp,
                                     )
                                 } else {
                                     mob_pos.y > wp_pos.y
                                         && !on_ground
-                                        && mob_pos.x.floor() == wp_pos.x.floor()
-                                        && mob_pos.z.floor() == wp_pos.z.floor()
+                                        && mob_pos.x.floor() == f64::from(wp.x)
+                                        && mob_pos.z.floor() == f64::from(wp.z)
                                 };
                                 let steer_pos = if advanced {
                                     if let Some(nav) = self
@@ -2694,10 +2691,11 @@ impl ServerLevel {
 
             // Stage 6: Controls in Paper order — moveControl -> lookControl -> jumpControl.
             let cache = dim_cache.for_dim(&dim_id);
-            let in_fluid =
-                crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
-                    cache.get_block(p)
-                }) != crate::entity::physics::Fluid::Dry;
+            let fluid = crate::entity::physics::body_fluid(collider.bounding_box(mob_pos), |p| {
+                cache.get_block(p)
+            });
+            let in_fluid = fluid != crate::entity::physics::Fluid::Dry;
+            let in_water = fluid.water();
             let ground_mode = nav_kind == NavigationKind::Ground
                 || (nav_kind == NavigationKind::Amphibious
                     && !crate::entity::physics::is_water(cache.get_block(mob_pos.block_pos())));
@@ -2714,55 +2712,125 @@ impl ServerLevel {
                 .boxes(feet_state)
                 .iter()
                 .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
-            if let Some((tf, nav, controls, intent)) = self.entities.query_handle_mut::<(
-                &mut Transform,
-                &MobNavigation,
-                &mut MobControls,
-                &mut MoveIntent,
-            )>(mob_handle)
+            if let Some((tf, nav, controls, intent, ent_vel)) =
+                self.entities.query_handle_mut::<(
+                    &mut Transform,
+                    &MobNavigation,
+                    &mut MobControls,
+                    &mut MoveIntent,
+                    &mut Velocity,
+                )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
                 let old_pitch = tf.pitch;
                 let old_head_yaw = controls.head_yaw;
+                let old_body_yaw = controls.body_yaw;
                 let bb_width = collider.half_width * 2.0;
-                let velocity = controls.move_control.tick(
-                    mob_pos,
-                    on_ground,
-                    in_fluid,
-                    mob_kind.move_speed(),
-                    mob_max_up_step(mob_kind),
-                    bb_width,
-                    ground_mode,
-                    water_landing,
-                    block_obstruction,
-                    &mut tf.yaw,
-                    &mut controls.jump_control,
-                    |dx, dz| {
-                        let step = Vec3::new(mob_pos.x + dx, mob_pos.y, mob_pos.z + dz);
-                        mob_can_occupy_feet_cached(
-                            cache,
-                            body_spec,
-                            navigation_node(step, nav_kind),
-                        )
-                        .is_some()
-                            && mob_body_clear_at_cached(cache, body_spec, step)
-                    },
-                );
-                controls.look_control.tick(
-                    mob_pos,
-                    eye.y,
-                    nav.is_done(),
-                    tf.yaw,
-                    &mut controls.head_yaw,
-                    &mut tf.pitch,
-                    LookControl::DEFAULT_MAX_HEAD_Y_ROT,
-                    true,
-                );
+                let velocity = if let Some((max_turn, hovers_in_place)) =
+                    flying_control_params(mob_kind)
+                {
+                    let vel = controls.move_control.tick_flying(
+                        mob_pos,
+                        on_ground,
+                        mob_kind.move_speed(),
+                        mob_kind.move_speed(),
+                        max_turn,
+                        hovers_in_place,
+                        &mut tf.yaw,
+                        &mut tf.pitch,
+                        &mut controls.no_gravity,
+                    );
+                    controls.look_control.tick(
+                        mob_pos,
+                        eye.y,
+                        nav.is_done(),
+                        controls.body_yaw,
+                        &mut controls.head_yaw,
+                        &mut tf.pitch,
+                        LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                        false,
+                    );
+                    vel
+                } else if let Some((swim_params, smooth_look_max)) = smooth_swim_params(mob_kind) {
+                    let (vel, buoyancy_dy) = controls.move_control.tick_smooth_swimming(
+                        mob_pos,
+                        in_water,
+                        nav.is_done(),
+                        mob_kind.move_speed(),
+                        swim_params,
+                        &mut tf.yaw,
+                        &mut controls.body_yaw,
+                        &mut controls.head_yaw,
+                        &mut tf.pitch,
+                    );
+                    if buoyancy_dy != 0.0 {
+                        ent_vel.0.y += buoyancy_dy;
+                    }
+                    if let Some(max_rot) = smooth_look_max {
+                        controls.look_control.tick_smooth_swimming(
+                            mob_pos,
+                            eye.y,
+                            nav.is_done(),
+                            max_rot,
+                            &mut controls.body_yaw,
+                            &mut controls.head_yaw,
+                            &mut tf.pitch,
+                        );
+                    } else {
+                        controls.look_control.tick(
+                            mob_pos,
+                            eye.y,
+                            nav.is_done(),
+                            controls.body_yaw,
+                            &mut controls.head_yaw,
+                            &mut tf.pitch,
+                            LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                            false,
+                        );
+                    }
+                    vel
+                } else {
+                    let vel = controls.move_control.tick(
+                        mob_pos,
+                        on_ground,
+                        in_fluid,
+                        mob_kind.move_speed(),
+                        mob_max_up_step(mob_kind),
+                        bb_width,
+                        ground_mode,
+                        water_landing,
+                        block_obstruction,
+                        &mut tf.yaw,
+                        &mut controls.jump_control,
+                        |dx, dz| {
+                            let step = Vec3::new(mob_pos.x + dx, mob_pos.y, mob_pos.z + dz);
+                            mob_can_occupy_feet_cached(
+                                cache,
+                                body_spec,
+                                navigation_node(step, nav_kind),
+                            )
+                            .is_some()
+                                && mob_body_clear_at_cached(cache, body_spec, step)
+                        },
+                    );
+                    controls.look_control.tick(
+                        mob_pos,
+                        eye.y,
+                        nav.is_done(),
+                        controls.body_yaw,
+                        &mut controls.head_yaw,
+                        &mut tf.pitch,
+                        LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                        true,
+                    );
+                    vel
+                };
                 intent.velocity = velocity;
                 intent.jump = controls.jump_control.tick();
                 if (tf.yaw - old_yaw).abs() > 0.01
                     || (tf.pitch - old_pitch).abs() > 0.01
                     || (controls.head_yaw - old_head_yaw).abs() > 0.01
+                    || (controls.body_yaw - old_body_yaw).abs() > 0.01
                 {
                     tf.dirty = true;
                 }

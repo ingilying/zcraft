@@ -3820,18 +3820,31 @@ async fn skeleton_trims_sunlit_path_when_shaded_and_pursues_when_already_sunlit(
 #[tokio::test]
 async fn unloaded_chunk_boundary_returns_no_path_without_loading_chunk() {
     let (mut level, handle) = make_level();
-    let _rx = join(&mut level, &handle, 1, "Target").await;
-    // Load only chunk (0, 0); chunk (1, 0) remains unloaded.
+    // Load only chunk (0, 0) and join an observer with view_distance=0 so chunk (1, 0)
+    // is never streamed in by the player's chunk view while testing pathfinding isolation.
     level
         .chunks
         .encode_chunk_cached(ChunkPos::ZERO)
         .await
         .unwrap();
+    let (tx, _rx) = outbound_channel();
+    handle.send(LevelAction::PlayerJoin {
+        entity_id: 1,
+        uuid: Uuid::new_v4(),
+        name: "Observer".to_owned(),
+        properties: vec![],
+        view_distance: 0,
+        tx,
+    });
+    level.tick().await;
     level.day_time = 18_000;
     level
-        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
         .unwrap();
-    level.set_entity_transform(1, Vec3::new(20.5, -48.0, 8.5), None, None, true);
+    level.set_entity_transform(1, Vec3::new(4.5, -48.0, 8.5), None, None, true);
+    let _villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(20.5, -48.0, 8.5))
+        .unwrap();
 
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(12.5, -48.0, 8.5))
@@ -3934,5 +3947,395 @@ async fn wall_climber_navigation_steers_directly_up_wall_to_perched_target() {
     assert!(
         path.iter().any(|p| p.y >= -46),
         "WallClimberNavigation must produce vertical climbing nodes along the wall: {path:?}"
+    );
+}
+
+#[tokio::test]
+async fn terrain_step_up_compares_half_slab_and_iron_golem_one_block_step() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let slab = zcraft::core::BlockStateTable::global()
+        .state_id("minecraft:stone_slab", &[("type".into(), "bottom".into())])
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Half-slab ramp at x=6..=10, z=3..=5.
+    for x in 6..=10 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, -48, z), slab).await;
+        }
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(9.5, -47.5, 4.5), None, None, true);
+
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 4.5))
+        .unwrap();
+    tick_until_target(&mut level, zombie, 1).await;
+    let initial_nodes = level.mob_path(zombie).unwrap();
+    assert!(!initial_nodes.is_empty());
+
+    let mut climbed_slab_tick = None;
+    let mut saw_positive_vx = false;
+    let mut jumped_on_slab = false;
+    for tick in 1..=80 {
+        level.tick().await;
+        let intent = level.mob_move_intent(zombie).unwrap();
+        let vel = level.entity_velocity(zombie).unwrap();
+        let pos = level.entity_position(zombie).unwrap();
+        if vel.x > 0.05 {
+            saw_positive_vx = true;
+        }
+        if intent.jump {
+            jumped_on_slab = true;
+        }
+        if pos.x >= 7.0 && (pos.y - -47.5).abs() < 0.05 {
+            climbed_slab_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(saw_positive_vx, "zombie must accelerate east toward slab");
+    assert!(
+        !jumped_on_slab,
+        "0.5-block bottom slab is below Zombie maxUpStep (0.6) so MoveControl must not jump"
+    );
+    assert!(
+        climbed_slab_tick.is_some(),
+        "zombie must step smoothly onto half-slab (pos={:?})",
+        level.entity_position(zombie)
+    );
+    level.remove_entity(zombie);
+
+    // Full 1-block stone ledge at x=6..=10, z=9..=13: IronGolem (maxUpStep=1.0) steps up without jumping!
+    for x in 6..=10 {
+        for z in 9..=13 {
+            level.set_world_block(BlockPos::new(x, -48, z), stone).await;
+        }
+    }
+    // Move player away (Creative) and place a hostile Zombie target perched on the 1-block ledge.
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let bait = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(9.5, -47.0, 11.5))
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(3.5, -48.0, 11.5))
+        .unwrap();
+    tick_until_target(&mut level, golem, bait).await;
+
+    let mut golem_stepped_tick = None;
+    let mut golem_jumped = false;
+    for tick in 1..=90 {
+        level.tick().await;
+        if let Some(intent) = level.mob_move_intent(golem)
+            && intent.jump
+        {
+            golem_jumped = true;
+        }
+        let pos = level.entity_position(golem).unwrap();
+        if pos.x >= 6.5 && (pos.y - -47.0).abs() < 0.05 {
+            golem_stepped_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        !golem_jumped,
+        "IronGolem maxUpStep=1.0 must step up a 1-block ledge without jumping"
+    );
+    assert!(
+        golem_stepped_tick.is_some(),
+        "IronGolem must step onto 1-block ledge (pos={:?})",
+        level.entity_position(golem)
+    );
+}
+
+#[tokio::test]
+async fn terrain_ice_runway_alters_acceleration_velocity_and_arrival_tick() {
+    async fn run_track(use_ice: bool) -> (f64, usize) {
+        let (mut level, handle) = make_level();
+        let _rx = join(&mut level, &handle, 1, "Target").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.day_time = 18_000;
+        if use_ice {
+            let ice = GameRegistries::global()
+                .block_state_id("minecraft:packed_ice")
+                .unwrap();
+            for x in 1..=14 {
+                for z in 6..=10 {
+                    level.set_world_block(BlockPos::new(x, -49, z), ice).await;
+                }
+            }
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(11.5, -48.0, 8.5), None, None, true);
+        let zombie = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 8.5))
+            .unwrap();
+        tick_until_target(&mut level, zombie, 1).await;
+
+        let mut early_vx = 0.0;
+        for tick in 1..=120 {
+            level.tick().await;
+            let vel = level.entity_velocity(zombie).unwrap();
+            let pos = level.entity_position(zombie).unwrap();
+            if tick == 3 {
+                early_vx = vel.x;
+            }
+            if pos.x >= 9.5 {
+                return (early_vx, tick);
+            }
+        }
+        panic!("zombie never arrived on track (use_ice={use_ice})");
+    }
+
+    let (stone_early_vx, stone_ticks) = run_track(false).await;
+    let (ice_early_vx, ice_ticks) = run_track(true).await;
+    assert!(
+        ice_early_vx < stone_early_vx,
+        "ice friction (0.98) must reduce initial acceleration vs stone (0.6): ice={ice_early_vx}, stone={stone_early_vx}"
+    );
+    assert!(
+        ice_ticks > stone_ticks,
+        "ice runway must take more ticks to accelerate across 6 blocks than stone: ice={ice_ticks}, stone={stone_ticks}"
+    );
+}
+
+#[tokio::test]
+async fn terrain_drowned_crosses_water_land_boundary_and_spider_climbs_vertical_wall() {
+    // 1. Amphibious Drowned exits a water basin onto dry land to reach a player at night.
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Recessed 1-deep water pool at x=2..=6, z=6..=10, y=-49 (surface at y=-48 dry shoreline at x=7).
+    for x in 2..=6 {
+        for z in 6..=10 {
+            level.set_world_block(BlockPos::new(x, -49, z), water).await;
+            level.set_world_block(BlockPos::new(x, -50, z), stone).await;
+        }
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, -48.0, 8.5), None, None, true);
+    let drowned = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(4.5, -49.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, drowned, 1).await;
+    let drowned_nodes = level.mob_path(drowned).unwrap();
+    assert!(
+        drowned_nodes.iter().any(|p| p.x <= 6) && drowned_nodes.last().unwrap().x >= 10,
+        "AmphibiousNodeEvaluator must plan across water/land shoreline: {drowned_nodes:?}"
+    );
+    let mut exited_water_tick = None;
+    for tick in 1..=160 {
+        level.tick().await;
+        let pos = level.entity_position(drowned).unwrap();
+        if pos.x >= 8.0 && pos.y >= -48.05 {
+            exited_water_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        exited_water_tick.is_some(),
+        "Drowned must physically exit water onto dry land (pos={:?})",
+        level.entity_position(drowned)
+    );
+    level.remove_entity(drowned);
+
+    // 2. Spider climbs a 3-block vertical stone wall (y=-48..-46) to reach a perched player at y=-45.
+    for z in 1..=5 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(8, y, z), stone).await;
+            level.set_world_block(BlockPos::new(9, y, z), stone).await;
+        }
+    }
+    level.set_entity_transform(1, Vec3::new(9.5, -45.0, 3.5), None, None, true);
+    let spider = level
+        .spawn_mob(MobKind::Spider, Vec3::new(5.5, -48.0, 3.5))
+        .unwrap();
+    tick_until_target(&mut level, spider, 1).await;
+    let mut saw_climb_vy = false;
+    let mut climbed_wall_tick = None;
+    for tick in 1..=140 {
+        level.tick().await;
+        let vel = level.entity_velocity(spider).unwrap();
+        let pos = level.entity_position(spider).unwrap();
+        if vel.y >= 0.15 {
+            saw_climb_vy = true;
+        }
+        if pos.y >= -45.15 && pos.x >= 7.5 {
+            climbed_wall_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        saw_climb_vy,
+        "Spider must apply vertical climb velocity along wall face"
+    );
+    assert!(
+        climbed_wall_tick.is_some(),
+        "Spider must climb physically onto top of 3-block wall (pos={:?})",
+        level.entity_position(spider)
+    );
+}
+
+#[tokio::test]
+async fn terrain_flying_mob_and_body_rotation_and_smooth_swimming_controls() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level.ai_budget.max_stroll_starts = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+
+    // 1. BodyRotationControl: stationary pig looked 90 deg east waits 10 ticks then aligns body_yaw
+    //    to head_yaw, and snaps body_yaw to tf.yaw as soon as movement resumes.
+    level.set_entity_transform(1, Vec3::new(5.0, -47.0, 8.5), None, None, false);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:carrot", 1).unwrap());
+        })
+        .unwrap();
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    level.tick().await;
+    let ctrl_t1 = level.mob_controls(pig).unwrap();
+    assert!(
+        (ctrl_t1.head_yaw + 90.0).abs() < 1.0,
+        "head should face east: {}",
+        ctrl_t1.head_yaw
+    );
+    assert!(
+        (ctrl_t1.body_yaw + 15.0).abs() < 1.5,
+        "BodyRotationControl must clamp body within 75 deg of head on tick 1: {}",
+        ctrl_t1.body_yaw
+    );
+    // Tick 1 set head_stable_time = 0. Ticks 2..=11 hold body_yaw for the 10-tick delay.
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let ctrl_t11 = level.mob_controls(pig).unwrap();
+    assert!(
+        (ctrl_t11.body_yaw + 15.0).abs() < 1.5,
+        "BodyRotationControl must hold body during 10-tick delay: {}",
+        ctrl_t11.body_yaw
+    );
+    // Ticks 12..=21 complete the 10-tick linear alignment to head_yaw (-90 deg).
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let ctrl_t21 = level.mob_controls(pig).unwrap();
+    assert!(
+        (ctrl_t21.body_yaw + 90.0).abs() < 2.0,
+        "BodyRotationControl must align body_yaw to head_yaw after 10 alignment ticks: {}",
+        ctrl_t21.body_yaw
+    );
+    // Move tempter 5 blocks north so pig begins walking -> body_yaw snaps to movement tf.yaw!
+    level.set_entity_transform(1, Vec3::new(3.5, -48.0, 3.5), None, None, true);
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    let tf_move = level.entity_transform(pig).unwrap();
+    let ctrl_move = level.mob_controls(pig).unwrap();
+    assert_eq!(ctrl_move.body_control.head_stable_time, 0);
+    assert!(
+        (ctrl_move.body_yaw - tf_move.yaw).abs() < 1.0,
+        "moving mob must snap body_yaw to movement yaw: body={}, yaw={}",
+        ctrl_move.body_yaw,
+        tf_move.yaw
+    );
+    level.remove_entity(pig);
+
+    // 2. FlyingMoveControl + FlyNodeEvaluator: Blaze acquires target then detours around a solid
+    //    mid-air pillar obstacle placed across its flight corridor.
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(36, ItemStack::empty());
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, -46.0, 8.5), None, None, false);
+    let blaze = level
+        .spawn_mob(MobKind::Blaze, Vec3::new(4.5, -46.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, blaze, 1).await;
+    for y in -48..=-44 {
+        for z in 7..=9 {
+            level.set_world_block(BlockPos::new(7, y, z), stone).await;
+        }
+    }
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    let blaze_path = level.mob_path(blaze).unwrap();
+    assert!(
+        !blaze_path.is_empty()
+            && blaze_path
+                .iter()
+                .all(|p| !(p.x == 7 && (-48..=-44).contains(&p.y) && (7..=9).contains(&p.z))),
+        "Blaze FlyNodeEvaluator must route cleanly around solid pillar: {blaze_path:?}"
+    );
+    let blaze_ctrl = level.mob_controls(blaze).unwrap();
+    assert!(
+        blaze_ctrl.no_gravity,
+        "FlyingMoveControl must engage no_gravity while steering in air"
+    );
+    level.remove_entity(blaze);
+
+    // 3. SmoothSwimmingMoveControl: Dolphin in water receives +0.005 buoyancy impulse.
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for x in 10..=14 {
+        for z in 11..=15 {
+            for y in -48..=-45 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let dolphin_kind = MobKind::by_name("minecraft:dolphin").unwrap();
+    let dolphin = level
+        .spawn_mob(dolphin_kind, Vec3::new(12.5, -47.0, 13.5))
+        .unwrap();
+    level.tick().await;
+    let dolphin_vel = level.entity_velocity(dolphin).unwrap();
+    assert!(
+        dolphin_vel.y > 0.0,
+        "Dolphin SmoothSwimmingMoveControl must apply upward +0.005 buoyancy in water: {dolphin_vel:?}"
     );
 }

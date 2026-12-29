@@ -458,6 +458,13 @@ impl ServerLevel {
             .map(|c| c.head_yaw)
     }
 
+    /// Snapshot of a mob's current movement input intent produced by AI controls.
+    pub fn mob_move_intent(&self, id: EntityId) -> Option<crate::entity::MoveIntent> {
+        self.entities
+            .get_comp::<crate::entity::MoveIntent>(id)
+            .map(|i| *i)
+    }
+
     /// Mounts `passenger_id` (a `Mob` or `Player`) onto `vehicle_id` (a `Mob` or `Vehicle`),
     /// immediately refreshing `Mob.updateControlFlags` and broadcasting `SetPassengers (109)`.
     pub fn mount_entity(&mut self, passenger_id: EntityId, vehicle_id: EntityId) -> bool {
