@@ -126,6 +126,58 @@ impl BlockCollisionTable {
         }
     }
 
+    pub(crate) fn clear_ray(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        mut state_at: impl FnMut(BlockPos) -> u32,
+    ) -> bool {
+        // Walk voxel boundaries in increasing segment parameter, including the
+        // origin and destination voxels. Test the actual collider in each voxel.
+        let mut block = from.block_pos();
+        let end = to.block_pos();
+        let axis = |start: f64, finish: f64| {
+            let d = finish - start;
+            if d == 0. {
+                return (0, f64::INFINITY, f64::INFINITY);
+            }
+            let step = if d > 0. { 1 } else { -1 };
+            let edge = start.floor() + if step > 0 { 1. } else { 0. };
+            (step, (edge - start) / d, 1. / d.abs())
+        };
+        let (sx, mut x, dx) = axis(from.x, to.x);
+        let (sy, mut y, dy) = axis(from.y, to.y);
+        let (sz, mut z, dz) = axis(from.z, to.z);
+        loop {
+            let state = state_at(block);
+            if state != 0 && self.ray_intersects(state, block, from, to) {
+                return false;
+            }
+            if block == end {
+                return true;
+            }
+            if block.x == end.x {
+                x = f64::INFINITY;
+            }
+            if block.y == end.y {
+                y = f64::INFINITY;
+            }
+            if block.z == end.z {
+                z = f64::INFINITY;
+            }
+            if x < y && x < z {
+                block.x += sx;
+                x += dx;
+            } else if y < z {
+                block.y += sy;
+                y += dy;
+            } else {
+                block.z += sz;
+                z += dz;
+            }
+        }
+    }
+
     pub fn ray_intersects(&self, state: u32, block: BlockPos, from: Vec3, to: Vec3) -> bool {
         self.boxes(state)
             .iter()
