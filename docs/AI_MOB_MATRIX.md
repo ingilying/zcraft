@@ -1,0 +1,130 @@
+# Paper 26.3 生物 AI 逐种验收表
+
+对应[实施计划](AI_PARITY_PLAN.md)。以 Paper `98df9e0251` 的 EntityTypes 注册字段和 Java 继承链为基线，每个 Mob 只归一批。类链接指向本地 Paper 展开源码。★ 表示该类或其 Mob 父类定义了专用 makeBrain，仍需检查运行时条件。Rust 列记录建模入口，枚举指 MobKind 独立分支，通用指 Generic 刷怪蛋路径。两者均可能另有专用逻辑。
+
+[基础跟随范围](../tests/fixtures/ai/follow_ranges.txt) 已由 Paper 属性表导出，包含全部 90 种。属性值通过不代表该物种行为通过。场景仅列首批高风险检查项。每行还须按计划核完全部继承、动态注册及专用分支。完成时把「待核」改成带证据链接的状态。
+
+## A4
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [部分回归](../tests/phase6_smoke.rs#L467) |
+| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | 待核 |
+| `chicken` | [Chicken](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java) | 枚举 | 种子引诱、幼体跟随、落地后继续寻路 | 待核 |
+| `sheep` | [Sheep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sheep/Sheep.java) | 枚举 | 啃草计时、剪毛后长毛、禁止破坏方块 | 待核 |
+| `mooshroom` | [MushroomCow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/MushroomCow.java) | 通用 | 继承牛的目标，剪毛转换后清理目标 | 待核 |
+| `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | 待核 |
+| `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [部分回归](../tests/phase6_smoke.rs#L603) |
+| `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [部分回归](../tests/phase6_smoke.rs#L791) |
+
+## A5
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | 待核 |
+| `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L856) |
+| `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | 待核 |
+| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 待补入口 | 召唤后核实无注册目标时的行为，禁止自动追人 | 待核 |
+| `bogged` | [Bogged](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java) | 通用 | 射毒箭、射击间隔和剪切状态 | 待核 |
+| `stray` | [Stray](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java) | 通用 | 远程减速与近战切换 | 待核 |
+| `parched` | [Parched](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Parched.java) | 通用 | 箭矢效果、射击节奏与日照 | 待核 |
+| `wither_skeleton` | [WitherSkeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/WitherSkeleton.java) | 枚举 | 石剑凋零、敌对目标优先级 | [部分回归](../tests/phase6_smoke.rs#L834) |
+| `spider` | [Spider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/Spider.java) | 枚举 | 亮度影响索敌与脱战、攀墙扑击 | [部分回归](../tests/phase6_smoke.rs#L238) |
+| `cave_spider` | [CaveSpider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/CaveSpider.java) | 通用 | 继承蜘蛛行为、难度影响中毒 | 待核 |
+| `silverfish` | [Silverfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Silverfish.java) | 通用 | 钻入方块、受伤唤醒同类 | 待核 |
+| `endermite` | [Endermite](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Endermite.java) | 枚举 | 寻敌、脱战与寿命 | 待核 |
+| `enderman` | [Enderman](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java) | 枚举 | 对视、南瓜头、受水伤害与瞬移落点 | 待核 |
+| `slime` | [Slime](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/Slime.java) | 通用 | 尺寸限制攻击、转向跳跃、分裂 | 待核 |
+| `magma_cube` | [MagmaCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java) | 枚举 | 熔岩浮动、跳跃间隔、分裂 | 待核 |
+| `sulfur_cube` | [SulfurCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java) | 通用 | 搜索物品、吞食、引信状态与交互中断 | 待核 |
+| `phantom` | [Phantom](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) | 枚举 | 盘旋俯冲、怕猫、重新定位 | 待核 |
+| `witch` | [Witch](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java) | 枚举 | 喝药与投掷互斥、袭击中治疗队友 | 待核 |
+
+## A6
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 坐下、护主、群体反击与传送落点 | 待核 |
+| `cat` | [Cat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Cat.java) | 枚举 | 驯服前后避人、跟随与床边休息 | 待核 |
+| `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任改变避人、捕猎鸡 | 待核 |
+| `parrot` | [Parrot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) | 通用 | 跟随、模仿、落肩与离肩 | 待核 |
+| `rabbit` | [Rabbit](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/rabbit/Rabbit.java) | 通用 | 跳跃控制、偷吃作物、特殊变种敌意 | 待核 |
+| `fox` | [Fox](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) | 通用 | 睡眠、信任、扑雪和嘴部物品 | 待核 |
+| `panda` | [Panda](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) | 通用 | 性格、竹子条件、翻滚与喷嚏 | 待核 |
+| `polar_bear` | [PolarBear](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) | 通用 | 护幼、警告站立与攻击距离 | 待核 |
+| `bee` | [Bee](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/bee/Bee.java) | 通用 | 花源、授粉、返巢受阻、蜇刺后状态 | 待核 |
+| `bat` | [Bat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) | 枚举 | 倒挂、惊醒与飞行避障 | 待核 |
+| `horse` | [Horse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Horse.java) | 通用 | 驯服、甩下骑手与亲子跟随 | 待核 |
+| `donkey` | [Donkey](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Donkey.java) | 通用 | 驯服、负箱后移动与杂交 | 待核 |
+| `mule` | [Mule](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Mule.java) | 通用 | 骑乘、跟随与繁殖限制 | 待核 |
+| `llama` | [Llama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Llama.java) | 通用 | 商队断链、吐唾沫和反击 | 待核 |
+| `trader_llama` | [TraderLlama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/TraderLlama.java) | 通用 | 拴绳、保护商人和离场条件 | 待核 |
+| `skeleton_horse` | [SkeletonHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/SkeletonHorse.java) | 通用 | 陷阱触发、骑手生成与控制 | 待核 |
+| `zombie_horse` | [ZombieHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/ZombieHorse.java) | 通用 | 骑手上下马与亡灵坐骑行为 | 待核 |
+| `strider` | [Strider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) | 通用 | 寻熔岩、寒冷减速与骑乘 | 待核 |
+
+## A7
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `cod` | [Cod](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Cod.java) | 通用 | 鱼群首领丢失与重新结群 | 待核 |
+| `salmon` | [Salmon](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Salmon.java) | 通用 | 体型与鱼群穿越狭道 | 待核 |
+| `tropical_fish` | [TropicalFish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/TropicalFish.java) | 通用 | 入桶放回后重新结群 | 待核 |
+| `pufferfish` | [Pufferfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Pufferfish.java) | 通用 | 威胁距离、膨胀回落与毒刺 | 待核 |
+| `squid` | [Squid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/Squid.java) | 通用 | 随机游动、逃逸和喷墨 | 待核 |
+| `glow_squid` | [GlowSquid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/GlowSquid.java) | 枚举 | 继承游动、受伤熄光再恢复 | 待核 |
+| `dolphin` | [Dolphin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/dolphin/Dolphin.java) | 通用 | 换气、捡物、喂食后引路 | 待核 |
+| `turtle` | [Turtle](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/turtle/Turtle.java) | 通用 | 归巢产卵、寻水、成长 | 待核 |
+| `guardian` | [Guardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Guardian.java) | 枚举 | 光束蓄力、失去视线与水中移动 | [部分回归](../tests/phase6_smoke.rs#L930) |
+| `elder_guardian` | [ElderGuardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/ElderGuardian.java) | 通用 | 继承光束、疲劳范围与周期 | 待核 |
+| `frog` | [Frog](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Frog.java)★ | 通用 | 舌击不可达记忆、长跳、产卵与蛙明灯 | 待核 |
+| `tadpole` | [Tadpole](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Tadpole.java)★ | 通用 | 逃逸、诱食、成长后切换 Brain | 待核 |
+| `axolotl` | [Axolotl](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/axolotl/Axolotl.java)★ | 通用 | 捕猎冷却、装死中断与助攻 | 待核 |
+| `nautilus` | [Nautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/Nautilus.java)★ | 通用 | 驯服、潜水骑乘、冲刺与目标切换 | 待核 |
+| `zombie_nautilus` | [ZombieNautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java)★ | 通用 | 骑手变化、敌对条件与水下目标 | 待核 |
+
+## A8
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `armadillo` | [Armadillo](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/armadillo/Armadillo.java)★ | 通用 | 危险感知、蜷缩、解除与刷取 | 待核 |
+| `goat` | [Goat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/goat/Goat.java)★ | 通用 | 冲撞准备、失去目标、撞角与长跳 | 待核 |
+| `sniffer` | [Sniffer](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sniffer/Sniffer.java)★ | 通用 | 嗅探选址、挖掘中断、已探索位置 | 待核 |
+| `allay` | [Allay](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/allay/Allay.java)★ | 通用 | 物品匹配、音符盒记忆、递送与跳舞 | 待核 |
+| `copper_golem` | [CopperGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/CopperGolem.java)★ | 通用 | 开箱、分类、目标箱消失与氧化 | 待核 |
+| `camel` | [Camel](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/Camel.java)★ | 通用 | 坐起、冲刺冷却、双乘客控制 | 待核 |
+| `camel_husk` | [CamelHusk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/CamelHusk.java)★ | 通用 | 继承骆驼活动、骑手组合和卸载 | 待核 |
+| `happy_ghast` | [HappyGhast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/happyghast/HappyGhast.java)★ | 通用 | 幼体 Brain 到成体目标切换、乘客与停留 | 待核 |
+| `blaze` | [Blaze](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Blaze.java) | 枚举 | 蓄力、连射节奏、高度控制 | 待核 |
+| `ghast` | [Ghast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ghast.java) | 枚举 | 漂浮、火球蓄力与视线丢失 | 待核 |
+| `zombified_piglin` | [ZombifiedPiglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java) | 枚举 | 群体激怒、传播范围、原谅 | 待核 |
+| `piglin` | [Piglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/Piglin.java)★ | 枚举 | 金甲、开箱激怒、以物易物与转化 | 待核 |
+| `piglin_brute` | [PiglinBrute](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/PiglinBrute.java)★ | 通用 | 守卫地点、群体敌意与金甲例外 | 待核 |
+| `hoglin` | [Hoglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/hoglin/Hoglin.java)★ | 通用 | 排斥物、群体战逃与转化 | 待核 |
+| `zoglin` | [Zoglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Zoglin.java)★ | 通用 | 转化后重选目标与攻击排除 | 待核 |
+
+## A9
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `villager` | [Villager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/villager/Villager.java)★ | 枚举 | 床和工作站竞争、日程补货、繁殖、流言、恐慌 | 待核 |
+| `wandering_trader` | [WanderingTrader](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/npc/wanderingtrader/WanderingTrader.java) | 通用 | 交易中断、昼夜饮药、避敌与离场 | 待核 |
+| `iron_golem` | [IronGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/IronGolem.java) | 枚举 | 村庄防卫、声望、献花和玩家建造例外 | [部分回归](../tests/phase6_smoke.rs#L522) |
+| `snow_golem` | [SnowGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/SnowGolem.java) | 通用 | 雪球射击与留雪条件 | 待核 |
+| `pillager` | [Pillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Pillager.java) | 通用 | 弩装填、巡逻队长与袭击集结 | 待核 |
+| `vindicator` | [Vindicator](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Vindicator.java) | 通用 | 破门、持斧追击与特殊命名 | 待核 |
+| `evoker` | [Evoker](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Evoker.java) | 通用 | 施法互斥、尖牙、召唤与羊变色 | 待核 |
+| `illusioner` | [Illusioner](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/illager/Illusioner.java) | 待补入口 | 命令召唤、致盲与分身同步 | 待核 |
+| `vex` | [Vex](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Vex.java) | 通用 | 主人目标、穿墙冲锋与限时生命 | 待核 |
+| `ravager` | [Ravager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ravager.java) | 通用 | 冲撞、盾击眩晕、咆哮与方块破坏 | 待核 |
+
+## A10
+
+| 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
+|---|---|---|---|---|
+| `breeze` | [Breeze](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/breeze/Breeze.java)★ | 通用 | 跳跃落点、吸气、风弹与射击冷却 | 待核 |
+| `creaking` | [Creaking](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/creaking/Creaking.java)★ | 通用 | 注视冻结、解除、与核心断连 | 待核 |
+| `warden` | [Warden](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/warden/Warden.java)★ | 通用 | 振动、嗅探、愤怒阈值、音波与遁地 | 待核 |
+| `shulker` | [Shulker](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Shulker.java) | 通用 | 附着面失效、开合、追踪弹与传送 | 待核 |
+| `wither` | [WitherBoss](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/boss/wither/WitherBoss.java) | 通用 | 出生无敌、多头独立索敌、半血与破坏 | 待核 |
+| `ender_dragon` | [EnderDragon](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/boss/enderdragon/EnderDragon.java) | 通用及龙战 | 水晶治疗、盘旋、降落、龙息、死亡与重召 | 待核 |

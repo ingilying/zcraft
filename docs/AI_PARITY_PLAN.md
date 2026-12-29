@@ -1,0 +1,87 @@
+# 生物 AI 全量对齐计划
+
+目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已开始 A0 与 A1 的模块对照，物种级专服验证尚未开始。
+
+[逐种验收表](AI_MOB_MATRIX.md) 给出每种生物的源码、当前入口、批次和重点场景。生物主动行为涉及的方块、物品、战斗、载具、村庄、袭击、Boss 战、存档和客户端表现均在范围内。依赖机制缺失时在对应批次补齐。插件 API 二进制兼容和第三方自定义 AI 单独规划。影响 AI 的 Paper 配置分支须记录默认值、差异及开关测试。
+
+## 基线与缺口
+
+以下 Java 路径相对 [Paper 的 world/entity](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/)，使用带 Paper 补丁的源码。升级版本时重跑盘点，新增或变化的项重新打开验收。
+
+| 源码依据 | zcraft 现状与要补的差异 |
+|---|---|
+| [EntityTypes.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/EntityTypes.java) 的注册类型沿父类追至 Mob | 90 种。与 [刷怪蛋表](../src/entity/spawn_eggs.in) 和 [MobKind](../src/entity/ai.rs) 交叉核对，27 种独立枚举，61 种通用入口，giant 和 illusioner 还需补入口。末影龙另有 [龙战](../src/server/level/dragon.rs)，须统一生成和读档路径。 |
+| [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L818)、ai/goal/GoalSelector、WrappedGoal | [MobGoal](../src/entity/ai.rs#L610) 有 9 类，已支持优先级和控制位。[tick_mobs](../src/server/level/mob_ai.rs#L948) 已分开目标选择和动作选择，最近目标按候选类别区分实例。普通动作仍以 MobGoal 区分，需补齐各种动态注册和生命周期。 |
+| ai/sensing、ai/targeting、ai/control、ai/navigation、../level/pathfinder | [感知网格](../src/server/level/systems/mob_ai.rs) 按物种基础跟随范围查询敌对目标，闲逛和引诱仍使用 16 格内的玩家快照。已有视线、A*、门、危险代价和 MoveIntent。需按目标条件查询候选、区分导航器与控制器，逐刻验证真实决策下的运动。 |
+| [Brain.tick](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/Brain.java)、ai/behavior、ai/memory、schedule/Activity | 21 种自身或父类有专用 makeBrain。MemoryModuleType、SensorType、Activity 分别有 115、24、26 个公开静态常量，含占位项。当前青蛙捕猎、美西螈装死等为专用逻辑，[村民交易](../src/server/level/villager.rs) 另行处理。需统一记忆、传感器、活动与行为执行。 |
+| 各物种 aiStep、tick、customServerAiStep、内部类及父类 | 注册列表之外还有蝙蝠倒挂、龙的阶段机、装备和年龄引发的行为切换等。检查受伤、交互、转化、骑乘、死亡与卸载回调，保留已有玩法回归。 |
+
+## 实施顺序
+
+先打通可复现对照，再用少数物种验证公共机制，之后逐族替换。每个小批次同时交付代码、测试、Paper 证据和表格更新。按功能拆提交，失败场景先落回归。阶段名对应逐种表，表中场景是起点。
+
+### 首批进度与复现
+
+- [x] A0 静态清单。运行 `python3 tools/check_ai_parity.py --source-only --mob creeper`。检查 [注册 ID](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/EntityTypeIds.java)、工厂、继承链、Brain 标记、Rust 入口、重复与遗漏及批次计数。可替换物种名查看父类和本类的候选调用点。扫描器针对当前 Java 源码格式，条件注册、覆写和调用可达性仍需人工及运行时核验。
+- [x] A1 目标抢占顺序。构建 Paper 26.3 bundler 后以 JDK 25 运行 `python3 tools/check_ai_parity.py`，从 JAR 加载带补丁的 GoalSelector 并执行[探针](../tools/AiGoalTrace.java)。运行 `cargo test --lib goal_selector_replays_patched_paper` 回放[六步记录](../tests/fixtures/ai/goal_selector.txt)。手动 Paper CI 选择 `run_ai_probe` 即可运行这两项检查，无需启动专服。
+- [x] 修正先排序再竞争、控制位被占用时提前求值 canUse、多个控制位被部分抢占时过早释放其余控制位。记录中的 `?`、`=`、`+`、`-`、`*` 分别表示可启动检查、可继续检查、启动、停止和执行。Rust 端最后一项按注册顺序枚举运行集合。六步记录只覆盖单个选择器。
+
+### A1 第二批进度与复现
+
+- [x] [双选择器回放](../src/entity/ai.rs#L1351) 使用相同的探针命令。Java 驱动按 [Mob.serverAiStep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/Mob.java#L833) 的分支依次调用两个 Paper GoalSelector。对照 [ID 100 与 101 各六刻](../tests/fixtures/ai/paired_selectors.txt) 的检查、启动、停止和执行顺序。这里的实体年龄和目标可用性由脚本给定，尚未在专服实体上采样。
+- [x] 目标选择复用注册顺序和控制位仲裁，独立占用 TARGET。按 [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) 的受击、玩家、村民和铁傀儡顺序建模。后两项同优先级，保留有效的当前目标。玩家资格在距离比较中筛选，守卫者光束单独记录充能对象。
+- [x] 首个活跃 AI 刻全量选择，后续按年龄与 ID 奇偶交错。近战、远程、苦力怕蓄力继续逐刻运行。普通跟随沿用上一刻移动输入。目标失效会清路径，延迟攻击在结算前复核双方存活、维度及玩家模式。
+- [x] [NoAI 与 Bukkit.Aware 回归](../tests/phase6_smoke.rs#L551) 覆盖 NBT、悬空下落和迟加入观察者收到的 Mob 标志。两者均可关闭选择器，NoAI 还停止普通 travel 并同步 Mob 标志位。遵循默认 spawnerNerfedMobsShouldJump=false。运行 `cargo test --test phase6_smoke` 可复验本批地面战斗、换装、目标失效和禁用 AI 场景。
+
+### A1 第三批进度与复现
+
+- [x] 运行 `python3 tools/check_ai_parity.py` 从带补丁的 Paper JAR 启动注册表，核对 [90 种基础跟随范围](../tests/fixtures/ai/follow_ranges.txt) 和两份调度记录。运行 `cargo test --lib follow_ranges_match_patched_paper` 对比 Rust 表。88 种另走实际 MobKind 入口，giant、illusioner 只查名称。范围不含生成时的随机属性修饰符。
+- [x] [跨网格追击](../tests/phase6_smoke.rs#L1584) 覆盖僵尸 35 格边界、超出旧寻路范围的实际路径、潜行缩短发现距离、锁定后进入隐身和超距清理。测试中创造玩家维持生物激活，默认怪物激活半径仍为 32 格。生物激活与跟随属性分开验收。
+- [x] 初次选敌按 [LivingEntity.getVisibilityPercent](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/LivingEntity.java) 和 [TargetingConditions](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/targeting/TargetingConditions.java) 计算。潜行乘 0.8，[隐身](../tests/phase6_smoke.rs#L1630) 乘 0.7 和护甲占比（最低 0.1），[对应物种头颅](../src/server/level/systems/mod.rs#L63) 再乘 0.5，发现距离最低 2 格。已锁定目标按完整跟随范围判断。只覆盖原版头部物品，未解析自定义 MOB_VISIBILITY 组件。
+- [x] 复用爆炸曝光的逐格碰撞射线。初次索敌与近战检查眼睛之间的视线，受击反击可在遮挡后启动。按 [TargetGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/target/TargetGoal.java) 区分持续追踪是否需要视线。[测试](../tests/phase6_smoke.rs#L1665) 验证连续 30 次完整检查被遮挡仍保留目标，第 31 次放弃，重新看见会重置计数。[玻璃板近战测试](../tests/phase6_smoke.rs#L1748) 验证遮挡时保留目标但无法命中，移除玻璃板后下一刻即可攻击。受击目标上限为 150 次，另受现有 300 刻受击记忆约束。
+- [x] [运行时队伍](../tests/phase6_smoke.rs#L1704) 复用 CollisionTeam 的队伍 ID，检查新目标、现有目标和延迟伤害。尚未接入持久化计分板。用 `cargo test --test phase6_smoke` 复验场景。当前行为证据为源码核对及本地测试，未采集真实专服追击轨迹。
+- [ ] 后续核对 inactiveTick、乘客控制、主人关系、可达性缓存、随机扫描间隔、非默认配置与实例级属性。现在只累计活跃 AI 刻，同类最近目标按类别区分，尚未覆盖同一类别多个条件实例和所有物种动作。表中「部分回归」仍需逐种映射和专服验收。
+
+### A0　建立可核查清单与双端回放
+
+- [ ] 在 tools 下固化注册表与继承链扫描。核对注册 ID、工厂、父类、覆写和 super 调用，追踪 addGoal/removeGoal、嵌套目标、Brain 构造、活动包和独立 tick 分支。静态结果再与运行时注册快照交叉核对，覆盖幼体、装备、变体和骑手。给无行为、占位、不可达项附源码依据。
+- [ ] 在 tests/fixtures/ai 下按物种、场景存清单和快照。每条行为记录来源类与方法、触发与停止条件、优先级和参数、控制位或记忆读写、Rust 落点、测试名、差异和证据。公共行为可引用共享测试，另验物种实际绑定。CI 检查遗漏、重复、无证据关闭及回退到默认行为。
+- [ ] 复用 [专服采样工具](../tools/paper_server_behavior.py) 的临时世界和固定步进，固定配置、难度、时间、天气、区块、实体创建顺序和输入脚本。用测试探针采集内部目标、活动和路径，客户端另采元数据和事件。先跑空场、牛受惊、苦力怕隔墙和青蛙捕猎，验证能定位首个分歧刻。
+
+### A1　调度、目标与感知
+
+- [ ] 保持 ServerLevel 对世界状态的所有权。按物种共享只读定义，按实体存运行实例和冷却。目标实例用注册序号区分，允许同类不同参数。实现失效清理、禁用控制位、按注册顺序检查、严格优先级抢占、不可中断、停止释放和动态增删。删除行为时停止一次并清除残留输入。
+- [ ] 按 Mob 顺序执行感知刷新 → targetSelector → goalSelector → 导航 → customServerAiStep → 移动、注视、跳跃控制。tickCount 大于 1 且与实体 ID 之和为奇数时，两选择器只更新要求每刻执行的运行项。单测首刻、奇偶、同优先级竞争及同时运行。另核 NoAI、aware、inactiveTick、激活范围与乘客限制。
+- [ ] 扩展空间索引，依跟随范围、隐身、队伍、主人、游戏模式、视线和可达性筛选。覆盖受击记忆、呼救、持续愤怒、目标死亡与跨维度失效。提交攻击前重新确认目标有效，避免重复伤害。
+
+### A2　导航与运动
+
+- [ ] 逐项核 PathFinder、Walk/Swim/Amphibious/FlyNodeEvaluator、Ground/WaterBound/Amphibious/Flying/WallClimber 导航。覆盖起终点、邻居顺序、代价、部分路径、路径裁剪、重算、卡住超时、门与日照、体型、落差和未加载区块。
+- [ ] 把移动、跳跃、头身朝向和物种专用控制接入 [mob_physics](../src/server/level/mob_physics.rs)。在同一地图比较路径节点、输入、速度、位置与到达刻。覆盖台阶、窄门、动态堵路、冰、墙、水陆边界和飞行障碍，衔接[物理计划](PHYSICS_PARITY_PLAN.md)。
+- [ ] 分别测试无预算干扰和 [AI 预算](../src/server/level/ai_budget.rs) 耗尽。排队期间目标改变要丢弃过期请求，禁止跨维度饥饿。默认配置若改变可观察行为，须修正后验收。
+
+### A3　Brain 与共享行为
+
+- [ ] 按物种注册类型化记忆，区分未注册、已注册为空和有值。对齐 TTL 边界、传感器初始相位与扫描周期、编解码和实体引用失效。仅持久化 Paper 可保存的字段，加载后重建瞬态缓存。
+- [ ] 按 Brain.tick 先清过期记忆，再运行传感器、启动行为、更新运行中行为。实现核心与非核心活动、进入条件、退出擦除、日程、行为时限、组合、权重及一次性行为。活动切换位置按各物种调用点确定。
+- [ ] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。
+
+### A4–A10　逐族接入
+
+| 批次 | 数量 | 该批必须交付的共用机制与联动 |
+|---|---:|---|
+| A4 农场与基础敌对 | 8 | 浮水、恐慌、引诱、繁殖、跟亲、注视、漫步、避敌、近战与弓。用 Creeper 的两条优先级 3 避让验证同类实例，用 AbstractSkeleton.reassessWeaponGoal 验证换装。 |
+| A5 战斗变体 | 18 | 特殊攻击、投射物与效果、昼夜、转化、攀爬、跳跃分裂、瞬移、飞行和方块交互。验证 Giant 无目标时的负例。 |
+| A6 动物与坐骑 | 18 | 主人关系、信任、坐下、守护、群体、巢穴、驯服、繁殖、骑手输入与商队。 |
+| A7 水生及两栖 | 15 | 群游、换气、捕猎、产卵、成长、装死、入桶和放生、光束与水下骑乘。复验已有水生逻辑。 |
+| A8 专用 Brain 与下界 | 15 | 嗅探、冲撞、递送、容器访问、成长切换、群体战逃、交易、愤怒传播、维度转化与空中攻击。 |
+| A9 村庄与袭击 | 10 | POI 索引和占用释放、日程、工作补货、流言、繁殖、防卫、巡逻、袭击波次、施法和召唤。回测 A5 女巫与 A6 行商羊驼。 |
+| A10 特殊感知与 Boss | 6 | 振动和遮挡、注视、风弹、附着、凋灵多头和龙的全部阶段。验证战斗控制器、死亡、重载及重召。 |
+
+### A11　全量验收与退出条件
+
+- [ ] **行为覆盖**。逐种表从待核或部分回归 → 已映射 → Rust 回归通过 → Paper 对照通过。每种核对进入、持续、抢占或中止、恢复、卸载重载及相关变体。每个可达分支关联场景。无专用行为的负例也要通过。删除已替代的旧分支，检查同刻双重执行。
+- [ ] **差异判定**。对齐实体别名和调度奇偶，逐刻比较目标、阶段、记忆、事件顺序、伤害、方块和物品结果。离散量精确一致，连续量按场景预先声明误差与理由。随机行为优先注入相同抽样序列，另用多种子检验概率、等待时间和分布，预先登记样本量、统计标准与失败种子。只看最终位置不能通过。
+- [ ] **端到端**。临时 Paper 与 zcraft 重放相同场景，覆盖多人争夺目标、创造与旁观、和平难度、游戏规则、维度切换、重启。真实客户端验证动画、姿态、声音、装备、骑乘和迟加入同步。分别记录单测、专服差分和客户端证据。
+- [ ] **性能与回归**。A0 先录同机同负载基线，按空闲、战斗、村庄、混合多维度复测 MSPT P50/P95/P99、内存、寻路次数、最长等待与 TPS。记录硬件、实体密度、预热和采样时长，分开报告模拟与 TCP。目标负载下保持 20 TPS，处理饥饿和未解释退化。每批运行相关测试，合并前全量 cargo test、cargo fmt --all -- --check、cargo clippy --all-targets -- -D warnings。
+- [ ] **结项**。重新扫描 Paper，核对 90 行和全部行为清单。缺失依赖、未验证分支、跳过的必要测试或未解决差异均保持开放。将最终报告和可复现命令链接回本页。
