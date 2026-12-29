@@ -1310,13 +1310,9 @@ impl ServerLevel {
                     .and_then(live_target)
                     .filter(|(id, pos)| eligible(*id, *pos, false));
                 if full_ai {
+                    // SpiderTargetGoal gates acquisition on light only; a locked
+                    // target is kept by canContinueToUse regardless of light.
                     let spider_in_light = mob_kind == MobKind::Spider && !spider_dark;
-                    if spider_in_light
-                        && crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 3, 7)
-                            .is_multiple_of(100)
-                    {
-                        nearest = None;
-                    }
                     let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
                     else {
                         continue;
