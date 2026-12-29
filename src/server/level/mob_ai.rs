@@ -1292,7 +1292,7 @@ impl ServerLevel {
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let mut last_sight = None;
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
-                if self.same_team(mob_id, id) {
+                if self.ai_allies(mob_id, id) {
                     return false;
                 }
                 if mob_kind == crate::entity::MobKind::Creeper
@@ -1489,7 +1489,7 @@ impl ServerLevel {
                     })
                     .unwrap_or((false, false));
                 let mut feline_visible = |fid: EntityId, fpos: Vec3| {
-                    !self.same_team(mob_id, fid)
+                    !self.ai_allies(mob_id, fid)
                         && mob_has_line_of_sight_cached(
                             dim_cache.for_dim(&dim_id),
                             eye,
@@ -2484,7 +2484,7 @@ impl ServerLevel {
             return false;
         };
         attacker != target
-            && !self.same_team(attacker, target)
+            && !self.ai_allies(attacker, target)
             && !stats.dead
             && !health.dead
             && actor.dimension == other.dimension
@@ -3458,7 +3458,7 @@ impl ServerLevel {
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
-                if self.same_team(mob_id, id) {
+                if self.ai_allies(mob_id, id) {
                     return false;
                 }
                 let cache = dim_cache.for_dim(&dim_id);

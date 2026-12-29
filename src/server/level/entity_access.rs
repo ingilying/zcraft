@@ -29,14 +29,54 @@ impl ServerLevel {
         }
     }
 
-    pub(super) fn same_team(&self, a: EntityId, b: EntityId) -> bool {
-        self.entities
-            .get_comp::<super::CollisionTeam>(a)
-            .is_some_and(|first| {
-                self.entities
-                    .get_comp::<super::CollisionTeam>(b)
-                    .is_some_and(|other| first.id == other.id)
-            })
+    /// Resolve only loaded living owners in this dimension, as EntityReference does.
+    pub(super) fn tame_owner(&self, id: EntityId) -> Option<EntityId> {
+        let uuid = self.mob_owner_uuid(id)??;
+        let owner = self.entities.id_by_uuid(uuid)?;
+        let pet = self.entities.get_comp::<EntityIdentity>(id)?;
+        let other = self.entities.get_comp::<EntityIdentity>(owner)?;
+        (id != owner
+            && pet.dimension == other.dimension
+            && self.entities.get_comp::<LivingStats>(owner).is_some())
+        .then_some(owner)
+    }
+
+    fn root_owner(&self, id: EntityId) -> Option<EntityId> {
+        let mut owner = self.tame_owner(id)?;
+        if self.mob_owner_uuid(owner).is_none() {
+            return Some(owner);
+        }
+        // Only nested ownership needs cycle detection.
+        let mut seen = vec![id];
+        while self.mob_owner_uuid(owner).is_some() {
+            if seen.contains(&owner) {
+                return None;
+            }
+            seen.push(owner);
+            owner = self.tame_owner(owner)?;
+        }
+        Some(owner)
+    }
+
+    /// Entity.isAlliedTo is symmetric. A tame animal inherits its owner's team
+    /// unless explicitly assigned one, and also defers to its owner's allies.
+    pub(super) fn ai_allies(&self, a: EntityId, b: EntityId) -> bool {
+        let left = self.root_owner(a);
+        let right = self.root_owner(b);
+        if a == b || left == Some(b) || right == Some(a) {
+            return true;
+        }
+        let team = |id| {
+            self.entities
+                .get_comp::<super::CollisionTeam>(id)
+                .map(|t| t.id)
+        };
+        let owner_a = left.and_then(team);
+        let owner_b = right.and_then(team);
+        let team_a = team(a).or(owner_a);
+        let team_b = team(b).or(owner_b);
+        team_a.is_some_and(|t| Some(t) == team_b || Some(t) == owner_b)
+            || owner_a.is_some_and(|t| Some(t) == team_b)
     }
 
     /// Snapshot of the player's active block breaking session.

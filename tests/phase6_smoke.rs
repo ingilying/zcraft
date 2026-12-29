@@ -2358,3 +2358,40 @@ async fn phantom_scans_after_ten_then_thirty_failed_can_use_checks() {
         }
     }
 }
+
+#[tokio::test]
+async fn retaliation_respects_tame_owner_and_inherited_team() {
+    use zcraft::server::level::{CollisionRule, CollisionTeam};
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Owner").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(7.5, -48., 8.5))
+        .unwrap();
+    let team = CollisionTeam {
+        id: 7,
+        rule: CollisionRule::Always,
+    };
+    assert!(level.set_entity_team(1, Some(team)));
+    assert!(level.set_entity_team(zombie, Some(team)));
+    assert!(level.set_mob_owner_uuid(wolf, level.entity_uuid(1)));
+    assert!(level.hurt(zombie, Some(wolf), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    assert!(level.set_entity_team(1, None));
+    tick_until_target(&mut level, zombie, wolf).await;
+    assert!(level.set_mob_owner_uuid(wolf, level.entity_uuid(zombie)));
+    tick_until_no_target(&mut level, zombie).await;
+}
