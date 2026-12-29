@@ -18,6 +18,14 @@ use crate::world::noise::coord_hash;
 
 use super::{OutboundPacket, ServerLevel};
 
+/// Runtime-only living combat references. UUIDs prevent recycled entity IDs
+/// from turning a later spawn into a wolf's target.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CombatHistory {
+    pub attacked_by: Option<(uuid::Uuid, u64)>,
+    pub attacked: Option<(uuid::Uuid, u64)>,
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) enum DamageOutcome {
     Applied,
@@ -907,6 +915,30 @@ impl ServerLevel {
             );
         }
 
+        if let Some(attacker) = attacker_id.filter(|&id| id != victim_id)
+            && matches!(
+                kind,
+                DamageKind::Melee | DamageKind::Arrow | DamageKind::Trident
+            )
+            && self.entities.get_comp::<LivingStats>(attacker).is_some()
+            && let (Some(source), Some(target)) =
+                (self.entity_uuid(attacker), self.entity_uuid(victim_id))
+        {
+            for (id, incoming) in [(victim_id, true), (attacker, false)] {
+                let mut history = self
+                    .entities
+                    .get_comp::<CombatHistory>(id)
+                    .map(|h| *h)
+                    .unwrap_or_default();
+                if incoming {
+                    history.attacked_by = Some((source, self.current_tick));
+                } else {
+                    history.attacked = Some((target, self.current_tick));
+                }
+                self.entities.insert_one(id, history);
+            }
+        }
+
         // HurtByTargetGoal remembers the attacker and wakes nearby zombies of the same class.
         if !died && attacker_id.is_some() {
             let mob_info = self
@@ -961,6 +993,7 @@ impl ServerLevel {
                         | MobKind::Skeleton
                         | MobKind::WitherSkeleton
                         | MobKind::Spider
+                        | MobKind::Wolf
                 ) && let Some(aid) = attacker_id
                     && self
                         .entities

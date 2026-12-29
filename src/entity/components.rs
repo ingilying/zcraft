@@ -523,6 +523,9 @@ pub struct Ageable {
 pub struct Tameable {
     pub owner_uuid: Option<Uuid>,
     pub sitting: bool,
+    /// Last owner events consumed by the two independent wolf target goals.
+    pub(crate) defended_at: Option<u64>,
+    pub(crate) assisted_at: Option<u64>,
 }
 
 /// Layer 2 lead attachment state mounted on leashable mobs.

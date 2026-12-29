@@ -879,7 +879,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
 /// Default registration priority of a target goal, matching the shared production tables.
 pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
     match goal {
-        TargetGoal::HurtBy => 1,
+        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy => 1,
+        TargetGoal::OwnerHurt => 2,
         TargetGoal::Nearest(TargetClass::Player) => 2,
         TargetGoal::Nearest(_) => 3,
     }
@@ -904,6 +905,7 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         ) => 1,
         // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83 at 3.
         (MobKind::Witch | VEX | RAVAGER, TargetGoal::Nearest(TargetClass::Player)) => 3,
+        (MobKind::Wolf, TargetGoal::HurtBy) => 3,
         // Wolf.registerGoals:145 at 4.
         (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
         _ => default_target_goal_priority(goal),
@@ -942,7 +944,7 @@ pub(crate) const fn target_goal_unseen_ticks(kind: MobKind, goal: TargetGoal) ->
 /// draw different random values on the same tick.
 pub(crate) const fn target_goal_slot(goal: TargetGoal) -> i32 {
     match goal {
-        TargetGoal::HurtBy => 0,
+        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => 0,
         TargetGoal::Nearest(TargetClass::Player) => 1,
         TargetGoal::Nearest(TargetClass::Villager) => 2,
         TargetGoal::Nearest(TargetClass::IronGolem) => 3,
@@ -975,6 +977,8 @@ pub(crate) enum TargetClass {
 pub(crate) enum TargetGoal {
     #[default]
     HurtBy,
+    OwnerHurtBy,
+    OwnerHurt,
     Nearest(TargetClass),
 }
 
@@ -984,7 +988,9 @@ impl TargetGoal {
     pub(crate) fn tracks_sight(self) -> bool {
         !matches!(
             self,
-            Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
+            Self::OwnerHurtBy
+                | Self::OwnerHurt
+                | Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
         )
     }
 
@@ -1023,6 +1029,9 @@ impl TargetGoal {
         const RAVAGER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(RAVAGER);
         const VEX_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(VEX);
         const WITCH_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Witch);
+        const WOLF_DEFEND: GoalDefinition<TargetGoal> = OwnerHurtBy.register(MobKind::Wolf);
+        const WOLF_ASSIST: GoalDefinition<TargetGoal> = OwnerHurt.register(MobKind::Wolf);
+        const WOLF_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Wolf);
         const WOLF_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Wolf);
         match kind {
             MobKind::Giant => &[],
@@ -1038,7 +1047,7 @@ impl TargetGoal {
             MobKind::Ghast => &[GHAST_PLAYER],
             MobKind::MagmaCube => &[MAGMA_CUBE_PLAYER],
             MobKind::Witch => &[WITCH_PLAYER],
-            MobKind::Wolf => &[WOLF_PLAYER],
+            MobKind::Wolf => &[WOLF_DEFEND, WOLF_ASSIST, WOLF_HURT, WOLF_PLAYER],
             SLIME => &[SLIME_PLAYER],
             RAVAGER => &[RAVAGER_PLAYER],
             VEX => &[VEX_PLAYER],
@@ -1711,6 +1720,8 @@ mod tests {
     fn target_goal_by_manifest_name(name: &str) -> Option<TargetGoal> {
         [
             TargetGoal::HurtBy,
+            TargetGoal::OwnerHurtBy,
+            TargetGoal::OwnerHurt,
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
@@ -1743,6 +1754,8 @@ mod tests {
     fn target_manifest_name(goal: TargetGoal) -> &'static str {
         match goal {
             TargetGoal::HurtBy => "HurtBy",
+            TargetGoal::OwnerHurtBy => "OwnerHurtBy",
+            TargetGoal::OwnerHurt => "OwnerHurt",
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",

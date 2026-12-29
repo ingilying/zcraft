@@ -627,6 +627,10 @@ impl ServerLevel {
     /// Sets a tameable mob's owner UUID.
     pub fn set_mob_owner_uuid(&mut self, id: EntityId, owner: Option<Uuid>) -> bool {
         if let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(id) {
+            if tame.owner_uuid != owner {
+                tame.defended_at = None;
+                tame.assisted_at = None;
+            }
             tame.owner_uuid = owner;
             true
         } else {

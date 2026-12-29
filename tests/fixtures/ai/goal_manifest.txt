@@ -737,9 +737,9 @@ wolf	goal	8	WaterAvoidingRandomStrollGoal	Wolf.registerGoals:138	MOVE	-	-	approx
 wolf	goal	9	BegGoal	Wolf.registerGoals:139	LOOK	-	-	pending	-
 wolf	goal	10	LookAtPlayerGoal	Wolf.registerGoals:140	LOOK	-	-	pending	-
 wolf	goal	10	RandomLookAroundGoal	Wolf.registerGoals:141	MOVE|LOOK	-	-	pending	-
-wolf	target	1	OwnerHurtByTargetGoal	Wolf.registerGoals:142	TARGET	-	60	pending	-
-wolf	target	2	OwnerHurtTargetGoal	Wolf.registerGoals:143	TARGET	-	60	pending	-
-wolf	target	3	HurtByTargetGoal	Wolf.registerGoals:144	TARGET	-	300	pending	-
+wolf	target	1	OwnerHurtByTargetGoal	Wolf.registerGoals:142	TARGET	-	60	approx:OwnerHurtBy	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
+wolf	target	2	OwnerHurtTargetGoal	Wolf.registerGoals:143	TARGET	-	60	approx:OwnerHurt	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
+wolf	target	3	HurtByTargetGoal	Wolf.registerGoals:144	TARGET	-	300	approx:HurtBy	test:wolf_prioritizes_owner_defense_then_assist_then_retaliation
 wolf	target	4	NearestAttackableTargetGoal	Wolf.registerGoals:145	TARGET	10	60	approx:NearestPlayer	-
 wolf	target	5	NonTameRandomTargetGoal	Wolf.registerGoals:146	TARGET	10	60	pending	-
 wolf	target	6	NonTameRandomTargetGoal	Wolf.registerGoals:147	TARGET	10	60	pending	-

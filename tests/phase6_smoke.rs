@@ -2395,3 +2395,88 @@ async fn retaliation_respects_tame_owner_and_inherited_team() {
     assert!(level.set_mob_owner_uuid(wolf, level.entity_uuid(zombie)));
     tick_until_no_target(&mut level, zombie).await;
 }
+
+#[tokio::test]
+async fn wolf_prioritizes_owner_defense_then_assist_then_retaliation() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Owner").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48., 8.5), None, None, true);
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    assert!(level.set_mob_owner_uuid(wolf, level.entity_uuid(1)));
+    let attacker = level
+        .spawn_mob(MobKind::Cow, Vec3::new(7.5, -48., 8.5))
+        .unwrap();
+    let victim = level
+        .spawn_mob(MobKind::Cow, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    let rival = level
+        .spawn_mob(MobKind::Cow, Vec3::new(9.5, -48., 8.5))
+        .unwrap();
+    assert!(level.hurt(wolf, Some(rival), DamageKind::Melee, 1.0));
+    assert!(level.hurt(victim, Some(1), DamageKind::Melee, 1.0));
+    assert!(level.hurt(1, Some(attacker), DamageKind::Melee, 1.0));
+    let wall = [-48, -47, -46].map(|y| BlockPos::new(5, y, 8));
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    for pos in wall {
+        level.set_world_block(pos, glass).await;
+    }
+    level.tick().await;
+    // Owner goals require sight to start. A blocked attempt must not spend
+    // either owner event, and direct retaliation can start behind glass.
+    assert_eq!(level.mob_target(wolf), Some(Some(rival)));
+    for pos in wall {
+        level.set_world_block(pos, 0).await;
+    }
+    tick_until_target(&mut level, wolf, attacker).await;
+    // A temporarily out-of-range attacker must not consume the same event twice.
+    level.set_entity_transform(attacker, Vec3::new(55.5, -48., 8.5), None, None, true);
+    tick_until_target(&mut level, wolf, victim).await;
+    level.set_entity_transform(attacker, Vec3::new(7.5, -48., 8.5), None, None, true);
+    level.remove_entity(victim);
+    tick_until_target(&mut level, wolf, rival).await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(wolf), Some(Some(rival)));
+}
+
+#[tokio::test]
+async fn tame_wolf_ignores_owner_attack_on_creeper_and_owner_friendly_fire() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Owner").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48., 8.5), None, None, true);
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_owner_uuid(wolf, level.entity_uuid(1));
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(12.5, -48., 8.5))
+        .unwrap();
+    assert!(level.hurt(wolf, Some(1), DamageKind::Melee, 1.0));
+    assert!(level.hurt(creeper, Some(1), DamageKind::Melee, 1.0));
+    for _ in 0..12 {
+        level.tick().await;
+        assert_eq!(level.mob_target(wolf), Some(None));
+    }
+}
