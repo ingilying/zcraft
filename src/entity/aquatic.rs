@@ -99,7 +99,7 @@ pub(crate) struct AquaticMob {
     pub play_dead: u16,
     /// Transient tongue animation. Target IDs do not survive a world reload.
     pub tongue_target: Option<i32>,
-    pub tongue_ticks: u8,
+    pub pose: u8,
     pub puff: u8,
     inflate: u8,
     deflate: u8,

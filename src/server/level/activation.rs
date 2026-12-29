@@ -139,6 +139,7 @@ impl ServerLevel {
                     restored_any = true;
                     self.entities.spawn_builder(id, uuid, &mut builder);
                     self.track_spawned_entity(&dim_id, id);
+                    self.refresh_villager_brain(id);
                 }
             }
 

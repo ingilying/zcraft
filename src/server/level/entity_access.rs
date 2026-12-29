@@ -184,6 +184,7 @@ impl ServerLevel {
                 .fetch_max(id.saturating_add(9), std::sync::atomic::Ordering::Relaxed);
         }
         self.entities.spawn_builder(id, uuid, &mut builder);
+        self.refresh_villager_brain(id);
         true
     }
 
@@ -463,6 +464,122 @@ impl ServerLevel {
         self.entities
             .get_comp::<crate::entity::MoveIntent>(id)
             .map(|i| *i)
+    }
+
+    /// Active non-core Brain [`Activity`](crate::entity::Activity) of a Brain-driven mob.
+    pub fn mob_brain_activity(&self, id: EntityId) -> Option<crate::entity::Activity> {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .and_then(|b| b.active_non_core_activity())
+    }
+
+    /// All currently active Brain activities (core + non-core) of a Brain-driven mob.
+    pub fn mob_brain_active_activities(
+        &self,
+        id: EntityId,
+    ) -> Option<Vec<crate::entity::Activity>> {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .map(|b| b.active_activities.clone())
+    }
+
+    /// Whether a Brain-driven mob currently has a value in `memory`.
+    pub fn mob_brain_has_memory(
+        &self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+    ) -> bool {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .is_some_and(|b| b.has_memory_value(memory))
+    }
+
+    /// Clones a Brain-driven mob's current value for `memory`, if present.
+    pub fn mob_brain_memory(
+        &self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+    ) -> Option<crate::entity::MemoryValue> {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .and_then(|b| b.get_memory(memory).cloned())
+    }
+
+    /// Returns the remaining TTL (`i64::MAX` if permanent) for a registered Brain memory slot.
+    pub fn mob_brain_memory_ttl(
+        &self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+    ) -> Option<i64> {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .and_then(|b| b.time_until_expiry(memory))
+    }
+
+    /// Writes a typed Brain memory slot on a Brain-driven mob (no-op if unregistered).
+    pub fn set_mob_brain_memory(
+        &mut self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+        value: crate::entity::MemoryValue,
+    ) -> bool {
+        if let Some(mut brain) = self.entities.get_comp_mut::<crate::entity::MobBrain>(id) {
+            brain.set_memory(memory, value);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Writes a typed Brain memory slot with an explicit TTL countdown (ticks).
+    pub fn set_mob_brain_memory_with_expiry(
+        &mut self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+        value: crate::entity::MemoryValue,
+        ttl: i64,
+    ) -> bool {
+        if let Some(mut brain) = self.entities.get_comp_mut::<crate::entity::MobBrain>(id) {
+            brain.set_memory_with_expiry(memory, value, ttl);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Erases a Brain memory slot on a Brain-driven mob.
+    pub fn erase_mob_brain_memory(
+        &mut self,
+        id: EntityId,
+        memory: crate::entity::MemoryModuleType,
+    ) -> bool {
+        if let Some(mut brain) = self.entities.get_comp_mut::<crate::entity::MobBrain>(id) {
+            brain.erase_memory(memory);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Number of currently running top-level Brain behaviors on a Brain-driven mob.
+    pub fn mob_brain_running_behaviors(&self, id: EntityId) -> Option<usize> {
+        self.entities
+            .get_comp::<crate::entity::MobBrain>(id)
+            .map(|b| b.running_behavior_count())
+    }
+
+    /// Returns a Frog's current synced `Pose` ordinal (`0` Standing, `6` LongJumping, `8` Croaking, `9` UsingTongue).
+    pub fn mob_frog_pose(&self, id: EntityId) -> Option<u8> {
+        self.entities
+            .get_comp::<crate::entity::aquatic::AquaticMob>(id)
+            .map(|a| a.pose)
+    }
+
+    /// Returns a Frog's current synced `DATA_TONGUE_TARGET_ID`.
+    pub fn mob_frog_tongue_target(&self, id: EntityId) -> Option<Option<EntityId>> {
+        self.entities
+            .get_comp::<crate::entity::aquatic::AquaticMob>(id)
+            .map(|a| a.tongue_target)
     }
 
     /// Mounts `passenger_id` (a `Mob` or `Player`) onto `vehicle_id` (a `Mob` or `Vehicle`),
@@ -749,6 +866,9 @@ impl ServerLevel {
                         body,
                     ),
                 );
+            }
+            if kind == MobKind::Villager {
+                self.refresh_villager_brain(id);
             }
             true
         } else {

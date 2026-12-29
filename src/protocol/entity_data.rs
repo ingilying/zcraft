@@ -78,10 +78,8 @@ pub(crate) fn aquatic_metadata(
     }
     if kind.entity_type_name() == "minecraft:frog" {
         entries.push((18, EntityDataValue::FrogVariant(fish.variant)));
-        if fish.tongue_ticks > 0 {
-            entries.push((19, EntityDataValue::OptionalUnsignedInt(fish.tongue_target)));
-            entries.push((DATA_POSE, EntityDataValue::Pose(9)));
-        }
+        entries.push((19, EntityDataValue::OptionalUnsignedInt(fish.tongue_target)));
+        entries.push((DATA_POSE, EntityDataValue::Pose(fish.pose)));
         return;
     }
     // AbstractFish starts after Mob. Axolotl inherits two AgeableMob fields

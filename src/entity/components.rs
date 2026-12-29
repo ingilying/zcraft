@@ -11,6 +11,7 @@ use std::ops::{Deref, DerefMut};
 use uuid::Uuid;
 
 use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
+use crate::world::noise::LegacyRandomSource;
 
 use super::ai::{DoorVisit, GoalSelector, MobControls, TargetReachCache, TargetSelector};
 use super::{
@@ -900,7 +901,10 @@ pub fn build_mob_entity(
     if mob_has_villager_state(mob_kind) {
         builder.add(VillagerState::default());
     }
-    if let Some(brain) = super::brain::MobBrain::for_species(mob_kind, false, None) {
+    if let Some(brain) = {
+        let mut rng = LegacyRandomSource::new(uuid.as_u128() as i64);
+        super::brain::MobBrain::for_species(mob_kind, false, Some(&mut rng))
+    } {
         builder.add(brain);
     }
 

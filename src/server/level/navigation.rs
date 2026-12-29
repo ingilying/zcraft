@@ -143,7 +143,16 @@ pub(super) fn smooth_swim_params(kind: MobKind) -> Option<(SmoothSwimParams, Opt
             Some(10.0),
         )),
         "minecraft:axolotl" => Some((SmoothSwimParams::AXOLOTL, Some(20.0))),
-        "minecraft:frog" => Some((SmoothSwimParams::DOLPHIN, None)),
+        "minecraft:frog" => Some((
+            SmoothSwimParams {
+                max_turn_x: 85.0,
+                max_turn_y: 10.0,
+                in_water_speed_modifier: 1.0,
+                outside_water_speed_modifier: 0.5,
+                apply_gravity: true,
+            },
+            None,
+        )),
         _ => None,
     }
 }

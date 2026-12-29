@@ -7,6 +7,7 @@
 mod activation;
 mod ai_budget;
 mod block_entities;
+mod brain_ai;
 mod chunk_loader;
 mod combat;
 mod coordinator;
