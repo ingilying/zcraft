@@ -762,7 +762,10 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Drowned
             | MobKind::ZombifiedPiglin
             | MobKind::Piglin
-    ) || kind.entity_type_name() == "minecraft:axolotl"
+    ) || matches!(
+        kind.entity_type_name(),
+        "minecraft:axolotl" | "minecraft:turtle"
+    )
 }
 
 /// Whether `kind` mounts [`Tameable`].

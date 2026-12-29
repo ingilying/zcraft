@@ -202,6 +202,8 @@ pub(in crate::server::level) struct Perception {
     pub players: super::PlayerGroups<PlayerGrid>,
     pub active_mobs: Vec<(EntityId, hecs::Entity)>,
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
+    wolves: MobGrid,
+    turtles: MobGrid,
     farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
@@ -243,6 +245,8 @@ impl Perception {
         // and preserve query-order ties across 32x32-block cells.
         let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
+        let mut wolves = MobGrid::new();
+        let mut turtles = MobGrid::new();
         let mut farm_animals: MobGrid = HashMap::new();
         let mut villagers_grid: MobGrid = HashMap::new();
         let mut golems_grid: MobGrid = HashMap::new();
@@ -305,6 +309,20 @@ impl Perception {
                             .or_default()
                             .push((seq, handle));
                     }
+                    MobKind::Wolf => wolves
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
+                    k if k.entity_type_name() == "minecraft:turtle"
+                        && entities
+                            .get_comp::<Ageable>(ident.id)
+                            .is_some_and(|a| a.is_baby) =>
+                    {
+                        turtles
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle))
+                    }
                     MobKind::Cat => {
                         cats_grid
                             .entry(spatial_cell(tf.position))
@@ -354,6 +372,8 @@ impl Perception {
             players,
             active_mobs,
             inactive_mobs,
+            wolves,
+            turtles,
             farm_animals,
             villagers_grid,
             golems_grid,
@@ -419,8 +439,8 @@ impl Perception {
         best.filter(|(d, _, _)| *d >= 9.).map(|(_, _, id)| id)
     }
 
-    /// Queries the nearest feline of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.
-    pub(in crate::server::level) fn nearest_feline(
+    /// Queries the nearest threat of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.
+    pub(in crate::server::level) fn nearest_threat(
         &self,
         species: AvoidSpecies,
         entities: &EntityStore,
@@ -432,6 +452,7 @@ impl Perception {
         let grid = match species {
             AvoidSpecies::Ocelot => &self.ocelots_grid,
             AvoidSpecies::Cat => &self.cats_grid,
+            AvoidSpecies::Wolf => &self.wolves,
         };
         if grid.is_empty() {
             return None;
@@ -481,6 +502,7 @@ impl Perception {
     ) -> Option<(EntityId, Vec3)> {
         let grid = match class {
             TargetClass::Villager => &self.villagers_grid,
+            TargetClass::BabyTurtle => &self.turtles,
             TargetClass::IronGolem => &self.golems_grid,
             TargetClass::Piglin => &self.piglins_grid,
             TargetClass::Hostile => &self.hostile_grid,

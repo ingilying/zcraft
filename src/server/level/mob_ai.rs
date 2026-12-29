@@ -169,10 +169,14 @@ struct ActionGoalInputs<'a> {
     can_swell: bool,
     avoid_ocelot: Option<(EntityId, Vec3)>,
     avoid_cat: Option<(EntityId, Vec3)>,
+    avoid_wolf: Option<Vec3>,
+    bright: bool,
+    shelter: Option<BlockPos>,
 }
 
 #[derive(Default)]
 struct ActionGoalState {
+    restrict_sun: bool,
     eat_start: bool,
     eat_now: bool,
     parent: Option<EntityId>,
@@ -947,8 +951,8 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any && goal == MobGoal::LookAtPlayer {
-                // LOOK owns no navigation. Its next start replaces the previous target.
+            if stopped_any && matches!(goal, MobGoal::LookAtPlayer | MobGoal::RestrictSun) {
+                // These goals do not own movement.
             } else if stopped_any && goal == MobGoal::Float {
                 intent.jump = false;
                 if let Some(controls) = controls {
@@ -1043,6 +1047,69 @@ impl ServerLevel {
             inputs.pos,
             *self.entities.get_comp::<Collider>(inputs.mob_id)?,
         )
+    }
+
+    fn turtle_on_land(&self, id: EntityId, dim: &str, pos: Vec3) -> bool {
+        self.entities.get_comp::<Collider>(id).is_some_and(|c| {
+            !body_fluid(c.bounding_box(pos), |p| self.get_world_block_sync(dim, p)).water()
+        })
+    }
+
+    fn tick_block_path(
+        &mut self,
+        handle: hecs::Entity,
+        goal: BlockPos,
+        dim: &str,
+        cache: &mut OwnedChunkReadCache,
+        scratch: &mut NavEvalScratch,
+        full: bool,
+    ) {
+        let key = RequestKey::WalkBlock(goal);
+        if !full {
+            scratch.path_queue.renew(handle, dim, key);
+            return;
+        }
+        let Some((nav, core, tf, collider)) =
+            self.entities
+                .query_handle_mut::<(&mut MobNavigation, &MobCore, &Transform, &Collider)>(handle)
+        else {
+            return;
+        };
+        if nav.target_pos == Some(goal) && !nav.delayed_recompute && !nav.is_done() {
+            return;
+        }
+        if !scratch.path_queue.admit(handle, dim, key) {
+            nav.stop();
+            nav.target_pos = Some(goal);
+            nav.delayed_recompute = true;
+            return;
+        }
+        let water = body_fluid(collider.bounding_box(tf.position), |p| cache.get_block(p)).water();
+        let cfg = PathEvalConfig::new(
+            core.mob_kind,
+            *collider,
+            tf.position,
+            tf.on_ground,
+            water,
+            core.follow_range,
+            3,
+            self.dimensions.get(dim).map_or(63, |d| d.sea_level),
+            false,
+            0,
+        );
+        let start = self.profile.start_path();
+        let path = create_mob_path(cache, cfg, goal, scratch);
+        self.profile.end_path(start);
+        nav.stop();
+        if let Some(path) = path {
+            for node in path.nodes.iter().skip(1) {
+                nav.path.push(node.pos);
+                nav.path_types.push(node.path_type);
+            }
+            nav.target_pos = Some(path.target);
+            nav.path_reached = path.reached;
+            nav.last_recompute_tick = self.current_tick;
+        }
     }
 
     fn tick_follow_parent(
@@ -1260,6 +1327,9 @@ impl ServerLevel {
                                     .is_some()
                         }
                     }
+                    MobGoal::RestrictSun => inputs.bright,
+                    MobGoal::FleeSun => inputs.shelter.is_some(),
+                    MobGoal::AvoidEntity(AvoidSpecies::Wolf) => inputs.avoid_wolf.is_some(),
                     MobGoal::Float => inputs.can_float,
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
@@ -1397,6 +1467,8 @@ impl ServerLevel {
                 continue;
             }
             match def.goal {
+                MobGoal::RestrictSun => state.restrict_sun = true,
+                MobGoal::FleeSun => state.idle_goal = Some(def.goal),
                 MobGoal::LookAtPlayer | MobGoal::RandomLookAround
                     if core.goal_selector.should_tick(def, full_ai) =>
                 {
@@ -2028,7 +2100,11 @@ impl ServerLevel {
                                         &dim_id,
                                         mob_pos,
                                         range,
-                                        |id, pos| eligible(id, pos, true),
+                                        |id, pos| {
+                                            (class != TargetClass::BabyTurtle
+                                                || self.turtle_on_land(id, &dim_id, pos))
+                                                && eligible(id, pos, true)
+                                        },
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
                                 };
@@ -2203,7 +2279,7 @@ impl ServerLevel {
                                 mob_has_line_of_sight_cached(cache, eye, target_eye)
                             })
                         };
-                        let avoid_ocelot = perception.nearest_feline(
+                        let avoid_ocelot = perception.nearest_threat(
                             AvoidSpecies::Ocelot,
                             &self.entities,
                             &dim_id,
@@ -2211,7 +2287,7 @@ impl ServerLevel {
                             if ocelot_running { 7.0 } else { 6.0 },
                             &mut feline_visible,
                         );
-                        let avoid_cat = perception.nearest_feline(
+                        let avoid_cat = perception.nearest_threat(
                             AvoidSpecies::Cat,
                             &self.entities,
                             &dim_id,
@@ -2240,6 +2316,56 @@ impl ServerLevel {
                 } else {
                     None
                 };
+                let bright = is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining;
+                let (avoid_wolf, shelter) = if mob_kind == MobKind::Skeleton {
+                    let cache = dim_cache.for_dim(&dim_id);
+                    let wolf = perception
+                        .nearest_threat(
+                            AvoidSpecies::Wolf,
+                            &self.entities,
+                            &dim_id,
+                            mob_pos,
+                            6.,
+                            |id, p| {
+                                mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p))
+                            },
+                        )
+                        .map(|(_, p)| p);
+                    let shelter = if full_ai {
+                        if self.mob_is_goal_running(mob_id, MobGoal::FleeSun) {
+                            self.entities
+                                .get_comp::<MobNavigation>(mob_id)
+                                .and_then(|nav| {
+                                    nav.target_pos
+                                        .filter(|_| !nav.is_done() || nav.delayed_recompute)
+                                })
+                        } else if nearest.is_none()
+                            && bright
+                            && cache.get_sky_light(mob_pos.block_pos()) == 15
+                            && self
+                                .entities
+                                .get_comp::<MobCore>(mob_id)
+                                .is_some_and(|c| c.fire_ticks > 0)
+                        {
+                            find_shade(
+                                cache,
+                                body_spec,
+                                mob_pos.block_pos(),
+                                self.current_tick,
+                                mob_id,
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        self.entities
+                            .get_comp::<MobNavigation>(mob_id)
+                            .and_then(|nav| nav.target_pos)
+                    };
+                    (wolf, shelter)
+                } else {
+                    (None, None)
+                };
                 let nearest_visible = nearby.visible;
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
@@ -2258,6 +2384,9 @@ impl ServerLevel {
                         can_swell,
                         avoid_ocelot,
                         avoid_cat,
+                        avoid_wolf,
+                        bright,
+                        shelter,
                     },
                     full_ai,
                 );
@@ -2293,13 +2422,23 @@ impl ServerLevel {
                         }
                     }
                     skip_navigation = true;
-                } else if mob_kind == crate::entity::MobKind::Creeper
-                    && let Some(species) = action_state.avoid_species
-                {
+                } else if action_state.idle_goal == Some(MobGoal::FleeSun) {
+                    if let Some(goal) = shelter {
+                        self.tick_block_path(
+                            mob_handle,
+                            goal,
+                            &dim_id,
+                            dim_cache.for_dim(&dim_id),
+                            nav_eval,
+                            full_ai,
+                        );
+                    }
+                } else if let Some(species) = action_state.avoid_species {
                     if full_ai {
                         let avoid_pos = match species {
                             AvoidSpecies::Ocelot => avoid_ocelot.map(|(_, p)| p),
                             AvoidSpecies::Cat => avoid_cat.map(|(_, p)| p),
+                            AvoidSpecies::Wolf => avoid_wolf,
                         };
                         if let Some(fpos) = avoid_pos {
                             let mut dx = mob_pos.x - fpos.x;
@@ -2447,10 +2586,11 @@ impl ServerLevel {
                                 .unwrap_or(3);
                             let sea_level =
                                 self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
-                            let avoid_sun = mob_avoids_sun(mob_kind)
-                                && is_daytime
-                                && !self.level_data.raining
-                                && dim_id == DIM_OVERWORLD;
+                            let avoid_sun = if mob_kind == MobKind::Skeleton {
+                                action_state.restrict_sun
+                            } else {
+                                mob_avoids_sun(mob_kind) && bright
+                            };
                             let cache = dim_cache.for_dim(&dim_id);
                             let in_water = crate::entity::physics::body_fluid(
                                 collider.bounding_box(mob_pos),
@@ -5066,6 +5206,9 @@ impl ServerLevel {
                         can_swell: false,
                         avoid_ocelot: None,
                         avoid_cat: None,
+                        avoid_wolf: None,
+                        bright: is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining,
+                        shelter: None,
                     },
                     true,
                 );
@@ -5163,7 +5306,11 @@ impl ServerLevel {
                                     &dim_id,
                                     mob_pos,
                                     range,
-                                    |id, pos| eligible(id, pos, true),
+                                    |id, pos| {
+                                        (class != TargetClass::BabyTurtle
+                                            || self.turtle_on_land(id, &dim_id, pos))
+                                            && eligible(id, pos, true)
+                                    },
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
                             };
@@ -5582,4 +5729,36 @@ impl ServerLevel {
             }
         }
     }
+}
+
+fn find_shade(
+    cache: &mut OwnedChunkReadCache,
+    body: NavigationBody,
+    pos: BlockPos,
+    tick: u64,
+    id: EntityId,
+) -> Option<BlockPos> {
+    let mut rng =
+        LegacyRandomSource::new(
+            crate::world::noise::coord_hash(tick as i64, id, pos.x, pos.z) as i64,
+        );
+    for _ in 0..10 {
+        let x = rng.next_u32_bounded(20) as i32 - 10;
+        let z = rng.next_u32_bounded(20) as i32 - 10;
+        for dy in [0, -1, 1, -2, 2, -3] {
+            let p = pos.offset(x, dy, z);
+            if cache.is_loaded(p.chunk_pos())
+                && cache.get_sky_light(p) < 15
+                && cache.get_block(p.offset(0, -1, 0)) != 0
+                && mob_body_clear_at_cached(
+                    cache,
+                    body,
+                    Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5),
+                )
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
 }

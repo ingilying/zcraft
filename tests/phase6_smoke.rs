@@ -5522,3 +5522,93 @@ async fn sheep_regrow_wool_with_and_without_griefing() {
         );
     }
 }
+
+#[tokio::test]
+async fn undead_target_only_land_baby_turtles() {
+    for kind in [MobKind::Zombie, MobKind::Skeleton] {
+        let (mut level, h) = make_level();
+        let _rx = join(&mut level, &h, 1, "Observer").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.day_time = 18000;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.ai_budget.max_stroll_starts = 0;
+        let turtle = MobKind::by_name("turtle").unwrap();
+        let adult = level.spawn_mob(turtle, Vec3::new(6.5, -48., 5.5)).unwrap();
+        let baby = level
+            .spawn_baby_mob(
+                zcraft::world::DIM_OVERWORLD,
+                turtle,
+                Vec3::new(10.5, -48., 8.5),
+            )
+            .unwrap();
+        for id in [adult, baby] {
+            level.set_mob_no_ai(id, true);
+        }
+        let water = GameRegistries::global()
+            .block_state_id("minecraft:water")
+            .unwrap();
+        level
+            .set_world_block(BlockPos::new(10, -48, 8), water)
+            .await;
+        let hunter = level.spawn_mob(kind, Vec3::new(3.5, -48., 8.5)).unwrap();
+        for _ in 0..16 {
+            level.tick().await;
+            assert_eq!(level.mob_target(hunter), Some(None), "{kind:?}");
+        }
+        level.set_entity_transform(baby, Vec3::new(2.5, -48., 2.5), None, None, true);
+        tick_until_target(&mut level, hunter, baby).await;
+    }
+}
+
+#[tokio::test]
+async fn skeleton_seeks_shade_and_avoids_wolves() {
+    use zcraft::entity::AvoidSpecies;
+    let (mut level, h) = make_level();
+    let _rx = join(&mut level, &h, 1, "Observer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.day_time = 6000;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for x in 9..15 {
+        for z in 2..14 {
+            level.set_world_block(BlockPos::new(x, -44, z), stone).await;
+        }
+    }
+    let id = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(5.5, -48., 8.5))
+        .unwrap();
+    for _ in 0..16 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::FleeSun) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::RestrictSun));
+    assert!(level.mob_is_goal_running(id, MobGoal::FleeSun));
+    assert!(!level.mob_path(id).unwrap().is_empty());
+    level.day_time = 18000;
+    level.remove_mob_goal(id, MobGoal::FleeSun);
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(wolf, true);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(id, MobGoal::RestrictSun));
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)));
+}

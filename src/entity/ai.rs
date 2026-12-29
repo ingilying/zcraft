@@ -724,6 +724,7 @@ impl MobKind {
 /// Feline species avoided by `Creeper` at equal priority 3 (`Creeper.registerGoals`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvoidSpecies {
+    Wolf,
     Ocelot,
     Cat,
 }
@@ -731,6 +732,9 @@ pub enum AvoidSpecies {
 /// Modular AI goal types evaluated by `GoalSelector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
+    RestrictSun,
+    FleeSun,
+
     LookAtPlayer,
     RandomLookAround,
     EatBlock,
@@ -805,6 +809,8 @@ pub const GOAL_TARGET: u8 = 8;
 /// Default control flags claimed by a goal (`Goal.Flag` set in Paper).
 pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::RestrictSun => 0,
+        MobGoal::FleeSun => GOAL_MOVE,
         MobGoal::LookAtPlayer => GOAL_LOOK,
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
@@ -857,6 +863,8 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 /// goal definitions used before the per-species lookup existed.
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::RestrictSun => 2,
+        MobGoal::FleeSun => 3,
         MobGoal::LookAtPlayer => 6,
         MobGoal::RandomLookAround => 7,
         MobGoal::EatBlock => 5,
@@ -1026,6 +1034,7 @@ const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
     match (kind, goal) {
+        (MobKind::Zombie, TargetGoal::Nearest(TargetClass::BabyTurtle)) => 5,
         // Creeper.registerGoals:75 at 2.
         (MobKind::Creeper | MobKind::Enderman | MobKind::IronGolem, TargetGoal::HurtBy) => 2,
         // Creeper.registerGoals:74, Ghast.registerGoals:61, MagmaCube.addTargetingGoals:44,
@@ -1099,6 +1108,7 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 /// in registration order, and the incumbent keeps TARGET while it is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetClass {
+    BabyTurtle,
     Player,
     Villager,
     IronGolem,
@@ -1201,6 +1211,19 @@ impl TargetGoal {
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
         const ENDERMAN_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT, ENDERMAN_RESET_ANGER]);
+        const ZOMBIE_TURTLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
+            HURT,
+            PLAYER,
+            VILLAGER,
+            GOLEM,
+            Nearest(BabyTurtle).register(MobKind::Zombie),
+        ]);
+        const SKELETON_TURTLE: [GoalDefinition<TargetGoal>; 4] = TargetGoal::with_slots([
+            HURT,
+            PLAYER,
+            GOLEM,
+            Nearest(BabyTurtle).register(MobKind::Skeleton),
+        ]);
         const ZOMBIE_TABLE: [GoalDefinition<TargetGoal>; 4] =
             TargetGoal::with_slots([HURT, PLAYER, VILLAGER, GOLEM]);
         const SKELETON_TABLE: [GoalDefinition<TargetGoal>; 3] =
@@ -1240,10 +1263,10 @@ impl TargetGoal {
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
             MobKind::Creeper => &CREEPER_TABLE,
             MobKind::Enderman => &ENDERMAN_TABLE,
-            MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => {
-                &ZOMBIE_TABLE
-            }
-            MobKind::Skeleton | MobKind::Spider => &SKELETON_TABLE,
+            MobKind::Zombie => &ZOMBIE_TURTLE,
+            MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
+            MobKind::Skeleton => &SKELETON_TURTLE,
+            MobKind::Spider => &SKELETON_TABLE,
             // WitherSkeleton.registerGoals adds piglins before calling super.
             MobKind::WitherSkeleton => &WITHER_SKELETON_TABLE,
             MobKind::IronGolem => &GOLEM_TABLE,
@@ -1579,6 +1602,9 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
+            MobGoal::RestrictSun,
+            MobGoal::FleeSun,
+            MobGoal::AvoidEntity(AvoidSpecies::Wolf),
         ],
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
@@ -1722,8 +1748,9 @@ pub fn active_mob_goal_definitions(
             std::sync::LazyLock::new(|| {
                 let all = mob_goal_definitions(MobKind::Skeleton);
                 std::array::from_fn(|slot| {
-                    all[2..]
+                    all[5..]
                         .iter()
+                        .chain(&all[2..5])
                         .copied()
                         .chain(std::iter::once(all[slot]))
                         .collect()
@@ -3199,6 +3226,9 @@ mod tests {
 
     fn goal_manifest_name(goal: MobGoal) -> &'static str {
         match goal {
+            MobGoal::RestrictSun => "RestrictSun",
+            MobGoal::FleeSun => "FleeSun",
+
             MobGoal::LookAtPlayer => "LookAtPlayer",
             MobGoal::RandomLookAround => "RandomLookAround",
             MobGoal::EatBlock => "EatBlock",
@@ -3213,6 +3243,7 @@ mod tests {
             MobGoal::FollowOwner => "FollowOwner",
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
             MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
+            MobGoal::AvoidEntity(AvoidSpecies::Wolf) => "AvoidWolf",
             MobGoal::MeleeChase => "MeleeChase",
             MobGoal::RangedBow => "RangedBow",
             MobGoal::CreeperSwell => "CreeperSwell",
@@ -3223,6 +3254,8 @@ mod tests {
 
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
+            MobGoal::RestrictSun,
+            MobGoal::FleeSun,
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
             MobGoal::EatBlock,
@@ -3236,6 +3269,7 @@ mod tests {
             MobGoal::FollowOwner,
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
+            MobGoal::AvoidEntity(AvoidSpecies::Wolf),
             MobGoal::MeleeChase,
             MobGoal::RangedBow,
             MobGoal::CreeperSwell,
@@ -3256,6 +3290,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::IronGolem),
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
+            TargetGoal::Nearest(TargetClass::BabyTurtle),
             TargetGoal::ResetUniversalAnger,
         ]
         .into_iter()
@@ -3291,6 +3326,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
+            TargetGoal::Nearest(TargetClass::BabyTurtle) => "NearestBabyTurtle",
             TargetGoal::ResetUniversalAnger => "ResetUniversalAnger",
         }
     }
@@ -3873,8 +3909,8 @@ mod tests {
         assert_eq!(bow.len(), goals_for_mob(MobKind::Skeleton).len() - 1);
         assert_eq!(melee.len(), bow.len());
         // Stroll keeps its stable slot 2 across weapon swaps; bow=0, melee=1.
-        assert_eq!(bow[0].slot, 2);
-        assert_eq!(melee[0].slot, 2);
+        assert_eq!(bow[3].slot, 2);
+        assert_eq!(melee[3].slot, 2);
         assert_eq!(
             (bow.last().unwrap().slot, bow.last().unwrap().goal),
             (0, MobGoal::RangedBow)
