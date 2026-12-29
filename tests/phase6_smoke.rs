@@ -14,7 +14,10 @@ use uuid::Uuid;
 use zcraft::api::DamageKind;
 use zcraft::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, Vec3};
 use zcraft::entity::ai::MobGoal;
-use zcraft::entity::{DragonPhase, EntityKind, GameMode, ItemStack, MobKind, ProjectileKind};
+use zcraft::entity::{
+    Activity, DragonPhase, EntityKind, GameMode, GlobalPos, ItemStack, MemoryModuleType,
+    MemoryValue, MobKind, ProjectileKind,
+};
 use zcraft::protocol::packets::ids;
 use zcraft::server::config::EntityActivationConfig;
 use zcraft::server::level::{
@@ -723,6 +726,7 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
     let villager = level
         .spawn_mob(MobKind::Villager, Vec3::new(10.5, -48.0, 8.5))
         .unwrap();
+    assert!(level.set_mob_no_ai(villager, true));
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
@@ -3709,8 +3713,8 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
         .runtime
         .inactive_mob_goal_selector_throttle_rate = None;
 
-    // 3. tick_inactive_villagers: false skips inactive villager goalSelector (RandomStroll = slot 0)
-    //    while still allowing baby aging; true (default) ticks villager goalSelector normally.
+    // 3. tick_inactive_villagers: false skips inactive villager Brain.tick while still allowing
+    //    baby aging; true (default) runs Brain.tick and updates the scheduled activity.
     level
         .dimensions
         .get_mut(zcraft::world::DIM_OVERWORLD)
@@ -3736,9 +3740,10 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
     for _ in 0..6 {
         level.tick().await;
     }
-    assert!(
-        !level.mob_is_goal_slot_running(villager_paused, 0),
-        "tick_inactive_villagers=false must suppress inactive villager goalSelector"
+    assert_eq!(
+        level.mob_brain_activity(villager_paused),
+        Some(zcraft::entity::Activity::Idle),
+        "tick_inactive_villagers=false must suppress inactive villager Brain.tick"
     );
     assert_eq!(
         level.mob_is_baby(778),
@@ -3755,10 +3760,419 @@ async fn inactive_mob_goal_selector_throttle_and_villager_toggle_match_paper() {
     for _ in 0..3 {
         level.tick().await;
     }
-    assert!(
-        level.mob_is_goal_slot_running(villager_paused, 0),
-        "tick_inactive_villagers=true must tick inactive villager goalSelector"
+    assert_eq!(
+        level.mob_brain_activity(villager_paused),
+        Some(zcraft::entity::Activity::Rest),
+        "tick_inactive_villagers=true must run inactive villager Brain.tick (day 18000 -> Rest)"
     );
+}
+
+#[tokio::test]
+async fn frog_brain_activity_priority_matches_paper_order() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 6_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+
+    let frog = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:frog").unwrap(),
+            Vec3::new(5.5, -48.0, 8.5),
+        )
+        .unwrap();
+    // Keep LongJump invalid while checking the lower priorities.
+    assert!(level.set_mob_brain_memory(
+        frog,
+        MemoryModuleType::LongJumpCooldownTicks,
+        MemoryValue::Int(100),
+    ));
+    for _ in 0..30 {
+        level.tick().await;
+        if level.mob_brain_activity(frog) == Some(Activity::Idle) {
+            break;
+        }
+    }
+    assert_eq!(level.mob_brain_activity(frog), Some(Activity::Idle));
+
+    // LongJump invalid + in water -> Swim (above Idle).
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    {
+        let chunk = level
+            .chunks
+            .get_or_load_chunk(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        let mut guard = chunk.write().unwrap();
+        guard.set_block(5, -48, 8, water);
+        guard.set_block(5, -47, 8, water);
+    }
+    for _ in 0..30 {
+        level.set_entity_transform(frog, Vec3::new(5.5, -48.0, 8.5), None, None, false);
+        assert!(level.set_mob_brain_memory(frog, MemoryModuleType::IsInWater, MemoryValue::Unit));
+        level.tick().await;
+        if level.mob_brain_activity(frog) == Some(Activity::Swim) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_activity(frog),
+        Some(Activity::Swim),
+        "IsInWater must select Swim over Idle"
+    );
+
+    // Dry + pregnant (LongJump still invalid) -> LaySpawn (above Swim/Idle).
+    {
+        let chunk = level
+            .chunks
+            .get_or_load_chunk(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        let mut guard = chunk.write().unwrap();
+        guard.set_block(5, -48, 8, 0);
+        guard.set_block(5, -47, 8, 0);
+    }
+    assert!(level.set_mob_brain_memory(frog, MemoryModuleType::IsPregnant, MemoryValue::Unit));
+    for _ in 0..30 {
+        level.set_entity_transform(frog, Vec3::new(5.5, -48.0, 8.5), None, None, true);
+        assert!(level.erase_mob_brain_memory(frog, MemoryModuleType::IsInWater));
+        assert!(level.set_mob_brain_memory(frog, MemoryModuleType::IsPregnant, MemoryValue::Unit));
+        level.tick().await;
+        if level.mob_brain_activity(frog) == Some(Activity::LaySpawn) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_activity(frog),
+        Some(Activity::LaySpawn),
+        "IsPregnant must select LaySpawn over Idle"
+    );
+
+    // Reachable prey + pregnant -> Tongue wins over LaySpawn.
+    let slime = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:slime").unwrap(),
+            Vec3::new(7.5, -48.0, 8.5),
+        )
+        .unwrap();
+    for _ in 0..30 {
+        assert!(level.set_mob_brain_memory(
+            frog,
+            MemoryModuleType::AttackTarget,
+            MemoryValue::Entity(slime),
+        ));
+        level.tick().await;
+        if level.mob_brain_activity(frog) == Some(Activity::Tongue) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_activity(frog),
+        Some(Activity::Tongue),
+        "AttackTarget must select Tongue over LaySpawn"
+    );
+
+    // Tongue cleared, not pregnant, dry, cooldown cleared -> LongJump wins over Idle.
+    level.remove_entity(slime);
+    assert!(level.erase_mob_brain_memory(frog, MemoryModuleType::AttackTarget));
+    assert!(level.erase_mob_brain_memory(frog, MemoryModuleType::IsPregnant));
+    assert!(level.erase_mob_brain_memory(frog, MemoryModuleType::LongJumpCooldownTicks));
+    for _ in 0..30 {
+        level.tick().await;
+        if level.mob_brain_activity(frog) == Some(Activity::LongJump) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_activity(frog),
+        Some(Activity::LongJump),
+        "valid LongJump must win over Idle"
+    );
+}
+
+#[tokio::test]
+async fn frog_brain_unreachable_tongue_target_is_recorded_and_not_attacked() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 6_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    {
+        let chunk = level
+            .chunks
+            .get_or_load_chunk(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        let mut guard = chunk.write().unwrap();
+        guard.set_block(9, -47, 8, stone);
+        guard.set_block(9, -46, 8, stone);
+    }
+    let frog = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:frog").unwrap(),
+            Vec3::new(5.5, -48.0, 8.5),
+        )
+        .unwrap();
+    assert!(level.set_mob_brain_memory(
+        frog,
+        MemoryModuleType::LongJumpCooldownTicks,
+        MemoryValue::Int(100),
+    ));
+    let slime = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:slime").unwrap(),
+            Vec3::new(9.5, -45.0, 8.5),
+        )
+        .unwrap();
+    assert!(level.set_mob_no_ai(slime, true));
+
+    let mut recorded = false;
+    for _ in 0..400 {
+        level.tick().await;
+        if let Some(MemoryValue::UuidList(targets)) =
+            level.mob_brain_memory(frog, MemoryModuleType::UnreachableTongueTargets)
+            && let Some(slime_uuid) = level.entity_uuid(slime)
+            && targets.contains(&slime_uuid)
+        {
+            recorded = true;
+            break;
+        }
+    }
+    assert!(
+        recorded,
+        "frog must record unreachable slime UUID in UnreachableTongueTargets"
+    );
+    assert_eq!(
+        level.mob_target(frog),
+        Some(None),
+        "unreachable prey must not remain as AttackTarget"
+    );
+    assert_eq!(level.mob_frog_pose(frog), Some(0));
+    assert_eq!(level.mob_frog_tongue_target(frog), Some(None));
+    assert!(level.has_entity(slime), "unreachable prey must survive");
+    assert_eq!(
+        level.count_item_entities(|item| item.stack.item_id
+            == GameRegistries::global()
+                .item_id("minecraft:slime_ball")
+                .unwrap()),
+        0
+    );
+}
+
+#[tokio::test]
+async fn frog_brain_tongue_syncs_pose_target_and_drops_loot_exactly_once() {
+    let (mut level, handle) = make_level();
+    let mut rx = join(&mut level, &handle, 1, "Observer").await;
+    level.day_time = 6_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+    let frog = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:frog").unwrap(),
+            Vec3::new(5.5, -48.0, 8.5),
+        )
+        .unwrap();
+    assert!(level.set_mob_brain_memory(
+        frog,
+        MemoryModuleType::LongJumpCooldownTicks,
+        MemoryValue::Int(100),
+    ));
+    let slime = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:slime").unwrap(),
+            Vec3::new(7.5, -48.0, 8.5),
+        )
+        .unwrap();
+    assert!(level.set_mob_no_ai(slime, true));
+    let _ = drain(&mut rx);
+
+    let mut saw_pose = false;
+    let mut saw_target = false;
+    for _ in 0..400 {
+        level.tick().await;
+        for pkt in drain(&mut rx) {
+            if pkt.id == ids::PLAY_CB_SET_ENTITY_DATA
+                && let Ok((id, metadata)) =
+                    zcraft::protocol::entity_data::decode_set_entity_data(&pkt.body)
+                && id == frog
+            {
+                if metadata.contains(&(
+                    zcraft::protocol::entity_data::DATA_POSE,
+                    zcraft::protocol::entity_data::EntityDataValue::Pose(9),
+                )) {
+                    saw_pose = true;
+                }
+                if metadata.contains(&(
+                    19,
+                    zcraft::protocol::entity_data::EntityDataValue::OptionalUnsignedInt(Some(
+                        slime,
+                    )),
+                )) {
+                    saw_target = true;
+                }
+            }
+        }
+        if saw_pose && saw_target {
+            break;
+        }
+    }
+    assert!(saw_pose, "frog must sync Pose.USING_TONGUE (9)");
+    assert!(
+        saw_target,
+        "frog must sync DATA_TONGUE_TARGET_ID while catching prey"
+    );
+    assert_eq!(level.mob_frog_pose(frog), Some(9));
+    assert_eq!(level.mob_frog_tongue_target(frog), Some(Some(slime)));
+
+    let slime_ball = GameRegistries::global()
+        .item_id("minecraft:slime_ball")
+        .unwrap();
+    let mut saw_standing_after_tongue = false;
+    for _ in 0..400 {
+        level.tick().await;
+        if level.mob_frog_pose(frog) == Some(0) {
+            saw_standing_after_tongue = true;
+        }
+        if !level.has_entity(slime) {
+            break;
+        }
+    }
+    assert!(
+        !level.has_entity(slime),
+        "frog tongue must kill size-1 slime"
+    );
+    for _ in 0..30 {
+        level.tick().await;
+        if level.mob_frog_pose(frog) == Some(0) {
+            saw_standing_after_tongue = true;
+        }
+    }
+    assert_eq!(
+        level.count_item_entities(|item| item.stack.item_id == slime_ball),
+        1,
+        "frog kill must drop the cube loot exactly once"
+    );
+    assert!(
+        saw_standing_after_tongue,
+        "tongue behavior stop must restore Standing pose"
+    );
+    assert_ne!(
+        level.mob_frog_pose(frog),
+        Some(9),
+        "frog must not remain in UsingTongue pose after the animation ends"
+    );
+    assert_eq!(level.mob_frog_tongue_target(frog), Some(None));
+}
+
+#[tokio::test]
+async fn villager_brain_crosses_schedules_and_restores_on_reload() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(0.5, -48.0, 8.5), None, None, true);
+
+    let composter = GameRegistries::global()
+        .block_state_id("minecraft:composter")
+        .unwrap();
+    {
+        let chunk = level
+            .chunks
+            .get_or_load_chunk(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        chunk.write().unwrap().set_block(6, -49, 8, composter);
+    }
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    let job_site = GlobalPos::new("minecraft:overworld", BlockPos::new(6, -49, 8));
+    let home = GlobalPos::new("minecraft:overworld", BlockPos::new(4, -49, 8));
+    assert!(level.set_mob_brain_memory(
+        villager,
+        MemoryModuleType::JobSite,
+        MemoryValue::GlobalPos(job_site.clone()),
+    ));
+    assert!(level.set_mob_brain_memory(
+        villager,
+        MemoryModuleType::Home,
+        MemoryValue::GlobalPos(home.clone()),
+    ));
+
+    level.day_time = 2_500;
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.mob_brain_activity(villager),
+        Some(Activity::Work),
+        "day 2500 with JobSite must schedule Work"
+    );
+
+    level.day_time = 13_000;
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.mob_brain_activity(villager),
+        Some(Activity::Rest),
+        "day 13000 must schedule Rest"
+    );
+
+    // Round-trip through NBT: refreshBrain rebuilds activities/schedule and re-applies
+    // the current day_time while preserving serializable memories.
+    level.day_time = 2_500;
+    let tag = level.entity_to_nbt(villager).unwrap();
+    let reloaded = 900;
+    assert!(level.spawn_entity_from_nbt(reloaded, &tag));
+    assert_eq!(
+        level.mob_brain_memory(reloaded, MemoryModuleType::JobSite),
+        Some(MemoryValue::GlobalPos(job_site))
+    );
+    assert_eq!(
+        level.mob_brain_memory(reloaded, MemoryModuleType::Home),
+        Some(MemoryValue::GlobalPos(home))
+    );
+    assert_eq!(
+        level.mob_brain_activity(reloaded),
+        Some(Activity::Work),
+        "reloaded villager must re-apply the schedule for current day_time"
+    );
+    level.tick().await;
+    assert_eq!(level.mob_brain_activity(reloaded), Some(Activity::Work));
 }
 
 #[tokio::test]

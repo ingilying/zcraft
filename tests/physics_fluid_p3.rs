@@ -1505,20 +1505,38 @@ async fn frog_tongue_delays_the_kill_and_selects_one_variant_drop() {
         level.remove_entity(frog);
         tag.insert("variant", NbtTag::String(variant.into()));
         assert!(level.spawn_entity_from_nbt(900, &tag));
+        assert!(level.set_mob_brain_memory(
+            900,
+            zcraft::entity::MemoryModuleType::LongJumpCooldownTicks,
+            zcraft::entity::MemoryValue::Int(100),
+        ));
         let prey = level
             .spawn_mob(
                 MobKind::from_spawn_egg(&format!("minecraft:{food}_spawn_egg")).unwrap(),
                 Vec3::new(4.5, 70., 1.5),
             )
             .unwrap();
-        level.tick().await;
+        assert!(level.set_mob_no_ai(prey, true));
+        let mut tongue_started = false;
+        for _ in 0..200 {
+            level.tick().await;
+            if level.entity_velocity(prey).is_some_and(|v| v.x < 0.) {
+                tongue_started = true;
+                break;
+            }
+        }
+        assert!(tongue_started, "frog tongue must pull prey toward it");
         assert_eq!(level.mob_target(900), Some(Some(prey)));
-        assert!(level.entity_velocity(prey).unwrap().x < 0.);
         for _ in 0..6 {
             level.tick().await;
         }
-        assert!(level.has_entity(prey));
-        level.tick().await;
+        assert!(level.has_entity(prey), "tongue must delay the kill");
+        for _ in 0..200 {
+            level.tick().await;
+            if !level.has_entity(prey) {
+                break;
+            }
+        }
         assert!(!level.has_entity(prey));
         let expected = GameRegistries::global().item_id(drop).unwrap();
         assert!(
@@ -1526,8 +1544,11 @@ async fn frog_tongue_delays_the_kill_and_selects_one_variant_drop() {
             "{drop}"
         );
         assert!(!level.any_item_entity(|e| e.stack.item_id != expected));
-        for _ in 0..4 {
+        for _ in 0..200 {
             level.tick().await;
+            if level.mob_target(900) == Some(None) {
+                break;
+            }
         }
         assert_eq!(level.mob_target(900), Some(None));
     }
