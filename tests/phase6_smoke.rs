@@ -70,6 +70,69 @@ fn drain(rx: &mut OutboundReceiver) -> Vec<OutboundPacket> {
     out
 }
 
+/// Paper `NearestAttackableTargetGoal.canUse` returns false while
+/// `nextInt(reducedTickDelay(randomInterval)) != 0`, so a fresh Nearest target
+/// needs several selector passes before it is acquired.
+const ACQUIRE_TICK_BOUND: usize = 300;
+
+async fn tick_until_target(level: &mut ServerLevel, mob: i32, target: i32) {
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        if level.mob_target(mob) == Some(Some(target)) {
+            return;
+        }
+        level.tick().await;
+    }
+    panic!(
+        "mob {mob} never acquired target {target}: {:?}",
+        level.mob_target(mob)
+    );
+}
+
+async fn tick_until_no_target(level: &mut ServerLevel, mob: i32) {
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        if level.mob_target(mob) == Some(None) {
+            return;
+        }
+        level.tick().await;
+    }
+    panic!(
+        "mob {mob} never dropped its target: {:?}",
+        level.mob_target(mob)
+    );
+}
+
+/// Ticks until `mob` stops targeting `stale`; a cleared target must invalidate the path.
+async fn tick_until_target_dropped(level: &mut ServerLevel, mob: i32, stale: i32) {
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.tick().await;
+        match level.mob_target(mob) {
+            None => panic!("mob {mob} disappeared while targeting {stale}"),
+            Some(Some(id)) if id == stale => {}
+            other => {
+                if other == Some(None) {
+                    assert!(
+                        level.mob_path(mob).unwrap().is_empty(),
+                        "a cleared target must invalidate the path"
+                    );
+                }
+                return;
+            }
+        }
+    }
+    panic!("mob {mob} kept stale target {stale}");
+}
+
+async fn tick_until_path(level: &mut ServerLevel, mob: i32) -> Vec<BlockPos> {
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        let path = level.mob_path(mob).unwrap();
+        if !path.is_empty() && level.mob_target(mob) == Some(Some(1)) {
+            return path;
+        }
+        level.tick().await;
+    }
+    panic!("mob {mob} never computed a path");
+}
+
 #[tokio::test]
 async fn zombie_chases_player_beyond_eight_blocks() {
     let (mut level, handle) = make_level();
@@ -86,6 +149,7 @@ async fn zombie_chases_player_beyond_eight_blocks() {
         .unwrap();
     let start = Vec3::new(1.5, -48.0, 8.5);
     let zombie = level.spawn_mob(MobKind::Zombie, start).unwrap();
+    tick_until_target(&mut level, zombie, 1).await;
     for _ in 0..25 {
         level.tick().await;
     }
@@ -112,8 +176,7 @@ async fn mob_repaths_when_waypoint_becomes_blocked() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let waypoint = level.mob_path(zombie).unwrap()[0];
+    let waypoint = tick_until_path(&mut level, zombie).await[0];
     let stone = GameRegistries::global()
         .block_state_id("minecraft:stone")
         .unwrap();
@@ -191,8 +254,7 @@ async fn zombie_uses_slab_top_as_a_walkable_surface() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(zombie).unwrap();
+    let path = tick_until_path(&mut level, zombie).await;
     assert!(
         path.contains(&BlockPos::new(5, -47, 8)),
         "slab-top target was unreachable: {path:?}"
@@ -222,8 +284,7 @@ async fn spider_can_path_up_a_wall() {
     let spider = level
         .spawn_mob(MobKind::Spider, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(spider).unwrap();
+    let path = tick_until_path(&mut level, spider).await;
     assert!(
         path.iter().any(|p| p.y > -48),
         "spider did not find a climb: {path:?}"
@@ -254,8 +315,7 @@ async fn spider_targets_golem_in_dark_and_retaliates_in_daylight() {
     level.tick().await;
     assert_eq!(level.mob_target(spider), Some(None));
     level.day_time = 18_000;
-    level.tick().await;
-    assert_eq!(level.mob_target(spider), Some(Some(golem)));
+    tick_until_target(&mut level, spider, golem).await;
 
     level.day_time = 6_000;
     level
@@ -290,8 +350,7 @@ async fn zombie_prefers_detour_over_magma_floor() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(zombie).unwrap();
+    let path = tick_until_path(&mut level, zombie).await;
     assert!(!path.is_empty());
     assert!(
         !path.contains(&BlockPos::new(3, -48, 8)),
@@ -320,8 +379,7 @@ async fn zombie_does_not_enter_rail_from_off_rail() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(zombie).unwrap();
+    let path = tick_until_path(&mut level, zombie).await;
     assert!(!path.is_empty());
     assert!(
         !path.contains(&rail_pos),
@@ -365,8 +423,7 @@ async fn piglin_paths_through_and_opens_wooden_door() {
     let piglin = level
         .spawn_mob(MobKind::Piglin, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(piglin).unwrap();
+    let path = tick_until_path(&mut level, piglin).await;
     assert!(
         path.contains(&door),
         "piglin did not route through wooden door: {path:?}"
@@ -421,8 +478,7 @@ async fn zombie_finds_a_three_block_drop() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -45.0, 8.5))
         .unwrap();
-    level.tick().await;
-    let path = level.mob_path(zombie).unwrap();
+    let path = tick_until_path(&mut level, zombie).await;
     assert!(
         path.iter().any(|p| p.y == -48),
         "zombie could not descend: {path:?}"
@@ -453,8 +509,8 @@ async fn zombie_takes_fall_damage_after_a_four_block_path_drop() {
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -44.0, 8.5))
         .unwrap();
     let initial_health = level.entity_health(zombie).unwrap();
-    level.tick().await;
-    assert!(level.mob_path(zombie).unwrap().iter().any(|p| p.y == -48));
+    let path = tick_until_path(&mut level, zombie).await;
+    assert!(path.iter().any(|p| p.y == -48));
     // Real gravity needs enough ticks to walk off the ledge and fall four blocks.
     for _ in 0..40 {
         level.tick().await;
@@ -609,6 +665,8 @@ async fn target_selector_retains_equal_priority_and_invalidates_before_attacking
         .await
         .unwrap();
     level.day_time = 18_000;
+    // The randomInterval gate delays acquisition; keep the scene static meanwhile.
+    level.ai_budget.max_path_searches = 0;
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 8.5))
         .unwrap();
@@ -616,8 +674,7 @@ async fn target_selector_retains_equal_priority_and_invalidates_before_attacking
         .spawn_mob(MobKind::IronGolem, Vec3::new(12.5, -48.0, 8.5))
         .unwrap();
     level.set_entity_active(golem, false);
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(golem)));
+    tick_until_target(&mut level, zombie, golem).await;
     let villager = level
         .spawn_mob(MobKind::Villager, Vec3::new(8.5, -48.0, 8.5))
         .unwrap();
@@ -626,29 +683,22 @@ async fn target_selector_retains_equal_priority_and_invalidates_before_attacking
     assert_eq!(level.mob_target(zombie), Some(Some(golem)));
     assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
     level.remove_entity(golem);
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
-    assert!(level.mob_path(zombie).unwrap().is_empty());
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    tick_until_target_dropped(&mut level, zombie, golem).await;
+    tick_until_target(&mut level, zombie, villager).await;
     level.set_entity_transform(1, Vec3::new(11.5, -48.0, 8.5), None, None, true);
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
         .unwrap();
     level.tick().await;
     assert_eq!(level.mob_target(zombie), Some(Some(villager)));
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    tick_until_target_dropped(&mut level, zombie, 1).await;
+    tick_until_target(&mut level, zombie, villager).await;
     assert!(level.set_entity_dimension(villager, zcraft::world::DIM_THE_NETHER));
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
+    tick_until_no_target(&mut level, zombie).await;
     assert!(level.mob_path(zombie).unwrap().is_empty());
 }
 
@@ -672,8 +722,7 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(villager)));
+    tick_until_target(&mut level, zombie, villager).await;
     for _ in 0..4 {
         level.tick().await;
     }
@@ -776,8 +825,7 @@ async fn skeleton_targets_golem_and_uses_hard_difficulty_bow_interval() {
     let skeleton = level
         .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(skeleton), Some(Some(golem)));
+    tick_until_target(&mut level, skeleton, golem).await;
     for _ in 0..19 {
         level.tick().await;
     }
@@ -808,13 +856,21 @@ async fn skeleton_switches_between_melee_and_bow_when_equipped() {
         skeleton,
         ItemStack::from_name("minecraft:stone_sword", 1).unwrap()
     ));
-    level.tick().await;
+    tick_until_target(&mut level, skeleton, 1).await;
     assert!(level.mob_is_goal_running(skeleton, MobGoal::MeleeChase));
     assert!(!level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    for _ in 0..20 {
+        level.tick().await;
+    }
     assert!(level.entity_health(1).unwrap() < 20.0);
     assert!(!level.has_entity_of_kind(EntityKind::Projectile));
     assert!(level.set_mob_main_hand(skeleton, ItemStack::from_name("minecraft:bow", 1).unwrap()));
-    level.tick().await;
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        if level.mob_is_goal_running(skeleton, MobGoal::RangedBow) {
+            break;
+        }
+        level.tick().await;
+    }
     assert!(level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
     assert!(!level.mob_is_goal_running(skeleton, MobGoal::MeleeChase));
     for _ in 0..19 {
@@ -872,8 +928,7 @@ async fn drowned_ignores_dry_player_in_daylight_but_targets_at_night() {
     level.tick().await;
     assert_eq!(level.mob_target(drowned), Some(None));
     level.day_time = 18_000;
-    level.tick().await;
-    assert_eq!(level.mob_target(drowned), Some(Some(1)));
+    tick_until_target(&mut level, drowned, 1).await;
 }
 
 #[tokio::test]
@@ -889,14 +944,22 @@ async fn witch_throws_potion_instead_of_arrow() {
         .encode_chunk_cached(ChunkPos::ZERO)
         .await
         .unwrap();
-    level
+    let witch = level
         .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 0.5))
         .unwrap();
-    level.tick().await;
-    assert!(level.any_projectile(|p| {
-        p.kind == ProjectileKind::SplashPotion
-            && p.potion_name.as_deref() == Some("minecraft:poison")
-    }));
+    tick_until_target(&mut level, witch, 1).await;
+    let mut threw = false;
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        threw = level.any_projectile(|p| {
+            p.kind == ProjectileKind::SplashPotion
+                && p.potion_name.as_deref() == Some("minecraft:poison")
+        });
+        if threw {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(threw, "witch never threw a poison splash potion");
 }
 
 #[tokio::test]
@@ -942,11 +1005,16 @@ async fn guardian_beam_charges_then_damages_player() {
     let guardian = level
         .spawn_mob(MobKind::Guardian, Vec3::new(8.5, -48.0, 0.5))
         .unwrap();
-    for _ in 0..79 {
+    tick_until_target(&mut level, guardian, 1).await;
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        if level.mob_guardian_beam_ticks(guardian) == Some(79) {
+            break;
+        }
+        assert_eq!(level.entity_health(1), Some(20.0));
         level.tick().await;
     }
-    assert_eq!(level.entity_health(1), Some(20.0));
     assert_eq!(level.mob_guardian_beam_ticks(guardian), Some(79));
+    assert_eq!(level.entity_health(1), Some(20.0));
     level.tick().await;
     assert!(level.entity_health(1).unwrap() < 20.0);
 }
@@ -969,6 +1037,7 @@ async fn creeper_swells_and_detonates_with_explode_and_section_blocks_update() {
     let creeper_id = level
         .spawn_mob(MobKind::Creeper, Vec3::new(9.5, -48.0, 8.5))
         .expect("spawn creeper");
+    tick_until_target(&mut level, creeper_id, 1).await;
 
     // Tick 32 times -> Creeper swells (30 ticks) and detonates
     for _ in 0..32 {
@@ -1034,6 +1103,21 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
         level.set_world_block(BlockPos::new(9, y, 8), 0).await;
     }
     level.set_entity_transform(1, Vec3::new(5.5, -48.0, 8.5), None, None, true);
+    // The randomInterval gate delays acquisition; keep the creeper in place meanwhile.
+    level.ai_budget.max_path_searches = 0;
+    tick_until_target(&mut level, creeper, 1).await;
+    // CreeperSwell only starts while the creeper is already swelling, so arm the
+    // fuse and keep it from detonating until a full selector pass starts the goal.
+    let mut swelling = false;
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.set_mob_creeper_swell(creeper, 1, 15);
+        if level.mob_is_goal_running(creeper, MobGoal::CreeperSwell) {
+            swelling = true;
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(swelling, "creeper never started its swell goal");
     let before = level.entity_position(creeper).unwrap();
     level.set_mob_creeper_swell(creeper, 1, 15);
     level.tick().await;
@@ -1064,6 +1148,7 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
     assert!(level.spawn_entity_from_nbt(999, &charged_nbt));
     assert!(level.mob_creeper_state(999).unwrap().2);
     level.remove_entity(999);
+    tick_until_target(&mut level, charged, 1).await;
     for _ in 0..32 {
         level.tick().await;
     }
@@ -1092,6 +1177,7 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(14.5, -48.0, 2.5))
         .expect("spawn zombie");
+    tick_until_target(&mut level, _skeleton, 1).await;
 
     // Paper's bow goal draws for 20 visible ticks before firing.
     level.tick().await;
@@ -1365,14 +1451,23 @@ async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
                 .unwrap()
         })
         .collect();
+    // Acquire the player first (the Paper randomInterval gate delays acquisition),
+    // without spending the per-tick path search budget.
+    level.ai_budget.max_path_searches = 0;
+    for &zombie in &zombies {
+        tick_until_target(&mut level, zombie, 1).await;
+    }
     level.ai_budget.max_path_searches = 1;
     for started in 1..=3 {
         level.tick().await;
         assert_eq!(level.ai_work().path_searches, 1);
         assert_eq!(level.ai_work().paths_deferred, 3 - started);
+        // The acquisition warm-up already queued every request, so the oldest
+        // deferred request is older than the three measured ticks.
         assert_eq!(
-            level.ai_work().oldest_path_ticks,
-            if started < 3 { started as u32 } else { 0 }
+            level.ai_work().oldest_path_ticks > 0,
+            started < 3,
+            "a deferred request must age every tick"
         );
         assert_eq!(
             zombies
@@ -1386,6 +1481,10 @@ async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
     let creeper = level
         .spawn_mob(MobKind::Creeper, Vec3::new(13.5, -48.0, 8.5))
         .unwrap();
+    // HurtByTargetGoal is never gated by randomInterval, so retaliation gives
+    // the creeper its target without waiting for a gated Nearest pass.
+    assert!(level.hurt(creeper, Some(1), DamageKind::Melee, 1.0));
+    tick_until_target(&mut level, creeper, 1).await;
     level.set_mob_creeper_swell(creeper, 1, 1);
     for _ in 0..14 {
         level.tick().await;
@@ -1399,18 +1498,24 @@ async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
     assert_eq!(level.ai_work(), Default::default());
     assert_eq!(level.entity_position(zombies[0]), Some(before));
     level.tick_rate.set_frozen(false);
-    level.tick().await;
-    assert!(
-        level
-            .entity_position(zombies[0])
-            .unwrap()
-            .distance_squared(target)
-            < before.distance_squared(target)
-    );
     level.ai_budget = zcraft::server::level::AiBudget::UNLIMITED;
     level.tick().await;
     assert_eq!(level.ai_work().path_searches, 3);
     assert_eq!(level.ai_work().paths_deferred, 0);
+    let mut closer = false;
+    for _ in 0..20 {
+        if level
+            .entity_position(zombies[0])
+            .unwrap()
+            .distance_squared(target)
+            < before.distance_squared(target)
+        {
+            closer = true;
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(closer, "unfreezing must resume combat movement");
 }
 
 #[tokio::test]
@@ -1611,8 +1716,7 @@ async fn zombie_tracks_across_cells_and_uses_full_range_after_acquisition() {
     level.tick().await;
     assert_eq!(level.mob_target(zombie), Some(None));
     level.with_player_mut(1, |p| p.sneaking = false).unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
     assert_eq!(
         level.mob_path(zombie).unwrap().last(),
         Some(&target.block_pos())
@@ -1622,8 +1726,7 @@ async fn zombie_tracks_across_cells_and_uses_full_range_after_acquisition() {
     level.tick().await;
     assert_eq!(level.mob_target(zombie), Some(Some(1)));
     level.set_entity_transform(1, Vec3::new(70., -48., 8.5), None, None, true);
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
+    tick_until_no_target(&mut level, zombie).await;
 }
 
 #[tokio::test]
@@ -1647,8 +1750,7 @@ async fn invisible_players_use_armor_cover_and_a_two_block_floor() {
     let far = level
         .spawn_mob(MobKind::Skeleton, Vec3::new(11., -48., 8.5))
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(near), Some(Some(1)));
+    tick_until_target(&mut level, near, 1).await;
     assert_eq!(level.mob_target(far), Some(None));
     level
         .with_player_mut(1, |p| {
@@ -1656,9 +1758,7 @@ async fn invisible_players_use_armor_cover_and_a_two_block_floor() {
                 .set(8, ItemStack::from_name("minecraft:iron_boots", 1).unwrap());
         })
         .unwrap();
-    level.tick().await;
-    level.tick().await;
-    assert_eq!(level.mob_target(far), Some(Some(1)));
+    tick_until_target(&mut level, far, 1).await;
 }
 
 #[tokio::test]
@@ -1679,8 +1779,7 @@ async fn target_memory_resets_on_sight_and_expires_after_thirty_failed_checks() 
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
     let glass = GameRegistries::global()
         .block_state_id("minecraft:glass")
         .unwrap();
@@ -1690,14 +1789,28 @@ async fn target_memory_resets_on_sight_and_expires_after_thirty_failed_checks() 
         level.tick().await;
     }
     level.set_world_block(wall, 0).await;
-    level.tick().await; // Age 12, a full pass for entity 100.
-    level.set_world_block(wall, glass).await;
-    for _ in 0..61 {
+    for _ in 0..3 {
         level.tick().await;
-        assert_eq!(level.mob_target(zombie), Some(Some(1)));
     }
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
+    assert_eq!(
+        level.mob_target(zombie),
+        Some(Some(1)),
+        "sight must reset the unseen counter"
+    );
+    level.set_world_block(wall, glass).await;
+    let mut retained = 0;
+    while level.mob_target(zombie) == Some(Some(1)) {
+        level.tick().await;
+        retained += 1;
+        assert!(
+            retained <= ACQUIRE_TICK_BOUND,
+            "zombie never forgot the hidden target"
+        );
+    }
+    assert!(
+        retained >= 30,
+        "unseen memory must survive reducedTickDelay(60) failed checks, got {retained}"
+    );
 }
 
 #[tokio::test]
@@ -1733,15 +1846,11 @@ async fn allied_player_does_not_mask_an_enemy_and_team_change_stops_pursuit() {
     };
     assert!(level.set_entity_team(1, Some(team)));
     assert!(level.set_entity_team(zombie, Some(team)));
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(2)));
+    tick_until_target(&mut level, zombie, 2).await;
     assert!(level.set_entity_team(2, Some(team)));
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(None));
+    tick_until_no_target(&mut level, zombie).await;
     assert!(level.set_entity_team(1, None));
-    level.tick().await;
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
 }
 
 #[tokio::test]
@@ -1762,8 +1871,7 @@ async fn remembered_target_cannot_be_hit_through_a_pane() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(3.8, -48., 8.5))
         .unwrap();
-    level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
     let pane = GameRegistries::global()
         .block_state_id("minecraft:glass_pane")
         .unwrap();
@@ -2090,11 +2198,115 @@ async fn inactive_mobs_tick_selectors_every_third_tick_and_age_babies() {
         "AgeableMob.inactiveTick must mature baby at Age == 0"
     );
 
-    // Inactive tick 3: selector curRate = 3 -> targetSelector ticks and acquires player at 34 blocks,
-    // and the next tick wakes the Zombie via ActivationRange's 20-tick combat target immunity!
+    // Inactive tick 3: selector curRate = 3 -> targetSelector ticks; the Paper
+    // randomInterval gate still delays the actual acquisition.
     level.tick().await;
-    assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    tick_until_target(&mut level, zombie, 1).await;
     let before_wake_x = level.entity_position(zombie).unwrap().x;
-    level.tick().await;
+    for _ in 0..20 {
+        level.tick().await;
+    }
     assert!(level.entity_position(zombie).unwrap().x < before_wake_x);
+}
+
+/// Paper `NearestAttackableTargetGoal.canUse` gates acquisition behind
+/// `reducedTickDelay(randomInterval)`; a running goal is never dropped by it.
+#[tokio::test]
+async fn nearest_acquisition_is_gated_by_random_interval_and_keeps_running_goals() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48.0, 8.5), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    let mut delayed = 0;
+    for index in 0..8 {
+        // Every zombie spawns within follow range of an attackable player.
+        let zombie = level
+            .spawn_mob(
+                MobKind::Zombie,
+                Vec3::new(2.5, -48.0, f64::from(index) + 0.5),
+            )
+            .unwrap();
+        let mut ticks = 0;
+        while level.mob_target(zombie) != Some(Some(1)) {
+            level.tick().await;
+            ticks += 1;
+            assert!(
+                ticks <= ACQUIRE_TICK_BOUND,
+                "zombie {zombie} never acquired the adjacent player"
+            );
+        }
+        if ticks > 1 {
+            delayed += 1;
+        }
+        // A running target goal must survive further gated selector passes.
+        for _ in 0..20 {
+            level.tick().await;
+        }
+        assert_eq!(
+            level.mob_target(zombie),
+            Some(Some(1)),
+            "the gate dropped a running target goal"
+        );
+        level.remove_entity(zombie);
+    }
+    assert!(
+        delayed > 0,
+        "acquisition must not happen on every selector pass"
+    );
+}
+
+#[tokio::test]
+async fn replacing_an_invalid_player_requires_a_fresh_target_scan() {
+    let (mut level, handle) = make_level();
+    let _first = join(&mut level, &handle, 1, "Steve").await;
+    let _second = join(&mut level, &handle, 2, "Alex").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for id in [1, 2] {
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(
+            id,
+            Vec3::new(6.5 + f64::from(id), -48.0, 8.5),
+            None,
+            None,
+            true,
+        );
+    }
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    tick_until_target(&mut level, zombie, 1).await;
+    // Cover both selector tick parities with blocked player scans (slot 1).
+    let blocked =
+        |tick: u64| !zcraft::world::noise::coord_hash(tick as i64, zombie, 1, 0).is_multiple_of(5);
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        if blocked(level.current_tick + 1) && blocked(level.current_tick + 2) {
+            level
+                .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+                .unwrap();
+            level.tick().await;
+            level.tick().await;
+            assert_eq!(level.mob_target(zombie), Some(None));
+            tick_until_target(&mut level, zombie, 2).await;
+            return;
+        }
+        level.tick().await;
+        assert_eq!(level.mob_target(zombie), Some(Some(1)));
+    }
+    panic!("no blocked scan window");
 }

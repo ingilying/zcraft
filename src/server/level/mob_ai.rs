@@ -11,7 +11,8 @@ use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
     AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, TargetClass,
-    TargetGoal, goals_for_mob, mob_goal_flags, mob_goal_priority,
+    TargetGoal, goals_for_mob, mob_goal_flags, mob_goal_priority, reduced_tick_delay,
+    target_goal_interval, target_goal_slot, target_goal_unseen_ticks,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::{
@@ -34,6 +35,18 @@ use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effec
 use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
+
+/// Paper rolls only in canUse. The selector already skips retained goals, so a
+/// goal stopped during cleanup must roll again even on the same selector pass.
+fn can_scan_target(kind: MobKind, goal: TargetGoal, tick: i64, mob_id: i32) -> bool {
+    if goal == TargetGoal::HurtBy {
+        return true;
+    }
+    let interval = reduced_tick_delay(target_goal_interval(kind, goal));
+    interval == 0
+        || crate::world::noise::coord_hash(tick, mob_id, target_goal_slot(goal), 0)
+            .is_multiple_of(u64::from(interval))
+}
 
 type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
 
@@ -1313,6 +1326,7 @@ impl ServerLevel {
                     // SpiderTargetGoal gates acquisition on light only; a locked
                     // target is kept by canContinueToUse regardless of light.
                     let spider_in_light = mob_kind == MobKind::Spider && !spider_dark;
+                    let tick = self.current_tick as i64;
                     let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
                     else {
                         continue;
@@ -1328,7 +1342,12 @@ impl ServerLevel {
                             combat.unseen_checks = 0;
                         } else {
                             combat.unseen_checks = combat.unseen_checks.saturating_add(1);
-                            if combat.unseen_checks > active.goal.unseen_limit() {
+                            if u32::from(combat.unseen_checks)
+                                > reduced_tick_delay(target_goal_unseen_ticks(
+                                    mob_kind,
+                                    active.goal,
+                                ))
+                            {
                                 nearest = None;
                             }
                         }
@@ -1337,7 +1356,7 @@ impl ServerLevel {
                     let changes = combat.target_selector.update(
                         definitions,
                         |goal| {
-                            if !can_target {
+                            if !can_target || !can_scan_target(mob_kind, goal, tick, mob_id) {
                                 return false;
                             }
                             let candidate = match goal {
@@ -3461,10 +3480,11 @@ impl ServerLevel {
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
                     let definitions = TargetGoal::registrations(mob_kind);
                     let retained = nearest;
+                    let tick = self.current_tick as i64;
                     combat.target_selector.update(
                         definitions,
                         |goal| {
-                            if !can_target {
+                            if !can_target || !can_scan_target(mob_kind, goal, tick, mob_id) {
                                 return false;
                             }
                             let candidate = match goal {

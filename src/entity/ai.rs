@@ -889,6 +889,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
+const EVOKER: MobKind = generic_kind("minecraft:evoker");
 
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
@@ -906,6 +907,47 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         // Wolf.registerGoals:145 at 4.
         (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
         _ => default_target_goal_priority(goal),
+    }
+}
+
+/// Paper `Goal.reducedTickDelay`: halve, rounding up.
+pub(crate) const fn reduced_tick_delay(ticks: u32) -> u32 {
+    ticks.div_ceil(2)
+}
+
+/// Raw Paper `randomInterval` of a target registration, per
+/// `NearestAttackableTargetGoal`'s constructor argument.
+pub(crate) const fn target_goal_interval(kind: MobKind, goal: TargetGoal) -> u32 {
+    match (kind, goal) {
+        // IronGolem.registerGoals:79 passes 5.
+        (MobKind::IronGolem, TargetGoal::Nearest(TargetClass::Hostile)) => 5,
+        _ => 10,
+    }
+}
+
+/// Raw Paper `unseenMemoryTicks` of a target registration, per
+/// `TargetGoal` (60), `HurtByTargetGoal` (300) and chained `setUnseenMemoryTicks`.
+pub(crate) const fn target_goal_unseen_ticks(kind: MobKind, goal: TargetGoal) -> u32 {
+    match (kind, goal) {
+        // Illusioner.registerGoals:75-77 and Evoker.registerGoals:67-68 chain
+        // `.setUnseenMemoryTicks(300)` on every Nearest registration.
+        (MobKind::Illusioner | EVOKER, TargetGoal::Nearest(_)) => 300,
+        // HurtByTargetGoal.start() sets unseenMemoryTicks to 300.
+        (_, TargetGoal::HurtBy) => 300,
+        _ => 60,
+    }
+}
+
+/// Stable per-registration discriminator, so two Nearest registrations of one mob
+/// draw different random values on the same tick.
+pub(crate) const fn target_goal_slot(goal: TargetGoal) -> i32 {
+    match goal {
+        TargetGoal::HurtBy => 0,
+        TargetGoal::Nearest(TargetClass::Player) => 1,
+        TargetGoal::Nearest(TargetClass::Villager) => 2,
+        TargetGoal::Nearest(TargetClass::IronGolem) => 3,
+        TargetGoal::Nearest(TargetClass::Piglin) => 4,
+        TargetGoal::Nearest(TargetClass::Hostile) => 5,
     }
 }
 
@@ -944,11 +986,6 @@ impl TargetGoal {
             self,
             Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
         )
-    }
-
-    pub(crate) fn unseen_limit(self) -> u8 {
-        // TargetGoal calls reducedTickDelay on 60 ticks, HurtByTargetGoal on 300.
-        if self == Self::HurtBy { 150 } else { 30 }
     }
 
     const fn register(self, kind: MobKind) -> GoalDefinition<Self> {
@@ -1727,7 +1764,18 @@ mod tests {
         let mut paper_priorities: BTreeMap<(&str, &str), (u8, &str)> = BTreeMap::new();
         for row in manifest.lines().filter(|l| !l.starts_with('#')) {
             let cols: Vec<&str> = row.split('\t').collect();
-            assert_eq!(cols.len(), 8, "{row}");
+            assert_eq!(cols.len(), 10, "{row}");
+            // Raw Paper ticks on target rows, `-` on every other row.
+            if cols[1] != "target" {
+                assert_eq!((cols[6], cols[7]), ("-", "-"), "ticks on {row}");
+            } else {
+                for value in [cols[6], cols[7]] {
+                    assert!(
+                        value == "-" || value.parse::<u32>().is_ok(),
+                        "bad ticks in {row}"
+                    );
+                }
+            }
             let source = cols[4].split(':').next().unwrap();
             if cols[1] != "custom" {
                 assert!(
@@ -1751,9 +1799,9 @@ mod tests {
                 }
             }
             let entry = claims.entry(cols[0]).or_default();
-            if let Some((state, goal)) = cols[6].split_once(':') {
+            if let Some((state, goal)) = cols[8].split_once(':') {
                 assert!(matches!(state, "approx" | "pass"), "{row}");
-                assert!(state != "pass" || cols[7].starts_with("test:"), "{row}");
+                assert!(state != "pass" || cols[9].starts_with("test:"), "{row}");
                 entry.insert(goal);
                 // Paper-derived and custom rows alike must claim the Rust flags of the goal.
                 let kind =
@@ -1766,6 +1814,25 @@ mod tests {
                     panic!("unknown Rust goal in {row}");
                 };
                 assert_eq!(cols[5], manifest_flags(flags), "flags mismatch in {row}");
+                // Paper goals outside the Nearest / TargetGoal family carry `-`.
+                if cols[1] == "target"
+                    && let Some(target) = target_goal_by_manifest_name(goal)
+                {
+                    if let Ok(interval) = cols[6].parse::<u32>() {
+                        assert_eq!(
+                            target_goal_interval(kind, target),
+                            interval,
+                            "interval mismatch in {row}"
+                        );
+                    }
+                    if let Ok(unseen) = cols[7].parse::<u32>() {
+                        assert_eq!(
+                            target_goal_unseen_ticks(kind, target),
+                            unseen,
+                            "unseen mismatch in {row}"
+                        );
+                    }
+                }
                 // Custom rows carry no Paper priority; Paper rows do.
                 if let Ok(priority) = cols[2].parse::<u8>() {
                     let slot = paper_priorities
@@ -1776,7 +1843,7 @@ mod tests {
                     }
                 }
             } else {
-                assert!(matches!(cols[6], "pending" | "absent"), "{row}");
+                assert!(matches!(cols[8], "pending" | "absent"), "{row}");
             }
         }
         let registry = include_str!("../../tests/fixtures/ai/mob_registry.txt");
