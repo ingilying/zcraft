@@ -4339,3 +4339,259 @@ async fn terrain_flying_mob_and_body_rotation_and_smooth_swimming_controls() {
         "Dolphin SmoothSwimmingMoveControl must apply upward +0.005 buoyancy in water: {dolphin_vel:?}"
     );
 }
+
+#[tokio::test]
+async fn ai_budget_default_matches_unlimited_under_normal_density() {
+    async fn run_scenario(
+        budget: zcraft::server::level::AiBudget,
+    ) -> (Vec<Vec<BlockPos>>, Vec<Vec3>, Vec<Option<usize>>, usize) {
+        let (mut level, handle) = make_level();
+        level.ai_budget = budget;
+        let _rx = join(&mut level, &handle, 1, "Target").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.day_time = 18_000;
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        for y in -48..=-47 {
+            for z in 7..=9 {
+                level.set_world_block(BlockPos::new(7, y, z), stone).await;
+            }
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(12.5, -48.0, 8.5), None, None, true);
+
+        let zombies: Vec<_> = (0..6)
+            .map(|i| {
+                level
+                    .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 5.5 + f64::from(i)))
+                    .unwrap()
+            })
+            .collect();
+        let mut first_paths = vec![Vec::new(); zombies.len()];
+        let mut arrivals = vec![None; zombies.len()];
+        let mut total_deferred = 0usize;
+        for tick in 1..=80 {
+            level.tick().await;
+            total_deferred += level.ai_work().paths_deferred;
+            for (idx, &z) in zombies.iter().enumerate() {
+                if first_paths[idx].is_empty()
+                    && let Some(p) = level.mob_path(z)
+                    && !p.is_empty()
+                {
+                    first_paths[idx] = p;
+                }
+                if arrivals[idx].is_none()
+                    && level.entity_position(z).is_some_and(|pos| pos.x >= 9.0)
+                {
+                    arrivals[idx] = Some(tick);
+                }
+            }
+        }
+        let final_positions = zombies
+            .iter()
+            .map(|&z| level.entity_position(z).unwrap())
+            .collect();
+        (first_paths, final_positions, arrivals, total_deferred)
+    }
+
+    let (unlimited_paths, unlimited_pos, unlimited_arr, unlimited_def) =
+        run_scenario(zcraft::server::level::AiBudget::UNLIMITED).await;
+    let (default_paths, default_pos, default_arr, default_def) =
+        run_scenario(zcraft::server::level::AiBudget::default()).await;
+
+    assert_eq!(unlimited_def, 0);
+    assert_eq!(
+        default_def, 0,
+        "default AiBudget must not defer normal-density mob groups"
+    );
+    assert_eq!(
+        default_paths, unlimited_paths,
+        "default AiBudget must produce identical paths to UNLIMITED"
+    );
+    assert_eq!(
+        default_pos, unlimited_pos,
+        "default AiBudget must produce identical positions to UNLIMITED"
+    );
+    assert_eq!(
+        default_arr, unlimited_arr,
+        "default AiBudget must produce identical arrival ticks to UNLIMITED"
+    );
+}
+
+#[tokio::test]
+async fn ai_budget_drops_stale_queued_requests_on_target_invalidation_and_switch() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Target").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(13.5, -48.0, 8.5), None, None, true);
+
+    let z_invalidated = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 6.5))
+        .unwrap();
+    let z_switched = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 10.5))
+        .unwrap();
+
+    // Exhaust budget so both zombies acquire Player 1 and enter the deferred queue.
+    level.ai_budget.max_path_searches = 0;
+    tick_until_target(&mut level, z_invalidated, 1).await;
+    tick_until_target(&mut level, z_switched, 1).await;
+    level.tick().await;
+    assert_eq!(level.ai_work().paths_deferred, 2);
+
+    // Target 1 becomes invalid (Creative) while both are queued!
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    // Spawn a Villager closer to `z_switched` so it acquires a new target key while queued.
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(10.5, -48.0, 10.5))
+        .unwrap();
+    level.tick().await;
+    assert!(
+        level.ai_work().paths_dropped_stale >= 2,
+        "invalidating target while queued must drop stale reservations immediately: {:?}",
+        level.ai_work()
+    );
+    assert!(
+        level.mob_path(z_invalidated).unwrap().is_empty(),
+        "invalidated queued zombie must never execute a stale path"
+    );
+
+    // Open budget to 1 and confirm `z_switched` cleanly paths to the new villager target.
+    level.ai_budget.max_path_searches = 1;
+    tick_until_target(&mut level, z_switched, villager).await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    let path = level.mob_path(z_switched).unwrap();
+    assert!(
+        !path.is_empty() && path.last().unwrap().z >= 9,
+        "switched zombie must compute fresh path to new villager target: {path:?}"
+    );
+}
+
+#[tokio::test]
+async fn ai_budget_prevents_cross_dimension_starvation_between_overworld_and_nether() {
+    use zcraft::server::config::EntityActivationConfig;
+    use zcraft::server::level::{DimensionRuntime, DimensionWorld};
+    use zcraft::world::{ChunkManager, DIM_THE_NETHER, DimensionTypeDef, SuperflatGenerator};
+
+    let (mut level, handle) = make_level();
+    level.register_dimension(DimensionWorld {
+        id: DIM_THE_NETHER.to_owned(),
+        dimension_type: DimensionTypeDef::nether_default(),
+        dimension_type_id: 3,
+        sea_level: 31,
+        is_flat: true,
+        spawn_pos: Vec3::new(8.5, 64.0, 8.5),
+        chunks: Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        ))),
+        entity_activation: EntityActivationConfig::default(),
+        chunk_unload_delay_secs: 60,
+        runtime: DimensionRuntime::default(),
+    });
+    let _rx1 = join(&mut level, &handle, 1, "OverworldPlayer").await;
+    let _rx2 = join(&mut level, &handle, 2, "NetherPlayer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level
+        .dimensions
+        .get(DIM_THE_NETHER)
+        .unwrap()
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    // Build a flat stone platform in the Nether at y=63 so Nether mobs stand and path cleanly.
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    {
+        let nether_chunk = level
+            .dimensions
+            .get(DIM_THE_NETHER)
+            .unwrap()
+            .chunks
+            .get_or_load_chunk(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        let mut guard = nether_chunk.write().unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                guard.set_block(x, 63, z, stone);
+                for y in 64..68 {
+                    guard.set_block(x, y, z, 0);
+                }
+            }
+        }
+    }
+    level.day_time = 18_000;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(13.5, -48.0, 8.5), None, None, true);
+    assert!(level.set_entity_dimension(2, DIM_THE_NETHER));
+    level
+        .with_player_mut(2, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(2, Vec3::new(13.5, 64.0, 8.5), None, None, true);
+
+    // Spawn 12 Overworld zombies first, then 1 Nether zombie.
+    let ow_zombies: Vec<_> = (0..12)
+        .map(|i| {
+            level
+                .spawn_mob(
+                    MobKind::Zombie,
+                    Vec3::new(2.5, -48.0, 2.5 + f64::from(i % 10)),
+                )
+                .unwrap()
+        })
+        .collect();
+    let nether_zombie = level
+        .spawn_mob_in(DIM_THE_NETHER, MobKind::Zombie, Vec3::new(2.5, 64.0, 8.5))
+        .unwrap();
+
+    // Queue all 13 zombies under an exhausted path budget.
+    level.ai_budget.max_path_searches = 0;
+    for &z in &ow_zombies {
+        tick_until_target(&mut level, z, 1).await;
+    }
+    tick_until_target(&mut level, nether_zombie, 2).await;
+    level.tick().await;
+    assert_eq!(level.ai_work().paths_deferred, 13);
+
+    // Open budget to 2 searches/tick: round-robin admission must serve 1 Overworld AND the 1 Nether
+    // zombie on the VERY FIRST tick instead of letting the 12 Overworld mobs starve the Nether!
+    level.ai_budget.max_path_searches = 2;
+    level.tick().await;
+    assert_eq!(level.ai_work().path_searches, 2);
+    assert!(
+        !level.mob_path(nether_zombie).unwrap().is_empty(),
+        "Nether mob must be admitted on tick 1 via cross-dimension round-robin without starving behind 12 Overworld mobs"
+    );
+    let ow_pathed = ow_zombies
+        .iter()
+        .filter(|&&z| !level.mob_path(z).unwrap().is_empty())
+        .count();
+    assert_eq!(ow_pathed, 1);
+}

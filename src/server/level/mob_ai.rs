@@ -2023,7 +2023,9 @@ impl ServerLevel {
                         melee_attacks.push((mob_id, target_id, mob_kind.attack_damage()));
                     }
                     skip_navigation = true;
-                } else if needs_repath && !self.path_queue.admit(mob_handle) {
+                } else if needs_repath
+                    && !self.path_queue.admit(mob_handle, &dim_id, target_id as u64)
+                {
                     if active_waypoint.is_none()
                         || self.mob_target(mob_id).flatten() != Some(target_id)
                     {
@@ -2143,6 +2145,7 @@ impl ServerLevel {
                     }
                 }
             } else if nearest.is_none() || combat_goal.is_none() {
+                self.path_queue.cancel(mob_handle);
                 if skeleton_uses_bow {
                     self.tick_ranged_attack(
                         mob_id,
@@ -2169,7 +2172,7 @@ impl ServerLevel {
                     }
                     if active_waypoint.is_none()
                         && stroll_ready
-                        && self.stroll_queue.admit(mob_handle)
+                        && self.stroll_queue.admit(mob_handle, &dim_id, 0)
                     {
                         let h = crate::world::noise::coord_hash(
                             self.current_tick as i64,
@@ -2853,11 +2856,13 @@ impl ServerLevel {
             self.ai_work.path_searches,
             self.ai_work.paths_deferred,
             self.ai_work.oldest_path_ticks,
+            self.ai_work.paths_dropped_stale,
         ) = self.path_queue.finish();
         (
             self.ai_work.stroll_starts,
             self.ai_work.strolls_deferred,
             self.ai_work.oldest_stroll_ticks,
+            _,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
         for (dim, kind, pos) in births {
