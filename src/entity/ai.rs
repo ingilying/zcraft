@@ -4385,4 +4385,246 @@ mod tests {
         // Target pitch = 0, SmoothSwimmingLookControl adds +10 -> +10, stepped by 10 -> +10.
         assert!((lpitch - 10.0).abs() < 1e-4, "lpitch={lpitch}");
     }
+
+    #[test]
+    fn navigation_and_pathfinder_replay_patched_paper() {
+        use crate::world::path_type::{self, kind as pt};
+
+        let fixture = include_str!("../../tests/fixtures/ai/navigation.txt");
+        let pathtype_id = |name: &str| -> u8 {
+            match name {
+                "BLOCKED" => pt::BLOCKED,
+                "OPEN" => pt::OPEN,
+                "WALKABLE" => pt::WALKABLE,
+                "WALKABLE_DOOR" => pt::WALKABLE_DOOR,
+                "TRAPDOOR" => pt::TRAPDOOR,
+                "POWDER_SNOW" => pt::POWDER_SNOW,
+                "ON_TOP_OF_POWDER_SNOW" => pt::ON_TOP_OF_POWDER_SNOW,
+                "FENCE" => pt::FENCE,
+                "LAVA" => pt::LAVA,
+                "WATER" => pt::WATER,
+                "WATER_BORDER" => pt::WATER_BORDER,
+                "RAIL" => pt::RAIL,
+                "UNPASSABLE_RAIL" => pt::UNPASSABLE_RAIL,
+                "FIRE_IN_NEIGHBOR" => pt::FIRE_IN_NEIGHBOR,
+                "FIRE" => pt::FIRE,
+                "DAMAGING_IN_NEIGHBOR" => pt::DAMAGING_IN_NEIGHBOR,
+                "DAMAGING" => pt::DAMAGING,
+                "DOOR_OPEN" => pt::DOOR_OPEN,
+                "DOOR_WOOD_CLOSED" => pt::DOOR_WOOD_CLOSED,
+                "DOOR_IRON_CLOSED" => pt::DOOR_IRON_CLOSED,
+                "BREACH" => pt::BREACH,
+                "LEAVES" => pt::LEAVES,
+                "STICKY_HONEY" => pt::STICKY_HONEY,
+                "COCOA" => pt::COCOA,
+                "DAMAGE_CAUTIOUS" => pt::DAMAGE_CAUTIOUS,
+                "ON_TOP_OF_TRAPDOOR" => pt::ON_TOP_OF_TRAPDOOR,
+                "BIG_MOBS_CLOSE_TO_DANGER" => pt::BIG_MOBS_CLOSE_TO_DANGER,
+                other => panic!("unexpected Paper PathType {other}"),
+            }
+        };
+
+        let run_grid = |start: BlockPos,
+                        target: BlockPos,
+                        max_len: f32,
+                        reach: i32,
+                        allow_diag: bool,
+                        malus_map: &HashMap<BlockPos, f32>|
+         -> String {
+            let mut scratch = PaperPathScratch::default();
+            let start_malus = *malus_map.get(&start).unwrap_or(&0.0);
+            let mut ctx = ();
+            let path = paper_find_path(
+                start,
+                pt::WALKABLE,
+                start_malus,
+                &[target],
+                max_len,
+                reach,
+                256,
+                &mut ctx,
+                &mut scratch,
+                |_, pos, _, _, out| {
+                    let cardinals = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+                    let mut pass = [false; 4];
+                    for (i, (dx, dz)) in cardinals.iter().enumerate() {
+                        let p = pos.offset(*dx, 0, *dz);
+                        let m = *malus_map.get(&p).unwrap_or(&0.0);
+                        if m >= 0.0 {
+                            pass[i] = true;
+                            out.push(PaperNeighbor {
+                                pos: p,
+                                path_type: if m > 0.0 { pt::WATER } else { pt::WALKABLE },
+                                cost_malus: m,
+                            });
+                        }
+                    }
+                    if allow_diag {
+                        for i in 0..4 {
+                            let j = (i + 1) % 4;
+                            if pass[i] && pass[j] {
+                                let p = pos.offset(
+                                    cardinals[i].0 + cardinals[j].0,
+                                    0,
+                                    cardinals[i].1 + cardinals[j].1,
+                                );
+                                let m = *malus_map.get(&p).unwrap_or(&0.0);
+                                if m >= 0.0 {
+                                    out.push(PaperNeighbor {
+                                        pos: p,
+                                        path_type: if m > 0.0 { pt::WATER } else { pt::WALKABLE },
+                                        cost_malus: m,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            .expect("pathfinder result");
+            let nodes: Vec<String> = path
+                .nodes
+                .iter()
+                .map(|n| format!("{},{},{}", n.pos.x, n.pos.y, n.pos.z))
+                .collect();
+            format!(
+                "{} {:.4} {}",
+                path.reached,
+                path.dist_to_target,
+                nodes.join(";")
+            )
+        };
+
+        let mut hazard_grid = HashMap::new();
+        for z in 0..=2 {
+            hazard_grid.insert(BlockPos::new(2, 0, z), 8.0_f32);
+        }
+        for x in -3..=9 {
+            hazard_grid.insert(BlockPos::new(x, 0, -4), -1.0_f32);
+            hazard_grid.insert(BlockPos::new(x, 0, 6), -1.0_f32);
+        }
+        for z in -4..=6 {
+            hazard_grid.insert(BlockPos::new(-3, 0, z), -1.0_f32);
+            hazard_grid.insert(BlockPos::new(9, 0, z), -1.0_f32);
+        }
+        let mut blocked_goal = hazard_grid.clone();
+        blocked_goal.insert(BlockPos::new(4, 0, 1), -1.0_f32);
+
+        let mut sealed_grid = HashMap::new();
+        for x in -1..=3 {
+            sealed_grid.insert(BlockPos::new(x, 0, -1), -1.0_f32);
+            sealed_grid.insert(BlockPos::new(x, 0, 3), -1.0_f32);
+        }
+        for z in -1..=3 {
+            sealed_grid.insert(BlockPos::new(-1, 0, z), -1.0_f32);
+            sealed_grid.insert(BlockPos::new(3, 0, z), -1.0_f32);
+        }
+
+        let mut corridor = HashMap::new();
+        for x in -1..=21 {
+            corridor.insert(BlockPos::new(x, 0, -1), -1.0_f32);
+            corridor.insert(BlockPos::new(x, 0, 1), -1.0_f32);
+        }
+        corridor.insert(BlockPos::new(-1, 0, 0), -1.0_f32);
+
+        let mut body_ctrl = BodyRotationControl::default();
+        let mut body_yaw = 0.0_f32;
+        let mut head_yaw = -90.0_f32;
+        let mut pathtypes_checked = 0usize;
+        let mut paths_checked = 0usize;
+        let mut body_ticks_checked = 0usize;
+
+        for line in fixture.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts[0] {
+                "pathtype" => {
+                    let id = pathtype_id(parts[1]);
+                    let expected: f32 = parts[2].parse().unwrap();
+                    assert_eq!(
+                        path_type::default_malus(id),
+                        expected,
+                        "PathType {} malus mismatch",
+                        parts[1]
+                    );
+                    pathtypes_checked += 1;
+                }
+                "path" => {
+                    let actual = match parts[1] {
+                        "detour" => run_grid(
+                            BlockPos::new(0, 0, 1),
+                            BlockPos::new(4, 0, 1),
+                            16.0,
+                            0,
+                            true,
+                            &hazard_grid,
+                        ),
+                        "reach1" => run_grid(
+                            BlockPos::new(0, 0, 1),
+                            BlockPos::new(4, 0, 1),
+                            16.0,
+                            1,
+                            true,
+                            &hazard_grid,
+                        ),
+                        "reach1_blocked" => run_grid(
+                            BlockPos::new(0, 0, 1),
+                            BlockPos::new(4, 0, 1),
+                            16.0,
+                            1,
+                            true,
+                            &blocked_goal,
+                        ),
+                        "partial" => run_grid(
+                            BlockPos::new(0, 0, 1),
+                            BlockPos::new(6, 0, 1),
+                            16.0,
+                            0,
+                            true,
+                            &sealed_grid,
+                        ),
+                        "limit" => run_grid(
+                            BlockPos::new(0, 0, 0),
+                            BlockPos::new(20, 0, 0),
+                            5.0,
+                            0,
+                            false,
+                            &corridor,
+                        ),
+                        other => panic!("unexpected path case {other}"),
+                    };
+                    let expected = parts[2..].join(" ");
+                    assert_eq!(
+                        actual, expected,
+                        "Paper PathFinder mismatch on {}",
+                        parts[1]
+                    );
+                    paths_checked += 1;
+                }
+                "body" => {
+                    let tick: usize = parts[1].parse().unwrap();
+                    let moving = tick == 22;
+                    let moved_sq = if moving { 0.01 } else { 0.0 };
+                    let yaw = if moving { 45.0 } else { 0.0 };
+                    body_ctrl.tick(moved_sq, false, yaw, &mut body_yaw, &mut head_yaw, 75.0);
+                    let expected_body: f32 = parts[2].parse().unwrap();
+                    let expected_head: f32 = parts[3].parse().unwrap();
+                    let expected_stable: u16 = parts[4].parse().unwrap();
+                    assert!(
+                        (body_yaw - expected_body).abs() < 1e-3,
+                        "body tick {tick}: {body_yaw} vs {expected_body}"
+                    );
+                    assert!(
+                        (head_yaw - expected_head).abs() < 1e-3,
+                        "head tick {tick}: {head_yaw} vs {expected_head}"
+                    );
+                    assert_eq!(body_ctrl.head_stable_time, expected_stable);
+                    body_ticks_checked += 1;
+                }
+                other => panic!("unexpected navigation probe record: {other}"),
+            }
+        }
+        assert_eq!(pathtypes_checked, 27);
+        assert_eq!(paths_checked, 5);
+        assert_eq!(body_ticks_checked, 22);
+    }
 }

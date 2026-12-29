@@ -1,0 +1,54 @@
+pathtype BLOCKED -1.0
+pathtype OPEN 0.0
+pathtype WALKABLE 0.0
+pathtype WALKABLE_DOOR 0.0
+pathtype TRAPDOOR 0.0
+pathtype POWDER_SNOW -1.0
+pathtype ON_TOP_OF_POWDER_SNOW 0.0
+pathtype FENCE -1.0
+pathtype LAVA -1.0
+pathtype WATER 8.0
+pathtype WATER_BORDER 8.0
+pathtype RAIL 0.0
+pathtype UNPASSABLE_RAIL -1.0
+pathtype FIRE_IN_NEIGHBOR 8.0
+pathtype FIRE 16.0
+pathtype DAMAGING_IN_NEIGHBOR 8.0
+pathtype DAMAGING -1.0
+pathtype DOOR_OPEN 0.0
+pathtype DOOR_WOOD_CLOSED -1.0
+pathtype DOOR_IRON_CLOSED -1.0
+pathtype BREACH 4.0
+pathtype LEAVES -1.0
+pathtype STICKY_HONEY 8.0
+pathtype COCOA 0.0
+pathtype DAMAGE_CAUTIOUS 0.0
+pathtype ON_TOP_OF_TRAPDOOR 0.0
+pathtype BIG_MOBS_CLOSE_TO_DANGER 4.0
+path detour true 0.0000 0,0,1;1,0,2;2,0,3;3,0,2;4,0,1
+path reach1 true 0.0000 0,0,1;1,0,2;2,0,3;3,0,2;4,0,1
+path reach1_blocked true 1.0000 0,0,1;1,0,2;2,0,3;3,0,2;3,0,1
+path partial false 4.0000 0,0,1;1,0,1;2,0,1
+path limit false 16.0000 0,0,0;1,0,0;2,0,0;3,0,0;4,0,0
+body 1 -15.0000 -90.0000 0
+body 2 -15.0000 -90.0000 1
+body 3 -15.0000 -90.0000 2
+body 4 -15.0000 -90.0000 3
+body 5 -15.0000 -90.0000 4
+body 6 -15.0000 -90.0000 5
+body 7 -15.0000 -90.0000 6
+body 8 -15.0000 -90.0000 7
+body 9 -15.0000 -90.0000 8
+body 10 -15.0000 -90.0000 9
+body 11 -15.0000 -90.0000 10
+body 12 -22.5000 -90.0000 11
+body 13 -30.0000 -90.0000 12
+body 14 -37.5000 -90.0000 13
+body 15 -45.0000 -90.0000 14
+body 16 -52.5000 -90.0000 15
+body 17 -60.0000 -90.0000 16
+body 18 -67.5000 -90.0000 17
+body 19 -75.0000 -90.0000 18
+body 20 -82.5000 -90.0000 19
+body 21 -90.0000 -90.0000 20
+body 22 45.0000 -30.0000 0

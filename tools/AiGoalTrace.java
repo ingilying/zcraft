@@ -1,13 +1,25 @@
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.control.Control;
 import net.minecraft.world.entity.ai.control.MoveControl;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.level.PathNavigationRegion;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.NodeEvaluator;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.level.pathfinder.PathFinder;
+import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.level.pathfinder.PathfindingContext;
+import net.minecraft.world.level.pathfinder.Target;
 import static net.minecraft.world.entity.ai.goal.Goal.Flag.*;
 
 // Run with the patched paper-server jar first on the class path.
@@ -116,6 +128,197 @@ public class AiGoalTrace {
         System.out.println("reducedTickDelay " + delays);
     }
 
+    static final class GridEvaluator extends NodeEvaluator {
+        final BlockPos start;
+        final Map<Long, Float> malusMap;
+        final boolean allowDiagonals;
+
+        GridEvaluator(BlockPos start, Map<Long, Float> malusMap, boolean allowDiagonals) {
+            this.start = start;
+            this.malusMap = malusMap;
+            this.allowDiagonals = allowDiagonals;
+        }
+
+        @Override
+        public void prepare(PathNavigationRegion level, Mob entity) {
+            this.nodes.clear();
+        }
+
+        @Override
+        public void done() {
+            this.nodes.clear();
+        }
+
+        @Override
+        public Node getStart() {
+            Node n = this.getNode(start.getX(), start.getY(), start.getZ());
+            n.type = PathType.WALKABLE;
+            n.costMalus = malusMap.getOrDefault(start.asLong(), 0.0F);
+            return n;
+        }
+
+        @Override
+        public Target getTarget(double x, double y, double z) {
+            return this.getTargetNodeAt(x, y, z);
+        }
+
+        private float cellMalus(int x, int y, int z) {
+            return malusMap.getOrDefault(BlockPos.asLong(x, y, z), 0.0F);
+        }
+
+        @Override
+        public int getNeighbors(Node[] out, Node pos) {
+            int count = 0;
+            int[][] cardinals = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+            boolean[] pass = new boolean[4];
+            for (int i = 0; i < 4; i++) {
+                int nx = pos.x + cardinals[i][0];
+                int nz = pos.z + cardinals[i][1];
+                float m = cellMalus(nx, pos.y, nz);
+                if (m >= 0.0F) {
+                    pass[i] = true;
+                    Node n = this.getNode(nx, pos.y, nz);
+                    n.type = m > 0.0F ? PathType.WATER : PathType.WALKABLE;
+                    n.costMalus = Math.max(n.costMalus, m);
+                    if (!n.closed) {
+                        out[count++] = n;
+                    }
+                }
+            }
+            if (allowDiagonals) {
+                for (int i = 0; i < 4; i++) {
+                    int j = (i + 1) % 4;
+                    if (pass[i] && pass[j]) {
+                        int nx = pos.x + cardinals[i][0] + cardinals[j][0];
+                        int nz = pos.z + cardinals[i][1] + cardinals[j][1];
+                        float m = cellMalus(nx, pos.y, nz);
+                        if (m >= 0.0F) {
+                            Node n = this.getNode(nx, pos.y, nz);
+                            n.type = m > 0.0F ? PathType.WATER : PathType.WALKABLE;
+                            n.costMalus = Math.max(n.costMalus, m);
+                            if (!n.closed) {
+                                out[count++] = n;
+                            }
+                        }
+                    }
+                }
+            }
+            return count;
+        }
+
+        @Override
+        public PathType getPathTypeOfMob(PathfindingContext ctx, int x, int y, int z, Mob mob) {
+            return cellMalus(x, y, z) < 0.0F ? PathType.BLOCKED : PathType.WALKABLE;
+        }
+
+        @Override
+        public PathType getPathType(PathfindingContext ctx, int x, int y, int z) {
+            return cellMalus(x, y, z) < 0.0F ? PathType.BLOCKED : PathType.WALKABLE;
+        }
+    }
+
+    static String formatPath(Path p) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < p.getNodeCount(); i++) {
+            if (i > 0) sb.append(';');
+            Node n = p.getNode(i);
+            sb.append(n.x).append(',').append(n.y).append(',').append(n.z);
+        }
+        return String.format(Locale.ROOT, "%b %.4f %s", p.canReach(), p.getDistToTarget(), sb);
+    }
+
+    static void navigation() {
+        // 1. All Paper PathType default malus values directly from compiled PathType enum.
+        for (PathType pt : PathType.values()) {
+            System.out.printf(Locale.ROOT, "pathtype %s %.1f%n", pt.name(), pt.getMalus());
+        }
+
+        // 2. Compiled Paper PathFinder scenarios: malus detour, reachRange=1, sealed partial, maxPathLength.
+        Map<Long, Float> hazardGrid = new HashMap<>();
+        for (int z = -1; z <= 3; z++) {
+            if (z >= 0 && z <= 2) {
+                hazardGrid.put(BlockPos.asLong(2, 0, z), 8.0F);
+            }
+        }
+        // Bound grid to x in -2..8, z in -3..5.
+        for (int x = -3; x <= 9; x++) {
+            hazardGrid.put(BlockPos.asLong(x, 0, -4), -1.0F);
+            hazardGrid.put(BlockPos.asLong(x, 0, 6), -1.0F);
+        }
+        for (int z = -4; z <= 6; z++) {
+            hazardGrid.put(BlockPos.asLong(-3, 0, z), -1.0F);
+            hazardGrid.put(BlockPos.asLong(9, 0, z), -1.0F);
+        }
+
+        PathFinder pfDetour = new PathFinder(new GridEvaluator(new BlockPos(0, 0, 1), hazardGrid, true), 256);
+        Path detour = pfDetour.findPath(null, null, Set.of(new BlockPos(4, 0, 1)), 16.0F, 0, 1.0F);
+        System.out.println("path detour " + formatPath(detour));
+
+        PathFinder pfReach1 = new PathFinder(new GridEvaluator(new BlockPos(0, 0, 1), hazardGrid, true), 256);
+        Path reach1 = pfReach1.findPath(null, null, Set.of(new BlockPos(4, 0, 1)), 16.0F, 1, 1.0F);
+        System.out.println("path reach1 " + formatPath(reach1));
+
+        Map<Long, Float> blockedGoalGrid = new HashMap<>(hazardGrid);
+        blockedGoalGrid.put(BlockPos.asLong(4, 0, 1), -1.0F);
+        PathFinder pfReach1Blocked = new PathFinder(new GridEvaluator(new BlockPos(0, 0, 1), blockedGoalGrid, true), 256);
+        Path reach1Blocked = pfReach1Blocked.findPath(null, null, Set.of(new BlockPos(4, 0, 1)), 16.0F, 1, 1.0F);
+        System.out.println("path reach1_blocked " + formatPath(reach1Blocked));
+
+        Map<Long, Float> sealedGrid = new HashMap<>();
+        for (int x = -1; x <= 3; x++) {
+            sealedGrid.put(BlockPos.asLong(x, 0, -1), -1.0F);
+            sealedGrid.put(BlockPos.asLong(x, 0, 3), -1.0F);
+        }
+        for (int z = -1; z <= 3; z++) {
+            sealedGrid.put(BlockPos.asLong(-1, 0, z), -1.0F);
+            sealedGrid.put(BlockPos.asLong(3, 0, z), -1.0F);
+        }
+        PathFinder pfPartial = new PathFinder(new GridEvaluator(new BlockPos(0, 0, 1), sealedGrid, true), 256);
+        Path partial = pfPartial.findPath(null, null, Set.of(new BlockPos(6, 0, 1)), 16.0F, 0, 1.0F);
+        System.out.println("path partial " + formatPath(partial));
+
+        Map<Long, Float> corridor = new HashMap<>();
+        for (int x = -1; x <= 21; x++) {
+            corridor.put(BlockPos.asLong(x, 0, -1), -1.0F);
+            corridor.put(BlockPos.asLong(x, 0, 1), -1.0F);
+        }
+        corridor.put(BlockPos.asLong(-1, 0, 0), -1.0F);
+        PathFinder pfLimit = new PathFinder(new GridEvaluator(new BlockPos(0, 0, 0), corridor, false), 256);
+        Path limit = pfLimit.findPath(null, null, Set.of(new BlockPos(20, 0, 0)), 5.0F, 0, 1.0F);
+        System.out.println("path limit " + formatPath(limit));
+
+        // 3. BodyRotationControl exact 22-tick alignment & movement snap trace using Paper's Mth.rotateIfNecessary.
+        float bodyYaw = 0.0F;
+        float headYaw = -90.0F;
+        float lastStableHead = 0.0F;
+        int headStableTime = 0;
+        for (int tick = 1; tick <= 22; tick++) {
+            boolean moving = tick == 22;
+            float yaw = moving ? 45.0F : 0.0F;
+            if (moving) {
+                bodyYaw = yaw;
+                headYaw = Mth.rotateIfNecessary(headYaw, bodyYaw, 75.0F);
+                lastStableHead = headYaw;
+                headStableTime = 0;
+            } else {
+                if (Math.abs(headYaw - lastStableHead) > 15.0F) {
+                    headStableTime = 0;
+                    lastStableHead = headYaw;
+                    bodyYaw = Mth.rotateIfNecessary(bodyYaw, headYaw, 75.0F);
+                } else {
+                    headStableTime++;
+                    if (headStableTime > 10) {
+                        int elapsed = headStableTime - 10;
+                        float frac = Mth.clamp(elapsed / 10.0F, 0.0F, 1.0F);
+                        float remaining = 75.0F * (1.0F - frac);
+                        bodyYaw = Mth.rotateIfNecessary(bodyYaw, headYaw, remaining);
+                    }
+                }
+            }
+            System.out.printf(Locale.ROOT, "body %d %.4f %.4f %d%n", tick, bodyYaw, headYaw, headStableTime);
+        }
+    }
+
     // Dispatch mirrors Mob.serverAiStep. The selectors and their callbacks run
     // in the patched Paper classes; no server or Minecraft world is created.
     static void paired(int id) {
@@ -211,6 +414,10 @@ public class AiGoalTrace {
         }
         if (args.length > 0 && args[0].equals("controls")) {
             controls();
+            return;
+        }
+        if (args.length > 0 && args[0].equals("navigation")) {
+            navigation();
             return;
         }
         var selector = new GoalSelector();
