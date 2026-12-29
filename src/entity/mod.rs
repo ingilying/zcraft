@@ -28,9 +28,10 @@ pub use ai::{
     SmoothSwimParams, TargetReachCache, find_path, paper_find_path,
 };
 pub use brain::{
-    Activity, BrainPositionTarget, BrainSchedule, BrainWalkTarget, GlobalPos, MemoryCodecKind,
-    MemoryModuleType, MemorySlot, MemoryStatus, MemoryValue, MobBrain, SensorInstance, SensorType,
-    mob_uses_brain,
+    Activity, BehaviorKind, BehaviorNode, BehaviorStatus, BrainExecutor, BrainPositionTarget,
+    BrainSchedule, BrainWalkTarget, GlobalPos, MemoryCodecKind, MemoryModuleType, MemorySlot,
+    MemoryStatus, MemoryValue, MobBrain, OrderPolicy, RunningPolicy, SensorInstance, SensorType,
+    TonguePhase, WeightedBehavior, mob_uses_brain, shuffle_weighted_behaviors,
 };
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,

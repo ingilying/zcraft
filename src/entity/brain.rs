@@ -4,7 +4,7 @@
 //! Kept in a dedicated ECS component ([`MobBrain`]) mounted only on Brain-driven species so
 //! non-Brain mobs incur zero overhead and `MobCore` stays compact (`<= 40` bytes).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -981,12 +981,532 @@ impl BrainSchedule {
     }
 }
 
+/// Paper `net.minecraft.world.entity.ai.behavior.Behavior.Status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehaviorStatus {
+    Stopped,
+    Running,
+}
+
+/// Paper `GateBehavior.OrderPolicy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderPolicy {
+    Ordered,
+    Shuffled,
+}
+
+/// Paper `GateBehavior.RunningPolicy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningPolicy {
+    RunOne,
+    TryAll,
+}
+
+/// Paper `ShootTongue.State`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TonguePhase {
+    MoveToTarget,
+    CatchAnimation,
+    EatAnimation,
+    Done,
+}
+
+/// Concrete reusable & species-specific Brain behaviors (`BehaviorControl`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BehaviorKind {
+    // Core / shared behaviors
+    Swim {
+        chance: f32,
+    },
+    AnimalPanic {
+        speed_multiplier: f32,
+    },
+    LookAtTargetSink,
+    MoveToTargetSink {
+        remaining_cooldown: i32,
+        last_target: Option<BlockPos>,
+        speed_modifier: f32,
+    },
+    CountDownCooldownTicks {
+        memory: MemoryModuleType,
+    },
+    StartAttacking {
+        only_when_not_breeding: bool,
+    },
+    StopAttackingIfTargetInvalid,
+    FollowTemptation {
+        speed_multiplier: f32,
+    },
+    SetEntityLookTargetSometimes {
+        max_dist: f32,
+        min_interval: i32,
+        max_interval: i32,
+        ticks_until_next: i32,
+    },
+    SetWalkTargetFromLookTarget {
+        speed_multiplier: f32,
+        close_enough: i32,
+    },
+    RandomStroll {
+        speed_multiplier: f32,
+        swim: bool,
+    },
+    TriggerIfOnGround,
+    TriggerIfInWater,
+    DoNothing,
+    UpdateActivityFromSchedule,
+    InteractWithDoor,
+    // Frog behaviors
+    FrogMakeLove,
+    ShootTongue {
+        phase: TonguePhase,
+        eat_timer: i32,
+        calc_path_counter: i32,
+    },
+    Croak {
+        croak_counter: i32,
+    },
+    TryFindLand {
+        range: i32,
+        speed_multiplier: f32,
+        next_start_tick: i64,
+    },
+    TryFindLandNearLiquid {
+        range: i32,
+        speed_multiplier: f32,
+        next_start_tick: i64,
+    },
+    TryLaySpawnOnFluidNearLand,
+    LongJumpToPreferredBlock {
+        min_cooldown: i32,
+        max_cooldown: i32,
+        max_height: i32,
+        max_width: i32,
+        speed_multiplier: f32,
+    },
+    LongJumpMidJump {
+        min_cooldown: i32,
+        max_cooldown: i32,
+    },
+    // Villager behaviors
+    VillagerPanicTrigger,
+    WorkAtPoi,
+    SleepInBed,
+    WakeUp,
+    SetWalkTargetFromBlockMemory {
+        memory: MemoryModuleType,
+        speed_multiplier: f32,
+        close_enough: i32,
+        too_far: i32,
+    },
+    StrollAroundPoi {
+        memory: MemoryModuleType,
+        speed_multiplier: f32,
+        max_dist: i32,
+    },
+    ValidateNearbyPoi {
+        memory: MemoryModuleType,
+    },
+    /// Probe/test behavior identified by numeric ID for deterministic trace replay.
+    Custom(u16),
+}
+
+/// Weighted child inside a [`BehaviorNode::Gate`] (`ShufflingList.WeightedEntry`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeightedBehavior {
+    pub weight: i32,
+    pub node: BehaviorNode,
+}
+
+/// Recursive Paper `BehaviorControl` tree (`Behavior`, `OneShot`, `GateBehavior` / `RunOne`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BehaviorNode {
+    Timed {
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        min_duration: i32,
+        max_duration: i32,
+        status: BehaviorStatus,
+        end_timestamp: i64,
+        kind: BehaviorKind,
+    },
+    OneShot {
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        status: BehaviorStatus,
+        kind: BehaviorKind,
+    },
+    Gate {
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        exit_erased_memories: Vec<MemoryModuleType>,
+        order_policy: OrderPolicy,
+        running_policy: RunningPolicy,
+        status: BehaviorStatus,
+        children: Vec<WeightedBehavior>,
+    },
+}
+
+impl BehaviorNode {
+    pub fn timed(
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        min_duration: i32,
+        max_duration: i32,
+        kind: BehaviorKind,
+    ) -> Self {
+        Self::Timed {
+            entry_condition,
+            min_duration,
+            max_duration: max_duration.max(min_duration),
+            status: BehaviorStatus::Stopped,
+            end_timestamp: 0,
+            kind,
+        }
+    }
+
+    pub fn one_shot(
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        kind: BehaviorKind,
+    ) -> Self {
+        Self::OneShot {
+            entry_condition,
+            status: BehaviorStatus::Stopped,
+            kind,
+        }
+    }
+
+    pub fn gate(
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        exit_erased_memories: Vec<MemoryModuleType>,
+        order_policy: OrderPolicy,
+        running_policy: RunningPolicy,
+        children: Vec<(BehaviorNode, i32)>,
+    ) -> Self {
+        Self::Gate {
+            entry_condition,
+            exit_erased_memories,
+            order_policy,
+            running_policy,
+            status: BehaviorStatus::Stopped,
+            children: children
+                .into_iter()
+                .map(|(node, weight)| WeightedBehavior {
+                    weight: weight.max(1),
+                    node,
+                })
+                .collect(),
+        }
+    }
+
+    /// Paper `RunOne`: shuffled `GateBehavior` with `RunningPolicy::RunOne`.
+    pub fn run_one(
+        entry_condition: Vec<(MemoryModuleType, MemoryStatus)>,
+        children: Vec<(BehaviorNode, i32)>,
+    ) -> Self {
+        Self::gate(
+            entry_condition,
+            Vec::new(),
+            OrderPolicy::Shuffled,
+            RunningPolicy::RunOne,
+            children,
+        )
+    }
+
+    pub fn status(&self) -> BehaviorStatus {
+        match self {
+            Self::Timed { status, .. }
+            | Self::OneShot { status, .. }
+            | Self::Gate { status, .. } => *status,
+        }
+    }
+
+    /// Collects all memory types required by this behavior and any nested gate children
+    /// (`BehaviorControl.getRequiredMemories()`).
+    pub fn collect_required_memories(&self, out: &mut Vec<MemoryModuleType>) {
+        match self {
+            Self::Timed {
+                entry_condition, ..
+            }
+            | Self::OneShot {
+                entry_condition, ..
+            } => {
+                for &(m, _) in entry_condition {
+                    out.push(m);
+                }
+            }
+            Self::Gate {
+                entry_condition,
+                exit_erased_memories,
+                children,
+                ..
+            } => {
+                for &(m, _) in entry_condition {
+                    out.push(m);
+                }
+                for &m in exit_erased_memories {
+                    out.push(m);
+                }
+                for child in children {
+                    child.node.collect_required_memories(out);
+                }
+            }
+        }
+    }
+
+    fn has_required_memories(
+        brain: &MobBrain,
+        entry_condition: &[(MemoryModuleType, MemoryStatus)],
+    ) -> bool {
+        entry_condition
+            .iter()
+            .all(|&(mem, status)| brain.check_memory(mem, status))
+    }
+
+    /// Paper `BehaviorControl.tryStart(level, body, timestamp)`.
+    pub fn try_start(
+        &mut self,
+        brain: &mut MobBrain,
+        game_time: i64,
+        rng: &mut LegacyRandomSource,
+        exec: &mut impl BrainExecutor,
+    ) -> bool {
+        match self {
+            Self::Timed {
+                entry_condition,
+                min_duration,
+                max_duration,
+                status,
+                end_timestamp,
+                kind,
+            } => {
+                if !Self::has_required_memories(brain, entry_condition) {
+                    return false;
+                }
+                if !exec.check_extra_start_conditions(brain, kind, game_time) {
+                    return false;
+                }
+                *status = BehaviorStatus::Running;
+                let span = (*max_duration - *min_duration + 1).max(1) as u32;
+                let duration = i64::from(*min_duration) + i64::from(rng.next_u32_bounded(span));
+                *end_timestamp = game_time + duration;
+                exec.start_behavior(brain, kind, game_time, rng);
+                true
+            }
+            Self::OneShot {
+                entry_condition,
+                status,
+                kind,
+            } => {
+                if !Self::has_required_memories(brain, entry_condition) {
+                    return false;
+                }
+                if exec.trigger_one_shot(brain, kind, game_time, rng) {
+                    *status = BehaviorStatus::Running;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Gate {
+                entry_condition,
+                order_policy,
+                running_policy,
+                status,
+                children,
+                ..
+            } => {
+                if !Self::has_required_memories(brain, entry_condition) {
+                    return false;
+                }
+                *status = BehaviorStatus::Running;
+                if *order_policy == OrderPolicy::Shuffled {
+                    shuffle_weighted_behaviors(children, rng);
+                }
+                match running_policy {
+                    RunningPolicy::RunOne => {
+                        for child in children.iter_mut() {
+                            if child.node.status() == BehaviorStatus::Stopped
+                                && child.node.try_start(brain, game_time, rng, exec)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    RunningPolicy::TryAll => {
+                        for child in children.iter_mut() {
+                            if child.node.status() == BehaviorStatus::Stopped {
+                                child.node.try_start(brain, game_time, rng, exec);
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Paper `BehaviorControl.tickOrStop(level, body, timestamp)`.
+    pub fn tick_or_stop(
+        &mut self,
+        brain: &mut MobBrain,
+        game_time: i64,
+        rng: &mut LegacyRandomSource,
+        exec: &mut impl BrainExecutor,
+    ) {
+        match self {
+            Self::Timed {
+                end_timestamp,
+                kind,
+                ..
+            } => {
+                let timed_out = game_time > *end_timestamp;
+                if !timed_out && exec.can_still_use(brain, kind, game_time) {
+                    exec.tick_behavior(brain, kind, game_time, rng);
+                } else {
+                    self.do_stop(brain, game_time, rng, exec);
+                }
+            }
+            Self::OneShot { .. } => {
+                self.do_stop(brain, game_time, rng, exec);
+            }
+            Self::Gate { children, .. } => {
+                for child in children.iter_mut() {
+                    if child.node.status() == BehaviorStatus::Running {
+                        child.node.tick_or_stop(brain, game_time, rng, exec);
+                    }
+                }
+                if children
+                    .iter()
+                    .all(|child| child.node.status() != BehaviorStatus::Running)
+                {
+                    self.do_stop(brain, game_time, rng, exec);
+                }
+            }
+        }
+    }
+
+    /// Paper `BehaviorControl.doStop(level, body, timestamp)`.
+    pub fn do_stop(
+        &mut self,
+        brain: &mut MobBrain,
+        game_time: i64,
+        rng: &mut LegacyRandomSource,
+        exec: &mut impl BrainExecutor,
+    ) {
+        match self {
+            Self::Timed { status, kind, .. } => {
+                *status = BehaviorStatus::Stopped;
+                exec.stop_behavior(brain, kind, game_time, rng);
+            }
+            Self::OneShot { status, .. } => {
+                *status = BehaviorStatus::Stopped;
+            }
+            Self::Gate {
+                status,
+                children,
+                exit_erased_memories,
+                ..
+            } => {
+                *status = BehaviorStatus::Stopped;
+                for child in children.iter_mut() {
+                    if child.node.status() == BehaviorStatus::Running {
+                        child.node.do_stop(brain, game_time, rng, exec);
+                    }
+                }
+                for &mem in exit_erased_memories.iter() {
+                    brain.erase_memory(mem);
+                }
+            }
+        }
+    }
+}
+
+/// Paper `ShufflingList.shuffle`: assigns `-random.powf(1.0 / weight)` and sorts ascending.
+pub fn shuffle_weighted_behaviors(entries: &mut [WeightedBehavior], rng: &mut LegacyRandomSource) {
+    let mut keys: Vec<(f64, usize)> = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| {
+            let r = rng.next_f32();
+            let k = -f64::from(r).powf(1.0 / f64::from(e.weight.max(1)));
+            (k, idx)
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut perm: Vec<usize> = keys.into_iter().map(|(_, idx)| idx).collect();
+    for i in 0..perm.len() {
+        while perm[i] != i {
+            let target = perm[i];
+            entries.swap(i, target);
+            perm.swap(i, target);
+        }
+    }
+}
+
+/// Host callbacks invoked during [`MobBrain::tick_with`] and [`MobBrain::stop_all`].
+pub trait BrainExecutor {
+    fn run_sensor(&mut self, brain: &mut MobBrain, sensor: SensorType, game_time: i64);
+
+    fn check_extra_start_conditions(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+    ) -> bool {
+        true
+    }
+
+    fn start_behavior(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+        _rng: &mut LegacyRandomSource,
+    ) {
+    }
+
+    fn can_still_use(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+    ) -> bool {
+        false
+    }
+
+    fn tick_behavior(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+        _rng: &mut LegacyRandomSource,
+    ) {
+    }
+
+    fn stop_behavior(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+        _rng: &mut LegacyRandomSource,
+    ) {
+    }
+
+    fn trigger_one_shot(
+        &mut self,
+        _brain: &mut MobBrain,
+        _kind: &mut BehaviorKind,
+        _game_time: i64,
+        _rng: &mut LegacyRandomSource,
+    ) -> bool {
+        false
+    }
+}
+
 /// ECS component holding a Brain-driven mob's registered typed memories, sensors, activities,
-/// and schedule state (`net.minecraft.world.entity.ai.Brain`).
+/// prioritized behavior tree, and schedule state (`net.minecraft.world.entity.ai.Brain`).
 #[derive(Debug, Clone)]
 pub struct MobBrain {
     pub memories: HashMap<MemoryModuleType, MemorySlot>,
     pub sensors: Vec<SensorInstance>,
+    pub behaviors: BTreeMap<i32, Vec<(Activity, Vec<BehaviorNode>)>>,
     pub schedule: Option<BrainSchedule>,
     pub core_activities: Vec<Activity>,
     pub active_activities: Vec<Activity>,
@@ -1001,6 +1521,7 @@ impl Default for MobBrain {
         Self {
             memories: HashMap::new(),
             sensors: Vec::new(),
+            behaviors: BTreeMap::new(),
             schedule: None,
             core_activities: vec![Activity::Core],
             active_activities: vec![Activity::Core, Activity::Idle],
@@ -1050,6 +1571,111 @@ impl MobBrain {
         if !erase_on_stop.is_empty() {
             self.activity_erase_on_stop.insert(activity, erase_on_stop);
         }
+    }
+
+    /// Paper `Brain.addActivity`: registers activity conditions, exit-erased memories, and
+    /// `(priority, BehaviorNode)` pairs while auto-registering all required memories.
+    pub fn add_activity_behaviors(
+        &mut self,
+        activity: Activity,
+        behaviors: Vec<(i32, BehaviorNode)>,
+        conditions: Vec<(MemoryModuleType, MemoryStatus)>,
+        erase_on_stop: Vec<MemoryModuleType>,
+    ) {
+        self.register_activity(activity, conditions, erase_on_stop);
+        let mut required = Vec::new();
+        for (priority, node) in behaviors {
+            required.clear();
+            node.collect_required_memories(&mut required);
+            for &mem in &required {
+                self.register_memory(mem);
+            }
+            let by_act = self.behaviors.entry(priority).or_default();
+            if let Some((_, list)) = by_act.iter_mut().find(|(a, _)| *a == activity) {
+                list.push(node);
+            } else {
+                by_act.push((activity, vec![node]));
+            }
+        }
+    }
+
+    /// Paper `Brain.tick`:
+    /// 1. `forgetOutdatedMemories`
+    /// 2. `tickSensors`
+    /// 3. `startEachNonRunningBehavior`
+    /// 4. `tickEachRunningBehavior`
+    pub fn tick_with(
+        &mut self,
+        game_time: i64,
+        rng: &mut LegacyRandomSource,
+        exec: &mut impl BrainExecutor,
+    ) {
+        self.forget_outdated_memories();
+
+        let mut due_sensors = Vec::new();
+        for sensor in &mut self.sensors {
+            if sensor.tick_due() {
+                due_sensors.push(sensor.kind);
+            }
+        }
+        for sensor_kind in due_sensors {
+            exec.run_sensor(self, sensor_kind, game_time);
+        }
+
+        let mut behaviors = std::mem::take(&mut self.behaviors);
+        // 3. startEachNonRunningBehavior (priority ascending, active activities only).
+        for by_activity in behaviors.values_mut() {
+            for (activity, nodes) in by_activity.iter_mut() {
+                if self.is_active(*activity) {
+                    for node in nodes.iter_mut() {
+                        if node.status() == BehaviorStatus::Stopped {
+                            node.try_start(self, game_time, rng, exec);
+                        }
+                    }
+                }
+            }
+        }
+        // 4. tickEachRunningBehavior (all currently running behaviors in priority order).
+        for by_activity in behaviors.values_mut() {
+            for (_, nodes) in by_activity.iter_mut() {
+                for node in nodes.iter_mut() {
+                    if node.status() == BehaviorStatus::Running {
+                        node.tick_or_stop(self, game_time, rng, exec);
+                    }
+                }
+            }
+        }
+        self.behaviors = behaviors;
+    }
+
+    /// Paper `Brain.stopAll(level, body)`.
+    pub fn stop_all(
+        &mut self,
+        game_time: i64,
+        rng: &mut LegacyRandomSource,
+        exec: &mut impl BrainExecutor,
+    ) {
+        let mut behaviors = std::mem::take(&mut self.behaviors);
+        for by_activity in behaviors.values_mut() {
+            for (_, nodes) in by_activity.iter_mut() {
+                for node in nodes.iter_mut() {
+                    if node.status() == BehaviorStatus::Running {
+                        node.do_stop(self, game_time, rng, exec);
+                    }
+                }
+            }
+        }
+        self.behaviors = behaviors;
+    }
+
+    /// Number of top-level behaviors currently in [`BehaviorStatus::Running`].
+    pub fn running_behavior_count(&self) -> usize {
+        self.behaviors
+            .values()
+            .flat_map(|by_act| by_act.iter())
+            .flat_map(|(_, nodes)| nodes.iter())
+            .filter(|n| n.status() == BehaviorStatus::Running)
+            .count()
     }
 
     /// Paper `Brain.checkMemory`: distinguishes unregistered (always `false`), registered empty
@@ -1328,24 +1954,315 @@ impl MobBrain {
                 ] {
                     brain.register_memory(mem);
                 }
-                brain.register_activity(Activity::Core, vec![], vec![]);
+                brain.add_activity_behaviors(
+                    Activity::Core,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::timed(vec![], 60, 60, BehaviorKind::Swim { chance: 0.8 }),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::one_shot(vec![], BehaviorKind::InteractWithDoor),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(MemoryModuleType::LookTarget, MemoryStatus::ValuePresent)],
+                                45,
+                                90,
+                                BehaviorKind::LookAtTargetSink,
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(vec![], 60, 60, BehaviorKind::VillagerPanicTrigger),
+                        ),
+                        (0, BehaviorNode::one_shot(vec![], BehaviorKind::WakeUp)),
+                        (
+                            0,
+                            BehaviorNode::one_shot(
+                                vec![(MemoryModuleType::JobSite, MemoryStatus::ValuePresent)],
+                                BehaviorKind::ValidateNearbyPoi {
+                                    memory: MemoryModuleType::JobSite,
+                                },
+                            ),
+                        ),
+                        (
+                            1,
+                            BehaviorNode::timed(
+                                vec![
+                                    (
+                                        MemoryModuleType::CantReachWalkTargetSince,
+                                        MemoryStatus::Registered,
+                                    ),
+                                    (MemoryModuleType::Path, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValuePresent),
+                                ],
+                                150,
+                                250,
+                                BehaviorKind::MoveToTargetSink {
+                                    remaining_cooldown: 0,
+                                    last_target: None,
+                                    speed_modifier: 0.5,
+                                },
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
                 if is_baby {
-                    brain.register_activity(Activity::Play, vec![], vec![]);
+                    brain.add_activity_behaviors(
+                        Activity::Play,
+                        vec![
+                            (
+                                5,
+                                BehaviorNode::run_one(
+                                    vec![(MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent)],
+                                    vec![
+                                        (
+                                            BehaviorNode::one_shot(
+                                                vec![(
+                                                    MemoryModuleType::WalkTarget,
+                                                    MemoryStatus::ValueAbsent,
+                                                )],
+                                                BehaviorKind::RandomStroll {
+                                                    speed_multiplier: 0.5,
+                                                    swim: false,
+                                                },
+                                            ),
+                                            1,
+                                        ),
+                                        (
+                                            BehaviorNode::timed(
+                                                vec![],
+                                                20,
+                                                40,
+                                                BehaviorKind::DoNothing,
+                                            ),
+                                            2,
+                                        ),
+                                    ],
+                                ),
+                            ),
+                            (
+                                99,
+                                BehaviorNode::one_shot(
+                                    vec![],
+                                    BehaviorKind::UpdateActivityFromSchedule,
+                                ),
+                            ),
+                        ],
+                        vec![],
+                        vec![],
+                    );
                 } else {
-                    brain.register_activity(
+                    brain.add_activity_behaviors(
                         Activity::Work,
+                        vec![
+                            (
+                                2,
+                                BehaviorNode::one_shot(
+                                    vec![
+                                        (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                        (MemoryModuleType::JobSite, MemoryStatus::ValuePresent),
+                                    ],
+                                    BehaviorKind::SetWalkTargetFromBlockMemory {
+                                        memory: MemoryModuleType::JobSite,
+                                        speed_multiplier: 0.5,
+                                        close_enough: 1,
+                                        too_far: 9,
+                                    },
+                                ),
+                            ),
+                            (
+                                5,
+                                BehaviorNode::run_one(
+                                    vec![],
+                                    vec![
+                                        (
+                                            BehaviorNode::timed(
+                                                vec![(
+                                                    MemoryModuleType::JobSite,
+                                                    MemoryStatus::ValuePresent,
+                                                )],
+                                                60,
+                                                60,
+                                                BehaviorKind::WorkAtPoi,
+                                            ),
+                                            7,
+                                        ),
+                                        (
+                                            BehaviorNode::one_shot(
+                                                vec![
+                                                    (
+                                                        MemoryModuleType::WalkTarget,
+                                                        MemoryStatus::ValueAbsent,
+                                                    ),
+                                                    (
+                                                        MemoryModuleType::JobSite,
+                                                        MemoryStatus::ValuePresent,
+                                                    ),
+                                                ],
+                                                BehaviorKind::StrollAroundPoi {
+                                                    memory: MemoryModuleType::JobSite,
+                                                    speed_multiplier: 0.4,
+                                                    max_dist: 4,
+                                                },
+                                            ),
+                                            2,
+                                        ),
+                                    ],
+                                ),
+                            ),
+                            (
+                                99,
+                                BehaviorNode::one_shot(
+                                    vec![],
+                                    BehaviorKind::UpdateActivityFromSchedule,
+                                ),
+                            ),
+                        ],
                         vec![(MemoryModuleType::JobSite, MemoryStatus::ValuePresent)],
                         vec![],
                     );
                 }
-                brain.register_activity(
+                brain.add_activity_behaviors(
                     Activity::Meet,
+                    vec![
+                        (
+                            2,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::MeetingPoint, MemoryStatus::ValuePresent),
+                                ],
+                                BehaviorKind::StrollAroundPoi {
+                                    memory: MemoryModuleType::MeetingPoint,
+                                    speed_multiplier: 0.4,
+                                    max_dist: 40,
+                                },
+                            ),
+                        ),
+                        (
+                            99,
+                            BehaviorNode::one_shot(
+                                vec![],
+                                BehaviorKind::UpdateActivityFromSchedule,
+                            ),
+                        ),
+                    ],
                     vec![(MemoryModuleType::MeetingPoint, MemoryStatus::ValuePresent)],
                     vec![],
                 );
-                brain.register_activity(Activity::Rest, vec![], vec![]);
-                brain.register_activity(Activity::Idle, vec![], vec![]);
-                brain.register_activity(Activity::Panic, vec![], vec![]);
+                brain.add_activity_behaviors(
+                    Activity::Rest,
+                    vec![
+                        (
+                            2,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::Home, MemoryStatus::ValuePresent),
+                                ],
+                                BehaviorKind::SetWalkTargetFromBlockMemory {
+                                    memory: MemoryModuleType::Home,
+                                    speed_multiplier: 0.5,
+                                    close_enough: 1,
+                                    too_far: 150,
+                                },
+                            ),
+                        ),
+                        (
+                            3,
+                            BehaviorNode::timed(
+                                vec![(MemoryModuleType::Home, MemoryStatus::ValuePresent)],
+                                60,
+                                60,
+                                BehaviorKind::SleepInBed,
+                            ),
+                        ),
+                        (
+                            99,
+                            BehaviorNode::one_shot(
+                                vec![],
+                                BehaviorKind::UpdateActivityFromSchedule,
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
+                brain.add_activity_behaviors(
+                    Activity::Idle,
+                    vec![
+                        (
+                            2,
+                            BehaviorNode::run_one(
+                                vec![(MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent)],
+                                vec![
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 0.5,
+                                                swim: false,
+                                            },
+                                        ),
+                                        2,
+                                    ),
+                                    (
+                                        BehaviorNode::timed(
+                                            vec![],
+                                            30,
+                                            60,
+                                            BehaviorKind::DoNothing,
+                                        ),
+                                        2,
+                                    ),
+                                ],
+                            ),
+                        ),
+                        (
+                            99,
+                            BehaviorNode::one_shot(
+                                vec![],
+                                BehaviorKind::UpdateActivityFromSchedule,
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
+                brain.add_activity_behaviors(
+                    Activity::Panic,
+                    vec![
+                        (
+                            1,
+                            BehaviorNode::timed(
+                                vec![],
+                                60,
+                                60,
+                                BehaviorKind::AnimalPanic {
+                                    speed_multiplier: 0.75,
+                                },
+                            ),
+                        ),
+                        (
+                            99,
+                            BehaviorNode::one_shot(
+                                vec![],
+                                BehaviorKind::UpdateActivityFromSchedule,
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
                 brain.register_activity(Activity::PreRaid, vec![], vec![]);
                 brain.register_activity(Activity::Raid, vec![], vec![]);
                 brain.register_activity(Activity::Hide, vec![], vec![]);
@@ -1383,34 +2300,524 @@ impl MobBrain {
                 ] {
                     brain.register_memory(mem);
                 }
-                // Paper FrogAi activities with exact entry conditions & exit-erased memories.
-                brain.register_activity(Activity::Core, vec![], vec![]);
-                brain.register_activity(
+                // Paper FrogAi.getActivities(): exact CORE, IDLE, SWIM, LAY_SPAWN, TONGUE, LONG_JUMP.
+                brain.add_activity_behaviors(
+                    Activity::Core,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![],
+                                100,
+                                120,
+                                BehaviorKind::AnimalPanic {
+                                    speed_multiplier: 2.0,
+                                },
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(MemoryModuleType::LookTarget, MemoryStatus::ValuePresent)],
+                                45,
+                                90,
+                                BehaviorKind::LookAtTargetSink,
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![
+                                    (
+                                        MemoryModuleType::CantReachWalkTargetSince,
+                                        MemoryStatus::Registered,
+                                    ),
+                                    (MemoryModuleType::Path, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValuePresent),
+                                ],
+                                150,
+                                250,
+                                BehaviorKind::MoveToTargetSink {
+                                    remaining_cooldown: 0,
+                                    last_target: None,
+                                    speed_modifier: 1.0,
+                                },
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(
+                                    MemoryModuleType::TemptationCooldownTicks,
+                                    MemoryStatus::ValuePresent,
+                                )],
+                                60,
+                                60,
+                                BehaviorKind::CountDownCooldownTicks {
+                                    memory: MemoryModuleType::TemptationCooldownTicks,
+                                },
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(
+                                    MemoryModuleType::LongJumpCooldownTicks,
+                                    MemoryStatus::ValuePresent,
+                                )],
+                                60,
+                                60,
+                                BehaviorKind::CountDownCooldownTicks {
+                                    memory: MemoryModuleType::LongJumpCooldownTicks,
+                                },
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
+                brain.add_activity_behaviors(
                     Activity::Idle,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::one_shot(
+                                vec![(MemoryModuleType::LookTarget, MemoryStatus::ValueAbsent)],
+                                BehaviorKind::SetEntityLookTargetSometimes {
+                                    max_dist: 6.0,
+                                    min_interval: 30,
+                                    max_interval: 60,
+                                    ticks_until_next: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(
+                                    MemoryModuleType::NearestVisibleLivingEntities,
+                                    MemoryStatus::ValuePresent,
+                                )],
+                                110,
+                                110,
+                                BehaviorKind::FrogMakeLove,
+                            ),
+                        ),
+                        (
+                            1,
+                            BehaviorNode::timed(
+                                vec![
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::Registered),
+                                    (
+                                        MemoryModuleType::TemptationCooldownTicks,
+                                        MemoryStatus::ValueAbsent,
+                                    ),
+                                    (MemoryModuleType::TemptingPlayer, MemoryStatus::ValuePresent),
+                                    (MemoryModuleType::IsPanicking, MemoryStatus::ValueAbsent),
+                                ],
+                                1000,
+                                1000,
+                                BehaviorKind::FollowTemptation {
+                                    speed_multiplier: 1.25,
+                                },
+                            ),
+                        ),
+                        (
+                            2,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (
+                                        MemoryModuleType::CantReachWalkTargetSince,
+                                        MemoryStatus::Registered,
+                                    ),
+                                ],
+                                BehaviorKind::StartAttacking {
+                                    only_when_not_breeding: true,
+                                },
+                            ),
+                        ),
+                        (
+                            3,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                ],
+                                BehaviorKind::TryFindLand {
+                                    range: 6,
+                                    speed_multiplier: 1.0,
+                                    next_start_tick: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            4,
+                            BehaviorNode::run_one(
+                                vec![(MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent)],
+                                vec![
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 1.0,
+                                                swim: false,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![
+                                                (
+                                                    MemoryModuleType::WalkTarget,
+                                                    MemoryStatus::ValueAbsent,
+                                                ),
+                                                (
+                                                    MemoryModuleType::LookTarget,
+                                                    MemoryStatus::ValuePresent,
+                                                ),
+                                            ],
+                                            BehaviorKind::SetWalkTargetFromLookTarget {
+                                                speed_multiplier: 1.0,
+                                                close_enough: 3,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::timed(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            100,
+                                            100,
+                                            BehaviorKind::Croak { croak_counter: 0 },
+                                        ),
+                                        3,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![],
+                                            BehaviorKind::TriggerIfOnGround,
+                                        ),
+                                        2,
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
                     vec![
                         (MemoryModuleType::LongJumpMidJump, MemoryStatus::ValueAbsent),
                         (MemoryModuleType::IsInWater, MemoryStatus::ValueAbsent),
                     ],
                     vec![],
                 );
-                brain.register_activity(
+                brain.add_activity_behaviors(
                     Activity::Swim,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::one_shot(
+                                vec![(MemoryModuleType::LookTarget, MemoryStatus::ValueAbsent)],
+                                BehaviorKind::SetEntityLookTargetSometimes {
+                                    max_dist: 6.0,
+                                    min_interval: 30,
+                                    max_interval: 60,
+                                    ticks_until_next: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            1,
+                            BehaviorNode::timed(
+                                vec![
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::Registered),
+                                    (
+                                        MemoryModuleType::TemptationCooldownTicks,
+                                        MemoryStatus::ValueAbsent,
+                                    ),
+                                    (MemoryModuleType::TemptingPlayer, MemoryStatus::ValuePresent),
+                                    (MemoryModuleType::IsPanicking, MemoryStatus::ValueAbsent),
+                                ],
+                                1000,
+                                1000,
+                                BehaviorKind::FollowTemptation {
+                                    speed_multiplier: 1.25,
+                                },
+                            ),
+                        ),
+                        (
+                            2,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (
+                                        MemoryModuleType::CantReachWalkTargetSince,
+                                        MemoryStatus::Registered,
+                                    ),
+                                ],
+                                BehaviorKind::StartAttacking {
+                                    only_when_not_breeding: true,
+                                },
+                            ),
+                        ),
+                        (
+                            3,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                ],
+                                BehaviorKind::TryFindLand {
+                                    range: 8,
+                                    speed_multiplier: 1.5,
+                                    next_start_tick: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            5,
+                            BehaviorNode::gate(
+                                vec![(MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent)],
+                                vec![],
+                                OrderPolicy::Ordered,
+                                RunningPolicy::TryAll,
+                                vec![
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 0.75,
+                                                swim: true,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 1.0,
+                                                swim: false,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![
+                                                (
+                                                    MemoryModuleType::WalkTarget,
+                                                    MemoryStatus::ValueAbsent,
+                                                ),
+                                                (
+                                                    MemoryModuleType::LookTarget,
+                                                    MemoryStatus::ValuePresent,
+                                                ),
+                                            ],
+                                            BehaviorKind::SetWalkTargetFromLookTarget {
+                                                speed_multiplier: 1.0,
+                                                close_enough: 3,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![],
+                                            BehaviorKind::TriggerIfInWater,
+                                        ),
+                                        5,
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
                     vec![
                         (MemoryModuleType::LongJumpMidJump, MemoryStatus::ValueAbsent),
                         (MemoryModuleType::IsInWater, MemoryStatus::ValuePresent),
                     ],
                     vec![],
                 );
-                brain.register_activity(
+                brain.add_activity_behaviors(
                     Activity::LaySpawn,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::one_shot(
+                                vec![(MemoryModuleType::LookTarget, MemoryStatus::ValueAbsent)],
+                                BehaviorKind::SetEntityLookTargetSometimes {
+                                    max_dist: 6.0,
+                                    min_interval: 30,
+                                    max_interval: 60,
+                                    ticks_until_next: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            1,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (
+                                        MemoryModuleType::CantReachWalkTargetSince,
+                                        MemoryStatus::Registered,
+                                    ),
+                                ],
+                                BehaviorKind::StartAttacking {
+                                    only_when_not_breeding: true,
+                                },
+                            ),
+                        ),
+                        (
+                            2,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                ],
+                                BehaviorKind::TryFindLandNearLiquid {
+                                    range: 8,
+                                    speed_multiplier: 1.0,
+                                    next_start_tick: 0,
+                                },
+                            ),
+                        ),
+                        (
+                            3,
+                            BehaviorNode::one_shot(
+                                vec![
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::IsPregnant, MemoryStatus::ValuePresent),
+                                ],
+                                BehaviorKind::TryLaySpawnOnFluidNearLand,
+                            ),
+                        ),
+                        (
+                            4,
+                            BehaviorNode::run_one(
+                                vec![],
+                                vec![
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 1.0,
+                                                swim: false,
+                                            },
+                                        ),
+                                        2,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![
+                                                (
+                                                    MemoryModuleType::WalkTarget,
+                                                    MemoryStatus::ValueAbsent,
+                                                ),
+                                                (
+                                                    MemoryModuleType::LookTarget,
+                                                    MemoryStatus::ValuePresent,
+                                                ),
+                                            ],
+                                            BehaviorKind::SetWalkTargetFromLookTarget {
+                                                speed_multiplier: 1.0,
+                                                close_enough: 3,
+                                            },
+                                        ),
+                                        1,
+                                    ),
+                                    (
+                                        BehaviorNode::timed(
+                                            vec![(
+                                                MemoryModuleType::WalkTarget,
+                                                MemoryStatus::ValueAbsent,
+                                            )],
+                                            100,
+                                            100,
+                                            BehaviorKind::Croak { croak_counter: 0 },
+                                        ),
+                                        2,
+                                    ),
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![],
+                                            BehaviorKind::TriggerIfOnGround,
+                                        ),
+                                        1,
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
                     vec![
                         (MemoryModuleType::LongJumpMidJump, MemoryStatus::ValueAbsent),
                         (MemoryModuleType::IsPregnant, MemoryStatus::ValuePresent),
                     ],
                     vec![],
                 );
-                brain.register_activity(
+                brain.add_activity_behaviors(
                     Activity::LongJump,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                    (
+                                        MemoryModuleType::LongJumpMidJump,
+                                        MemoryStatus::ValuePresent,
+                                    ),
+                                ],
+                                100,
+                                100,
+                                BehaviorKind::LongJumpMidJump {
+                                    min_cooldown: 100,
+                                    max_cooldown: 140,
+                                },
+                            ),
+                        ),
+                        (
+                            1,
+                            BehaviorNode::timed(
+                                vec![
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                    (
+                                        MemoryModuleType::LongJumpCooldownTicks,
+                                        MemoryStatus::ValueAbsent,
+                                    ),
+                                ],
+                                200,
+                                200,
+                                BehaviorKind::LongJumpToPreferredBlock {
+                                    min_cooldown: 100,
+                                    max_cooldown: 140,
+                                    max_height: 2,
+                                    max_width: 4,
+                                    speed_multiplier: 3.5714288,
+                                },
+                            ),
+                        ),
+                    ],
                     vec![
                         (MemoryModuleType::TemptingPlayer, MemoryStatus::ValueAbsent),
                         (MemoryModuleType::BreedTarget, MemoryStatus::ValueAbsent),
@@ -1422,8 +2829,35 @@ impl MobBrain {
                     ],
                     vec![],
                 );
-                brain.register_activity(
+                brain.add_activity_behaviors(
                     Activity::Tongue,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::one_shot(
+                                vec![(MemoryModuleType::AttackTarget, MemoryStatus::ValuePresent)],
+                                BehaviorKind::StopAttackingIfTargetInvalid,
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![
+                                    (MemoryModuleType::WalkTarget, MemoryStatus::ValueAbsent),
+                                    (MemoryModuleType::LookTarget, MemoryStatus::Registered),
+                                    (MemoryModuleType::AttackTarget, MemoryStatus::ValuePresent),
+                                    (MemoryModuleType::IsPanicking, MemoryStatus::ValueAbsent),
+                                ],
+                                100,
+                                100,
+                                BehaviorKind::ShootTongue {
+                                    phase: TonguePhase::Done,
+                                    eat_timer: 0,
+                                    calc_path_counter: 0,
+                                },
+                            ),
+                        ),
+                    ],
                     vec![(MemoryModuleType::AttackTarget, MemoryStatus::ValuePresent)],
                     vec![MemoryModuleType::AttackTarget],
                 );
@@ -1658,5 +3092,236 @@ mod tests {
         );
         brain.purge_invalid_entities(|_| false);
         assert!(!brain.has_memory_value(MemoryModuleType::NearestLivingEntities));
+    }
+
+    #[test]
+    fn brain_tick_order_timeout_one_shot_gate_and_exit_erasure_match_paper() {
+        struct TraceExec {
+            events: Vec<String>,
+            allow_ids: HashSet<u16>,
+            still_use_ids: HashSet<u16>,
+        }
+
+        impl BrainExecutor for TraceExec {
+            fn run_sensor(&mut self, brain: &mut MobBrain, sensor: SensorType, _game_time: i64) {
+                self.events.push(format!("sensor:{sensor:?}"));
+                if sensor == SensorType::Dummy {
+                    brain.set_memory(MemoryModuleType::IsPanicking, MemoryValue::Bool(true));
+                }
+            }
+
+            fn check_extra_start_conditions(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+            ) -> bool {
+                match *kind {
+                    BehaviorKind::Custom(id) => self.allow_ids.contains(&id),
+                    _ => true,
+                }
+            }
+
+            fn start_behavior(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+                _rng: &mut LegacyRandomSource,
+            ) {
+                if let BehaviorKind::Custom(id) = *kind {
+                    self.events.push(format!("+{id}"));
+                }
+            }
+
+            fn can_still_use(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+            ) -> bool {
+                match *kind {
+                    BehaviorKind::Custom(id) => self.still_use_ids.contains(&id),
+                    _ => false,
+                }
+            }
+
+            fn tick_behavior(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+                _rng: &mut LegacyRandomSource,
+            ) {
+                if let BehaviorKind::Custom(id) = *kind {
+                    self.events.push(format!("*{id}"));
+                }
+            }
+
+            fn stop_behavior(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+                _rng: &mut LegacyRandomSource,
+            ) {
+                if let BehaviorKind::Custom(id) = *kind {
+                    self.events.push(format!("-{id}"));
+                }
+            }
+
+            fn trigger_one_shot(
+                &mut self,
+                _brain: &mut MobBrain,
+                kind: &mut BehaviorKind,
+                _game_time: i64,
+                _rng: &mut LegacyRandomSource,
+            ) -> bool {
+                match *kind {
+                    BehaviorKind::Custom(id) if self.allow_ids.contains(&id) => {
+                        self.events.push(format!("!{id}"));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+
+        let mut brain = MobBrain::default();
+        brain.register_memory(MemoryModuleType::IsPanicking);
+        brain.register_memory(MemoryModuleType::AttackTarget);
+        brain.register_memory(MemoryModuleType::IsPregnant);
+        brain.add_sensor(SensorType::Dummy, None);
+
+        // Priority 0 Core timed behavior (duration=1 -> runs on t=1, t=2, times out on t=3).
+        brain.add_activity_behaviors(
+            Activity::Core,
+            vec![(
+                0,
+                BehaviorNode::timed(
+                    vec![(MemoryModuleType::IsPanicking, MemoryStatus::ValuePresent)],
+                    1,
+                    1,
+                    BehaviorKind::Custom(1),
+                ),
+            )],
+            vec![],
+            vec![],
+        );
+        // Priority 1 Idle gate (ORDERED, RUN_ONE, erases IsPregnant on exit): child 10 blocked, child 11 OneShot.
+        brain.add_activity_behaviors(
+            Activity::Idle,
+            vec![(
+                1,
+                BehaviorNode::gate(
+                    vec![],
+                    vec![MemoryModuleType::IsPregnant],
+                    OrderPolicy::Ordered,
+                    RunningPolicy::RunOne,
+                    vec![
+                        (BehaviorNode::one_shot(vec![], BehaviorKind::Custom(10)), 1),
+                        (BehaviorNode::one_shot(vec![], BehaviorKind::Custom(11)), 1),
+                    ],
+                ),
+            )],
+            vec![],
+            vec![],
+        );
+        // Tongue activity erases AttackTarget when stopped.
+        brain.add_activity_behaviors(
+            Activity::Tongue,
+            vec![],
+            vec![(MemoryModuleType::AttackTarget, MemoryStatus::ValuePresent)],
+            vec![MemoryModuleType::AttackTarget],
+        );
+        brain.set_memory_with_expiry(MemoryModuleType::AttackTarget, MemoryValue::Entity(42), 0);
+        brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
+
+        let mut exec = TraceExec {
+            events: Vec::new(),
+            allow_ids: [1, 11].into_iter().collect(),
+            still_use_ids: [1].into_iter().collect(),
+        };
+        let mut rng = LegacyRandomSource::new(7);
+
+        // Tick 1:
+        // 1. AttackTarget (ttl=0) expires.
+        // 2. Dummy sensor fires -> sets IsPanicking=true.
+        // 3. Start pass: Core(1) starts (+1), Gate starts -> skips 10, triggers OneShot 11 (!11).
+        // 4. Tick pass: Core(1) ticks (*1); Gate ticks OneShot 11 -> stops -> Gate stops and erases IsPregnant!
+        brain.tick_with(1, &mut rng, &mut exec);
+        assert!(!brain.has_memory_value(MemoryModuleType::AttackTarget));
+        assert!(!brain.has_memory_value(MemoryModuleType::IsPregnant));
+        assert_eq!(exec.events, vec!["sensor:Dummy", "+1", "!11", "*1"]);
+
+        // Tick 2 (end_timestamp=2 -> 2 > 2 is false): Core(1) still ticks; Gate triggers OneShot 11 again.
+        exec.events.clear();
+        brain.tick_with(2, &mut rng, &mut exec);
+        assert_eq!(exec.events, vec!["!11", "*1"]);
+
+        // Tick 3 (3 > 2 -> timed out!): Core(1) stops (-1) during tick pass.
+        exec.events.clear();
+        exec.allow_ids.remove(&11);
+        brain.tick_with(3, &mut rng, &mut exec);
+        assert_eq!(exec.events, vec!["-1"]);
+
+        // Activity switching: enter Tongue, then switch back to Idle -> AttackTarget erased!
+        brain.set_memory(MemoryModuleType::AttackTarget, MemoryValue::Entity(88));
+        brain.set_active_activity_to_first_valid(&[Activity::Tongue, Activity::Idle]);
+        assert!(brain.is_active(Activity::Tongue));
+        assert!(brain.is_active(Activity::Core));
+        assert!(brain.has_memory_value(MemoryModuleType::AttackTarget));
+
+        brain.set_active_activity(Activity::Idle);
+        assert!(brain.is_active(Activity::Idle));
+        assert!(!brain.is_active(Activity::Tongue));
+        assert!(!brain.has_memory_value(MemoryModuleType::AttackTarget));
+
+        // Weighted ShufflingList favors higher weight (10 vs 1) strongly over 200 draws.
+        let mut heavy_first = 0usize;
+        for _ in 0..200 {
+            let mut list = vec![
+                WeightedBehavior {
+                    weight: 1,
+                    node: BehaviorNode::one_shot(vec![], BehaviorKind::Custom(1)),
+                },
+                WeightedBehavior {
+                    weight: 10,
+                    node: BehaviorNode::one_shot(vec![], BehaviorKind::Custom(2)),
+                },
+            ];
+            shuffle_weighted_behaviors(&mut list, &mut rng);
+            if matches!(
+                list[0].node,
+                BehaviorNode::OneShot {
+                    kind: BehaviorKind::Custom(2),
+                    ..
+                }
+            ) {
+                heavy_first += 1;
+            }
+        }
+        assert!(
+            heavy_first > 150,
+            "weight 10 vs 1 should pick heavy child ~91% of the time: {heavy_first}/200"
+        );
+
+        // Schedule throttle (`SCHEDULE_UPDATE_DELAY = 20`).
+        let mut vbrain = MobBrain::for_species(MobKind::Villager, false, None).unwrap();
+        vbrain.set_memory(
+            MemoryModuleType::JobSite,
+            MemoryValue::GlobalPos(GlobalPos::new(
+                "minecraft:overworld",
+                BlockPos::new(1, 64, 1),
+            )),
+        );
+        vbrain.update_activity_from_schedule(2_500, 100);
+        assert_eq!(vbrain.active_non_core_activity(), Some(Activity::Work));
+        // Only 20 ticks later (120 - 100 == 20, not > 20): does NOT switch yet.
+        vbrain.update_activity_from_schedule(13_000, 120);
+        assert_eq!(vbrain.active_non_core_activity(), Some(Activity::Work));
+        // 21 ticks later (121 - 100 > 20): switches to Rest!
+        vbrain.update_activity_from_schedule(13_000, 121);
+        assert_eq!(vbrain.active_non_core_activity(), Some(Activity::Rest));
     }
 }
