@@ -1,6 +1,6 @@
 # 生物 AI 全量对齐计划
 
-目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已开始 A0 与 A1 的模块对照，物种级专服验证尚未开始。
+目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已完成 A1 与 A2 的公共模块对照与回归，物种级专服验证尚未开始。
 
 [逐种验收表](AI_MOB_MATRIX.md) 给出每种生物的源码、当前入口、批次和重点场景。生物主动行为涉及的方块、物品、战斗、载具、村庄、袭击、Boss 战、存档和客户端表现均在范围内。依赖机制缺失时在对应批次补齐。插件 API 二进制兼容和第三方自定义 AI 单独规划。影响 AI 的 Paper 配置分支须记录默认值、差异及开关测试。
 
@@ -75,6 +75,14 @@
   - [EntityActivationConfig](../src/server/config.rs#L47)（Paper 默认值：`monsters=32`、`animals=32`、`raiders=64`、`villagers=32`、`water=16`、`flying_monsters=32`、`misc=16`、`items=16`、`ignore_spectators=false`、`tick_inactive_villagers=true`；末影龙、凋灵、投射物/载具/方块实体类与范围 `0` 恒激活；差异：`items` 保留独立字段，默认同 `misc=16`）。[EAR 分类与旁观开关单测](../src/server/level/activation.rs#L555) 与 [非激活村民开关回归](../tests/phase6_smoke.rs#L3632) 覆盖默认与非默认路径。
 - [x] 复现命令：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --test phase6_smoke`（70 通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH cargo test --test paper_module_behavior`（6 通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH python3 tools/check_ai_parity.py`（90 物种注册表、801 行清单及 5 份 Paper 26.3 JAR 轨迹全通过）。
 
+### A2 进度与复现
+
+- [x] Paper `PathFinder` A* 与基础控制器。[paper_find_path](../src/entity/ai.rs#L2770) 实现索引最小堆 `BinaryHeap`、欧氏 `f32` 代价、`FUDGING = 1.5`、`walkedDistance < maxPathLength` 严格上界、`reachRange` 曼哈顿到达判定、不可达时的最近节点部分路径与 `PaperPath::entity_pos_at_node` 体型中心对齐；同时在 [src/entity/ai.rs](../src/entity/ai.rs#L1900) 实现 `FlyingMoveControl`、`SmoothSwimmingMoveControl`、`SmoothSwimmingLookControl` 与 `BodyRotationControl`（10 刻静置等待 + 10 刻线性转体 + 移动瞬间对齐），保持 `MobCore <= 40B`。
+- [x] 27 种 `PathType`、4 类 `NodeEvaluator` 与 5 类 `PathNavigation`。[src/world/path_type.rs](../src/world/path_type.rs) 对齐全部 27 个 `PathType` 常量、默认 malus、切角与部分碰撞规则；[src/server/level/navigation.rs](../src/server/level/navigation.rs) 实现 `WalkNodeEvaluator`（水平四向 + 顺时针斜向、3×3×3 邻格危险检查、`STICKY_HONEY` 禁跳、`BIG_MOBS_CLOSE_TO_DANGER` 封顶、宽体 AABB 与落差）、`SwimNodeEvaluator`（6 向 + 4 水平斜向、海豚 `BREACH` 跃出水面）、`AmphibiousNodeEvaluator`（`WATER=0`/`WALKABLE=6`/`WATER_BORDER=4` + 垂直水邻格 + 浅水偏好）、`FlyNodeEvaluator`（26 邻格逐面/棱检查与 `+1` 贴地罚分）、全部 7 个 Paper `setRequiredPathLength` 物种覆写（`Bee`/`Allay`/`Villager`/`CopperGolem`/`HappyGhast`=48、`Llama`/`TraderLlama`=40、`Fox`=32）、`trimPath`（炼药锅 `y+1` 与骷髅系白天 `avoidSun` 截断）、方块变更触发的 `shouldRecomputePath` 与 20 刻延迟重算、连续失败 10 次后 40 刻退避、`effective_speed` 卡住超时、`WallClimberNavigation` 沿墙直爬，以及寻路不触发未加载区块加载（[单测](../src/server/level/navigation.rs#L1560)与[集成回归](../tests/phase6_smoke.rs#L3766)）。
+- [x] 运动与物种控制器接入 [mob_physics](../src/server/level/mob_physics.rs) 及地形轨迹回归。`mob_ai` 第六阶段按物种分派 `FlyingMoveControl`、`SmoothSwimmingMoveControl`/`SmoothSwimmingLookControl` 与标准 `MoveControl`/`LookControl`（传入 `body_yaw`）；`mob_physics` 接入物种 `maxUpStep`（铁傀儡/马/劫掠兽等 `1.0`、其余 `0.6`）、`BodyRotationControl`、`no_gravity` 悬停、`travelInWater` 单位方向推进与蜘蛛 `0.2`/刻爬墙速度；[地形轨迹回归](../tests/phase6_smoke.rs#L3940) 在同图核对路径节点、输入、速度、位置与到达刻，覆盖半砖与 1 格铁傀儡迈步、窄木门开关穿越、动态堵路重算、浮冰与石头跑道加速差异、蜘蛛 3 格竖墙攀爬、溺尸水陆边界上岸、烈焰人绕飞实心柱、海豚平滑游动浮力与猪身头对齐。
+- [x] AI 预算防过期与跨维度公平调度。[WorkQueue](../src/server/level/ai_budget.rs) 新增按维度 FIFO 分桶的轮转（round-robin）排位与按目标键 `request_key` 校验：目标在排队期间失效或切换时立即丢弃陈旧请求并计入 `AiWork::paths_dropped_stale`，避免执行过期寻路；单测与 [集成测试](../tests/phase6_smoke.rs#L4341) 分别验证 `AiBudget::default()` 与 `AiBudget::UNLIMITED` 在常规密度下路径/位置/到达刻完全一致、耗尽预算时的过期丢弃以及 12 只主世界僵尸不会饿死下界僵尸。
+- [x] Paper 26.3 JAR 导航探针与全量复现。[AiGoalTrace.java](../tools/AiGoalTrace.java) 新增 `navigation` 子命令直接调用带补丁 Paper 26.3 JAR 的 `PathType`、`PathFinder`、`BinaryHeap`、`Path` 与 `Mth.rotateIfNecessary`，生成 54 行 [navigation.txt](../tests/fixtures/ai/navigation.txt)（27 个 `PathType` malus、5 组 `PathFinder` 绕行/`reachRange`/部分路径/`maxPathLength` 场景与 22 刻 `BodyRotationControl`），由 `navigation_and_pathfinder_replay_patched_paper` 与 `tools/check_ai_parity.py` 逐行核对。复现命令：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --lib -- --skip server::connection::tests`（361 通过）、`cargo test --test phase6_smoke`（81 通过）、`cargo test --test physics_p4`（21 通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH cargo test --test paper_module_behavior`（全通过）、`PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH python3 tools/check_ai_parity.py`（6 份 Paper JAR 轨迹全通过）。
+
 ### A0 进度与复现
 
 - [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 224 近似、575 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
@@ -96,9 +104,9 @@
 
 ### A2　导航与运动
 
-- [ ] 逐项核 PathFinder、Walk/Swim/Amphibious/FlyNodeEvaluator、Ground/WaterBound/Amphibious/Flying/WallClimber 导航。覆盖起终点、邻居顺序、代价、部分路径、路径裁剪、重算、卡住超时、门与日照、体型、落差和未加载区块。
-- [ ] 把移动、跳跃、头身朝向和物种专用控制接入 [mob_physics](../src/server/level/mob_physics.rs)。在同一地图比较路径节点、输入、速度、位置与到达刻。覆盖台阶、窄门、动态堵路、冰、墙、水陆边界和飞行障碍，衔接[物理计划](PHYSICS_PARITY_PLAN.md)。
-- [ ] 分别测试无预算干扰和 [AI 预算](../src/server/level/ai_budget.rs) 耗尽。排队期间目标改变要丢弃过期请求，禁止跨维度饥饿。默认配置若改变可观察行为，须修正后验收。
+- [x] 逐项核 PathFinder、Walk/Swim/Amphibious/FlyNodeEvaluator、Ground/WaterBound/Amphibious/Flying/WallClimber 导航。覆盖起终点、邻居顺序、代价、部分路径、路径裁剪、重算、卡住超时、门与日照、体型、落差和未加载区块。
+- [x] 把移动、跳跃、头身朝向和物种专用控制接入 [mob_physics](../src/server/level/mob_physics.rs)。在同一地图比较路径节点、输入、速度、位置与到达刻。覆盖台阶、窄门、动态堵路、冰、墙、水陆边界和飞行障碍，衔接[物理计划](PHYSICS_PARITY_PLAN.md)。
+- [x] 分别测试无预算干扰和 [AI 预算](../src/server/level/ai_budget.rs) 耗尽。排队期间目标改变要丢弃过期请求，禁止跨维度饥饿。默认配置若改变可观察行为，须修正后验收。
 
 ### A3　Brain 与共享行为
 
