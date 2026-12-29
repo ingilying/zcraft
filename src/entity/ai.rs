@@ -1886,6 +1886,152 @@ impl MoveControl {
             MoveOperation::Wait => Vec3::ZERO,
         }
     }
+
+    /// Paper `FlyingMoveControl.tick`: 3D steering with independent ground/flying speed,
+    /// pitch rotation capped by `max_turn`, and `no_gravity` management.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_flying(
+        &mut self,
+        pos: Vec3,
+        on_ground: bool,
+        ground_speed: f64,
+        flying_speed: f64,
+        max_turn: f32,
+        hovers_in_place: bool,
+        yaw: &mut f32,
+        pitch: &mut f32,
+        no_gravity: &mut bool,
+    ) -> Vec3 {
+        if self.operation == MoveOperation::MoveTo {
+            self.operation = MoveOperation::Wait;
+            *no_gravity = true;
+            let xd = self.wanted.x - pos.x;
+            let yd = self.wanted.y - pos.y;
+            let zd = self.wanted.z - pos.z;
+            let dd = xd * xd + yd * yd + zd * zd;
+            if dd < Self::MIN_SPEED_SQR {
+                return Vec3::ZERO;
+            }
+            let y_rot_d = zd.atan2(xd).to_degrees() as f32 - 90.0;
+            *yaw = rotlerp(*yaw, y_rot_d, Self::MAX_TURN);
+            let speed = self.speed_modifier
+                * if on_ground {
+                    ground_speed
+                } else {
+                    flying_speed
+                };
+            let sd = xd.hypot(zd);
+            if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+                let x_rot_d = -(yd.atan2(sd).to_degrees() as f32);
+                *pitch = rotlerp(*pitch, x_rot_d, max_turn);
+            }
+            let dist = dd.sqrt();
+            Vec3::new(xd / dist * speed, yd / dist * speed, zd / dist * speed)
+        } else {
+            if !hovers_in_place {
+                *no_gravity = false;
+            }
+            Vec3::ZERO
+        }
+    }
+
+    /// Paper `SmoothSwimmingMoveControl.tick`: smooth yaw/pitch aquatic steering with
+    /// optional water buoyancy drift (`+0.005` Y/tick) and out-of-water turning slowdown.
+    /// Returns `(desired_velocity, buoyancy_dy)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_smooth_swimming(
+        &mut self,
+        pos: Vec3,
+        in_water: bool,
+        nav_done: bool,
+        base_speed: f64,
+        params: SmoothSwimParams,
+        yaw: &mut f32,
+        body_yaw: &mut f32,
+        head_yaw: &mut f32,
+        pitch: &mut f32,
+    ) -> (Vec3, f64) {
+        let buoyancy_dy = if params.apply_gravity && in_water {
+            0.005
+        } else {
+            0.0
+        };
+        if self.operation != MoveOperation::MoveTo || nav_done {
+            return (Vec3::ZERO, buoyancy_dy);
+        }
+        let xd = self.wanted.x - pos.x;
+        let yd = self.wanted.y - pos.y;
+        let zd = self.wanted.z - pos.z;
+        let dd = xd * xd + yd * yd + zd * zd;
+        if dd < Self::MIN_SPEED_SQR {
+            return (Vec3::ZERO, buoyancy_dy);
+        }
+        let y_rot_d = zd.atan2(xd).to_degrees() as f32 - 90.0;
+        *yaw = rotlerp(*yaw, y_rot_d, params.max_turn_y);
+        *body_yaw = *yaw;
+        *head_yaw = *yaw;
+        let speed = self.speed_modifier * base_speed;
+        if in_water {
+            let sd = xd.hypot(zd);
+            if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+                let raw_x_rot = -(yd.atan2(sd).to_degrees() as f32);
+                let clamped_x_rot =
+                    wrap_degrees(raw_x_rot).clamp(-params.max_turn_x, params.max_turn_x);
+                *pitch = rotate_towards(*pitch, clamped_x_rot, 5.0);
+            }
+            let pitch_rad = f64::from(*pitch).to_radians();
+            let yaw_rad = f64::from(*yaw).to_radians();
+            let horiz_speed = pitch_rad.cos() * speed * f64::from(params.in_water_speed_modifier);
+            let vert_speed = -pitch_rad.sin() * speed * f64::from(params.in_water_speed_modifier);
+            (
+                Vec3::new(
+                    -yaw_rad.sin() * horiz_speed,
+                    vert_speed,
+                    yaw_rad.cos() * horiz_speed,
+                ),
+                buoyancy_dy,
+            )
+        } else {
+            let left_to_turn = wrap_degrees(*yaw - y_rot_d).abs();
+            let turn_factor = 1.0 - ((left_to_turn - 10.0) / 50.0).clamp(0.0, 1.0);
+            let effective = speed * f64::from(params.outside_water_speed_modifier * turn_factor);
+            let yaw_rad = f64::from(*yaw).to_radians();
+            (
+                Vec3::new(-yaw_rad.sin() * effective, 0.0, yaw_rad.cos() * effective),
+                buoyancy_dy,
+            )
+        }
+    }
+}
+
+/// Configuration for Paper `SmoothSwimmingMoveControl`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothSwimParams {
+    pub max_turn_x: f32,
+    pub max_turn_y: f32,
+    pub in_water_speed_modifier: f32,
+    pub outside_water_speed_modifier: f32,
+    pub apply_gravity: bool,
+}
+
+impl SmoothSwimParams {
+    /// Paper `Dolphin` smooth swimming parameters `(85, 10, 0.02, 0.1, true)`.
+    pub const DOLPHIN: Self = Self {
+        max_turn_x: 85.0,
+        max_turn_y: 10.0,
+        in_water_speed_modifier: 1.0,
+        outside_water_speed_modifier: 0.1,
+        apply_gravity: true,
+    };
+
+    /// Paper `Axolotl` smooth swimming parameters `(85, 10, 0.1, 0.5, false)`.
+    pub const AXOLOTL: Self = Self {
+        max_turn_x: 85.0,
+        max_turn_y: 10.0,
+        in_water_speed_modifier: 1.0,
+        outside_water_speed_modifier: 0.5,
+        apply_gravity: false,
+    };
 }
 
 /// Paper `net.minecraft.world.entity.ai.control.LookControl`.
@@ -1974,6 +2120,94 @@ impl LookControl {
             *head_yaw = rotate_if_necessary(*head_yaw, body_yaw, max_head_y_rot);
         }
     }
+
+    /// Paper `SmoothSwimmingLookControl.tick`: applies `+20°` yaw and `+10°` pitch tilt while
+    /// looking, decays pitch at `5°/tick` when idle, and turns `body_yaw` by `±4°/tick` once
+    /// head yaw exceeds `max_y_rot_from_center`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_smooth_swimming(
+        &mut self,
+        mob_pos: Vec3,
+        mob_eye_y: f64,
+        nav_done: bool,
+        max_y_rot_from_center: f32,
+        body_yaw: &mut f32,
+        head_yaw: &mut f32,
+        pitch: &mut f32,
+    ) {
+        if self.look_at_cooldown > 0 {
+            self.look_at_cooldown -= 1;
+            let xd = self.wanted.x - mob_pos.x;
+            let yd = self.wanted.y - mob_eye_y;
+            let zd = self.wanted.z - mob_pos.z;
+            let sd = xd.hypot(zd);
+            if zd.abs() > 1.0e-5 || xd.abs() > 1.0e-5 {
+                let y_rot_d = zd.atan2(xd).to_degrees() as f32 - 90.0;
+                *head_yaw = rotate_towards(*head_yaw, y_rot_d + 20.0, self.y_max_rot_speed);
+            }
+            if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+                let x_rot_d = -(yd.atan2(sd).to_degrees() as f32);
+                *pitch = rotate_towards(*pitch, x_rot_d + 10.0, self.x_max_rot_angle);
+            }
+        } else {
+            if nav_done {
+                *pitch = rotate_towards(*pitch, 0.0, 5.0);
+            }
+            *head_yaw = rotate_towards(*head_yaw, *body_yaw, self.y_max_rot_speed);
+        }
+        let head_diff = wrap_degrees(*head_yaw - *body_yaw);
+        if head_diff < -max_y_rot_from_center {
+            *body_yaw -= 4.0;
+        } else if head_diff > max_y_rot_from_center {
+            *body_yaw += 4.0;
+        }
+    }
+}
+
+/// Paper `net.minecraft.world.entity.ai.control.BodyRotationControl`: couples `yBodyRot` to
+/// movement direction and gradually turns the body to face the head after 10 stationary ticks.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BodyRotationControl {
+    pub head_stable_time: u16,
+    pub last_stable_head_yaw: f32,
+}
+
+impl BodyRotationControl {
+    const HEAD_STABLE_ANGLE: f32 = 15.0;
+    const DELAY_UNTIL_FACING_FORWARD: u16 = 10;
+    const FACE_FORWARD_TICKS: f32 = 10.0;
+
+    pub fn tick(
+        &mut self,
+        moved_dist_sq: f64,
+        carrying_mob_passenger: bool,
+        yaw: f32,
+        body_yaw: &mut f32,
+        head_yaw: &mut f32,
+        max_head_y_rot: f32,
+    ) {
+        if moved_dist_sq > MoveControl::MIN_SPEED_SQR {
+            *body_yaw = yaw;
+            *head_yaw = rotate_if_necessary(*head_yaw, *body_yaw, max_head_y_rot);
+            self.last_stable_head_yaw = *head_yaw;
+            self.head_stable_time = 0;
+        } else if !carrying_mob_passenger {
+            if (*head_yaw - self.last_stable_head_yaw).abs() > Self::HEAD_STABLE_ANGLE {
+                self.head_stable_time = 0;
+                self.last_stable_head_yaw = *head_yaw;
+                *body_yaw = rotate_if_necessary(*body_yaw, *head_yaw, max_head_y_rot);
+            } else {
+                self.head_stable_time = self.head_stable_time.saturating_add(1);
+                if self.head_stable_time > Self::DELAY_UNTIL_FACING_FORWARD {
+                    let elapsed =
+                        f32::from(self.head_stable_time - Self::DELAY_UNTIL_FACING_FORWARD);
+                    let fraction = (elapsed / Self::FACE_FORWARD_TICKS).clamp(0.0, 1.0);
+                    let remaining = max_head_y_rot * (1.0 - fraction);
+                    *body_yaw = rotate_if_necessary(*body_yaw, *head_yaw, remaining);
+                }
+            }
+        }
+    }
 }
 
 /// Paper `net.minecraft.world.entity.ai.control.JumpControl`.
@@ -1996,14 +2230,20 @@ impl JumpControl {
     }
 }
 
-/// Combined movement, look, and jump controllers mounted on every mob (`Mob.{move,look,jump}Control`).
+/// Combined movement, look, jump, and body-rotation controllers mounted on every mob
+/// (`Mob.{move,look,jump,bodyRotation}Control`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MobControls {
     pub move_control: MoveControl,
     pub look_control: LookControl,
     pub jump_control: JumpControl,
+    pub body_control: BodyRotationControl,
+    /// Independent body yaw (`LivingEntity.yBodyRot`).
+    pub body_yaw: f32,
     /// Independent head yaw (`LivingEntity.yHeadRot`), synced via `PLAY_CB_ROTATE_HEAD`.
     pub head_yaw: f32,
+    /// Set by `FlyingMoveControl` while actively steering in flight.
+    pub no_gravity: bool,
 }
 
 impl MobControls {
@@ -2325,6 +2565,402 @@ where
         |_, pos| node_cost(pos),
         |_, pos, out| neighbors(pos, out),
     )
+}
+
+/// Paper `PathFinder.FUDGING` heuristic multiplier (`1.5F`).
+pub const PAPER_PATH_FUDGING: f32 = 1.5;
+
+/// Single node in a reconstructed Paper `Path`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaperPathNode {
+    pub pos: BlockPos,
+    pub path_type: u8,
+    pub cost_malus: f32,
+}
+
+/// Reconstructed Paper `Path` including start node, target position, and `reached` flag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaperPath {
+    pub nodes: Vec<PaperPathNode>,
+    pub target: BlockPos,
+    pub reached: bool,
+    pub dist_to_target: f32,
+}
+
+impl PaperPath {
+    /// Paper `Path.getEntityPosAtNode(entity, index)`: aligns mobs with `bb_width >= 1.0` to
+    /// integer grid corners (`+1.0`) and narrow mobs (`bb_width < 1.0`) to block centers (`+0.5`).
+    pub fn entity_pos_at_node(bb_width: f64, pos: BlockPos) -> Vec3 {
+        let offset = ((bb_width + 1.0).floor() as i32) as f64 * 0.5;
+        Vec3::new(
+            f64::from(pos.x) + offset,
+            f64::from(pos.y),
+            f64::from(pos.z) + offset,
+        )
+    }
+
+    pub fn end_pos(&self) -> Option<BlockPos> {
+        self.nodes.last().map(|n| n.pos)
+    }
+}
+
+/// Candidate neighbor emitted by a `NodeEvaluator` during Paper A* expansion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaperNeighbor {
+    pub pos: BlockPos,
+    pub path_type: u8,
+    pub cost_malus: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PaperArenaNode {
+    pos: BlockPos,
+    path_type: u8,
+    cost_malus: f32,
+    g: f32,
+    h: f32,
+    f: f32,
+    walked_distance: f32,
+    came_from: u32,
+    heap_idx: i32,
+    closed: bool,
+}
+
+/// Paper `net.minecraft.world.level.pathfinder.BinaryHeap` indexed min-heap over arena node IDs.
+#[derive(Default)]
+struct PaperBinaryHeap {
+    heap: Vec<u32>,
+}
+
+impl PaperBinaryHeap {
+    fn clear(&mut self) {
+        self.heap.clear();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+
+    fn insert(&mut self, node_id: u32, nodes: &mut [PaperArenaNode]) {
+        let idx = self.heap.len();
+        self.heap.push(node_id);
+        nodes[node_id as usize].heap_idx = idx as i32;
+        self.up_heap(idx, nodes);
+    }
+
+    fn pop(&mut self, nodes: &mut [PaperArenaNode]) -> u32 {
+        let popped = self.heap[0];
+        let last = self.heap.pop().unwrap();
+        if !self.heap.is_empty() {
+            self.heap[0] = last;
+            nodes[last as usize].heap_idx = 0;
+            self.down_heap(0, nodes);
+        }
+        nodes[popped as usize].heap_idx = -1;
+        popped
+    }
+
+    fn change_cost(&mut self, node_id: u32, new_cost: f32, nodes: &mut [PaperArenaNode]) {
+        let old_cost = nodes[node_id as usize].f;
+        let idx = nodes[node_id as usize].heap_idx as usize;
+        nodes[node_id as usize].f = new_cost;
+        if new_cost < old_cost {
+            self.up_heap(idx, nodes);
+        } else {
+            self.down_heap(idx, nodes);
+        }
+    }
+
+    fn up_heap(&mut self, mut idx: usize, nodes: &mut [PaperArenaNode]) {
+        let node_id = self.heap[idx];
+        let cost = nodes[node_id as usize].f;
+        while idx > 0 {
+            let parent_idx = (idx - 1) >> 1;
+            let parent_id = self.heap[parent_idx];
+            if cost >= nodes[parent_id as usize].f {
+                break;
+            }
+            self.heap[idx] = parent_id;
+            nodes[parent_id as usize].heap_idx = idx as i32;
+            idx = parent_idx;
+        }
+        self.heap[idx] = node_id;
+        nodes[node_id as usize].heap_idx = idx as i32;
+    }
+
+    fn down_heap(&mut self, mut idx: usize, nodes: &mut [PaperArenaNode]) {
+        let node_id = self.heap[idx];
+        let cost = nodes[node_id as usize].f;
+        let len = self.heap.len();
+        loop {
+            let left_idx = 1 + (idx << 1);
+            let right_idx = left_idx + 1;
+            if left_idx >= len {
+                break;
+            }
+            let left_id = self.heap[left_idx];
+            let left_cost = nodes[left_id as usize].f;
+            let (right_id, right_cost) = if right_idx >= len {
+                (u32::MAX, f32::INFINITY)
+            } else {
+                let id = self.heap[right_idx];
+                (id, nodes[id as usize].f)
+            };
+            if left_cost < right_cost {
+                if left_cost >= cost {
+                    break;
+                }
+                self.heap[idx] = left_id;
+                nodes[left_id as usize].heap_idx = idx as i32;
+                idx = left_idx;
+            } else {
+                if right_cost >= cost {
+                    break;
+                }
+                self.heap[idx] = right_id;
+                nodes[right_id as usize].heap_idx = idx as i32;
+                idx = right_idx;
+            }
+        }
+        self.heap[idx] = node_id;
+        nodes[node_id as usize].heap_idx = idx as i32;
+    }
+}
+
+/// Reusable scratch buffers for `paper_find_path` (zero heap allocations across searches).
+#[derive(Default)]
+pub struct PaperPathScratch {
+    open: PaperBinaryHeap,
+    nodes: Vec<PaperArenaNode>,
+    index: HashMap<BlockPos, u32>,
+    neighbors: Vec<PaperNeighbor>,
+}
+
+impl PaperPathScratch {
+    fn clear(&mut self) {
+        self.open.clear();
+        self.nodes.clear();
+        self.index.clear();
+        self.neighbors.clear();
+    }
+
+    fn get_or_create(&mut self, pos: BlockPos, path_type: u8, cost_malus: f32) -> u32 {
+        if let Some(&id) = self.index.get(&pos) {
+            let node = &mut self.nodes[id as usize];
+            node.path_type = path_type;
+            node.cost_malus = node.cost_malus.max(cost_malus);
+            return id;
+        }
+        let id = self.nodes.len() as u32;
+        self.nodes.push(PaperArenaNode {
+            pos,
+            path_type,
+            cost_malus,
+            g: 0.0,
+            h: 0.0,
+            f: 0.0,
+            walked_distance: 0.0,
+            came_from: u32::MAX,
+            heap_idx: -1,
+            closed: false,
+        });
+        self.index.insert(pos, id);
+        id
+    }
+}
+
+#[inline]
+fn node_euclidean_f32(a: BlockPos, b: BlockPos) -> f32 {
+    let xd = (b.x - a.x) as f32;
+    let yd = (b.y - a.y) as f32;
+    let zd = (b.z - a.z) as f32;
+    (xd * xd + yd * yd + zd * zd).sqrt()
+}
+
+#[inline]
+fn node_manhattan_f32(a: BlockPos, b: BlockPos) -> f32 {
+    ((b.x - a.x).abs() + (b.y - a.y).abs() + (b.z - a.z).abs()) as f32
+}
+
+/// Paper `PathFinder.findPath` implementation: Euclidean `f32` costs, `FUDGING = 1.5`,
+/// `walkedDistance < maxPathLength`, `reachRange` Manhattan target check, and closest-node
+/// partial-path reconstruction when targets are unreachable or `max_visited_nodes` is hit.
+#[allow(clippy::too_many_arguments)]
+pub fn paper_find_path<C, N>(
+    start: BlockPos,
+    start_type: u8,
+    start_malus: f32,
+    targets: &[BlockPos],
+    max_path_length: f32,
+    reach_range: i32,
+    max_visited_nodes: usize,
+    ctx: &mut C,
+    scratch: &mut PaperPathScratch,
+    mut expand_neighbors: N,
+) -> Option<PaperPath>
+where
+    N: FnMut(&mut C, BlockPos, u8, f32, &mut Vec<PaperNeighbor>),
+{
+    if targets.is_empty() {
+        return None;
+    }
+
+    struct TargetState {
+        pos: BlockPos,
+        best_h: f32,
+        best_node: u32,
+        reached: bool,
+    }
+
+    scratch.clear();
+    let from_id = scratch.get_or_create(start, start_type, start_malus);
+
+    let mut target_states: Vec<TargetState> = targets
+        .iter()
+        .map(|&pos| TargetState {
+            pos,
+            best_h: f32::MAX,
+            best_node: from_id,
+            reached: false,
+        })
+        .collect();
+
+    let update_best_h = |node_id: u32, pos: BlockPos, states: &mut [TargetState]| -> f32 {
+        let mut best_h = f32::MAX;
+        for target in states.iter_mut() {
+            let h = node_euclidean_f32(pos, target.pos);
+            if h < target.best_h {
+                target.best_h = h;
+                target.best_node = node_id;
+            }
+            best_h = best_h.min(h);
+        }
+        best_h
+    };
+
+    let start_h = update_best_h(from_id, start, &mut target_states);
+    {
+        let from = &mut scratch.nodes[from_id as usize];
+        from.g = 0.0;
+        from.h = start_h;
+        from.f = start_h;
+    }
+    scratch.open.insert(from_id, &mut scratch.nodes);
+
+    let mut count = 0usize;
+    let mut any_reached = false;
+    let reach_range_f = reach_range as f32;
+
+    while !scratch.open.is_empty() {
+        count += 1;
+        if count >= max_visited_nodes {
+            break;
+        }
+        let current_id = scratch.open.pop(&mut scratch.nodes);
+        scratch.nodes[current_id as usize].closed = true;
+        let current = scratch.nodes[current_id as usize];
+
+        for target in &mut target_states {
+            if node_manhattan_f32(current.pos, target.pos) <= reach_range_f {
+                target.reached = true;
+                any_reached = true;
+            }
+        }
+        if any_reached {
+            break;
+        }
+
+        if node_euclidean_f32(current.pos, start) < max_path_length {
+            scratch.neighbors.clear();
+            expand_neighbors(
+                ctx,
+                current.pos,
+                current.path_type,
+                current.cost_malus,
+                &mut scratch.neighbors,
+            );
+            let neighbor_len = scratch.neighbors.len();
+            for i in 0..neighbor_len {
+                let nb = scratch.neighbors[i];
+                let neighbor_id = scratch.get_or_create(nb.pos, nb.path_type, nb.cost_malus);
+                if scratch.nodes[neighbor_id as usize].closed {
+                    continue;
+                }
+                let distance = node_euclidean_f32(current.pos, nb.pos);
+                let walked_distance = current.walked_distance + distance;
+                let neighbor_malus = scratch.nodes[neighbor_id as usize].cost_malus;
+                let tentative_g = current.g + distance + neighbor_malus;
+                scratch.nodes[neighbor_id as usize].walked_distance = walked_distance;
+                let in_open = scratch.nodes[neighbor_id as usize].heap_idx >= 0;
+                if walked_distance < max_path_length
+                    && (!in_open || tentative_g < scratch.nodes[neighbor_id as usize].g)
+                {
+                    let h =
+                        update_best_h(neighbor_id, nb.pos, &mut target_states) * PAPER_PATH_FUDGING;
+                    {
+                        let node = &mut scratch.nodes[neighbor_id as usize];
+                        node.came_from = current_id;
+                        node.g = tentative_g;
+                        node.h = h;
+                    }
+                    if in_open {
+                        scratch
+                            .open
+                            .change_cost(neighbor_id, tentative_g + h, &mut scratch.nodes);
+                    } else {
+                        scratch.nodes[neighbor_id as usize].f = tentative_g + h;
+                        scratch.open.insert(neighbor_id, &mut scratch.nodes);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut best: Option<PaperPath> = None;
+    for target in &target_states {
+        if any_reached && !target.reached {
+            continue;
+        }
+        let mut nodes = Vec::new();
+        let mut cur = target.best_node;
+        while cur != u32::MAX {
+            let n = scratch.nodes[cur as usize];
+            nodes.push(PaperPathNode {
+                pos: n.pos,
+                path_type: n.path_type,
+                cost_malus: n.cost_malus,
+            });
+            cur = n.came_from;
+        }
+        nodes.reverse();
+        let dist_to_target = nodes
+            .last()
+            .map_or(f32::MAX, |n| node_manhattan_f32(n.pos, target.pos));
+        let candidate = PaperPath {
+            nodes,
+            target: target.pos,
+            reached: any_reached,
+            dist_to_target,
+        };
+        let better = match &best {
+            None => true,
+            Some(prev) => {
+                if any_reached {
+                    candidate.nodes.len() < prev.nodes.len()
+                } else {
+                    candidate
+                        .dist_to_target
+                        .total_cmp(&prev.dist_to_target)
+                        .then_with(|| candidate.nodes.len().cmp(&prev.nodes.len()))
+                        == Ordering::Less
+                }
+            }
+        };
+        if better {
+            best = Some(candidate);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -3557,5 +4193,196 @@ mod tests {
             }
         }
         assert_eq!(look_steps, 5);
+    }
+
+    #[test]
+    fn paper_pathfinder_computes_euclidean_costs_fudging_reach_range_and_partial_paths() {
+        let mut scratch = PaperPathScratch::default();
+        let start = BlockPos::new(0, 64, 0);
+        let goal = BlockPos::new(6, 64, 0);
+
+        // 1. Sealed wall at x = 3 across all Z: must return a partial path stopping at (2, 64, 0).
+        let partial = paper_find_path(
+            start,
+            2,
+            0.0,
+            &[goal],
+            16.0,
+            0,
+            256,
+            &mut (),
+            &mut scratch,
+            |_, pos, _, _, out| {
+                for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+                    let next = pos.offset(dx, 0, dz);
+                    if next.x != 3 && next.x.abs() <= 8 && next.z.abs() <= 8 {
+                        out.push(PaperNeighbor {
+                            pos: next,
+                            path_type: 2,
+                            cost_malus: 0.0,
+                        });
+                    }
+                }
+            },
+        )
+        .expect("Paper PathFinder returns partial path when target is sealed");
+        assert!(!partial.reached);
+        assert_eq!(partial.end_pos(), Some(BlockPos::new(2, 64, 0)));
+        assert_eq!(partial.dist_to_target, 4.0);
+        assert_eq!(partial.nodes.first().unwrap().pos, start);
+
+        // 2. Open grid with reach_range = 1 stops at Manhattan distance 1 from goal.
+        let reached = paper_find_path(
+            start,
+            2,
+            0.0,
+            &[goal],
+            16.0,
+            1,
+            256,
+            &mut (),
+            &mut scratch,
+            |_, pos, _, _, out| {
+                for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+                    out.push(PaperNeighbor {
+                        pos: pos.offset(dx, 0, dz),
+                        path_type: 2,
+                        cost_malus: 0.0,
+                    });
+                }
+            },
+        )
+        .unwrap();
+        assert!(reached.reached);
+        assert_eq!(reached.end_pos(), Some(BlockPos::new(5, 64, 0)));
+        assert_eq!(reached.nodes.len(), 6);
+
+        // 3. EntityPosAtNode aligns wide mobs (>= 1.0) to integer grid corners (+1.0) and narrow mobs to +0.5.
+        assert_eq!(
+            PaperPath::entity_pos_at_node(0.6, BlockPos::new(3, 64, 5)),
+            Vec3::new(3.5, 64.0, 5.5)
+        );
+        assert_eq!(
+            PaperPath::entity_pos_at_node(1.4, BlockPos::new(3, 64, 5)),
+            Vec3::new(4.0, 64.0, 6.0)
+        );
+    }
+
+    #[test]
+    fn body_rotation_control_tracks_movement_and_gradually_aligns_after_10_ticks() {
+        let mut ctrl = BodyRotationControl::default();
+        let mut body_yaw = 0.0_f32;
+        let mut head_yaw = 60.0_f32;
+
+        // While moving: body snaps to yaw and clamps head within maxHeadYRot (75).
+        ctrl.tick(0.01, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
+        assert_eq!(body_yaw, 180.0);
+        assert_eq!(head_yaw, 105.0);
+        assert_eq!(ctrl.head_stable_time, 0);
+
+        // Stationary head turn > 15 deg clamps body within 75 deg of head and resets timer.
+        head_yaw = 0.0;
+        ctrl.tick(0.0, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
+        assert_eq!(ctrl.head_stable_time, 0);
+        assert_eq!(body_yaw, 75.0);
+
+        // Stationary for 10 ticks: body holds at 75 deg.
+        for _ in 0..10 {
+            ctrl.tick(0.0, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
+        }
+        assert_eq!(ctrl.head_stable_time, 10);
+        assert_eq!(body_yaw, 75.0);
+
+        // Ticks 11..20 linearly close the remaining angle from 75 -> 0.
+        ctrl.tick(0.0, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
+        assert!((body_yaw - 67.5).abs() < 1e-4, "body_yaw={body_yaw}");
+        for _ in 0..9 {
+            ctrl.tick(0.0, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
+        }
+        assert!(body_yaw.abs() < 1e-4, "body_yaw={body_yaw}");
+    }
+
+    #[test]
+    fn flying_and_smooth_swimming_controls_match_paper_turn_and_pitch_math() {
+        // FlyingMoveControl: enables no_gravity on MoveTo, uses flying_speed off ground, clears on Wait.
+        let mut mc = MoveControl::default();
+        let mut yaw = 0.0_f32;
+        let mut pitch = 0.0_f32;
+        let mut no_gravity = false;
+        mc.set_wanted_position(Vec3::new(0.0, 4.0, 4.0), 1.0);
+        let vel = mc.tick_flying(
+            Vec3::ZERO,
+            false,
+            0.2,
+            0.4,
+            20.0,
+            false,
+            &mut yaw,
+            &mut pitch,
+            &mut no_gravity,
+        );
+        assert!(no_gravity);
+        assert!((vel.length_squared().sqrt() - 0.4).abs() < 1e-6);
+        assert!(vel.y > 0.0 && vel.z > 0.0);
+        // Pitch moves toward -45 deg capped by max_turn=20, normalized by rotlerp into [0, 360] -> 340.
+        assert!((pitch - 340.0).abs() < 1e-4, "pitch={pitch}");
+        // Idle tick when !hovers_in_place disables no_gravity.
+        let idle = mc.tick_flying(
+            Vec3::ZERO,
+            false,
+            0.2,
+            0.4,
+            20.0,
+            false,
+            &mut yaw,
+            &mut pitch,
+            &mut no_gravity,
+        );
+        assert_eq!(idle, Vec3::ZERO);
+        assert!(!no_gravity);
+
+        // SmoothSwimmingMoveControl & SmoothSwimmingLookControl:
+        let mut swim = MoveControl::default();
+        swim.set_wanted_position(Vec3::new(4.0, 4.0, 0.0), 1.0);
+        let mut syaw = 0.0_f32;
+        let mut sbody = 0.0_f32;
+        let mut shead = 0.0_f32;
+        let mut spitch = 0.0_f32;
+        let (svel, buoyancy) = swim.tick_smooth_swimming(
+            Vec3::ZERO,
+            true,
+            false,
+            0.2,
+            SmoothSwimParams::DOLPHIN,
+            &mut syaw,
+            &mut sbody,
+            &mut shead,
+            &mut spitch,
+        );
+        assert_eq!(buoyancy, 0.005);
+        assert_eq!(syaw, 350.0); // 0 -> -90 clamped to -10 -> 350
+        assert_eq!(sbody, 350.0);
+        assert_eq!(shead, 350.0);
+        assert!((spitch - -5.0).abs() < 1e-4); // pitch steps 5 deg/tick toward -45
+        assert!(svel.y > 0.0);
+
+        let mut slook = LookControl::default();
+        slook.set_look_at(Vec3::new(4.0, 1.0, 0.0), 10.0, 10.0);
+        let mut lbody = 0.0_f32;
+        let mut lhead = 0.0_f32;
+        let mut lpitch = 0.0_f32;
+        slook.tick_smooth_swimming(
+            Vec3::ZERO,
+            1.0,
+            false,
+            10.0,
+            &mut lbody,
+            &mut lhead,
+            &mut lpitch,
+        );
+        // Target yaw = -90, SmoothSwimmingLookControl adds +20 -> -70, stepped by 10 -> -10.
+        assert!((lhead - -10.0).abs() < 1e-4, "lhead={lhead}");
+        // Target pitch = 0, SmoothSwimmingLookControl adds +10 -> +10, stepped by 10 -> +10.
+        assert!((lpitch - 10.0).abs() < 1e-4, "lpitch={lpitch}");
     }
 }

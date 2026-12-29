@@ -22,8 +22,9 @@ pub mod store;
 use crate::core::{ChunkPos, ProfileProperty, Vec3};
 
 pub use ai::{
-    AvoidSpecies, JumpControl, LookControl, MobControls, MobKind, MobSensing, MoveControl,
-    MoveOperation, TargetReachCache, find_path,
+    AvoidSpecies, BodyRotationControl, JumpControl, LookControl, MobControls, MobKind, MobSensing,
+    MoveControl, MoveOperation, PaperNeighbor, PaperPath, PaperPathNode, PaperPathScratch,
+    SmoothSwimParams, TargetReachCache, find_path, paper_find_path,
 };
 pub use components::{
     ActivationState, Ageable, Collider, CoreBundle, CreeperState, EntityIdentity,
