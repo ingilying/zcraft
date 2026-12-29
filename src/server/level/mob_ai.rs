@@ -12,7 +12,7 @@ use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayT
 use crate::entity::ai::{
     AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, TargetClass,
     TargetGoal, goals_for_mob, mob_goal_flags, mob_goal_priority, reduced_tick_delay,
-    target_goal_interval, target_goal_slot, target_goal_unseen_ticks,
+    target_goal_interval, target_goal_unseen_ticks,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::{
@@ -29,6 +29,7 @@ use crate::protocol::entity_data::{
 use crate::protocol::packets::{
     encode_explode, encode_level_particles, encode_section_blocks_update, ids,
 };
+use crate::world::noise::LegacyRandomSource;
 use crate::world::path_type::kind as path_type;
 use crate::world::{BlockCollisionTable, BlockPathTypeTable, DIM_OVERWORLD, effective_sky_light};
 
@@ -65,8 +66,7 @@ fn retains_target_in_sight_memory(
 fn can_scan_target(
     kind: MobKind,
     goal: TargetGoal,
-    tick: i64,
-    mob_id: i32,
+    random: &mut LegacyRandomSource,
     phantom_delay: &mut Option<u8>,
 ) -> bool {
     // PhantomAttackPlayerTargetGoal extends Goal directly. The counter advances
@@ -84,9 +84,7 @@ fn can_scan_target(
         return true;
     }
     let interval = reduced_tick_delay(target_goal_interval(kind, goal));
-    interval == 0
-        || crate::world::noise::coord_hash(tick, mob_id, target_goal_slot(goal), 0)
-            .is_multiple_of(u64::from(interval))
+    interval == 0 || random.next_u32_bounded(interval) == 0
 }
 
 type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
@@ -1034,6 +1032,12 @@ impl ServerLevel {
     /// Ticks multi-dimension modular mob AI (`GoalSelector`), 3D pathfinding, daylight burning,
     /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
+        // Paper shares ThreadUnsafeRandom across entities. Keep the same LCG
+        // and draw order within this level's selectors without cross-actor locks.
+        let mut target_random = self
+            .target_random
+            .take()
+            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
         self.sync_mounted_mobs();
         let perception = Perception::collect(&self.entities);
         self.profile.count(
@@ -1371,7 +1375,6 @@ impl ServerLevel {
                     // SpiderTargetGoal gates acquisition on light only; a locked
                     // target is kept by canContinueToUse regardless of light.
                     let spider_in_light = mob_kind == MobKind::Spider && !spider_dark;
-                    let tick = self.current_tick as i64;
                     let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
                     else {
                         continue;
@@ -1392,8 +1395,7 @@ impl ServerLevel {
                                 || !can_scan_target(
                                     mob_kind,
                                     goal,
-                                    tick,
-                                    mob_id,
+                                    &mut target_random,
                                     &mut combat.phantom_scan_delay,
                                 )
                             {
@@ -2300,7 +2302,14 @@ impl ServerLevel {
             }
         }
 
-        self.tick_inactive_mobs(&perception, &mut dim_cache, is_daytime, &mut grown_axolotls);
+        self.tick_inactive_mobs(
+            &perception,
+            &mut dim_cache,
+            is_daytime,
+            &mut grown_axolotls,
+            &mut target_random,
+        );
+        self.target_random = Some(target_random);
         self.forward_mounted_mob_intents();
 
         fall_damage.extend(self.tick_mob_physics());
@@ -3427,6 +3436,7 @@ impl ServerLevel {
         dim_cache: &mut OwnedDimChunkCache,
         is_daytime: bool,
         grown_babies: &mut Vec<EntityId>,
+        target_random: &mut LegacyRandomSource,
     ) {
         for &(mob_id, mob_handle) in &perception.inactive_mobs {
             let Some((
@@ -3653,7 +3663,6 @@ impl ServerLevel {
                         })
                     });
                     let retained = nearest;
-                    let tick = self.current_tick as i64;
                     let combat = &mut *combat;
                     let mut owner_event = None;
                     let changes = combat.target_selector.update(
@@ -3663,8 +3672,7 @@ impl ServerLevel {
                                 || !can_scan_target(
                                     mob_kind,
                                     goal,
-                                    tick,
-                                    mob_id,
+                                    target_random,
                                     &mut combat.phantom_scan_delay,
                                 )
                             {
@@ -3875,6 +3883,34 @@ mod navigation_tests {
 #[cfg(test)]
 mod target_memory_tests {
     use super::*;
+
+    #[test]
+    fn shared_target_scans_match_moonrise_random() {
+        for line in include_str!("../../../tests/fixtures/ai/target_scans.txt").lines() {
+            let (seed, expected) = line.split_once(' ').unwrap();
+            let mut random = LegacyRandomSource::new(seed.parse().unwrap());
+            let mut delay = None;
+            for (i, result) in expected.bytes().enumerate() {
+                // Interleaving retaliation must not advance the shared stream.
+                assert!(can_scan_target(
+                    MobKind::Zombie,
+                    TargetGoal::HurtBy,
+                    &mut random,
+                    &mut delay
+                ));
+                let (kind, class) = if i % 3 == 2 {
+                    (MobKind::IronGolem, TargetClass::Hostile)
+                } else {
+                    (MobKind::Zombie, TargetClass::Player)
+                };
+                assert_eq!(
+                    can_scan_target(kind, TargetGoal::Nearest(class), &mut random, &mut delay),
+                    result == b'Y',
+                    "seed {seed}, scan {i}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn inactive_sight_memory_counts_only_due_selector_passes() {

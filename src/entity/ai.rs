@@ -940,19 +940,6 @@ pub(crate) const fn target_goal_unseen_ticks(kind: MobKind, goal: TargetGoal) ->
     }
 }
 
-/// Stable per-registration discriminator, so two Nearest registrations of one mob
-/// draw different random values on the same tick.
-pub(crate) const fn target_goal_slot(goal: TargetGoal) -> i32 {
-    match goal {
-        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => 0,
-        TargetGoal::Nearest(TargetClass::Player) => 1,
-        TargetGoal::Nearest(TargetClass::Villager) => 2,
-        TargetGoal::Nearest(TargetClass::IronGolem) => 3,
-        TargetGoal::Nearest(TargetClass::Piglin) => 4,
-        TargetGoal::Nearest(TargetClass::Hostile) => 5,
-    }
-}
-
 /// Control flags claimed by target `goal` on `kind`, per the Paper registration.
 pub(crate) const fn target_goal_flags(kind: MobKind, _goal: TargetGoal) -> u8 {
     match kind {
@@ -1041,7 +1028,8 @@ impl TargetGoal {
                 &[HURT, PLAYER, VILLAGER, GOLEM]
             }
             MobKind::Skeleton | MobKind::Spider => &[HURT, PLAYER, GOLEM],
-            MobKind::WitherSkeleton => &[HURT, PLAYER, GOLEM, PIGLIN],
+            // WitherSkeleton.registerGoals adds piglins before calling super.
+            MobKind::WitherSkeleton => &[PIGLIN, HURT, PLAYER, GOLEM],
             MobKind::IronGolem => &[HOSTILE],
             MobKind::Phantom => &[PHANTOM_PLAYER],
             MobKind::Ghast => &[GHAST_PLAYER],
@@ -1774,6 +1762,7 @@ mod tests {
         let mut claims: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut keys = BTreeSet::new();
         // (species, goal) -> (minimum Paper priority, row that carries it).
+        let mut target_order: BTreeMap<&str, Vec<TargetGoal>> = BTreeMap::new();
         let mut paper_priorities: BTreeMap<(&str, &str), (u8, &str)> = BTreeMap::new();
         for row in manifest.lines().filter(|l| !l.starts_with('#')) {
             let cols: Vec<&str> = row.split('\t').collect();
@@ -1831,6 +1820,10 @@ mod tests {
                 if cols[1] == "target"
                     && let Some(target) = target_goal_by_manifest_name(goal)
                 {
+                    let order = target_order.entry(cols[0]).or_default();
+                    if !order.contains(&target) {
+                        order.push(target);
+                    }
                     if let Ok(interval) = cols[6].parse::<u32>() {
                         assert_eq!(
                             target_goal_interval(kind, target),
@@ -1890,6 +1883,17 @@ mod tests {
                     definition.priority,
                     target_goal_priority(kind, definition.goal),
                     "{name}: registration priority vs per-species lookup"
+                );
+            }
+            if let Some(expected) = target_order.get(name) {
+                let actual: Vec<_> = TargetGoal::registrations(kind)
+                    .iter()
+                    .map(|d| d.goal)
+                    .filter(|goal| expected.contains(goal))
+                    .collect();
+                assert_eq!(
+                    &actual, expected,
+                    "{name}: targetSelector registration order"
                 );
             }
             let claimed = claims.get(name).unwrap_or_else(|| panic!("{name} missing"));

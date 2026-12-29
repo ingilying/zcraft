@@ -103,6 +103,20 @@ public class AiGoalTrace {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0 && args[0].equals("scans")) {
+            // Entity.SHARED_RANDOM uses Moonrise's ThreadUnsafeRandom. Replay
+            // interleaved ordinary and iron golem scans with fixed seeds.
+            for (long seed : new long[]{0L, -42L, 123456789L}) {
+                var random = new ca.spottedleaf.moonrise.common.util.ThreadUnsafeRandom(seed);
+                StringBuilder scans = new StringBuilder();
+                for (int i = 0; i < 48; i++) {
+                    int interval = i % 3 == 2 ? 3 : 5;
+                    scans.append(random.nextInt(interval) == 0 ? 'Y' : '-');
+                }
+                System.out.println(seed + " " + scans);
+            }
+            return;
+        }
         if (args.length > 0 && args[0].equals("paired")) {
             paired(100);
             paired(101);

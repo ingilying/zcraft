@@ -899,10 +899,14 @@ async fn wither_skeleton_targets_piglin_with_paper_melee_damage() {
     let piglin = level
         .spawn_mob(MobKind::Piglin, Vec3::new(7.5, -48.0, 8.5))
         .unwrap();
-    level.set_entity_active(piglin, false);
+    // A nearby player can reactivate the piglin. Disable its AI so that
+    // it cannot draw from the stream before the skeleton.
+    assert!(level.set_mob_no_ai(piglin, true));
     let skeleton = level
         .spawn_mob(MobKind::WitherSkeleton, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
+    // Seed zero succeeds on the first scan only. Registering the inherited
+    // player or golem goal before piglins would spend that draw.
     level.tick().await;
     assert_eq!(level.mob_target(skeleton), Some(Some(piglin)));
     assert_eq!(MobKind::WitherSkeleton.attack_damage(), 4.0);
@@ -2298,24 +2302,19 @@ async fn replacing_an_invalid_player_requires_a_fresh_target_scan() {
         .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
         .unwrap();
     tick_until_target(&mut level, zombie, 1).await;
-    // Cover both selector tick parities with blocked player scans (slot 1).
-    let blocked =
-        |tick: u64| !zcraft::world::noise::coord_hash(tick as i64, zombie, 1, 0).is_multiple_of(5);
-    for _ in 0..ACQUIRE_TICK_BOUND {
-        if blocked(level.current_tick + 1) && blocked(level.current_tick + 2) {
-            level
-                .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
-                .unwrap();
-            level.tick().await;
-            level.tick().await;
-            assert_eq!(level.mob_target(zombie), Some(None));
-            tick_until_target(&mut level, zombie, 2).await;
-            return;
-        }
+    // With seed zero, the first player scan succeeds and the next one
+    // fails. Holding the target must not consume any intervening draws.
+    for _ in 0..4 {
         level.tick().await;
         assert_eq!(level.mob_target(zombie), Some(Some(1)));
     }
-    panic!("no blocked scan window");
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.tick().await;
+    level.tick().await;
+    assert_eq!(level.mob_target(zombie), Some(None));
+    tick_until_target(&mut level, zombie, 2).await;
 }
 
 #[tokio::test]
