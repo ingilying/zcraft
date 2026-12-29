@@ -98,6 +98,8 @@ pub struct DimensionRuntime {
     pub disable_elytra_movement_check: bool,
     /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
     pub spawner_nerfed_mobs_should_jump: bool,
+    pub zombies_target_turtle_eggs: Option<bool>,
+    pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None`).
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).

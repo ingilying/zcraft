@@ -85,7 +85,7 @@ fn frog_can_eat(level: &ServerLevel, target_id: EntityId) -> bool {
         .is_none_or(|s| s.0 == 1)
 }
 
-fn is_bed_block(state: u32) -> bool {
+pub(super) fn is_bed_block(state: u32) -> bool {
     GameRegistries::global()
         .block_name_static_from_state(state)
         .is_some_and(|n| n.ends_with("_bed"))

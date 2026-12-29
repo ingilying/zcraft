@@ -92,6 +92,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             NbtTag::Short(item.age_ticks.min(i16::MAX as u32) as i16),
         );
     }
+    if let Some(z) = entity.get::<&super::components::ZombieGoals>() {
+        tag.insert("CanBreakDoors", NbtTag::Byte(i8::from(z.can_break_doors)));
+    }
     if let Some(creeper) = entity.get::<&CreeperState>() {
         tag.insert("powered", NbtTag::Byte(i8::from(creeper.powered)));
     }
@@ -410,6 +413,9 @@ pub fn entity_from_nbt_at(
             nav.path_index = tag.get_int("ZCraftPathIndex").unwrap_or(0).max(0) as usize;
         }
         nav.repath_cooldown = tag.get_short("ZCraftRepathCooldown").unwrap_or(0).max(0) as u16;
+    }
+    if let Some(z) = out.get_mut::<&mut super::components::ZombieGoals>() {
+        z.can_break_doors = tag.get_byte("CanBreakDoors").unwrap_or(0) != 0;
     }
     if let Some(core) = out.get_mut::<&mut MobCore>() {
         core.no_ai = tag.get_byte("NoAI").unwrap_or(0) != 0;

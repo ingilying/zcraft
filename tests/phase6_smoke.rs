@@ -5612,3 +5612,254 @@ async fn skeleton_seeks_shade_and_avoids_wolves() {
     assert!(!level.mob_is_goal_running(id, MobGoal::RestrictSun));
     assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)));
 }
+
+async fn zombie_scene(name: &str) -> (ServerLevel, OutboundReceiver) {
+    let (mut level, h) = make_level();
+    let rx = join(&mut level, &h, 1, name).await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.day_time = 18_000;
+    (level, rx)
+}
+
+fn respawn_zombie(level: &mut ServerLevel, id: i32, can_break_doors: bool) -> i32 {
+    use zcraft::nbt::NbtTag;
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    level.remove_entity(id);
+    tag.insert("CanBreakDoors", NbtTag::Byte(i8::from(can_break_doors)));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("CanBreakDoors"),
+        Some(i8::from(can_break_doors))
+    );
+    id
+}
+
+#[tokio::test]
+async fn zombie_door_progress_requires_hard_and_permission() {
+    // (difficulty, CanBreakDoors, mobGriefing, configured difficulties) -> door broken
+    let cases = [
+        (3, true, true, None, true),
+        (2, true, true, None, false),
+        (3, false, true, None, false),
+        (3, true, false, None, false),
+        (2, true, true, Some(vec![2]), true),
+    ];
+    for (difficulty, can_break, griefing, configured, breaks) in cases {
+        let (mut level, mut rx) = zombie_scene("Survivor").await;
+        level.level_data.difficulty = difficulty;
+        level.level_data.mob_griefing = griefing;
+        level
+            .dimensions
+            .get_mut(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .zombie_door_breaking_difficulties = configured.clone();
+        let regs = GameRegistries::global();
+        let stone = regs.block_state_id("minecraft:stone").unwrap();
+        let door_state = regs.block_state_id("minecraft:oak_door").unwrap();
+        let door = BlockPos::new(6, -48, 8);
+        // Without door-aware paths the zombie must stay boxed in beside the door.
+        for y in -48..-45 {
+            for z in 7..10 {
+                level.set_world_block(BlockPos::new(6, y, z), stone).await;
+            }
+            for (x, z) in [(4, 8), (5, 7), (5, 9)] {
+                level.set_world_block(BlockPos::new(x, y, z), stone).await;
+            }
+        }
+        level.set_world_block(door, door_state).await;
+        level.set_world_block(door.offset(0, 1, 0), 0).await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(9.5, -48., 8.5), None, None, true);
+        let spawned = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(5.5, -48., 8.5))
+            .unwrap();
+        let zombie = respawn_zombie(&mut level, spawned, can_break);
+        tick_until_target(&mut level, zombie, 1).await;
+        let mut started = None;
+        for tick in 0..40 {
+            level.tick().await;
+            if level.mob_is_goal_running(zombie, MobGoal::BreakDoor) {
+                started = Some(tick);
+                break;
+            }
+        }
+        let label = format!("{difficulty} {can_break} {griefing} {configured:?}");
+        assert_eq!(started.is_some(), breaks, "{label}");
+        drain(&mut rx);
+        let mut progress = 0;
+        let mut broken_after = None;
+        if breaks {
+            for tick in 1..=260 {
+                level.tick().await;
+                progress += drain(&mut rx)
+                    .iter()
+                    .filter(|p| p.id == ids::PLAY_CB_BLOCK_DESTRUCTION)
+                    .count();
+                if level.get_world_block(door).await == 0 {
+                    broken_after = Some(tick);
+                    break;
+                }
+            }
+            assert!(broken_after.is_some(), "{label}");
+            assert!(broken_after.unwrap() >= 200, "{label}: {broken_after:?}");
+            assert_eq!(level.get_world_block(door).await, 0, "{label}");
+            assert!(progress >= 10, "{label}: {progress}");
+        } else {
+            for _ in 0..240 {
+                level.tick().await;
+                progress += drain(&mut rx)
+                    .iter()
+                    .filter(|p| p.id == ids::PLAY_CB_BLOCK_DESTRUCTION)
+                    .count();
+            }
+            assert_eq!(level.get_world_block(door).await, door_state, "{label}");
+            assert_eq!(progress, 0, "{label}");
+            assert!(!level.mob_is_goal_running(zombie, MobGoal::BreakDoor));
+        }
+    }
+}
+
+#[tokio::test]
+async fn zombie_egg_search_respects_world_rules() {
+    // (mobGriefing, zombies-target-turtle-eggs) -> egg trampled
+    for (griefing, rule, eats) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some(false), false),
+    ] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.level_data.mob_griefing = griefing;
+        level
+            .dimensions
+            .get_mut(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .zombies_target_turtle_eggs = rule;
+        let egg_state = GameRegistries::global()
+            .block_state_id("minecraft:turtle_egg")
+            .unwrap();
+        let egg = BlockPos::new(9, -48, 8);
+        level.set_world_block(egg, egg_state).await;
+        let zombie = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        let mut running = false;
+        for _ in 0..4 {
+            level.tick().await;
+            running |= level.mob_is_goal_running(zombie, MobGoal::AttackTurtleEgg);
+        }
+        assert_eq!(running, eats, "{griefing} {rule:?}");
+        for _ in 0..300 {
+            level.tick().await;
+            if level.get_world_block(egg).await == 0 {
+                break;
+            }
+        }
+        if eats {
+            assert_eq!(level.get_world_block(egg).await, 0);
+            let close = level
+                .entity_position(zombie)
+                .unwrap()
+                .distance_squared(Vec3::new(9.5, -48., 8.5));
+            assert!(close <= 1.14 * 1.14 + 0.1, "{close}");
+        } else {
+            assert_eq!(level.get_world_block(egg).await, egg_state);
+            assert!(!level.mob_is_goal_running(zombie, MobGoal::AttackTurtleEgg));
+        }
+    }
+}
+
+#[tokio::test]
+async fn zombie_switches_spear_and_melee() {
+    let (mut level, _rx) = zombie_scene("Survivor").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, -48., 8.5), None, None, true);
+    level.ai_budget.max_path_searches = 0;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    assert!(level.set_mob_main_hand(
+        zombie,
+        ItemStack::from_name("minecraft:iron_spear", 1).unwrap()
+    ));
+    tick_until_target(&mut level, zombie, 1).await;
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(zombie, MobGoal::SpearUse));
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    assert_eq!(level.mob_is_aggressive(zombie), Some(true));
+    assert!(level.set_mob_main_hand(zombie, ItemStack::empty()));
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::SpearUse));
+    assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
+    assert!(level.set_mob_main_hand(
+        zombie,
+        ItemStack::from_name("minecraft:iron_sword", 1).unwrap()
+    ));
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::SpearUse));
+}
+
+#[tokio::test]
+async fn zombie_visits_occupied_village_home_at_night() {
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.ai_budget.max_stroll_starts = 0;
+    let bed = BlockPos::new(20, -48, 8);
+    let bed_state = GameRegistries::global()
+        .block_state_id("minecraft:red_bed")
+        .unwrap();
+    level.set_world_block(bed, bed_state).await;
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(22.5, -48., 2.5))
+        .unwrap();
+    level.set_mob_no_ai(villager, true);
+    assert!(level.set_mob_brain_memory(
+        villager,
+        MemoryModuleType::Home,
+        MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", bed)),
+    ));
+    level.day_time = 6_000;
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    for _ in 0..4 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
+    }
+    level.day_time = 18_000;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::RandomStroll));
+    let start = level.entity_position(zombie).unwrap().x;
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(zombie).unwrap().x > start + 1.);
+    level.set_world_block(bed, 0).await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
+}

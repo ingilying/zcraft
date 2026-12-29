@@ -39,6 +39,7 @@ mod villager;
 mod weather;
 mod world_sim;
 mod xp_orb;
+mod zombie_ai;
 
 pub use super::config::AiBudget;
 pub use ai_budget::AiWork;

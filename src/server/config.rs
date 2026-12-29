@@ -169,6 +169,8 @@ pub struct WorldDefaultsConfig {
     pub entity_activation_range: EntityActivationConfig,
     /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
     pub spawner_nerfed_mobs_should_jump: bool,
+    pub zombies_target_turtle_eggs: bool,
+    pub zombie_door_breaking_difficulties: Vec<u8>,
     /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None` / disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
@@ -193,6 +195,8 @@ impl Default for WorldDefaultsConfig {
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
             spawner_nerfed_mobs_should_jump: false,
+            zombies_target_turtle_eggs: true,
+            zombie_door_breaking_difficulties: vec![3],
             inactive_mob_goal_selector_throttle_rate: None,
             max_path_searches_per_tick: AiBudget::default().max_path_searches,
             max_stroll_starts_per_tick: AiBudget::default().max_stroll_starts,
@@ -215,6 +219,8 @@ pub struct WorldOverrideConfig {
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
     pub spawner_nerfed_mobs_should_jump: Option<bool>,
+    pub zombies_target_turtle_eggs: Option<bool>,
+    pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     pub max_path_searches_per_tick: Option<usize>,
     pub max_stroll_starts_per_tick: Option<usize>,
@@ -251,6 +257,13 @@ impl WorldDefaultsConfig {
                 .anti_xray
                 .clone()
                 .unwrap_or_else(|| self.anti_xray.clone()),
+            zombies_target_turtle_eggs: ov
+                .zombies_target_turtle_eggs
+                .unwrap_or(self.zombies_target_turtle_eggs),
+            zombie_door_breaking_difficulties: ov
+                .zombie_door_breaking_difficulties
+                .clone()
+                .unwrap_or_else(|| self.zombie_door_breaking_difficulties.clone()),
             spawner_nerfed_mobs_should_jump: ov
                 .spawner_nerfed_mobs_should_jump
                 .unwrap_or(self.spawner_nerfed_mobs_should_jump),

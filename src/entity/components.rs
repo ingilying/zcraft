@@ -860,6 +860,9 @@ pub fn build_mob_entity(
         builder.add(CubeSize(1));
     }
     builder.add(MobCore::new(mob_kind));
+    if mob_kind == MobKind::Zombie {
+        builder.add(ZombieGoals::default());
+    }
     if super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer) {
         builder.add(IdleLook::default());
     }
@@ -959,4 +962,19 @@ pub(crate) struct IdleLook {
     pub(crate) look_player: Option<EntityId>,
     pub(crate) look_ticks: i8,
     pub(crate) look_angle: f32,
+}
+
+/// Only door capability persists. A loaded zombie must verify its surroundings again.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ZombieGoals {
+    pub can_break_doors: bool,
+    pub door: Option<BlockPos>,
+    pub door_ticks: u16,
+    pub egg: Option<BlockPos>,
+    pub egg_ticks: u8,
+    pub scan_delay: u16,
+    pub home: Option<BlockPos>,
+    pub last_home: Option<BlockPos>,
+    pub spear_ticks: u16,
+    pub retreat: Option<Vec3>,
 }

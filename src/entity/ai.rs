@@ -732,6 +732,11 @@ pub enum AvoidSpecies {
 /// Modular AI goal types evaluated by `GoalSelector`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
+    BreakDoor,
+    SpearUse,
+    AttackTurtleEgg,
+    MoveThroughVillage,
+
     RestrictSun,
     FleeSun,
 
@@ -769,7 +774,9 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::RandomLookAround
+            Self::BreakDoor
+                | Self::AttackTurtleEgg
+                | Self::RandomLookAround
                 | Self::Float
                 | Self::MeleeChase
                 | Self::RangedBow
@@ -809,6 +816,10 @@ pub const GOAL_TARGET: u8 = 8;
 /// Default control flags claimed by a goal (`Goal.Flag` set in Paper).
 pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::BreakDoor => 0,
+        MobGoal::SpearUse => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::AttackTurtleEgg => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::MoveThroughVillage => GOAL_MOVE,
         MobGoal::RestrictSun => 0,
         MobGoal::FleeSun => GOAL_MOVE,
         MobGoal::LookAtPlayer => GOAL_LOOK,
@@ -863,6 +874,10 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 /// goal definitions used before the per-species lookup existed.
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::BreakDoor => 1,
+        MobGoal::SpearUse => 2,
+        MobGoal::AttackTurtleEgg => 4,
+        MobGoal::MoveThroughVillage => 6,
         MobGoal::RestrictSun => 2,
         MobGoal::FleeSun => 3,
         MobGoal::LookAtPlayer => 6,
@@ -1583,10 +1598,14 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         ],
         MobKind::IronGolem => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
         MobKind::Zombie => &[
+            MobGoal::AttackTurtleEgg,
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
+            MobGoal::SpearUse,
             MobGoal::MeleeChase,
+            MobGoal::MoveThroughVillage,
             MobGoal::RandomStroll,
+            MobGoal::BreakDoor,
         ],
         MobKind::ZombieVillager
         | MobKind::Spider
@@ -3226,6 +3245,11 @@ mod tests {
 
     fn goal_manifest_name(goal: MobGoal) -> &'static str {
         match goal {
+            MobGoal::BreakDoor => "BreakDoor",
+            MobGoal::SpearUse => "SpearUse",
+            MobGoal::AttackTurtleEgg => "AttackTurtleEgg",
+            MobGoal::MoveThroughVillage => "MoveThroughVillage",
+
             MobGoal::RestrictSun => "RestrictSun",
             MobGoal::FleeSun => "FleeSun",
 
@@ -3254,6 +3278,10 @@ mod tests {
 
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
+            MobGoal::BreakDoor,
+            MobGoal::SpearUse,
+            MobGoal::AttackTurtleEgg,
+            MobGoal::MoveThroughVillage,
             MobGoal::RestrictSun,
             MobGoal::FleeSun,
             MobGoal::LookAtPlayer,

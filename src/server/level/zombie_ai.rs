@@ -1,0 +1,340 @@
+//! Zombie-specific block targets, door progress and spear engagement.
+use super::{ServerLevel, brain_ai::is_bed_block};
+use crate::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
+use crate::entity::{
+    EntityId, HandEquipment, MemoryModuleType, MemoryValue, MobBrain, MobKind, ai::MobGoal,
+    components::ZombieGoals,
+};
+use crate::world::{BlockPathTypeTable, path_type::kind as pt};
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct ZombieInputs {
+    pub door: Option<BlockPos>,
+    pub egg: Option<BlockPos>,
+    pub home: Option<BlockPos>,
+    pub spear: Option<Spear>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Spear {
+    delay: u16,
+    duration: u16,
+    multiplier: f64,
+}
+
+fn center(p: BlockPos) -> Vec3 {
+    Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5)
+}
+
+fn spear(hand: &HandEquipment) -> Option<Spear> {
+    if hand.main_hand.is_empty() {
+        return None;
+    }
+    let name = GameRegistries::global()
+        .items
+        .get_key_by_id(hand.main_hand.item_id)?;
+    // Items.java, converted to ticks by Item.Properties.spear.
+    let (delay, duration, multiplier) = match name.path() {
+        "wooden_spear" => (15, 300, 0.7),
+        "stone_spear" => (14, 275, 0.82),
+        "copper_spear" => (13, 250, 0.82),
+        "iron_spear" => (12, 225, 0.95),
+        "golden_spear" => (14, 275, 0.7),
+        "diamond_spear" => (10, 200, 1.075),
+        "netherite_spear" => (8, 175, 1.2),
+        _ => return None,
+    };
+    Some(Spear {
+        delay,
+        duration,
+        multiplier,
+    })
+}
+
+impl ServerLevel {
+    fn egg_clear(&self, dim: &str, p: BlockPos) -> bool {
+        GameRegistries::global().block_name_static_from_state(self.get_world_block_sync(dim, p))
+            == Some("minecraft:turtle_egg")
+            && (1..=2).all(|dy| self.get_world_block_sync(dim, p.offset(0, dy, 0)) == 0)
+    }
+
+    // Skip sections without egg states and never generate chunks for AI.
+    fn nearest_egg(&self, dim: &str, origin: BlockPos) -> Option<BlockPos> {
+        let (start, count, _) =
+            GameRegistries::global().block_state_range("minecraft:turtle_egg")?;
+        let eggs = start..start + count;
+        let chunks = self.chunks_for_dimension(dim);
+        let mut best = None;
+        let mut dist = i32::MAX;
+        for cx in (origin.x - 23) >> 4..=(origin.x + 23) >> 4 {
+            for cz in (origin.z - 23) >> 4..=(origin.z + 23) >> 4 {
+                let Some(handle) = chunks.get_loaded_sync(ChunkPos::new(cx, cz)) else {
+                    continue;
+                };
+                let chunk = handle.read().expect("chunk lock poisoned");
+                for (i, section) in chunk.sections().iter().enumerate() {
+                    let base = chunk.min_y() + 16 * i as i32;
+                    if base > origin.y + 2
+                        || base + 15 < origin.y - 3
+                        || !section.blocks().maybe_has(|v| eggs.contains(&v))
+                    {
+                        continue;
+                    }
+                    for y in (origin.y - 3).max(base)..=(origin.y + 2).min(base + 15) {
+                        for x in 0..16 {
+                            for z in 0..16 {
+                                if !eggs.contains(&section.get_block(x, (y - base) as usize, z)) {
+                                    continue;
+                                }
+                                let p = BlockPos::new(cx * 16 + x as i32, y, cz * 16 + z as i32);
+                                let dx = (origin.x - p.x).abs();
+                                let dz = (origin.z - p.z).abs();
+                                let d = dx * dx + dz * dz + (origin.y - y).pow(2);
+                                if dx < 24
+                                    && dz < 24
+                                    && d < dist
+                                    && (1..=2).all(|dy| chunk.get_block(x, y + dy, z) == 0)
+                                {
+                                    best = Some(p);
+                                    dist = d;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    fn closed_wooden_door(&self, dim: &str, p: BlockPos) -> bool {
+        BlockPathTypeTable::global().type_id(self.get_world_block_sync(dim, p))
+            == pt::DOOR_WOOD_CLOSED
+    }
+
+    pub(super) fn zombie_inputs(
+        &self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        target: Option<Vec3>,
+        night: bool,
+        full: bool,
+    ) -> ZombieInputs {
+        let Some(mut z) = self.entities.get_comp_mut::<ZombieGoals>(id) else {
+            return ZombieInputs::default();
+        };
+        let mut out = ZombieInputs {
+            door: z.door,
+            egg: z.egg,
+            home: z.home,
+            spear: self
+                .entities
+                .get_comp::<HandEquipment>(id)
+                .and_then(|h| spear(&h)),
+        };
+        if !full {
+            return out;
+        }
+        let rules = self.dimensions.get(dim).map(|d| &d.runtime);
+        let difficulty = self.level_data.difficulty;
+        let breaks = rules
+            .and_then(|r| r.zombie_door_breaking_difficulties.as_ref())
+            .map_or(difficulty == 3, |list| list.contains(&difficulty));
+        let bp = pos.block_pos();
+        out.door = None;
+        if z.can_break_doors && breaks && self.level_data.mob_griefing && target.is_some() {
+            out.door = z.door.filter(|&p| {
+                pos.distance_squared(center(p)) < 4. && self.closed_wooden_door(dim, p)
+            });
+            if out.door.is_none()
+                && let Some(t) = target
+            {
+                out.door = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .into_iter()
+                    .map(|(x, z)| bp.offset(x, 0, z))
+                    .find(|&p| {
+                        self.closed_wooden_door(dim, p)
+                            && center(p).distance_squared(t) < pos.distance_squared(t)
+                    });
+            }
+        }
+        out.egg = None;
+        if target.is_none()
+            && self.level_data.mob_griefing
+            && rules
+                .and_then(|r| r.zombies_target_turtle_eggs)
+                .unwrap_or(true)
+        {
+            out.egg = z.egg.filter(|&p| self.egg_clear(dim, p));
+            if out.egg.is_none() {
+                if z.scan_delay == 0 {
+                    out.egg = self.nearest_egg(dim, bp);
+                    z.scan_delay = if out.egg.is_some() {
+                        10
+                    } else {
+                        100 + (id as u16 % 100)
+                    };
+                } else {
+                    z.scan_delay -= 1;
+                }
+            }
+        }
+        out.home = None;
+        if night && target.is_none() && out.egg.is_none() {
+            if let Some(p) = z.home
+                && pos.distance_squared(center(p)) <= 16.
+            {
+                z.last_home = Some(p);
+            }
+            out.home = self
+                .entities
+                .query::<&MobBrain>()
+                .iter()
+                .filter_map(|brain| {
+                    let MemoryValue::GlobalPos(home) = brain.get_memory(MemoryModuleType::Home)?
+                    else {
+                        return None;
+                    };
+                    if home.dimension != dim || Some(home.pos) == z.last_home {
+                        return None;
+                    }
+                    let d = pos.distance_squared(center(home.pos));
+                    (d > 16.
+                        && d <= 32. * 32.
+                        && is_bed_block(self.get_world_block_sync(dim, home.pos)))
+                    .then_some((home.pos, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|e| e.0);
+        }
+        out
+    }
+
+    pub(super) async fn zombie_blocks(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        input: ZombieInputs,
+    ) -> Option<(BlockPos, i32)> {
+        let door = input
+            .door
+            .filter(|_| self.mob_is_goal_running(id, MobGoal::BreakDoor));
+        let egg = input
+            .egg
+            .filter(|_| self.mob_is_goal_running(id, MobGoal::AttackTurtleEgg));
+        let home = input
+            .home
+            .filter(|_| self.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
+        let old = self.entities.get_comp::<ZombieGoals>(id).map(|z| *z)?;
+        if old.door != door
+            && let Some(p) = old.door
+        {
+            self.broadcast_destruction(dim, p, id, 255);
+        }
+        let mut ticks = if old.door == door { old.door_ticks } else { 0 };
+        let mut eat = if old.egg == egg { old.egg_ticks } else { 0 };
+        if let Some(p) = door
+            && self.closed_wooden_door(dim, p)
+            && self.level_data.mob_griefing
+        {
+            ticks += 1;
+            if ticks == 240 {
+                self.broadcast_destruction(dim, p, id, 255);
+                self.set_world_block_in(dim, p, 0).await;
+                let above = p.offset(0, 1, 0);
+                if self.closed_wooden_door(dim, above) {
+                    self.set_world_block_in(dim, above, 0).await;
+                }
+            } else if ticks == 1 || ticks.is_multiple_of(24) {
+                self.broadcast_destruction(dim, p, id, (ticks / 24) as u8);
+            }
+        }
+        // MoveToBlockGoal accepts within 1.14 blocks; zcraft path reach stops adjacent
+        // to the egg, so measure from the egg's own column at feet height.
+        let mut destination = egg.map(|p| (p.offset(0, 1, 0), 1)).or(home.map(|p| (p, 0)));
+        if let Some(p) = egg
+            && pos.distance_squared(Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5))
+                < 1.14 * 1.14
+            && self.egg_clear(dim, p)
+            && self.level_data.mob_griefing
+        {
+            destination = None;
+            if eat > 60 {
+                self.set_world_block_in(dim, p, 0).await;
+            } else if let Some(v) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::Velocity>(id)
+            {
+                v.y = if eat.is_multiple_of(2) { -0.3 } else { 0.3 };
+            }
+            eat += 1;
+        }
+        let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
+        z.door = door;
+        z.door_ticks = ticks;
+        z.egg = egg;
+        z.egg_ticks = eat;
+        z.home = home;
+        if !self.mob_is_goal_running(id, MobGoal::SpearUse) {
+            let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
+            z.spear_ticks = 0;
+            z.retreat = None;
+        }
+        destination
+    }
+
+    pub(super) fn spear_step(
+        &mut self,
+        id: EntityId,
+        pos: Vec3,
+        target: EntityId,
+        to: Vec3,
+        weapon: Spear,
+        visible: bool,
+    ) -> (Option<Vec3>, Option<f32>) {
+        let d = pos.distance_squared(to).sqrt();
+        let (dx, dz) = (to.x - pos.x, to.z - pos.z);
+        let len = dx.hypot(dz).max(0.001);
+        let project = |entity| {
+            self.entity_velocity(entity)
+                .map_or(0., |v| (v.x * dx + v.z * dz) * 20. / len)
+        };
+        let speed = project(id) - project(target);
+        let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id) else {
+            return (None, None);
+        };
+        if z.spear_ticks == 0 && d > 10. {
+            return (None, None);
+        }
+        z.spear_ticks += 1;
+        let elapsed = z.spear_ticks;
+        let duration = weapon.delay + weapon.duration;
+        if elapsed > duration + 100 {
+            z.spear_ticks = 0;
+            z.retreat = None;
+            return (None, None);
+        }
+        if elapsed == duration || (d < 2. && z.retreat.is_none()) {
+            let radius = if elapsed >= duration { 10. } else { 6.5 };
+            z.retreat = Some(Vec3::new(
+                to.x - dx / len * radius,
+                pos.y,
+                to.z - dz / len * radius,
+            ));
+        } else if z.retreat.is_some_and(|p| pos.distance_squared(p) < 1.) {
+            z.retreat = None;
+            if elapsed >= duration {
+                z.spear_ticks = 0;
+            }
+        }
+        let damage = (visible
+            && (2.0..=4.5).contains(&d)
+            && elapsed >= weapon.delay
+            && elapsed <= duration
+            && speed >= 0.92)
+            .then(|| MobKind::Zombie.attack_damage() + (speed * weapon.multiplier).floor() as f32);
+        (z.retreat, damage)
+    }
+}

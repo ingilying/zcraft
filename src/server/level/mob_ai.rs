@@ -154,6 +154,7 @@ fn tick_float(controls: &mut MobControls, rng: &mut LegacyRandomSource) {
 }
 
 struct ActionGoalInputs<'a> {
+    zombie: super::zombie_ai::ZombieInputs,
     eye: Vec3,
     mob_id: EntityId,
     kind: MobKind,
@@ -661,12 +662,16 @@ impl ServerLevel {
         mob_kind: MobKind,
         position: Vec3,
     ) -> Option<EntityId> {
+        let hard = self.level_data.difficulty == 3;
         self.spawn_mob_initialized(dim_id, mob_kind, position, |builder| {
             let uuid = builder.get::<&EntityIdentity>().map(|ident| ident.uuid);
             if let Some(uuid) = uuid
                 && let Some(core) = builder.get_mut::<&mut MobCore>()
             {
                 core.apply_random_spawn_bonus(uuid);
+                if let Some(z) = builder.get_mut::<&mut crate::entity::components::ZombieGoals>() {
+                    z.can_break_doors = hard && uuid.as_u128().is_multiple_of(10);
+                }
             }
         })
     }
@@ -951,7 +956,12 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any && matches!(goal, MobGoal::LookAtPlayer | MobGoal::RestrictSun) {
+            if stopped_any
+                && matches!(
+                    goal,
+                    MobGoal::LookAtPlayer | MobGoal::RestrictSun | MobGoal::BreakDoor
+                )
+            {
                 // These goals do not own movement.
             } else if stopped_any && goal == MobGoal::Float {
                 intent.jump = false;
@@ -1055,6 +1065,7 @@ impl ServerLevel {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn tick_block_path(
         &mut self,
         handle: hecs::Entity,
@@ -1063,6 +1074,7 @@ impl ServerLevel {
         cache: &mut OwnedChunkReadCache,
         scratch: &mut NavEvalScratch,
         full: bool,
+        reach: i32,
     ) {
         let key = RequestKey::WalkBlock(goal);
         if !full {
@@ -1095,7 +1107,7 @@ impl ServerLevel {
             3,
             self.dimensions.get(dim).map_or(63, |d| d.sea_level),
             false,
-            0,
+            reach,
         );
         let start = self.profile.start_path();
         let path = create_mob_path(cache, cfg, goal, scratch);
@@ -1327,6 +1339,10 @@ impl ServerLevel {
                                     .is_some()
                         }
                     }
+                    MobGoal::BreakDoor => inputs.zombie.door.is_some(),
+                    MobGoal::SpearUse => inputs.has_target && inputs.zombie.spear.is_some(),
+                    MobGoal::MoveThroughVillage => inputs.zombie.home.is_some(),
+                    MobGoal::AttackTurtleEgg => inputs.zombie.egg.is_some(),
                     MobGoal::RestrictSun => inputs.bright,
                     MobGoal::FleeSun => inputs.shelter.is_some(),
                     MobGoal::AvoidEntity(AvoidSpecies::Wolf) => inputs.avoid_wolf.is_some(),
@@ -1507,6 +1523,7 @@ impl ServerLevel {
                 MobGoal::AvoidEntity(species) if state.avoid_species.is_none() => {
                     state.avoid_species = Some(species);
                 }
+                MobGoal::SpearUse => state.combat_goal = Some(def.goal),
                 MobGoal::MeleeChase | MobGoal::RangedBow
                     if state.combat_goal.is_none()
                         && core.goal_selector.should_tick(def, full_ai) =>
@@ -2366,9 +2383,22 @@ impl ServerLevel {
                 } else {
                     (None, None)
                 };
+                let zombie = if mob_kind == MobKind::Zombie {
+                    self.zombie_inputs(
+                        mob_id,
+                        &dim_id,
+                        mob_pos,
+                        nearest.map(|(_, p)| p),
+                        !is_daytime,
+                        full_ai,
+                    )
+                } else {
+                    Default::default()
+                };
                 let nearest_visible = nearby.visible;
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        zombie,
                         eye,
                         mob_id,
                         kind: mob_kind,
@@ -2409,7 +2439,21 @@ impl ServerLevel {
                 ) && holds_bow;
                 combat_goal = action_state.combat_goal;
 
-                if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell {
+                if mob_kind == MobKind::Zombie
+                    && let Some((goal, reach)) =
+                        self.zombie_blocks(mob_id, &dim_id, mob_pos, zombie).await
+                {
+                    self.tick_block_path(
+                        mob_handle,
+                        goal,
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        reach,
+                    );
+                } else if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell
+                {
                     let target_eye = nearest.map(|(tid, tpos)| self.target_eye(tid, tpos));
                     if let Some((nav, controls)) = self
                         .entities
@@ -2431,6 +2475,7 @@ impl ServerLevel {
                             dim_cache.for_dim(&dim_id),
                             nav_eval,
                             full_ai,
+                            0,
                         );
                     }
                 } else if let Some(species) = action_state.avoid_species {
@@ -2521,9 +2566,38 @@ impl ServerLevel {
                             sensing,
                             &mut ranged_shots,
                         );
-                    if handled_ranged {
+                    let using_spear = combat_goal == Some(MobGoal::SpearUse);
+                    let mut retreat = None;
+                    if using_spear && let Some(weapon) = zombie.spear {
+                        let visible = mob_has_line_of_sight_cached(
+                            dim_cache.for_dim(&dim_id),
+                            eye,
+                            target_eye,
+                        );
+                        let (away, hit) = self
+                            .spear_step(mob_id, mob_pos, target_id, target_pos, weapon, visible);
+                        retreat = away;
+                        if let Some(damage) = hit
+                            && let Some(core) =
+                                self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
+                            && core.attack_cooldown == 0
+                        {
+                            core.attack_cooldown = 10;
+                            melee_attacks.push((mob_id, target_id, damage));
+                        }
+                    }
+                    if let Some(away) = retreat {
+                        if let Some(nav) = self
+                            .entities
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                        {
+                            nav.stop();
+                            nav.direct_move = Some((away, 1.));
+                        }
+                    } else if handled_ranged {
                         skip_navigation = true;
-                    } else if mob_pos.distance_squared(target_pos) <= 2.25
+                    } else if !using_spear
+                        && mob_pos.distance_squared(target_pos) <= 2.25
                         && mob_kind.attack_damage() > 0.0
                         && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
                         && sensing.has_line_of_sight(target_id, || {
@@ -3192,7 +3266,8 @@ impl ServerLevel {
                     crate::entity::MobKind::Zombie
                     | crate::entity::MobKind::ZombieVillager
                     | crate::entity::MobKind::Drowned => {
-                        core.attack_goal_ticks >= 5 && core.attack_cooldown < 10
+                        combat_goal == Some(MobGoal::SpearUse)
+                            || (core.attack_goal_ticks >= 5 && core.attack_cooldown < 10)
                     }
                     _ => combat_goal.is_some(),
                 };
@@ -5191,6 +5266,7 @@ impl ServerLevel {
                     .is_some_and(|t| t.sitting);
                 let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        zombie: Default::default(),
                         eye,
                         mob_id,
                         kind: mob_kind,
