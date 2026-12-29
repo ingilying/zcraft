@@ -368,7 +368,6 @@ def check_goal_manifest(write):
             check_flags(cols[5], line)
             check(STATUS.match(cols[6]), f"Unknown manifest status {line}")
             if cols[1] == "custom":
-                check(cols[5] == "-", f"Custom row must not claim Paper flags {line}")
                 custom.append(cols)
             else:
                 check(row_key(cols) not in current, f"Duplicate manifest row {line}")

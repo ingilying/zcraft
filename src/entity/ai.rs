@@ -666,6 +666,59 @@ pub const GOAL_LOOK: u8 = 2;
 pub const GOAL_JUMP: u8 = 4;
 pub const GOAL_TARGET: u8 = 8;
 
+/// Default control flags claimed by a goal (`Goal.Flag` set in Paper).
+pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
+    match goal {
+        MobGoal::Panic
+        | MobGoal::RandomStroll
+        | MobGoal::CreeperSwell
+        | MobGoal::AvoidEntity(_) => GOAL_MOVE,
+        MobGoal::TemptAndBreed
+        | MobGoal::FollowOwner
+        | MobGoal::MeleeChase
+        | MobGoal::RangedBow
+        | MobGoal::NetherMob => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::EndermanAnger => GOAL_LOOK,
+    }
+}
+
+/// Control flags claimed by `goal` on `kind`, per the Paper registration.
+pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
+    match (kind.entity_type_name(), goal) {
+        // Guardian.registerGoals: `randomStrollGoal.setFlags(MOVE, LOOK)`.
+        ("minecraft:guardian" | "minecraft:elder_guardian", MobGoal::RandomStroll) => {
+            GOAL_MOVE | GOAL_LOOK
+        }
+        // Enderman.registerGoals: `EndermanLookForPlayerGoal` is a target goal.
+        ("minecraft:enderman", MobGoal::EndermanAnger) => GOAL_TARGET,
+        // Ghast.registerGoals: `GhastShootFireballGoal` claims no flags.
+        ("minecraft:ghast", MobGoal::RangedBow) => 0,
+        // Squid.registerGoals: `SquidRandomMovementGoal` claims no flags.
+        ("minecraft:squid" | "minecraft:glow_squid", MobGoal::RandomStroll) => 0,
+        // Slime/MagmaCube.addBehaviourGoals: `CubeMobAttackGoal` claims LOOK.
+        ("minecraft:slime" | "minecraft:magma_cube", MobGoal::MeleeChase) => GOAL_LOOK,
+        // AbstractCubeMob.registerGoals: `CubeMobRandomDirectionGoal` claims LOOK.
+        (
+            "minecraft:slime" | "minecraft:magma_cube" | "minecraft:sulfur_cube",
+            MobGoal::RandomStroll,
+        ) => GOAL_LOOK,
+        // Phantom.registerGoals: `PhantomAttackStrategyGoal` claims no flags.
+        ("minecraft:phantom", MobGoal::MeleeChase) => 0,
+        // Vex.registerGoals: `VexChargeAttackGoal` claims MOVE only.
+        ("minecraft:vex", MobGoal::MeleeChase) => GOAL_MOVE,
+        _ => default_mob_goal_flags(goal),
+    }
+}
+
+/// Control flags claimed by target `goal` on `kind`, per the Paper registration.
+pub(crate) const fn target_goal_flags(kind: MobKind, _goal: TargetGoal) -> u8 {
+    match kind {
+        // Phantom.registerGoals: `PhantomAttackPlayerTargetGoal` claims no flags.
+        MobKind::Phantom => 0,
+        _ => GOAL_TARGET,
+    }
+}
+
 /// Identity of a nearest-target registration. Equal priorities still compete
 /// in registration order, and the incumbent keeps TARGET while it is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -699,11 +752,11 @@ impl TargetGoal {
         if self == Self::HurtBy { 150 } else { 30 }
     }
 
-    const fn register(self, priority: u8) -> GoalDefinition<Self> {
+    const fn register(self, kind: MobKind, priority: u8) -> GoalDefinition<Self> {
         GoalDefinition {
             goal: self,
             priority,
-            flags: GOAL_TARGET,
+            flags: target_goal_flags(kind, self),
             interruptible: true,
         }
     }
@@ -711,14 +764,22 @@ impl TargetGoal {
     pub(crate) fn registrations(kind: MobKind) -> &'static [GoalDefinition<Self>] {
         use TargetClass::*;
         use TargetGoal::*;
-        const PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(2);
-        const CREEPER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(1);
-        const HURT: GoalDefinition<TargetGoal> = HurtBy.register(1);
-        const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(2);
-        const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(3);
-        const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(3);
-        const PIGLIN: GoalDefinition<TargetGoal> = Nearest(Piglin).register(3);
-        const HOSTILE: GoalDefinition<TargetGoal> = Nearest(Hostile).register(3);
+        // Shared tables are registered for a species whose per-species flags match
+        // `target_goal_flags(kind, goal)`; `goal_manifest_tracks_rust_registrations`
+        // re-checks every table entry against its own species.
+        const PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Zombie, 2);
+        const CREEPER_PLAYER: GoalDefinition<TargetGoal> =
+            Nearest(Player).register(MobKind::Creeper, 1);
+        const HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Zombie, 1);
+        const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Creeper, 2);
+        const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(MobKind::Zombie, 3);
+        const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(MobKind::Zombie, 3);
+        const PIGLIN: GoalDefinition<TargetGoal> =
+            Nearest(Piglin).register(MobKind::WitherSkeleton, 3);
+        const HOSTILE: GoalDefinition<TargetGoal> =
+            Nearest(Hostile).register(MobKind::IronGolem, 3);
+        const PHANTOM_PLAYER: GoalDefinition<TargetGoal> =
+            Nearest(Player).register(MobKind::Phantom, 2);
         match kind {
             MobKind::Giant => &[],
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
@@ -729,6 +790,7 @@ impl TargetGoal {
             MobKind::Skeleton | MobKind::Spider => &[HURT, PLAYER, GOLEM],
             MobKind::WitherSkeleton => &[HURT, PLAYER, GOLEM, PIGLIN],
             MobKind::IronGolem => &[HOSTILE],
+            MobKind::Phantom => &[PHANTOM_PLAYER],
             _ => &[PLAYER],
         }
     }
@@ -736,7 +798,7 @@ impl TargetGoal {
 
 pub const MAX_RUNNING_GOALS: usize = 11;
 pub type GoalSelector = RegisteredGoals<MobGoal, MAX_RUNNING_GOALS>;
-/// All current targeting registrations share TARGET, so at most one can run.
+/// Every species has at most one target goal that claims TARGET, so at most one can run.
 pub(crate) type TargetSelector = RegisteredGoals<TargetGoal, 1>;
 
 impl GoalSelector {
@@ -1377,6 +1439,56 @@ mod tests {
         }
     }
 
+    fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
+        [
+            MobGoal::RandomStroll,
+            MobGoal::Panic,
+            MobGoal::TemptAndBreed,
+            MobGoal::FollowOwner,
+            MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
+            MobGoal::AvoidEntity(AvoidSpecies::Cat),
+            MobGoal::MeleeChase,
+            MobGoal::RangedBow,
+            MobGoal::CreeperSwell,
+            MobGoal::EndermanAnger,
+            MobGoal::NetherMob,
+        ]
+        .into_iter()
+        .find(|goal| goal_manifest_name(*goal) == name)
+    }
+
+    fn target_goal_by_manifest_name(name: &str) -> Option<TargetGoal> {
+        [
+            TargetGoal::HurtBy,
+            TargetGoal::Nearest(TargetClass::Player),
+            TargetGoal::Nearest(TargetClass::Villager),
+            TargetGoal::Nearest(TargetClass::IronGolem),
+            TargetGoal::Nearest(TargetClass::Piglin),
+            TargetGoal::Nearest(TargetClass::Hostile),
+        ]
+        .into_iter()
+        .find(|goal| target_manifest_name(*goal) == name)
+    }
+
+    /// Manifest flag column for a Rust control-flag bit set.
+    fn manifest_flags(flags: u8) -> String {
+        let names: Vec<&str> = [
+            (GOAL_MOVE, "MOVE"),
+            (GOAL_LOOK, "LOOK"),
+            (GOAL_JUMP, "JUMP"),
+            (GOAL_TARGET, "TARGET"),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| flags & bit != 0)
+        .map(|(_, name)| name)
+        .collect();
+        if names.is_empty() {
+            "-".to_owned()
+        } else {
+            names.join("|")
+        }
+    }
+
     fn target_manifest_name(goal: TargetGoal) -> &'static str {
         match goal {
             TargetGoal::HurtBy => "HurtBy",
@@ -1427,6 +1539,17 @@ mod tests {
                 assert!(matches!(state, "approx" | "pass"), "{row}");
                 assert!(state != "pass" || cols[7].starts_with("test:"), "{row}");
                 entry.insert(goal);
+                // Paper-derived and custom rows alike must claim the Rust flags of the goal.
+                let kind =
+                    MobKind::by_name(cols[0]).unwrap_or_else(|| panic!("unknown species in {row}"));
+                let flags = if let Some(goal) = mob_goal_by_manifest_name(goal) {
+                    mob_goal_flags(kind, goal)
+                } else if let Some(goal) = target_goal_by_manifest_name(goal) {
+                    target_goal_flags(kind, goal)
+                } else {
+                    panic!("unknown Rust goal in {row}");
+                };
+                assert_eq!(cols[5], manifest_flags(flags), "flags mismatch in {row}");
             } else {
                 assert!(matches!(cols[6], "pending" | "absent"), "{row}");
             }
@@ -1452,6 +1575,13 @@ mod tests {
                         .map(|d| target_manifest_name(d.goal)),
                 )
                 .collect();
+            for definition in TargetGoal::registrations(kind) {
+                assert_eq!(
+                    definition.flags,
+                    target_goal_flags(kind, definition.goal),
+                    "{name}: registration flags vs per-species lookup"
+                );
+            }
             let claimed = claims.get(name).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(
                 &rust, claimed,

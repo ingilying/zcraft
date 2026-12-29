@@ -11,7 +11,7 @@ use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
     AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, MobGoal, TargetClass,
-    TargetGoal, goals_for_mob,
+    TargetGoal, goals_for_mob, mob_goal_flags,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::{
@@ -36,21 +36,6 @@ use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
 type MetadataBroadcast = (String, EntityId, Vec<(u8, EntityDataValue)>);
-
-fn default_goal_flags(goal: MobGoal) -> u8 {
-    match goal {
-        MobGoal::Panic
-        | MobGoal::RandomStroll
-        | MobGoal::CreeperSwell
-        | MobGoal::AvoidEntity(_) => GOAL_MOVE,
-        MobGoal::TemptAndBreed
-        | MobGoal::FollowOwner
-        | MobGoal::MeleeChase
-        | MobGoal::RangedBow
-        | MobGoal::NetherMob => GOAL_MOVE | GOAL_LOOK,
-        MobGoal::EndermanAnger => GOAL_LOOK,
-    }
-}
 
 /// Explosive blast resistance check: bedrock, obsidian, and end_portal_frame are blast-proof.
 fn is_blast_resistant(state_id: u32) -> bool {
@@ -1414,7 +1399,9 @@ impl ServerLevel {
                 if let Some((core, nav)) = self
                     .entities
                     .query_handle_mut::<(&mut MobCore, &mut MobNavigation)>(mob_handle)
-                    && core.goal_selector.stop_disabled(default_goal_flags)
+                    && core
+                        .goal_selector
+                        .stop_disabled(|goal| mob_goal_flags(mob_kind, goal))
                 {
                     nav.path.clear();
                     nav.path_index = 0;
@@ -1479,31 +1466,31 @@ impl ServerLevel {
                     GoalDefinition {
                         goal: MobGoal::CreeperSwell,
                         priority: 2,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::CreeperSwell),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
                         priority: 3,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::AvoidEntity(AvoidSpecies::Cat),
                         priority: 3,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::AvoidEntity(AvoidSpecies::Cat)),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::MeleeChase,
                         priority: 4,
-                        flags: GOAL_MOVE | GOAL_LOOK,
+                        flags: mob_goal_flags(mob_kind, MobGoal::MeleeChase),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::RandomStroll,
                         priority: 5,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                         interruptible: true,
                     },
                 ];
@@ -1634,7 +1621,7 @@ impl ServerLevel {
                 let definitions = [GoalDefinition {
                     goal,
                     priority: 2,
-                    flags: GOAL_MOVE | GOAL_LOOK,
+                    flags: mob_goal_flags(mob_kind, goal),
                     interruptible: true,
                 }];
                 let changes = core.goal_selector.update(
@@ -1790,25 +1777,25 @@ impl ServerLevel {
                     GoalDefinition {
                         goal: MobGoal::Panic,
                         priority: 1,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::Panic),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::TemptAndBreed,
                         priority: 2,
-                        flags: GOAL_MOVE | GOAL_LOOK,
+                        flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::FollowOwner,
                         priority: 6,
-                        flags: GOAL_MOVE | GOAL_LOOK,
+                        flags: mob_goal_flags(mob_kind, MobGoal::FollowOwner),
                         interruptible: true,
                     },
                     GoalDefinition {
                         goal: MobGoal::RandomStroll,
                         priority: 8,
-                        flags: GOAL_MOVE,
+                        flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                         interruptible: true,
                     },
                 ];
@@ -3208,7 +3195,11 @@ impl ServerLevel {
                 .set_control_enabled(GOAL_MOVE | GOAL_LOOK, no_controller);
             core.goal_selector
                 .set_control_enabled(GOAL_JUMP, no_controller && !in_boat);
-            if core.goal_selector.stop_disabled(default_goal_flags) || !no_controller {
+            if core
+                .goal_selector
+                .stop_disabled(|goal| mob_goal_flags(mob_kind, goal))
+                || !no_controller
+            {
                 nav.path.clear();
                 nav.path_index = 0;
                 nav.reset_navigation_progress();
@@ -3549,7 +3540,7 @@ impl ServerLevel {
                         let defs = [GoalDefinition {
                             goal,
                             priority: 2,
-                            flags: GOAL_MOVE | GOAL_LOOK,
+                            flags: mob_goal_flags(mob_kind, goal),
                             interruptible: true,
                         }];
                         let changes =
@@ -3564,19 +3555,19 @@ impl ServerLevel {
                             GoalDefinition {
                                 goal: MobGoal::Panic,
                                 priority: 1,
-                                flags: GOAL_MOVE,
+                                flags: mob_goal_flags(mob_kind, MobGoal::Panic),
                                 interruptible: true,
                             },
                             GoalDefinition {
                                 goal: MobGoal::TemptAndBreed,
                                 priority: 2,
-                                flags: GOAL_MOVE | GOAL_LOOK,
+                                flags: mob_goal_flags(mob_kind, MobGoal::TemptAndBreed),
                                 interruptible: true,
                             },
                             GoalDefinition {
                                 goal: MobGoal::RandomStroll,
                                 priority: 8,
-                                flags: GOAL_MOVE,
+                                flags: mob_goal_flags(mob_kind, MobGoal::RandomStroll),
                                 interruptible: true,
                             },
                         ];
