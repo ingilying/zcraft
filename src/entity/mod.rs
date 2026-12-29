@@ -40,7 +40,7 @@ pub use inventory::{HOTBAR_START, Inventory, OFFHAND_SLOT, PLAYER_INVENTORY_SLOT
 pub use item::{DEFAULT_MAX_STACK, ItemComponents, ItemStack};
 pub use menu::{OpenMenu, OpenMenuKind};
 pub use mining::{MiningSession, calc_destroy_progress, can_harvest_block};
-pub use nbt_codec::{entity_from_nbt, entity_to_nbt};
+pub use nbt_codec::{entity_from_nbt, entity_from_nbt_at, entity_to_nbt};
 pub use physics::{
     CollisionResult, FALL_DAMAGE_THRESHOLD, HORIZONTAL_DRAG, ITEM_GRAVITY, LIVING_GRAVITY,
     VERTICAL_DRAG, calculate_fall_damage, knockback_motion, knockback_velocity,

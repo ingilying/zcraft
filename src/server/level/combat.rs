@@ -1057,6 +1057,7 @@ impl ServerLevel {
 
         if died {
             if let Some(name) = player_name {
+                self.tell_neutral_mobs_player_died(victim_id, &victim_dim, victim_pos);
                 let mut death_ev = PlayerDeathEvent {
                     entity_id: victim_id,
                     player_name: name.clone(),

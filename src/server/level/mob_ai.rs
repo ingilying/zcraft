@@ -10,10 +10,10 @@ use uuid::Uuid;
 use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
-    AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GoalDefinition, LookControl, MAX_RUNNING_GOALS,
-    MobControls, MobGoal, MobSensing, TargetClass, TargetGoal, active_mob_goal_definitions,
-    goals_for_mob, mob_goal_definitions, reduced_tick_delay, rotate_towards, target_goal_interval,
-    target_goal_unseen_ticks,
+    AvoidSpecies, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition, LookControl,
+    MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, TargetClass, TargetGoal,
+    active_mob_goal_definitions, goals_for_mob, mob_goal_definitions, reduced_tick_delay,
+    rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
 use crate::entity::ai::{DoorVisit, PathScratch, find_path_with_context};
 use crate::entity::components::Retaliation;
@@ -45,10 +45,9 @@ fn retains_target_in_sight_memory(
     kind: MobKind,
     visible: impl FnOnce() -> bool,
 ) -> bool {
-    let Some(active) = TargetGoal::registrations(kind)
-        .iter()
-        .find(|d| combat.target_selector.is_slot_running(d.slot))
-    else {
+    let Some(active) = TargetGoal::registrations(kind).iter().find(|d| {
+        d.goal != TargetGoal::ResetUniversalAnger && combat.target_selector.is_slot_running(d.slot)
+    }) else {
         return true;
     };
     if kind == MobKind::Phantom || !active.goal.tracks_sight() {
@@ -1719,6 +1718,7 @@ impl ServerLevel {
 
             let neutral = mob_kind.uses_persistent_anger();
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
+            let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 MobKind::Giant => false,
                 MobKind::IronGolem => true,
@@ -1726,10 +1726,14 @@ impl ServerLevel {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
                         || previous_target.is_some()
+                        || is_universally_angry
                         || angry_at.is_some()
                 }
-                MobKind::ZombifiedPiglin | MobKind::Enderman => {
-                    angry_at.is_some() || hurt_by_target.is_some() || previous_target.is_some()
+                _ if neutral => {
+                    is_universally_angry
+                        || angry_at.is_some()
+                        || hurt_by_target.is_some()
+                        || previous_target.is_some()
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
@@ -1772,7 +1776,7 @@ impl ServerLevel {
                 .map(|grid| {
                     grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
                         can_target
-                            && (!neutral || angry_at == Some(id))
+                            && (!neutral || angry_at == Some(id) || is_universally_angry)
                             && (mob_kind != MobKind::Piglin || !gold)
                             && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
                                 || (mob_pos.y - pos.y).abs() <= 4.0)
@@ -1810,6 +1814,7 @@ impl ServerLevel {
                     .and_then(live_target)
                     .filter(|(id, pos)| eligible(*id, *pos, false));
                 let mut alert_attacker = None;
+                let mut reset_universal_anger = false;
                 if full_ai {
                     // SpiderTargetGoal gates acquisition on light only; a locked
                     // target is kept by canContinueToUse regardless of light.
@@ -1832,6 +1837,12 @@ impl ServerLevel {
                         definitions,
                         |def| {
                             let goal = def.goal;
+                            if goal == TargetGoal::ResetUniversalAnger {
+                                return self.level_data.universal_anger
+                                    && pending == Some(Retaliation::Direct)
+                                    && hurt_by_target
+                                        .is_some_and(|id| self.entities.player(id).is_some());
+                            }
                             if !can_target
                                 || !can_scan_target(
                                     mob_kind,
@@ -1853,6 +1864,10 @@ impl ServerLevel {
                                 }
                                 TargetGoal::HurtBy => pending
                                     .and(hurt_by_target)
+                                    .filter(|&id| {
+                                        !(self.level_data.universal_anger
+                                            && self.entities.player(id).is_some())
+                                    })
                                     .and_then(live_target)
                                     .filter(|(id, pos)| eligible(*id, *pos, false)),
                                 TargetGoal::Nearest(_) if spider_in_light => None,
@@ -1867,13 +1882,14 @@ impl ServerLevel {
                                     range,
                                     |id, pos| eligible(id, pos, true),
                                 ),
+                                TargetGoal::ResetUniversalAnger => unreachable!(),
                             };
                             if candidate.is_some() {
                                 nearest = candidate;
                             }
                             candidate.is_some()
                         },
-                        |_| retained.is_some(),
+                        |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
                     );
                     if changes.started.iter().any(|&slot| {
                         definitions
@@ -1883,6 +1899,23 @@ impl ServerLevel {
                         && let Some(attacker) = hurt_by_target
                     {
                         alert_attacker = Some(attacker);
+                    }
+                    if changes.started.iter().any(|&slot| {
+                        definitions
+                            .iter()
+                            .any(|d| d.slot == slot && d.goal == TargetGoal::ResetUniversalAnger)
+                    }) {
+                        reset_universal_anger = true;
+                        combat.hurt_by_target = None;
+                        combat.hurt_by_ticks = 0;
+                        combat.pending_retaliation = None;
+                        combat.angry_at = None;
+                        combat.target_entity = None;
+                        combat.anger_end_time = self.current_tick
+                            + 400
+                            + u64::from(target_random.next_u32_bounded(381));
+                        combat.target_selector.stop_flag(definitions, GOAL_TARGET);
+                        nearest = None;
                     }
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
@@ -1895,6 +1928,15 @@ impl ServerLevel {
                 }
                 if let Some(attacker) = alert_attacker {
                     self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
+                }
+                if reset_universal_anger {
+                    self.alert_universal_anger_same_type(
+                        mob_id,
+                        mob_kind,
+                        &dim_id,
+                        mob_pos,
+                        &mut target_random,
+                    );
                 }
                 let target = nearest.map(|(id, _)| id);
                 if target != previous_target
@@ -3042,27 +3084,189 @@ impl ServerLevel {
     }
 
     /// NeutralMob.isAngryAt keys the player predicate by UUID. Missing
-    /// entities remain remembered until the absolute deadline.
+    /// entities remain remembered until the absolute deadline, and dead players
+    /// keep anger unless `tell_neutral_mobs_player_died` forgave them (`forgive_dead_players`).
     fn anger_target(&self, mob: EntityId) -> Option<EntityId> {
         let mut combat = self.entities.get_comp_mut::<MobCombatTarget>(mob)?;
         let uuid = combat.angry_at?;
-        let target = self.entities.id_by_uuid(uuid);
-        if combat.anger_end_time <= self.current_tick
-            || target.is_some_and(|id| {
-                self.entities
-                    .get_comp::<LivingStats>(id)
-                    .is_none_or(|living| living.dead)
-                    || self.entities.get_comp::<PlayerState>(id).is_some_and(|p| {
-                        self.level_data.difficulty == 0
-                            || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-                    })
-            })
+        if combat.anger_end_time <= self.current_tick {
+            combat.angry_at = None;
+            combat.anger_end_time = 0;
+            return None;
+        }
+        let target = self.entities.id_by_uuid(uuid)?;
+        if let Some(player) = self.entities.get_comp::<PlayerState>(target) {
+            if self.level_data.difficulty == 0
+                || !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+            {
+                combat.angry_at = None;
+                combat.anger_end_time = 0;
+                return None;
+            }
+            if self
+                .entities
+                .get_comp::<LivingStats>(target)
+                .is_none_or(|living| living.dead)
+            {
+                // Player is currently dead: cannot target the corpse, but keep persistent anger
+                // intact if `forgive_dead_players == false` so respawn resumes pursuit.
+                return None;
+            }
+            return Some(target);
+        }
+        if self
+            .entities
+            .get_comp::<LivingStats>(target)
+            .is_none_or(|living| living.dead)
         {
             combat.angry_at = None;
             combat.anger_end_time = 0;
             return None;
         }
-        target
+        Some(target)
+    }
+
+    /// Paper `NeutralMob.isAngryAtAllPlayers`: true when `universal_anger` is enabled,
+    /// the anger deadline is active, and no specific UUID is bound yet.
+    fn is_angry_at_all_players(&self, mob: EntityId) -> bool {
+        if !self.level_data.universal_anger {
+            return false;
+        }
+        let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob) else {
+            return false;
+        };
+        if combat.angry_at.is_some() {
+            return false;
+        }
+        if combat.anger_end_time > self.current_tick {
+            true
+        } else {
+            if combat.anger_end_time != 0 {
+                combat.anger_end_time = 0;
+            }
+            false
+        }
+    }
+
+    /// Paper `ServerPlayer.tellNeutralMobsThatIDied` + `NeutralMob.playerDied`.
+    pub(super) fn tell_neutral_mobs_player_died(
+        &mut self,
+        player_id: EntityId,
+        dim: &str,
+        pos: Vec3,
+    ) {
+        if !self.level_data.forgive_dead_players {
+            return;
+        }
+        let Some(player_uuid) = self.entity_uuid(player_id) else {
+            return;
+        };
+        let bp = pos.block_pos();
+        let area = crate::core::Aabb::new(
+            f64::from(bp.x) - 32.0,
+            f64::from(bp.y) - 10.0,
+            f64::from(bp.z) - 32.0,
+            f64::from(bp.x) + 33.0,
+            f64::from(bp.y) + 11.0,
+            f64::from(bp.z) + 33.0,
+        );
+        let to_forgive: Vec<(EntityId, MobKind)> = self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &MobCore,
+                &MobCombatTarget,
+            )>()
+            .iter()
+            .filter(|(ident, tf, col, core, combat)| {
+                ident.dimension == dim
+                    && core.mob_kind.uses_persistent_anger()
+                    && combat.angry_at == Some(player_uuid)
+                    && area.intersects(&col.bounding_box(tf.position))
+            })
+            .map(|(ident, _, _, core, _)| (ident.id, core.mob_kind))
+            .collect();
+        for (mob_id, kind) in to_forgive {
+            if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
+                combat.hurt_by_target = None;
+                combat.hurt_by_ticks = 0;
+                combat.pending_retaliation = None;
+                combat.angry_at = None;
+                combat.anger_end_time = 0;
+                combat.target_entity = None;
+                combat.unseen_checks = 0;
+                combat.reach_cache.reset();
+                combat
+                    .target_selector
+                    .stop_flag(TargetGoal::registrations(kind), GOAL_TARGET);
+            }
+        }
+    }
+
+    /// Paper `ResetUniversalAngerTargetGoal.start` pack refresh when
+    /// `alertOthersOfSameType` is true (`ZombifiedPiglin`, `Wolf`, `Bee`).
+    fn alert_universal_anger_same_type(
+        &self,
+        source: EntityId,
+        kind: MobKind,
+        dim: &str,
+        pos: Vec3,
+        random: &mut crate::world::noise::LegacyRandomSource,
+    ) {
+        if !kind.universal_anger_alerts_same_type() {
+            return;
+        }
+        let Some(range) = self
+            .entities
+            .get_comp::<MobCore>(source)
+            .map(|core| core.follow_range)
+        else {
+            return;
+        };
+        let search = crate::core::Aabb::new(
+            pos.x - range,
+            pos.y - 10.0,
+            pos.z - range,
+            pos.x + 1.0 + range,
+            pos.y + 11.0,
+            pos.z + 1.0 + range,
+        );
+        let nearby: Vec<EntityId> = self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &MobCore,
+                &LivingStats,
+            )>()
+            .iter()
+            .filter(|(ident, tf, col, core, living)| {
+                ident.id != source
+                    && ident.dimension == dim
+                    && !living.dead
+                    && core.mob_kind == kind
+                    && search.intersects(&col.bounding_box(tf.position))
+            })
+            .map(|(ident, _, _, _, _)| ident.id)
+            .collect();
+        let defs = TargetGoal::registrations(kind);
+        for other_id in nearby {
+            if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(other_id) {
+                combat.hurt_by_target = None;
+                combat.hurt_by_ticks = 0;
+                combat.pending_retaliation = None;
+                combat.angry_at = None;
+                combat.target_entity = None;
+                combat.anger_end_time =
+                    self.current_tick + 400 + u64::from(random.next_u32_bounded(381));
+                combat.unseen_checks = 0;
+                combat.reach_cache.reset();
+                combat.target_selector.stop_flag(defs, GOAL_TARGET);
+            }
+        }
     }
 
     /// HurtByTargetGoal.start broadcasts only for registrations with setAlertOthers.
@@ -3074,7 +3278,7 @@ impl ServerLevel {
         pos: Vec3,
         attacker: EntityId,
     ) {
-        if !matches!(
+        if !(matches!(
             kind,
             MobKind::Zombie
                 | MobKind::ZombieVillager
@@ -3082,7 +3286,8 @@ impl ServerLevel {
                 | MobKind::Wolf
                 | MobKind::ZombifiedPiglin
                 | MobKind::Illusioner
-        ) {
+        ) || kind.entity_type_name() == "minecraft:bee")
+        {
             return;
         }
         let owner = self.tame_owner(source);
@@ -4388,16 +4593,21 @@ impl ServerLevel {
 
             let neutral = mob_kind.uses_persistent_anger();
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
+            let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 MobKind::IronGolem => true,
                 MobKind::Wolf => {
                     owner_uuid.is_some()
                         || hurt_by_target.is_some()
                         || previous_target.is_some()
+                        || is_universally_angry
                         || angry_at.is_some()
                 }
-                MobKind::ZombifiedPiglin | MobKind::Enderman => {
-                    angry_at.is_some() || hurt_by_target.is_some() || previous_target.is_some()
+                _ if neutral => {
+                    is_universally_angry
+                        || angry_at.is_some()
+                        || hurt_by_target.is_some()
+                        || previous_target.is_some()
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
@@ -4423,7 +4633,7 @@ impl ServerLevel {
                 .map(|grid| {
                     grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
                         can_target
-                            && (!neutral || angry_at == Some(id))
+                            && (!neutral || angry_at == Some(id) || is_universally_angry)
                             && (mob_kind != MobKind::Piglin || !gold)
                             && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
                                 || (mob_pos.y - pos.y).abs() <= 4.0)
@@ -4491,6 +4701,7 @@ impl ServerLevel {
                     .and_then(live_target)
                     .filter(|(id, pos)| eligible(*id, *pos, false));
                 let mut alert_attacker = None;
+                let mut reset_universal_anger = false;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
                     let definitions = TargetGoal::registrations(mob_kind);
                     nearest = nearest.filter(|&(id, pos)| {
@@ -4506,6 +4717,12 @@ impl ServerLevel {
                         definitions,
                         |def| {
                             let goal = def.goal;
+                            if goal == TargetGoal::ResetUniversalAnger {
+                                return self.level_data.universal_anger
+                                    && pending == Some(Retaliation::Direct)
+                                    && hurt_by_target
+                                        .is_some_and(|id| self.entities.player(id).is_some());
+                            }
                             if !can_target
                                 || !can_scan_target(
                                     mob_kind,
@@ -4527,6 +4744,10 @@ impl ServerLevel {
                                 }
                                 TargetGoal::HurtBy => pending
                                     .and(hurt_by_target)
+                                    .filter(|&id| {
+                                        !(self.level_data.universal_anger
+                                            && self.entities.player(id).is_some())
+                                    })
                                     .and_then(live_target)
                                     .filter(|(id, pos)| eligible(*id, *pos, false)),
                                 TargetGoal::Nearest(TargetClass::Player) => {
@@ -4540,13 +4761,14 @@ impl ServerLevel {
                                     range,
                                     |id, pos| eligible(id, pos, true),
                                 ),
+                                TargetGoal::ResetUniversalAnger => unreachable!(),
                             };
                             if candidate.is_some() {
                                 nearest = candidate;
                             }
                             candidate.is_some()
                         },
-                        |_| retained.is_some(),
+                        |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
                     );
                     if changes.started.iter().any(|&slot| {
                         definitions
@@ -4556,6 +4778,23 @@ impl ServerLevel {
                         && let Some(attacker) = hurt_by_target
                     {
                         alert_attacker = Some(attacker);
+                    }
+                    if changes.started.iter().any(|&slot| {
+                        definitions
+                            .iter()
+                            .any(|d| d.slot == slot && d.goal == TargetGoal::ResetUniversalAnger)
+                    }) {
+                        reset_universal_anger = true;
+                        combat.hurt_by_target = None;
+                        combat.hurt_by_ticks = 0;
+                        combat.pending_retaliation = None;
+                        combat.angry_at = None;
+                        combat.target_entity = None;
+                        combat.anger_end_time = self.current_tick
+                            + 400
+                            + u64::from(target_random.next_u32_bounded(381));
+                        combat.target_selector.stop_flag(definitions, GOAL_TARGET);
+                        nearest = None;
                     }
                     self.mark_wolf_owner_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
@@ -4568,6 +4807,15 @@ impl ServerLevel {
                 }
                 if let Some(attacker) = alert_attacker {
                     self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
+                }
+                if reset_universal_anger {
+                    self.alert_universal_anger_same_type(
+                        mob_id,
+                        mob_kind,
+                        &dim_id,
+                        mob_pos,
+                        target_random,
+                    );
                 }
                 let next_target = nearest.map(|(id, _)| id);
                 if next_target != previous_target

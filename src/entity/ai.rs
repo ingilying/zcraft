@@ -324,11 +324,22 @@ impl MobKind {
         Self::base_follow_range(self.entity_type_name())
     }
 
+    /// Paper `NeutralMob` implementors: persistent anger NBT, `forgive_dead_players`,
+    /// and `universal_anger` / `ResetUniversalAngerTargetGoal`.
     pub(crate) fn uses_persistent_anger(self) -> bool {
         matches!(
             self,
             Self::Enderman | Self::ZombifiedPiglin | Self::Wolf | Self::IronGolem
+        ) || matches!(
+            self.entity_type_name(),
+            "minecraft:bee" | "minecraft:polar_bear"
         )
+    }
+
+    /// Paper `ResetUniversalAngerTargetGoal(mob, alertOthersOfSameType)` flag.
+    pub(crate) fn universal_anger_alerts_same_type(self) -> bool {
+        matches!(self, Self::ZombifiedPiglin | Self::Wolf)
+            || self.entity_type_name() == "minecraft:bee"
     }
 
     fn base_follow_range(name: &str) -> f64 {
@@ -928,7 +939,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
         TargetGoal::HurtBy | TargetGoal::OwnerHurtBy => 1,
         TargetGoal::OwnerHurt => 2,
         TargetGoal::Nearest(TargetClass::Player) => 2,
-        TargetGoal::Nearest(_) => 3,
+        TargetGoal::Nearest(_) | TargetGoal::ResetUniversalAnger => 3,
     }
 }
 
@@ -937,6 +948,8 @@ const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
 const EVOKER: MobKind = generic_kind("minecraft:evoker");
+const BEE: MobKind = generic_kind("minecraft:bee");
+const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
@@ -954,14 +967,20 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
             | SLIME,
             TargetGoal::Nearest(TargetClass::Player),
         ) => 1,
-        // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83 at 3.
+        // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83,
+        // IronGolem.registerGoals:78, PolarBear.registerGoals:97 at 3.
         (
-            MobKind::Witch | MobKind::IronGolem | VEX | RAVAGER,
+            MobKind::Witch | MobKind::IronGolem | VEX | RAVAGER | POLAR_BEAR,
             TargetGoal::Nearest(TargetClass::Player),
         ) => 3,
         (MobKind::Wolf, TargetGoal::HurtBy) => 3,
         // Wolf.registerGoals:145 at 4.
         (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
+        // ResetUniversalAngerTargetGoal priorities per species.
+        (MobKind::ZombifiedPiglin | BEE, TargetGoal::ResetUniversalAnger) => 3,
+        (MobKind::Enderman | MobKind::IronGolem, TargetGoal::ResetUniversalAnger) => 4,
+        (POLAR_BEAR, TargetGoal::ResetUniversalAnger) => 5,
+        (MobKind::Wolf, TargetGoal::ResetUniversalAnger) => 8,
         _ => default_target_goal_priority(goal),
     }
 }
@@ -995,10 +1014,11 @@ pub(crate) const fn target_goal_unseen_ticks(kind: MobKind, goal: TargetGoal) ->
 }
 
 /// Control flags claimed by target `goal` on `kind`, per the Paper registration.
-pub(crate) const fn target_goal_flags(kind: MobKind, _goal: TargetGoal) -> u8 {
-    match kind {
-        // Phantom.registerGoals: `PhantomAttackPlayerTargetGoal` claims no flags.
-        MobKind::Phantom => 0,
+pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
+    match (kind, goal) {
+        // Phantom.registerGoals (`PhantomAttackPlayerTargetGoal`) and
+        // `ResetUniversalAngerTargetGoal` claim no flags.
+        (MobKind::Phantom, _) | (_, TargetGoal::ResetUniversalAnger) => 0,
         _ => GOAL_TARGET,
     }
 }
@@ -1021,6 +1041,7 @@ pub(crate) enum TargetGoal {
     OwnerHurtBy,
     OwnerHurt,
     Nearest(TargetClass),
+    ResetUniversalAnger,
 }
 
 impl TargetGoal {
@@ -1088,27 +1109,53 @@ impl TargetGoal {
         const WOLF_ASSIST: GoalDefinition<TargetGoal> = OwnerHurt.register(MobKind::Wolf);
         const WOLF_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Wolf);
         const WOLF_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Wolf);
+        const WOLF_RESET_ANGER: GoalDefinition<TargetGoal> =
+            ResetUniversalAnger.register(MobKind::Wolf);
+        const ENDERMAN_RESET_ANGER: GoalDefinition<TargetGoal> =
+            ResetUniversalAnger.register(MobKind::Enderman);
+        const GOLEM_RESET_ANGER: GoalDefinition<TargetGoal> =
+            ResetUniversalAnger.register(MobKind::IronGolem);
+        const PIGLIN_ZOMBIE_RESET_ANGER: GoalDefinition<TargetGoal> =
+            ResetUniversalAnger.register(MobKind::ZombifiedPiglin);
+        const BEE_HURT: GoalDefinition<TargetGoal> = HurtBy.register(BEE);
+        const BEE_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(BEE);
+        const BEE_RESET_ANGER: GoalDefinition<TargetGoal> = ResetUniversalAnger.register(BEE);
+        const POLAR_BEAR_HURT: GoalDefinition<TargetGoal> = HurtBy.register(POLAR_BEAR);
+        const POLAR_BEAR_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(POLAR_BEAR);
+        const POLAR_BEAR_RESET_ANGER: GoalDefinition<TargetGoal> =
+            ResetUniversalAnger.register(POLAR_BEAR);
 
         const CREEPER_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
+        const ENDERMAN_TABLE: [GoalDefinition<TargetGoal>; 3] =
+            TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT, ENDERMAN_RESET_ANGER]);
         const ZOMBIE_TABLE: [GoalDefinition<TargetGoal>; 4] =
             TargetGoal::with_slots([HURT, PLAYER, VILLAGER, GOLEM]);
         const SKELETON_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([HURT, PLAYER, GOLEM]);
         const WITHER_SKELETON_TABLE: [GoalDefinition<TargetGoal>; 4] =
             TargetGoal::with_slots([PIGLIN, HURT, PLAYER, GOLEM]);
-        const GOLEM_TABLE: [GoalDefinition<TargetGoal>; 3] =
-            TargetGoal::with_slots([CREEPER_HURT, GOLEM_PLAYER, HOSTILE]);
-        const PIGLIN_ZOMBIE_TABLE: [GoalDefinition<TargetGoal>; 2] =
-            TargetGoal::with_slots([HURT, PLAYER]);
+        const GOLEM_TABLE: [GoalDefinition<TargetGoal>; 4] =
+            TargetGoal::with_slots([CREEPER_HURT, GOLEM_PLAYER, HOSTILE, GOLEM_RESET_ANGER]);
+        const PIGLIN_ZOMBIE_TABLE: [GoalDefinition<TargetGoal>; 3] =
+            TargetGoal::with_slots([HURT, PLAYER, PIGLIN_ZOMBIE_RESET_ANGER]);
         const PHANTOM_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([PHANTOM_PLAYER]);
         const GHAST_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([GHAST_PLAYER]);
         const MAGMA_CUBE_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([MAGMA_CUBE_PLAYER]);
         const WITCH_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([WITCH_PLAYER]);
-        const WOLF_TABLE: [GoalDefinition<TargetGoal>; 4] =
-            TargetGoal::with_slots([WOLF_DEFEND, WOLF_ASSIST, WOLF_HURT, WOLF_PLAYER]);
+        const WOLF_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
+            WOLF_DEFEND,
+            WOLF_ASSIST,
+            WOLF_HURT,
+            WOLF_PLAYER,
+            WOLF_RESET_ANGER,
+        ]);
+        const BEE_TABLE: [GoalDefinition<TargetGoal>; 3] =
+            TargetGoal::with_slots([BEE_HURT, BEE_PLAYER, BEE_RESET_ANGER]);
+        const POLAR_BEAR_TABLE: [GoalDefinition<TargetGoal>; 3] =
+            TargetGoal::with_slots([POLAR_BEAR_HURT, POLAR_BEAR_PLAYER, POLAR_BEAR_RESET_ANGER]);
         const SLIME_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([SLIME_PLAYER]);
         const RAVAGER_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([RAVAGER_PLAYER]);
@@ -1119,7 +1166,8 @@ impl TargetGoal {
         match kind {
             MobKind::Giant => &[],
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
-            MobKind::Creeper | MobKind::Enderman => &CREEPER_TABLE,
+            MobKind::Creeper => &CREEPER_TABLE,
+            MobKind::Enderman => &ENDERMAN_TABLE,
             MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => {
                 &ZOMBIE_TABLE
             }
@@ -1133,6 +1181,8 @@ impl TargetGoal {
             MobKind::MagmaCube => &MAGMA_CUBE_TABLE,
             MobKind::Witch => &WITCH_TABLE,
             MobKind::Wolf => &WOLF_TABLE,
+            BEE => &BEE_TABLE,
+            POLAR_BEAR => &POLAR_BEAR_TABLE,
             SLIME => &SLIME_TABLE,
             RAVAGER => &RAVAGER_TABLE,
             VEX => &VEX_TABLE,
@@ -1187,6 +1237,16 @@ pub struct GoalChanges<K = u8> {
 impl<const N: usize> RegisteredGoals<N> {
     pub fn running_slots(&self) -> &[u8] {
         &self.running[..usize::from(self.len)]
+    }
+
+    /// Stops all currently running goals whose flags intersect `flag`.
+    pub fn stop_flag<G>(&mut self, definitions: &[GoalDefinition<G>], flag: u8) {
+        self.retain(|slot| {
+            definitions
+                .iter()
+                .find(|d| d.slot == slot)
+                .is_none_or(|d| d.flags & flag == 0)
+        });
     }
 
     fn retain(&mut self, mut keep: impl FnMut(u8) -> bool) {
@@ -2440,6 +2500,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::IronGolem),
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
+            TargetGoal::ResetUniversalAnger,
         ]
         .into_iter()
         .find(|goal| target_manifest_name(*goal) == name)
@@ -2474,6 +2535,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
+            TargetGoal::ResetUniversalAnger => "ResetUniversalAnger",
         }
     }
 
@@ -2583,11 +2645,7 @@ mod tests {
             let id = row.split('\t').next().unwrap();
             let kind = MobKind::by_name(id).unwrap();
             let name = id.trim_start_matches("minecraft:");
-            let targeting = kind.is_hostile()
-                || matches!(
-                    kind,
-                    MobKind::Wolf | MobKind::IronGolem | MobKind::ZombifiedPiglin
-                );
+            let targeting = kind.is_hostile() || kind.uses_persistent_anger();
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()
                 .map(|g| goal_manifest_name(*g))

@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 
 use crate::core::{ChunkPos, TICKS_PER_SECOND, Vec3};
 use crate::entity::{
-    EntityId, EntityIdentity, EntityKind, MobCombatTarget, PlayerState, Transform, entity_from_nbt,
-    entity_to_nbt,
+    EntityId, EntityIdentity, EntityKind, MobCombatTarget, PlayerState, Transform,
+    entity_from_nbt_at, entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
 
@@ -125,7 +125,9 @@ impl ServerLevel {
                         1
                     };
                     let id = self.next_entity_id.fetch_add(span, Ordering::Relaxed);
-                    let Some(mut uuid) = entity_from_nbt(id, &dim_id, &tag, &mut builder) else {
+                    let Some(mut uuid) =
+                        entity_from_nbt_at(id, &dim_id, &tag, self.current_tick, &mut builder)
+                    else {
                         continue;
                     };
                     if self.entities.id_by_uuid(uuid).is_some() {

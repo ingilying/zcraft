@@ -3247,3 +3247,268 @@ async fn target_reach_cache_blocks_sealed_target_and_rechecks_after_cooldown() {
         "must become reachable after cache expires"
     );
 }
+
+#[tokio::test]
+async fn legacy_anger_time_nbt_and_all_neutral_species_restore_anger() {
+    let (mut level, handle) = make_level();
+    let _a = join(&mut level, &handle, 1, "Attacker").await;
+    let _b = join(&mut level, &handle, 2, "Bystander").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for (id, x) in [(1, 10.5), (2, 5.5)] {
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(id, Vec3::new(x, -48.0, 8.5), None, None, true);
+    }
+    let attacker_uuid = level.entity_uuid(1).unwrap();
+    let (hi, lo) = attacker_uuid.as_u64_pair();
+    let uuid_ints = vec![(hi >> 32) as i32, hi as i32, (lo >> 32) as i32, lo as i32];
+    level.current_tick = 500;
+
+    for name in [
+        "minecraft:bee",
+        "minecraft:polar_bear",
+        "minecraft:enderman",
+        "minecraft:iron_golem",
+        "minecraft:wolf",
+        "minecraft:zombified_piglin",
+    ] {
+        let kind = MobKind::by_name(name).unwrap();
+        let seed_mob = level.spawn_mob(kind, Vec3::new(2.5, -48.0, 8.5)).unwrap();
+        let mut legacy = level.entity_to_nbt(seed_mob).unwrap();
+        level.remove_entity(seed_mob);
+        legacy.remove("anger_end_time");
+        legacy.remove("angry_at");
+        legacy.insert("AngerTime", zcraft::nbt::NbtTag::Int(200));
+        legacy.insert("AngryAt", zcraft::nbt::NbtTag::IntArray(uuid_ints.clone()));
+
+        let load_tick = level.current_tick;
+        assert!(level.spawn_entity_from_nbt(seed_mob, &legacy), "{name}");
+        let saved_immediately = level.entity_to_nbt(seed_mob).unwrap();
+        assert_eq!(
+            saved_immediately.get_long("anger_end_time"),
+            Some((load_tick + 200) as i64),
+            "{name} should convert relative AngerTime against current_tick"
+        );
+        for _ in 0..ACQUIRE_TICK_BOUND {
+            level.tick().await;
+            assert_ne!(level.mob_target(seed_mob), Some(Some(2)), "{name}");
+            if level.mob_target(seed_mob) == Some(Some(1)) {
+                break;
+            }
+        }
+        assert_eq!(
+            level.mob_target(seed_mob),
+            Some(Some(1)),
+            "{name} must acquire legacy AngryAt player"
+        );
+        level.remove_entity(seed_mob);
+    }
+}
+
+#[tokio::test]
+async fn forgive_dead_players_rule_controls_anger_retention_across_respawn() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&mut level, &handle, 1, "Victim").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .entity_activation
+        .monsters = 64;
+    for cx in 0..=2 {
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::new(cx, 0))
+            .await
+            .unwrap();
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let player_pos = Vec3::new(8.5, -48.0, 8.5);
+    level.set_entity_transform(1, player_pos, None, None, true);
+    level.level_data.spawn_pos = BlockPos::new(8, -48, 8);
+
+    // Default: forgive_dead_players = true.
+    assert!(level.level_data.forgive_dead_players);
+    let close_piglin = level
+        .spawn_mob(MobKind::ZombifiedPiglin, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    // Enderman has follow_range 64, placed 36 blocks away (outside 32-block death notification box).
+    let far_enderman = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(44.5, -48.0, 8.5))
+        .unwrap();
+    assert!(level.hurt(close_piglin, Some(1), DamageKind::Melee, 1.0));
+    assert!(level.hurt(far_enderman, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(close_piglin), Some(Some(1)));
+    assert_eq!(level.mob_target(far_enderman), Some(Some(1)));
+
+    // Kill player: close neutral mob forgives immediately, far mob (>32 blocks) remembers.
+    assert!(level.hurt(1, None, DamageKind::Generic, 100.0));
+    assert!(
+        level
+            .entity_to_nbt(close_piglin)
+            .unwrap()
+            .get("angry_at")
+            .is_none()
+    );
+    assert!(
+        level
+            .entity_to_nbt(far_enderman)
+            .unwrap()
+            .get("angry_at")
+            .is_some()
+    );
+    level.tick().await;
+    assert_eq!(level.mob_target(close_piglin), Some(None));
+    assert_eq!(level.mob_target(far_enderman), Some(None));
+
+    // Respawn player at the same spot: close piglin stays calm, far enderman re-acquires.
+    handle.send(LevelAction::PlayerRespawn { entity_id: 1 });
+    level.tick().await;
+    level.set_entity_transform(1, player_pos, None, None, true);
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.tick().await;
+        assert_ne!(level.mob_target(close_piglin), Some(Some(1)));
+        if level.mob_target(far_enderman) == Some(Some(1)) {
+            break;
+        }
+    }
+    assert_eq!(level.mob_target(close_piglin), Some(None));
+    assert_eq!(level.mob_target(far_enderman), Some(Some(1)));
+    level.remove_entity(far_enderman);
+
+    // Non-default: forgive_dead_players = false retains anger even on adjacent neutral mobs.
+    level.remove_entity(close_piglin);
+    let unforgiving_piglin = level
+        .spawn_mob(MobKind::ZombifiedPiglin, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    level.level_data.forgive_dead_players = false;
+    assert!(level.hurt(unforgiving_piglin, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(unforgiving_piglin), Some(Some(1)));
+
+    assert!(level.hurt(1, None, DamageKind::Generic, 100.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(unforgiving_piglin), Some(None));
+    assert!(
+        level
+            .entity_to_nbt(unforgiving_piglin)
+            .unwrap()
+            .get("angry_at")
+            .is_some(),
+        "forgive_dead_players=false must retain angry_at while player is dead"
+    );
+
+    handle.send(LevelAction::PlayerRespawn { entity_id: 1 });
+    level.tick().await;
+    level.set_entity_transform(1, player_pos, None, None, true);
+    for _ in 0..ACQUIRE_TICK_BOUND {
+        level.tick().await;
+        if level.mob_target(unforgiving_piglin) == Some(Some(1)) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_target(unforgiving_piglin),
+        Some(Some(1)),
+        "forgive_dead_players=false must resume targeting after player respawns"
+    );
+}
+
+#[tokio::test]
+async fn universal_anger_targets_bystanders_and_alerts_same_type_packs() {
+    let (mut level, handle) = make_level();
+    let _a = join(&mut level, &handle, 1, "Attacker").await;
+    let _b = join(&mut level, &handle, 2, "Bystander").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    for (id, x) in [(1, 11.5), (2, 5.5)] {
+        level
+            .with_player_mut(id, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(id, Vec3::new(x, -48.0, 8.5), None, None, true);
+    }
+
+    // Default (universal_anger = false): hitting mob targets Attacker (1), never closer Bystander (2).
+    assert!(!level.level_data.universal_anger);
+    let baseline = level
+        .spawn_mob(MobKind::ZombifiedPiglin, Vec3::new(2.5, -48.0, 8.5))
+        .unwrap();
+    assert!(level.hurt(baseline, Some(1), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(baseline), Some(Some(1)));
+    level.remove_entity(baseline);
+
+    // Enable universal_anger = true:
+    // - Species with alertOthersOfSameType = true (ZombifiedPiglin, Wolf, Bee) alert same-type
+    //   packmates, and both mob + packmate attack closer Bystander (2).
+    // - Species with alertOthersOfSameType = false (IronGolem, Enderman, PolarBear) become
+    //   universally angry and attack closer Bystander (2) without alerting same-type neighbors.
+    level.level_data.universal_anger = true;
+    for (name, alerts_pack) in [
+        ("minecraft:zombified_piglin", true),
+        ("minecraft:wolf", true),
+        ("minecraft:bee", true),
+        ("minecraft:iron_golem", false),
+        ("minecraft:enderman", false),
+        ("minecraft:polar_bear", false),
+    ] {
+        let kind = MobKind::by_name(name).unwrap();
+        let hit_mob = level.spawn_mob(kind, Vec3::new(2.5, -48.0, 8.5)).unwrap();
+        let peer_mob = level.spawn_mob(kind, Vec3::new(2.5, -48.0, 9.5)).unwrap();
+        assert!(level.hurt(hit_mob, Some(1), DamageKind::Melee, 1.0));
+
+        for _ in 0..ACQUIRE_TICK_BOUND {
+            level.tick().await;
+            let hit_ok = level.mob_target(hit_mob) == Some(Some(2));
+            let peer_ok = if alerts_pack {
+                level.mob_target(peer_mob) == Some(Some(2))
+            } else {
+                level.mob_target(peer_mob) == Some(None)
+            };
+            if hit_ok && peer_ok && !alerts_pack {
+                // Keep ticking a few extra ticks when !alerts_pack to prove peer stays calm.
+                continue;
+            }
+            if hit_ok && peer_ok && alerts_pack {
+                break;
+            }
+        }
+        assert_eq!(
+            level.mob_target(hit_mob),
+            Some(Some(2)),
+            "{name} under universal_anger should target closer bystander (2)"
+        );
+        if alerts_pack {
+            assert_eq!(
+                level.mob_target(peer_mob),
+                Some(Some(2)),
+                "{name} under universal_anger should alert same-type peer to target bystander (2)"
+            );
+        } else {
+            assert_eq!(
+                level.mob_target(peer_mob),
+                Some(None),
+                "{name} under universal_anger must NOT alert same-type peer"
+            );
+        }
+        level.remove_entity(hit_mob);
+        level.remove_entity(peer_mob);
+    }
+}

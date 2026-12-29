@@ -220,12 +220,25 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     tag
 }
 
-/// Restores a persisted entity into `out` from vanilla-style entity NBT, returning the entity's
-/// persistent [`Uuid`] on success or `None` for unknown/player types.
+/// Restores a persisted entity into `out` from vanilla-style entity NBT at `game_time = 0`,
+/// returning the entity's persistent [`Uuid`] on success or `None` for unknown/player types.
 pub fn entity_from_nbt(
     id: EntityId,
     dimension: &str,
     tag: &NbtCompound,
+    out: &mut hecs::EntityBuilder,
+) -> Option<Uuid> {
+    entity_from_nbt_at(id, dimension, tag, 0, out)
+}
+
+/// Restores a persisted entity into `out` from vanilla-style entity NBT using `game_time`
+/// to convert legacy relative `AngerTime` ticks into an absolute `anger_end_time` deadline
+/// (`NeutralMob.readPersistentAngerSaveData`).
+pub fn entity_from_nbt_at(
+    id: EntityId,
+    dimension: &str,
+    tag: &NbtCompound,
+    game_time: u64,
     out: &mut hecs::EntityBuilder,
 ) -> Option<Uuid> {
     let type_name = tag.get_string("id")?;
@@ -435,9 +448,25 @@ pub fn entity_from_nbt(
         if let Some(NbtTag::IntArray(values)) = tag.get("ZCraftTarget") {
             combat.target_uuid = uuid_from_int_array(values);
         }
-        combat.anger_end_time = tag.get_long("anger_end_time").unwrap_or(-1).max(0) as u64;
-        if let Some(NbtTag::IntArray(values)) = tag.get("angry_at") {
-            combat.angry_at = uuid_from_int_array(values);
+        if mob_kind.uses_persistent_anger() {
+            // NeutralMob.readPersistentAngerSaveData: prefer absolute `anger_end_time`,
+            // falling back to legacy relative `AngerTime` (Int ticks from `game_time`).
+            combat.anger_end_time = if let Some(end_time) = tag.get_long("anger_end_time") {
+                end_time.max(0) as u64
+            } else if let Some(anger_time) = tag.get_int("AngerTime") {
+                if anger_time > 0 {
+                    game_time.saturating_add(anger_time as u64)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            if let Some(NbtTag::IntArray(values)) =
+                tag.get("angry_at").or_else(|| tag.get("AngryAt"))
+            {
+                combat.angry_at = uuid_from_int_array(values);
+            }
         }
     }
 
@@ -776,5 +805,63 @@ mod tests {
             (store.get_comp::<MobCore>(4).unwrap().follow_range - expected_modified * 1.2).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn legacy_anger_time_nbt_and_all_neutral_species_roundtrip() {
+        let target_uuid = Uuid::from_u128(0xABCD_1234_5678_90EF);
+        for name in [
+            "minecraft:bee",
+            "minecraft:enderman",
+            "minecraft:iron_golem",
+            "minecraft:polar_bear",
+            "minecraft:wolf",
+            "minecraft:zombified_piglin",
+        ] {
+            let kind = MobKind::by_name(name).unwrap();
+            assert!(kind.uses_persistent_anger(), "{name}");
+            let mut store = EntityStore::new();
+            let mob_uuid = Uuid::new_v4();
+            store.with_spawn_builder(1, mob_uuid, |b| {
+                build_mob_entity(b, 1, mob_uuid, DIM_OVERWORLD.to_owned(), kind, Vec3::ZERO);
+            });
+            let mut legacy = entity_to_nbt(store.entity_ref(1).unwrap());
+            assert_eq!(legacy.get_long("anger_end_time"), Some(-1), "{name}");
+            legacy.remove("anger_end_time");
+            legacy.insert("AngerTime", NbtTag::Int(240));
+            legacy.insert("AngryAt", NbtTag::IntArray(uuid_to_int_array(target_uuid)));
+
+            let mut builder = hecs::EntityBuilder::new();
+            let loaded_uuid =
+                entity_from_nbt_at(2, DIM_OVERWORLD, &legacy, 1_000, &mut builder).unwrap();
+            store.spawn_builder(2, loaded_uuid, &mut builder);
+            {
+                let combat = store.get_comp::<MobCombatTarget>(2).unwrap();
+                assert_eq!(combat.anger_end_time, 1_240, "{name}");
+                assert_eq!(combat.angry_at, Some(target_uuid), "{name}");
+            }
+
+            // When both `anger_end_time` and `AngerTime` are present, `anger_end_time` wins.
+            let mut mixed = legacy.clone();
+            mixed.insert("anger_end_time", NbtTag::Long(5_555));
+            let mut builder = hecs::EntityBuilder::new();
+            let loaded_uuid =
+                entity_from_nbt_at(3, DIM_OVERWORLD, &mixed, 1_000, &mut builder).unwrap();
+            store.spawn_builder(3, loaded_uuid, &mut builder);
+            assert_eq!(
+                store.get_comp::<MobCombatTarget>(3).unwrap().anger_end_time,
+                5_555,
+                "{name}"
+            );
+
+            // Re-saving writes Paper's current `anger_end_time` + `angry_at` schema.
+            let resaved = entity_to_nbt(store.entity_ref(2).unwrap());
+            assert_eq!(resaved.get_long("anger_end_time"), Some(1_240), "{name}");
+            assert_eq!(
+                resaved.get("angry_at"),
+                Some(&NbtTag::IntArray(uuid_to_int_array(target_uuid))),
+                "{name}"
+            );
+        }
     }
 }

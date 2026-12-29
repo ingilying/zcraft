@@ -11,7 +11,7 @@ use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
     GuardianState, ItemEntityData, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
     PlayerData, PrimedTntData, ProjectileData, SkeletonRangedState, Tameable, Transform,
-    VillagerState, entity_from_nbt, entity_to_nbt,
+    VillagerState, entity_from_nbt_at, entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
 
@@ -164,8 +164,13 @@ impl ServerLevel {
     /// Regenerates the UUID if another live entity already owns it.
     pub fn spawn_entity_from_nbt(&mut self, id: EntityId, tag: &NbtCompound) -> bool {
         let mut builder = hecs::EntityBuilder::new();
-        let Some(mut uuid) = entity_from_nbt(id, crate::world::DIM_OVERWORLD, tag, &mut builder)
-        else {
+        let Some(mut uuid) = entity_from_nbt_at(
+            id,
+            crate::world::DIM_OVERWORLD,
+            tag,
+            self.current_tick,
+            &mut builder,
+        ) else {
             return false;
         };
         if self.entities.id_by_uuid(uuid).is_some() {

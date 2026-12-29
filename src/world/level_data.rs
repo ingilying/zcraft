@@ -31,6 +31,10 @@ pub struct LevelData {
     pub rain_time: i32,
     pub thundering: bool,
     pub thunder_time: i32,
+    /// Vanilla `forgive_dead_players` game rule (default `true`).
+    pub forgive_dead_players: bool,
+    /// Vanilla `universal_anger` game rule (default `false`).
+    pub universal_anger: bool,
 }
 
 impl Default for LevelData {
@@ -51,6 +55,8 @@ impl Default for LevelData {
             rain_time: 24000,
             thundering: false,
             thunder_time: 36000,
+            forgive_dead_players: true,
+            universal_anger: false,
         }
     }
 }
@@ -100,6 +106,16 @@ impl LevelData {
         let mut dragon_fight = NbtCompound::new();
         dragon_fight.insert("DragonKilled", NbtTag::Byte(i8::from(self.dragon_killed)));
         data.insert("DragonFight", NbtTag::Compound(dragon_fight));
+        let mut game_rules = NbtCompound::new();
+        game_rules.insert(
+            "forgive_dead_players",
+            NbtTag::String(self.forgive_dead_players.to_string()),
+        );
+        game_rules.insert(
+            "universal_anger",
+            NbtTag::String(self.universal_anger.to_string()),
+        );
+        data.insert("GameRules", NbtTag::Compound(game_rules));
 
         let mut root = NbtCompound::new();
         root.insert("Data", NbtTag::Compound(data));
@@ -168,6 +184,14 @@ impl LevelData {
             rain_time: data.get_int("rainTime").unwrap_or(defaults.rain_time),
             thundering: data.get_byte("thundering").unwrap_or(0) != 0,
             thunder_time: data.get_int("thunderTime").unwrap_or(defaults.thunder_time),
+            forgive_dead_players: parse_game_rule_bool(
+                data,
+                "forgive_dead_players",
+                "forgiveDeadPlayers",
+            )
+            .unwrap_or(defaults.forgive_dead_players),
+            universal_anger: parse_game_rule_bool(data, "universal_anger", "universalAnger")
+                .unwrap_or(defaults.universal_anger),
         })
     }
 
@@ -220,6 +244,24 @@ impl LevelData {
     }
 }
 
+fn parse_game_rule_bool(data: &NbtCompound, key: &str, legacy_key: &str) -> Option<bool> {
+    let rules = data
+        .get_compound("game_rules")
+        .or_else(|| data.get_compound("GameRules"))?;
+    for name in [key, legacy_key] {
+        match rules.get(name) {
+            Some(NbtTag::String(s)) => match s.as_str() {
+                "true" => return Some(true),
+                "false" => return Some(false),
+                _ => {}
+            },
+            Some(NbtTag::Byte(b)) => return Some(*b != 0),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn current_epoch_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -249,6 +291,8 @@ mod tests {
             hardcore: true,
             last_played_ms: 0,
             dragon_killed: true,
+            forgive_dead_players: false,
+            universal_anger: true,
             ..LevelData::default()
         };
         original.save(&path).unwrap();
@@ -278,6 +322,8 @@ mod tests {
         assert_eq!(loaded.spawn_angle, original.spawn_angle);
         assert_eq!(loaded.game_type, original.game_type);
         assert_eq!(loaded.hardcore, original.hardcore);
+        assert_eq!(loaded.forgive_dead_players, original.forgive_dead_players);
+        assert_eq!(loaded.universal_anger, original.universal_anger);
         assert!(loaded.last_played_ms > 0);
 
         // Second save creates level.dat_old backup
