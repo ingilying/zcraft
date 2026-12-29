@@ -8,7 +8,7 @@ use crate::protocol::entity_data::{
     DATA_MAIN_HAND, DATA_POSE, DATA_SHARED_FLAGS, DATA_SKIN_PARTS, EntityDataValue,
     encode_set_entity_data, encode_set_equipment,
 };
-use crate::protocol::packets::{encode_swing_animation, ids};
+use crate::protocol::packets::{encode_set_held_slot, encode_swing_animation, ids};
 
 use super::{OutboundPacket, ServerLevel};
 
@@ -147,10 +147,19 @@ impl ServerLevel {
             return;
         };
         self.broadcast_player_metadata(entity_id, &entries);
-        let slots = self.player_equipment(entity_id);
-        if slots.is_empty() {
+        let Some(player) = self.entities.player(entity_id) else {
             return;
-        }
+        };
+        // On join and respawn the client must select the saved slot before
+        // applying the main-hand entry of the equipment packet.
+        self.send_to(
+            entity_id,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_HELD_SLOT,
+                encode_set_held_slot(player.inventory.selected_hotbar),
+            ),
+        );
+        let slots = self.player_equipment(entity_id);
         self.send_to(
             entity_id,
             OutboundPacket::new(

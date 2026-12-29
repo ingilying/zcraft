@@ -141,6 +141,7 @@ pub mod ids {
     pub const PLAY_CB_SET_EQUIPMENT: i32 = 104;
     pub const PLAY_CB_SET_EXPERIENCE: i32 = 105;
     pub const PLAY_CB_SET_HEALTH: i32 = 106;
+    pub const PLAY_CB_SET_HELD_SLOT: i32 = 107;
     pub const PLAY_CB_SET_PASSENGERS: i32 = 109;
     pub const PLAY_CB_SET_TIME: i32 = 115;
     pub const PLAY_CB_SOUND: i32 = 119;
@@ -1503,6 +1504,13 @@ pub fn write_lp_vec3(w: &mut PacketWriter, v: Vec3) {
     if is_partial {
         w.write_varint((scale >> 2) as i32);
     }
+}
+
+/// `ClientboundSetHeldSlotPacket` carries the zero-based hotbar index.
+pub fn encode_set_held_slot(slot: u8) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(1);
+    w.write_varint(i32::from(slot));
+    w.into_bytes().to_vec()
 }
 
 /// `ClientboundSetHealthPacket` (`id = 106`).
@@ -3522,6 +3530,12 @@ mod move_entity_tests {
                 "clientbound",
                 "minecraft:set_health",
                 ids::PLAY_CB_SET_HEALTH,
+            ),
+            (
+                "play",
+                "clientbound",
+                "minecraft:set_held_slot",
+                ids::PLAY_CB_SET_HELD_SLOT,
             ),
             (
                 "play",

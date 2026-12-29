@@ -457,6 +457,9 @@ mod tests {
 
     #[tokio::test]
     async fn player_state_survives_save_and_reload() {
+        use crate::protocol::{PacketReader, packets::ids};
+        let first = ItemStack::from_name("minecraft:apple", 4).unwrap();
+        let held = ItemStack::from_name("minecraft:iron_sword", 1).unwrap();
         let dir = std::env::temp_dir().join(format!(
             "zcraft_playerdata_{}_{}",
             std::process::id(),
@@ -493,12 +496,14 @@ mod tests {
                 fly: 0.125,
             };
             player.post_impulse_grace_ticks = 12;
-            player.inventory.selected_hotbar = 3;
+            player.inventory.set(36, first.clone());
+            player.inventory.set(39, held.clone());
             player
                 .inventory
                 .set(9, ItemStack::from_name("minecraft:diamond", 5).unwrap());
         }
-        level.save_player(1);
+        level.handle_select_slot(1, 3);
+        level.handle_player_leave(1);
         assert!(dir.join("playerdata").join(format!("{uuid}.dat")).exists());
 
         // Fresh level, same world dir: the player comes back with the saved state
@@ -513,8 +518,30 @@ mod tests {
             shutdown_tx,
         );
         level.apply_level_data(LevelData::default(), Some(dir.join("level.dat")));
-        let (tx, _rx) = outbound_channel();
+        let (tx, mut rx) = outbound_channel();
         level.handle_player_join(1, uuid, "tester".to_owned(), Vec::new(), 4, tx);
+
+        // The client applies main-hand equipment to whichever slot is selected
+        // when the packet arrives. Verify the wire order as well as saved state.
+        let mut selected = 0;
+        let mut received_hand = false;
+        while let Ok(packet) = rx.try_recv() {
+            match packet.id {
+                ids::PLAY_CB_SET_HELD_SLOT => {
+                    selected = PacketReader::new(&packet.body).read_varint().unwrap();
+                }
+                ids::PLAY_CB_SET_EQUIPMENT => {
+                    assert_eq!(selected, 3);
+                    let mut r = PacketReader::new(&packet.body);
+                    assert_eq!(r.read_varint().unwrap(), 1);
+                    assert_eq!(r.read_u8().unwrap() & 0x7f, 0);
+                    assert_eq!(ItemStack::decode_network_trusted(&mut r).unwrap(), held);
+                    received_hand = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(received_hand);
 
         let tf = level.entities.transform(1).unwrap();
         assert_eq!(tf.position, Vec3::new(12.5, -40.0, -7.5));
@@ -535,6 +562,8 @@ mod tests {
         assert_eq!(saved.ability_speeds, player.ability_speeds);
         assert_eq!(player.post_impulse_grace_ticks, 12);
         assert_eq!(player.inventory.selected_hotbar, 3);
+        assert_eq!(player.inventory.get(36), &first);
+        assert_eq!(player.inventory.held_item(), &held);
         assert_eq!(player.inventory.get(9).count, 5);
 
         let _ = std::fs::remove_dir_all(&dir);

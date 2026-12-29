@@ -911,6 +911,7 @@ async fn scrolling_then_equipping_keeps_absolute_hotbar_slots() {
         })
         .unwrap();
     while let Ok(pkt) = rx.try_recv() {
+        assert_ne!(pkt.id, ids::PLAY_CB_SET_HELD_SLOT);
         assert_ne!(pkt.id, ids::PLAY_CB_SET_EQUIPMENT);
     }
 }

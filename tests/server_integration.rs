@@ -207,6 +207,8 @@ async fn end_to_end_status_ping_and_offline_play_join() {
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_ENTITY_DATA);
         let (id, _) = framer.read_packet(&mut stream).await.unwrap();
+        assert_eq!(id, ids::PLAY_CB_SET_HELD_SLOT);
+        let (id, _) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SET_EQUIPMENT);
         let (id, body) = framer.read_packet(&mut stream).await.unwrap();
         assert_eq!(id, ids::PLAY_CB_SYSTEM_CHAT);
@@ -576,6 +578,7 @@ fn is_phase5_additive(id: i32) -> bool {
         id,
         ids::PLAY_CB_PLAYER_ABILITIES
             | ids::PLAY_CB_SET_ENTITY_DATA
+            | ids::PLAY_CB_SET_HELD_SLOT
             | ids::PLAY_CB_SET_EQUIPMENT
             | ids::PLAY_CB_HURT_ANIMATION
             | ids::PLAY_CB_DAMAGE_EVENT
@@ -1154,6 +1157,9 @@ async fn server_level_item_entity_proximity_pickup() {
     );
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_TIME);
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_ENTITY_DATA);
+    let selected = out_rx.try_recv().unwrap();
+    assert_eq!(selected.id, ids::PLAY_CB_SET_HELD_SLOT);
+    assert_eq!(selected.body.as_ref(), &[0]);
     assert_eq!(out_rx.try_recv().unwrap().id, ids::PLAY_CB_SET_EQUIPMENT);
     let join_chat = out_rx.try_recv().unwrap();
     assert_eq!(join_chat.id, ids::PLAY_CB_SYSTEM_CHAT);
@@ -1333,6 +1339,12 @@ async fn server_level_fall_damage_melee_combat_death_and_respawn() {
     assert_eq!(
         recv_expected(&mut bob_rx, ids::PLAY_CB_SET_ENTITY_DATA).id,
         ids::PLAY_CB_SET_ENTITY_DATA
+    );
+    assert_eq!(
+        recv_expected(&mut bob_rx, ids::PLAY_CB_SET_HELD_SLOT)
+            .body
+            .as_ref(),
+        &[0]
     );
     assert_eq!(
         recv_expected(&mut bob_rx, ids::PLAY_CB_SET_EQUIPMENT).id,
