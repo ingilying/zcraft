@@ -277,6 +277,12 @@
 - 对齐僵尸村民治疗周期与水下豁免：`convertsInWater() == false` 永不水下转化；虚弱状态下右键金苹果消耗物品、`3600..=6000` 刻倒计时、移除虚弱并施加力量、同步 `DATA_ZOMBIE_VILLAGER_CONVERTING (19)` 与 `EntityEvent(16)`；治疗期间保留攻击目标并受半径 4 内最多 14 个 `#minecraft:speeds_up_zombie_villager_curing`（铁栏杆/床）加速；治疗中或 `Xp > 0` 豁免远距清除；读档支持 `VillagerData`、`Xp`、`ConversionTime`、`ConversionPlayer`；完成转化后生成 `Villager` 保留类型/职业/等级/经验/幼体、清空战斗目标、施加 200 刻反胃并广播 `SOUND_ZOMBIE_CONVERTED (1027)`。
 - [专服快照](../tests/fixtures/ai/a5_zombies.json)核验尸壳空手/持剑饥饿、正午日晒、水下转僵尸，以及僵尸村民水下不转化、治疗力量、反胃和 `VillagerData`/`Xp` 保留（[专服回归](../tests/phase6_smoke.rs#L10251)）。运行 `cargo test --locked --test phase6_smoke a5_husk`、`cargo test --locked --test phase6_smoke a5_zombie_villager` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第六批　溺尸
+
+- [溺尸](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java)的 16 条目标与索敌注册全部升级为 `pass`，对齐 `DrownedGoToWaterGoal`（优先级 1，`MOVE`）、`DrownedTridentAttackGoal`（优先级 2，`MOVE|LOOK`，`RangedAttackGoal(1.0, 40, 10.0F)`）、`DrownedAttackGoal`（优先级 2，`MOVE|LOOK`）、`DrownedGoToBeachGoal`（优先级 5，`MOVE|JUMP`）、`DrownedSwimUpGoal`（优先级 6，无标记）、`RandomStrollGoal`（非避水，优先级 7）、继承自僵尸的踩海龟蛋/注视/环顾/破门，以及反击（忽略溺尸）、玩家（`okTarget`）、村民、铁傀儡、美西螈与陆地幼海龟索敌。
+- 对齐水陆与昼夜细节：`okTarget` 仅按 `isBrightOutside`（雷暴亦视为暗）与目标入水状态约束玩家索敌与 `DrownedAttackGoal`，不阻断 `DrownedTridentAttackGoal` 或对村民/铁傀儡/美西螈索敌；补全 `STEP_HEIGHT = 1.0`、两栖基础寻路代价 `mob_base_path_malus`（使陆地漫步不受 `AmphibiousNodeEvaluator` 临时 `WALKABLE = 6.0` 惩罚阻塞），并修正陆地实体向低格水面寻路时 `water_landing` 仅在离地降落阶段生效。
+- [专服快照](../tests/fixtures/ai/a5_drowned.json)核验夜间三叉戟远程命中、水池索敌攻击美西螈、忽略溺尸反击、正午寻水入池、正午无武装近战不伤干陆目标及正午三叉戟命中干陆目标（[专服回归](../tests/phase6_smoke.rs#L10683)）。运行 `cargo test --locked --test phase6_smoke a5_drowned` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
