@@ -1,0 +1,10 @@
+villager_no_los_use false
+villager_eye_rank true tag=2
+villager_unseen_200 true
+nearest_unseen_limit 30
+hurt_far use=true same_ts=false cont=false peer_in=true peer_out=false alert=-16.0,-10.0,-16.0,17.0,11.0,17.0
+hurt_unseen_limit 150
+turtle baby=false wet=false false
+turtle baby=false wet=true false
+turtle baby=true wet=false true
+turtle baby=true wet=true false

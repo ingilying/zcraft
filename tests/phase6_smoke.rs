@@ -2428,6 +2428,11 @@ async fn replacing_an_invalid_player_requires_a_fresh_target_scan() {
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
         .unwrap();
+    // Isolate target scans from melee, village and stroll draws on the shared stream.
+    level.level_data.seed = 0;
+    for &goal in zcraft::entity::ai::goals_for_mob(MobKind::Zombie) {
+        level.remove_mob_goal(zombie, goal);
+    }
     tick_until_target(&mut level, zombie, 1).await;
     // With seed zero, the first player scan succeeds and the next one
     // fails. Holding the target must not consume any intervening draws.
@@ -7792,5 +7797,394 @@ async fn a4_zombie_move_through_village_truncates_at_door_and_marks_visited() {
             !level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage),
             "already-visited village POI must not be re-targeted"
         );
+    }
+}
+
+#[tokio::test]
+async fn a4_targeting_eye_rank_villager_must_see_and_hurt_by_alert_aabb() {
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let bottom_slab = GameRegistries::global()
+        .block_state_id("minecraft:oak_slab")
+        .unwrap();
+
+    // 1. Eye-height ranking for NearestAttackableTargetGoal(Player):
+    //    Player 1 at (4.0, -48.0, 8.5) is closer to zombie feet (4.0 vs 4.546),
+    //    while Player 2 at (4.2, -46.26, 8.5) is closer to zombie eye (4.2 vs 4.362).
+    {
+        let (mut level, h) = make_level();
+        let _rx1 = join(&mut level, &h, 1, "FeetCloser").await;
+        let _rx2 = join(&mut level, &h, 2, "EyeCloser").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.day_time = 18_000;
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        for pid in [1, 2] {
+            level
+                .with_player_mut(pid, |p| p.game_mode = GameMode::Survival)
+                .unwrap();
+        }
+        level.set_entity_transform(1, Vec3::new(4.0, -48.0, 8.5), None, None, true);
+        level.set_entity_transform(2, Vec3::new(4.2, -46.26, 8.5), None, None, true);
+        let z = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(0.0, -48.0, 8.5))
+            .unwrap();
+        let mut target = None;
+        for _ in 0..80 {
+            level.set_entity_transform(2, Vec3::new(4.2, -46.26, 8.5), None, None, true);
+            level.tick().await;
+            if let Some(t) = level.mob_target(z).expect("live mob") {
+                target = Some(t);
+                break;
+            }
+        }
+        assert_eq!(
+            target,
+            Some(2),
+            "NearestAttackableTargetGoal must rank players from mob eye height"
+        );
+    }
+
+    // 2. Zombie -> Villager (mustSee=false):
+    //    canUse() STILL checks LOS (TargetingConditions.forCombat()),
+    //    while canContinueToUse() never drops an unseen villager in follow range.
+    for villager in [
+        MobKind::Villager,
+        MobKind::by_name("minecraft:wandering_trader").unwrap(),
+    ] {
+        let (mut level, _rx) = zombie_scene("Watcher").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        for dz in -1..=1 {
+            for y in -48..=-45 {
+                level
+                    .set_world_block(BlockPos::new(7, y, 8 + dz), stone)
+                    .await;
+            }
+        }
+        let z = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+            .unwrap();
+        let v = level
+            .spawn_mob(villager, Vec3::new(10.5, -48.0, 8.5))
+            .unwrap();
+        level.set_mob_no_ai(v, true);
+        for _ in 0..40 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(z).expect("live mob"),
+                None,
+                "Villager target must require line of sight in canUse()"
+            );
+        }
+        // Open wall -> Zombie acquires Villager.
+        for dz in -1..=1 {
+            for y in -48..=-45 {
+                level.set_world_block(BlockPos::new(7, y, 8 + dz), 0).await;
+            }
+        }
+        tick_until_target(&mut level, z, v).await;
+        // Close wall again -> Zombie keeps Villager past 70 selector passes (> 30 mustSee limit).
+        for dz in -1..=1 {
+            for y in -48..=-45 {
+                level
+                    .set_world_block(BlockPos::new(7, y, 8 + dz), stone)
+                    .await;
+            }
+        }
+        for _ in 0..140 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(z).expect("live mob"),
+                Some(v),
+                "mustSee=false Villager target must not expire while unseen in follow range"
+            );
+        }
+    }
+
+    // 3. Zombie HurtByTargetGoal:
+    //    canUse() ignores follow_range & LOS, alerts peers inside
+    //    unitCubeFromLowerCorner(pos).inflate(follow_range, 10, follow_range)
+    //    including ZombieVillager/Drowned, excludes ZombifiedPiglin and out-of-box peers,
+    //    then canContinueToUse() drops the out-of-range attacker on source zombie.
+    {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        for cx in 1..=3 {
+            level
+                .chunks
+                .encode_chunk_cached(ChunkPos::new(cx, 0))
+                .await
+                .unwrap();
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(22.0, -48.0, 8.5), None, None, true);
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        // Platform for z_in at (40.1, -37.5, 8.5): dx=35.6 > 35.0, dy=10.5 > 10.0,
+        // yet inside unitCube(4.5,-48,8.5).inflate(35,10,35) = [-30.5,-58,-26.5]..[40.5,-37,44.5]!
+        level
+            .set_world_block(BlockPos::new(40, -39, 8), stone)
+            .await;
+        level
+            .set_world_block(BlockPos::new(40, -38, 8), bottom_slab)
+            .await;
+        let z_src = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+            .unwrap();
+        let z_in = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(40.1, -37.5, 8.5))
+            .unwrap();
+        let zv_in = level
+            .spawn_mob(MobKind::ZombieVillager, Vec3::new(20.5, -48.0, 8.5))
+            .unwrap();
+        let z_out = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(40.9, -48.0, 8.5))
+            .unwrap();
+        let zpig = level
+            .spawn_mob(MobKind::ZombifiedPiglin, Vec3::new(18.5, -48.0, 8.5))
+            .unwrap();
+        // Far attacker at x=45.0 (> 35.0 follow_range from z_src, but within 35.0 of z_in and zv_in).
+        let attacker = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(45.0, -48.0, 8.5))
+            .unwrap();
+        level.set_mob_no_ai(attacker, true);
+        // Settle one tick so everyone is active.
+        level.tick().await;
+        // Hurt z_src by far attacker.
+        assert!(level.hurt(z_src, Some(attacker), DamageKind::Generic, 1.0));
+        let mut saw_z_in = false;
+        let mut saw_zv_in = false;
+        for _ in 0..8 {
+            level.tick().await;
+            saw_z_in |= level.mob_target(z_in).expect("live mob") == Some(attacker);
+            saw_zv_in |= level.mob_target(zv_in).expect("live mob") == Some(attacker);
+            assert_eq!(
+                level.mob_target(z_out).expect("live mob"),
+                None,
+                "Zombie outside unitCube.inflate(35,10,35) must not be alerted"
+            );
+            assert_eq!(
+                level.mob_target(zpig).expect("live mob"),
+                None,
+                "ZombifiedPiglin must be excluded from Zombie alertOthers"
+            );
+        }
+        assert!(
+            saw_z_in,
+            "Zombie at upper corner (dx=35.6, dy=10.5) inside unitCube.inflate(35,10,35) must be alerted"
+        );
+        assert!(
+            saw_zv_in,
+            "ZombieVillager inside alert AABB must be alerted by Zombie"
+        );
+        // Source zombie must have dropped out-of-range attacker on canContinueToUse() and not re-target.
+        for _ in 0..4 {
+            level.tick().await;
+        }
+        assert_eq!(
+            level.mob_target(z_src).expect("live mob"),
+            None,
+            "source Zombie must drop out-of-range HurtBy target in canContinueToUse()"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a4_creeper_skeleton_zombie_target_priorities_golems_and_turtles() {
+    use zcraft::nbt::NbtTag;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let goat_kind = MobKind::by_name("goat").unwrap();
+    let turtle_kind = MobKind::by_name("turtle").unwrap();
+
+    // 1. Creeper: ignores Goat retaliation, retaliates against Skeleton without alerting peer Creeper,
+    //    and priority-1 NearestPlayer preempts active priority-2 HurtBy.
+    {
+        let (mut level, _rx) = zombie_scene("Hero").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(10.5, -48.0, 8.5), None, None, true);
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        let c1 = level
+            .spawn_mob(MobKind::Creeper, Vec3::new(4.5, -48.0, 8.5))
+            .unwrap();
+        let c2 = level
+            .spawn_mob(MobKind::Creeper, Vec3::new(6.5, -48.0, 8.5))
+            .unwrap();
+        let goat = level
+            .spawn_mob(goat_kind, Vec3::new(4.5, -48.0, 11.5))
+            .unwrap();
+        level.set_mob_no_ai(goat, true);
+        let skel = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(4.5, -48.0, 5.5))
+            .unwrap();
+        level.set_mob_no_ai(skel, true);
+
+        assert!(level.hurt(c1, Some(goat), DamageKind::Generic, 1.0));
+        for _ in 0..20 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(c1).expect("live mob"),
+                None,
+                "Creeper must ignore Goat"
+            );
+        }
+
+        assert!(level.hurt(c1, Some(skel), DamageKind::Generic, 1.0));
+        tick_until_target(&mut level, c1, skel).await;
+        for _ in 0..6 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(c2).expect("live mob"),
+                None,
+                "Creeper HurtByTargetGoal must not alert peer Creepers"
+            );
+        }
+
+        // Switch Player 1 to Survival -> priority-1 NearestPlayer preempts priority-2 HurtBy!
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        tick_until_target(&mut level, c1, 1).await;
+    }
+
+    // 2. Skeleton: HurtBy does not alert peer Skeleton; acquires IronGolem (mustSee=true -> forgets
+    //    after 30 unseen checks = 60 ticks) while HurtBy survives past 40 unseen checks;
+    //    targets baby Turtle on land only (ignores adult turtle and baby turtle in water).
+    {
+        let (mut level, _rx) = zombie_scene("Spectator").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        let s1 = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(4.5, -48.0, 8.5))
+            .unwrap();
+        let s2 = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(5.5, -48.0, 8.5))
+            .unwrap();
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(10.5, -48.0, 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        tick_until_target(&mut level, s1, golem).await;
+        // Put wall between s1 and golem -> s1 must drop golem after 30 unseen selector passes (~62 ticks).
+        for dz in -1..=1 {
+            for y in -48..=-45 {
+                level
+                    .set_world_block(BlockPos::new(7, y, 8 + dz), stone)
+                    .await;
+            }
+        }
+        let mut dropped_at = None;
+        for t in 1..=80 {
+            level.tick().await;
+            if level.mob_target(s1).expect("live mob").is_none() {
+                dropped_at = Some(t);
+                break;
+            }
+        }
+        assert!(
+            dropped_at.is_some_and(|t| (58..=66).contains(&t)),
+            "Skeleton Nearest(IronGolem) must forget unseen target near 60 ticks, dropped at {dropped_at:?}"
+        );
+
+        // Hurt s1 by golem behind wall -> HurtBy starts without LOS, does NOT alert s2,
+        // and remembers past 80 ticks (unseenMemoryTicks=300 -> 150 checks).
+        let _ = level.remove_entity(s2);
+        let s_peer = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(5.5, -48.0, 8.5))
+            .unwrap();
+        assert!(level.hurt(s1, Some(golem), DamageKind::Generic, 1.0));
+        tick_until_target(&mut level, s1, golem).await;
+        for _ in 0..80 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(s_peer).expect("live mob"),
+                None,
+                "Skeleton HurtByTargetGoal must not alert peer Skeletons"
+            );
+            assert_eq!(
+                level.mob_target(s1).expect("live mob"),
+                Some(golem),
+                "Skeleton HurtByTargetGoal must retain unseen target past 80 ticks (300-tick memory)"
+            );
+        }
+    }
+
+    // 3. Skeleton & Zombie: Nearest(IronGolem) and Nearest(BabyTurtle) with Turtle.BABY_ON_LAND_SELECTOR.
+    for mob_kind in [MobKind::Skeleton, MobKind::Zombie] {
+        let (mut level, _rx) = zombie_scene("Beach").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.ai_budget.max_stroll_starts = 0;
+        level.ai_budget.max_path_searches = 0;
+        let hunter = level
+            .spawn_mob(mob_kind, Vec3::new(4.5, -48.0, 8.5))
+            .unwrap();
+        // Adult turtle on land + baby turtle in water -> neither may be targeted!
+        let adult_turtle = level
+            .spawn_mob(turtle_kind, Vec3::new(8.5, -48.0, 8.5))
+            .unwrap();
+        level.set_mob_no_ai(adult_turtle, true);
+        level
+            .set_world_block(BlockPos::new(8, -49, 10), water)
+            .await;
+        let wet_baby = level
+            .spawn_mob(turtle_kind, Vec3::new(8.5, -49.0, 10.5))
+            .unwrap();
+        let mut tag = level.entity_to_nbt(wet_baby).unwrap();
+        tag.insert("Age", NbtTag::Int(-24000));
+        level.remove_entity(wet_baby);
+        assert!(level.spawn_entity_from_nbt(wet_baby, &tag));
+        level.set_mob_no_ai(wet_baby, true);
+
+        for _ in 0..40 {
+            level.tick().await;
+            assert_eq!(
+                level.mob_target(hunter).expect("live mob"),
+                None,
+                "{mob_kind:?} must ignore adult turtle and wet baby turtle"
+            );
+        }
+
+        // The source sits in a one-block depression so it cannot flood this candidate.
+        assert_eq!(level.get_world_block(BlockPos::new(8, -48, 6)).await, 0);
+        let dry_baby = level
+            .spawn_mob(turtle_kind, Vec3::new(8.5, -48.0, 6.5))
+            .unwrap();
+        let mut tag2 = level.entity_to_nbt(dry_baby).unwrap();
+        tag2.insert("Age", NbtTag::Int(-24000));
+        level.remove_entity(dry_baby);
+        assert!(level.spawn_entity_from_nbt(dry_baby, &tag2));
+        level.set_mob_no_ai(dry_baby, true);
+        tick_until_target(&mut level, hunter, dry_baby).await;
+
+        // Spawn IronGolem (higher/equal priority than BabyTurtle) after removing dry_baby -> acquired!
+        level.remove_entity(dry_baby);
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(9.5, -48.0, 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        tick_until_target(&mut level, hunter, golem).await;
     }
 }

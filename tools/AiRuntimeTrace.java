@@ -18,6 +18,9 @@ import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
 import net.minecraft.world.entity.ai.goal.MoveThroughVillageGoal;
 import net.minecraft.world.entity.ai.goal.RemoveBlockGoal;
+import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
+import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.entity.ai.targeting.TargetingConditions;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RangedBowAttackGoal;
@@ -1343,6 +1346,214 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class TargetLevel extends ServerLevel {
+        TargetLevel() { super(null, null, null, null, null, null, false, 0L, null, false, null, null, null, null, null, null); }
+        boolean universalAnger;
+        net.minecraft.world.Difficulty diff = net.minecraft.world.Difficulty.NORMAL;
+        List<LivingEntity> entities = new ArrayList<>();
+        AABB lastAlertBox;
+        public net.minecraft.world.Difficulty getDifficulty() { return diff; }
+        public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+            var rules = new net.minecraft.world.level.gamerules.GameRules(
+                net.minecraft.world.flag.FeatureFlags.VANILLA_SET);
+            rules.set(net.minecraft.world.level.gamerules.GameRules.UNIVERSAL_ANGER, universalAnger, null);
+            return rules;
+        }
+        @SuppressWarnings("unchecked")
+        public <T extends Entity> List<T> getEntitiesOfClass(Class<T> clazz, AABB box, java.util.function.Predicate<? super T> pred) {
+            lastAlertBox = box;
+            List<T> out = new ArrayList<>();
+            for (var e : entities) {
+                if (clazz.isInstance(e) && box.intersects(e.getBoundingBox()) && pred.test((T) e)) {
+                    out.add((T) e);
+                }
+            }
+            return out;
+        }
+    }
+
+    static class TargetSensing extends Sensing {
+        TargetSensing() { super(null); }
+        boolean visible;
+        public boolean hasLineOfSight(Entity target) { return visible; }
+    }
+
+    static class TargetMob extends Zombie {
+        TargetMob() { super(null, null); }
+        TargetSensing sensing;
+        LivingEntity curTarget;
+        LivingEntity hurtBy;
+        int hurtTs;
+        double followRange = 16.0;
+        RandomSource rng = RandomSource.create(1L);
+        public Sensing getSensing() { return sensing; }
+        public LivingEntity getTarget() { return curTarget; }
+        public boolean setTarget(LivingEntity t, org.bukkit.event.entity.EntityTargetEvent.TargetReason r) {
+            curTarget = t;
+            return true;
+        }
+        public LivingEntity getLastHurtByMob() { return hurtBy; }
+        public int getLastHurtByMobTimestamp() { return hurtTs; }
+        public double getAttributeValue(Holder<net.minecraft.world.entity.ai.attributes.Attribute> attr) {
+            return followRange;
+        }
+        public boolean canAttack(LivingEntity t) { return t.isAlive(); }
+        public boolean isWithinHome(BlockPos p) { return true; }
+        public RandomSource getRandom() { return rng; }
+        public net.minecraft.world.scores.PlayerTeam getTeam() { return null; }
+        public boolean considersEntityAsAlly(Entity e) { return false; }
+    }
+
+    static class TargetCandidate extends net.minecraft.world.entity.npc.villager.Villager {
+        TargetCandidate() { super(null, null); }
+        boolean alive = true;
+        int tag;
+        public boolean isAlive() { return alive; }
+        public boolean canBeSeenByAnyone() { return alive; }
+        public boolean canBeSeenAsEnemy() { return alive; }
+        public net.minecraft.world.scores.PlayerTeam getTeam() { return null; }
+        public boolean considersEntityAsAlly(Entity e) { return false; }
+        public double getVisibilityPercent(Entity lookingEntity) { return 1.0; }
+        public double getVisibilityPercent(ServerLevel level, Entity lookingEntity) { return 1.0; }
+    }
+
+    static class TargetTurtle extends net.minecraft.world.entity.animal.turtle.Turtle {
+        TargetTurtle() { super(null, null); }
+        boolean baby;
+        boolean wet;
+        public int getAge() { return baby ? -1 : 0; }
+        public boolean isInWater() { return wet; }
+    }
+
+    static String targeting() throws Exception {
+        var level = fixture(TargetLevel.class);
+        level.entities = new ArrayList<>();
+        level.diff = net.minecraft.world.Difficulty.NORMAL;
+        level.universalAnger = false;
+
+        var mob = fixture(TargetMob.class);
+        mob.sensing = new TargetSensing();
+        mob.followRange = 16.0;
+        mob.rng = RandomSource.create(1L);
+        set(Entity.class, mob, "type", EntityTypes.ZOMBIE);
+        set(Entity.class, mob, "level", level);
+        set(Entity.class, mob, "position", new Vec3(0.0, 0.0, 0.0));
+        set(Entity.class, mob, "blockPosition", BlockPos.ZERO);
+        set(Entity.class, mob, "dimensions", EntityDimensions.scalable(0.6f, 1.95f));
+        set(Entity.class, mob, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(Vec3.ZERO));
+        set(Entity.class, mob, "eyeHeight", 1.74f);
+
+        var peerIn = fixture(TargetMob.class);
+        peerIn.sensing = new TargetSensing();
+        peerIn.followRange = 16.0;
+        set(Entity.class, peerIn, "type", EntityTypes.ZOMBIE);
+        set(Entity.class, peerIn, "level", level);
+        set(Entity.class, peerIn, "position", new Vec3(16.8, 10.5, 0.0));
+        set(Entity.class, peerIn, "blockPosition", new BlockPos(16, 10, 0));
+        set(Entity.class, peerIn, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(new Vec3(16.8, 10.5, 0.0)));
+
+        var peerOut = fixture(TargetMob.class);
+        peerOut.sensing = new TargetSensing();
+        peerOut.followRange = 16.0;
+        set(Entity.class, peerOut, "type", EntityTypes.ZOMBIE);
+        set(Entity.class, peerOut, "level", level);
+        set(Entity.class, peerOut, "position", new Vec3(17.4, 0.0, 0.0));
+        set(Entity.class, peerOut, "blockPosition", new BlockPos(17, 0, 0));
+        set(Entity.class, peerOut, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(new Vec3(17.4, 0.0, 0.0)));
+
+        var v1 = fixture(TargetCandidate.class);
+        v1.alive = true;
+        v1.tag = 1;
+        set(Entity.class, v1, "type", EntityTypes.VILLAGER);
+        set(Entity.class, v1, "level", level);
+        set(Entity.class, v1, "position", new Vec3(4.0, 0.0, 0.0));
+        set(Entity.class, v1, "blockPosition", new BlockPos(4, 0, 0));
+        set(Entity.class, v1, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(new Vec3(4.0, 0.0, 0.0)));
+
+        var v2 = fixture(TargetCandidate.class);
+        v2.alive = true;
+        v2.tag = 2;
+        set(Entity.class, v2, "type", EntityTypes.VILLAGER);
+        set(Entity.class, v2, "level", level);
+        set(Entity.class, v2, "position", new Vec3(4.2, 1.74, 0.0));
+        set(Entity.class, v2, "blockPosition", new BlockPos(4, 1, 0));
+        set(Entity.class, v2, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(new Vec3(4.2, 1.74, 0.0)));
+
+        level.entities.add(mob);
+        level.entities.add(peerIn);
+        level.entities.add(peerOut);
+        level.entities.add(v1);
+        level.entities.add(v2);
+
+        var lines = new StringBuilder();
+        // 1. NearestAttackableTargetGoal with mustSee=false (Zombie -> Villager):
+        //    still checks LOS in canUse(), never forgets in canContinueToUse().
+        var villagerGoal = new NearestAttackableTargetGoal<>(mob, TargetCandidate.class, 1, false, false, null);
+        mob.sensing.visible = false;
+        lines.append("villager_no_los_use " + villagerGoal.canUse() + "\n");
+        mob.sensing.visible = true;
+        boolean vUse = villagerGoal.canUse();
+        villagerGoal.start();
+        int pickedTag = mob.curTarget instanceof TargetCandidate tc ? tc.tag : -1;
+        lines.append("villager_eye_rank " + vUse + " tag=" + pickedTag + "\n");
+        mob.sensing.visible = false;
+        boolean stayed200 = true;
+        for (int i = 0; i < 200; i++) {
+            stayed200 &= villagerGoal.canContinueToUse();
+        }
+        lines.append("villager_unseen_200 " + stayed200 + "\n");
+
+        // 2. NearestAttackableTargetGoal with mustSee=true: 30 unseen checks (unseenMemoryTicks=60)
+        var mustSeeGoal = new NearestAttackableTargetGoal<>(mob, TargetCandidate.class, 1, true, false, null);
+        mob.sensing.visible = true;
+        if (!mustSeeGoal.canUse()) throw new AssertionError();
+        mustSeeGoal.start();
+        mob.sensing.visible = false;
+        int unseenLimit = 0;
+        while (mustSeeGoal.canContinueToUse()) unseenLimit++;
+        lines.append("nearest_unseen_limit " + unseenLimit + "\n");
+
+        // 3. HurtByTargetGoal: canUse ignores LOS and range, dedups timestamp, unseen=150, alert AABB
+        var farAttacker = fixture(TargetCandidate.class);
+        farAttacker.alive = true;
+        set(Entity.class, farAttacker, "type", EntityTypes.VILLAGER);
+        set(Entity.class, farAttacker, "level", level);
+        set(Entity.class, farAttacker, "position", new Vec3(50.0, 0.0, 0.0));
+        set(Entity.class, farAttacker, "blockPosition", new BlockPos(50, 0, 0));
+        set(Entity.class, farAttacker, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(new Vec3(50.0, 0.0, 0.0)));
+        var hurtGoal = new HurtByTargetGoal(mob).setAlertOthers(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin.class);
+        mob.sensing.visible = false;
+        mob.hurtBy = farAttacker;
+        mob.hurtTs = 10;
+        boolean hurtFarUse = hurtGoal.canUse();
+        hurtGoal.start();
+        boolean hurtSameTs = hurtGoal.canUse();
+        boolean hurtFarCont = hurtGoal.canContinueToUse();
+        var box = level.lastAlertBox;
+        lines.append("hurt_far use=" + hurtFarUse + " same_ts=" + hurtSameTs + " cont=" + hurtFarCont
+            + " peer_in=" + (peerIn.curTarget == farAttacker) + " peer_out=" + (peerOut.curTarget == farAttacker)
+            + " alert=" + box.minX + "," + box.minY + "," + box.minZ + "," + box.maxX + "," + box.maxY + "," + box.maxZ + "\n");
+        mob.hurtBy = v1;
+        mob.hurtTs = 20;
+        if (!hurtGoal.canUse()) throw new AssertionError();
+        hurtGoal.start();
+        int hurtUnseen = 0;
+        while (hurtGoal.canContinueToUse()) hurtUnseen++;
+        lines.append("hurt_unseen_limit " + hurtUnseen + "\n");
+
+        // 4. Turtle.BABY_ON_LAND_SELECTOR
+        var turtle = fixture(TargetTurtle.class);
+        for (boolean baby : new boolean[]{false, true}) {
+            for (boolean wet : new boolean[]{false, true}) {
+                turtle.baby = baby;
+                turtle.wet = wet;
+                boolean ok = net.minecraft.world.entity.animal.turtle.Turtle.BABY_ON_LAND_SELECTOR.test(turtle, level);
+                lines.append("turtle baby=" + baby + " wet=" + wet + " " + ok + "\n");
+            }
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1616,6 +1827,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("door.txt"), door());
         Files.writeString(dir.resolve("turtle_egg.txt"), turtleEgg());
         Files.writeString(dir.resolve("village.txt"), village());
+        Files.writeString(dir.resolve("targeting.txt"), targeting());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

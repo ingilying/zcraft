@@ -100,11 +100,11 @@ pub(in crate::server::level) struct PlayerGrid {
     cells: HashMap<(i32, i32), Vec<PlayerCandidate>>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(in crate::server::level) struct NearestPlayers {
-    #[cfg(test)]
     pub visible: Option<(EntityId, Vec3)>,
-    pub attackable: Option<(EntityId, Vec3, bool)>,
+    pub attackable: Option<(EntityId, Vec3)>,
 }
 
 impl PlayerGrid {
@@ -115,55 +115,33 @@ impl PlayerGrid {
         kind: MobKind,
         eligible: impl FnMut(EntityId, Vec3, bool) -> bool,
     ) -> NearestPlayers {
-        self.nearest_with_range(pos, kind, kind.follow_range(), eligible)
+        NearestPlayers {
+            visible: self.nearest_matching(kind, pos, pos, 16., |_, _| true),
+            attackable: self.nearest_attackable_player(
+                kind,
+                pos,
+                pos,
+                kind.follow_range(),
+                eligible,
+            ),
+        }
     }
 
-    // Both selections share the same position and distance. Cell traversal order
-    // must not break ties differently from the original player query.
-    pub fn nearest_with_range(
+    /// Paper `NearestAttackableTargetGoal.findTarget()` for players:
+    /// `TargetingConditions` checks distance from the mob's feet (`pos`) with
+    /// visibility/disguise modifiers, while candidates are ranked by distance
+    /// from the mob's eye position (`origin`).
+    pub fn nearest_attackable_player(
         &self,
-        pos: Vec3,
         kind: MobKind,
+        pos: Vec3,
+        origin: Vec3,
         range: f64,
-        mut eligible: impl FnMut(EntityId, Vec3, bool) -> bool,
-    ) -> NearestPlayers {
-        // The noncombat lookup remains local even for long-range hostiles.
-        let radius = range.max(16.0);
-        let mut visible = None;
-        let mut attackable = None;
-        for nx in cells(pos.x, radius) {
-            for nz in cells(pos.z, radius) {
-                let Some(players) = self.cells.get(&(nx, nz)) else {
-                    continue;
-                };
-                for player in players {
-                    let d2 = player.position.distance_squared(pos);
-                    if d2 <= radius * radius {
-                        let closer = |(distance, other): (f64, &PlayerCandidate)| {
-                            d2.total_cmp(&distance)
-                                .then_with(|| player.sequence.cmp(&other.sequence))
-                                .is_lt()
-                        };
-                        let closest = d2 <= 256.0 && visible.is_none_or(closer);
-                        if closest {
-                            visible = Some((d2, player));
-                        }
-                        if player.attackable
-                            && (closest || attackable.is_none_or(closer))
-                            && d2 <= player.detection_range(kind, range).powi(2)
-                            && eligible(player.id, player.position, player.gold)
-                        {
-                            attackable = Some((d2, player));
-                        }
-                    }
-                }
-            }
-        }
-        NearestPlayers {
-            #[cfg(test)]
-            visible: visible.map(|(_, p)| (p.id, p.position)),
-            attackable: attackable.map(|(_, p)| (p.id, p.position, p.gold)),
-        }
+        mut predicate: impl FnMut(EntityId, Vec3, bool) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        self.nearest_candidate(kind, pos, origin, range, |player| {
+            player.attackable && predicate(player.id, player.position, player.gold)
+        })
     }
 
     /// TargetingConditions checks distance from the mob's feet. The query
@@ -176,9 +154,23 @@ impl PlayerGrid {
         range: f64,
         mut predicate: impl FnMut(EntityId, Vec3) -> bool,
     ) -> Option<(EntityId, Vec3)> {
+        self.nearest_candidate(kind, pos, origin, range, |player| {
+            predicate(player.id, player.position)
+        })
+    }
+
+    fn nearest_candidate(
+        &self,
+        kind: MobKind,
+        pos: Vec3,
+        origin: Vec3,
+        range: f64,
+        mut predicate: impl FnMut(&PlayerCandidate) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
         let mut best: Option<(f64, &PlayerCandidate)> = None;
-        for nx in cells(pos.x, range) {
-            for nz in cells(pos.z, range) {
+        let search_range = range.max(2.);
+        for nx in cells(pos.x, search_range) {
+            for nz in cells(pos.z, search_range) {
                 let Some(players) = self.cells.get(&(nx, nz)) else {
                     continue;
                 };
@@ -191,7 +183,7 @@ impl PlayerGrid {
                                 .then_with(|| player.sequence.cmp(&other.sequence))
                                 .is_lt()
                         })
-                        && predicate(player.id, player.position)
+                        && predicate(player)
                     {
                         best = Some((d2, player));
                     }
@@ -295,7 +287,10 @@ impl Perception {
                             .or_default()
                             .push((seq, handle));
                     }
-                    MobKind::Villager => {
+                    // AbstractVillager includes wandering traders.
+                    kind if kind == MobKind::Villager
+                        || kind.entity_type_name() == "minecraft:wandering_trader" =>
+                    {
                         villagers_grid
                             .entry(spatial_cell(tf.position))
                             .or_default()
@@ -506,12 +501,17 @@ impl Perception {
         best.map(|(_, _, id, pos)| (id, pos))
     }
 
-    /// Look up a candidate only when the target selector can acquire its control.
+    /// Paper `NearestAttackableTargetGoal.findTarget()` for non-player mobs:
+    /// searches `mob_box.inflate(range, range, range)`, checks `TargetingConditions`
+    /// range from the mob's feet (`pos`), and ranks by distance from `origin` (`eye`).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::server::level) fn nearest_mob(
         &self,
         class: TargetClass,
         entities: &EntityStore,
         dimension: &str,
+        mob_box: Aabb,
+        pos: Vec3,
         origin: Vec3,
         range: f64,
         mut eligible: impl FnMut(EntityId, Vec3) -> bool,
@@ -527,23 +527,38 @@ impl Perception {
         if grid.is_empty() {
             return None;
         }
+        let search_box = Aabb {
+            min_x: mob_box.min_x - range,
+            min_y: mob_box.min_y - range,
+            min_z: mob_box.min_z - range,
+            max_x: mob_box.max_x + range,
+            max_y: mob_box.max_y + range,
+            max_z: mob_box.max_z + range,
+        };
+        let cell_range =
+            range + (mob_box.max_x - mob_box.min_x).max(mob_box.max_z - mob_box.min_z) * 0.5 + 1.0;
         let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
-        for nx in cells(origin.x, range) {
-            for nz in cells(origin.z, range) {
+        for nx in cells(pos.x, cell_range) {
+            for nz in cells(pos.z, cell_range) {
                 let Some(bucket) = grid.get(&(nx, nz)) else {
                     continue;
                 };
                 for &(seq, handle) in bucket {
                     let mut query = entities
-                        .query_handle::<(&EntityIdentity, &Transform, &LivingStats)>(handle);
-                    let Ok((ident, tf, living)) = query.get() else {
+                        .query_handle::<(&EntityIdentity, &Transform, &Collider, &LivingStats)>(
+                            handle,
+                        );
+                    let Ok((ident, tf, collider, living)) = query.get() else {
                         continue;
                     };
-                    if ident.dimension != dimension || living.dead {
+                    if ident.dimension != dimension
+                        || living.dead
+                        || !search_box.intersects(&collider.bounding_box(tf.position))
+                    {
                         continue;
                     }
                     let d2 = tf.position.distance_squared(origin);
-                    if d2 <= range * range
+                    if tf.position.distance_squared(pos) <= range * range
                         && best.is_none_or(|(d, s, _, _)| {
                             d2.total_cmp(&d).then_with(|| seq.cmp(&s)).is_lt()
                         })
@@ -652,10 +667,7 @@ mod tests {
                         })
                 };
                 assert_eq!(nearest.visible, linear(false).map(|p| (p.id, p.position)));
-                assert_eq!(
-                    nearest.attackable,
-                    linear(true).map(|p| (p.id, p.position, p.gold))
-                );
+                assert_eq!(nearest.attackable, linear(true).map(|p| (p.id, p.position)));
             }
         }
     }

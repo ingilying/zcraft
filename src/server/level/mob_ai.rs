@@ -47,6 +47,50 @@ use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
+fn retaliation_target(
+    pending: Option<Retaliation>,
+    attacker: Option<EntityId>,
+    universal_anger: bool,
+    is_player: impl FnOnce(EntityId) -> bool,
+) -> Option<EntityId> {
+    pending
+        .and(attacker)
+        .filter(|&id| !(universal_anger && is_player(id)))
+}
+
+fn consume_started_retaliation(
+    combat: &mut MobCombatTarget,
+    definitions: &[GoalDefinition<TargetGoal>],
+    started: &[u8],
+    attacker: Option<EntityId>,
+) -> Option<EntityId> {
+    if definitions
+        .iter()
+        .any(|d| d.goal == TargetGoal::HurtBy && started.contains(&d.slot))
+        && combat.pending_retaliation.take() == Some(Retaliation::Direct)
+    {
+        return attacker;
+    }
+    None
+}
+
+fn within_follow_range(origin: Vec3, target: Vec3, range: f64) -> bool {
+    target.distance_squared(origin) <= range * range
+}
+
+/// Paper `HurtByTargetGoal.alertOthers`:
+/// `AABB.unitCubeFromLowerCorner(mob.position()).inflate(followDistance, 10.0, followDistance)`.
+fn hurt_by_alert_box(pos: Vec3, follow_range: f64) -> crate::core::Aabb {
+    crate::core::Aabb {
+        min_x: pos.x - follow_range,
+        min_y: pos.y - 10.0,
+        min_z: pos.z - follow_range,
+        max_x: pos.x + 1.0 + follow_range,
+        max_y: pos.y + 11.0,
+        max_z: pos.z + 1.0 + follow_range,
+    }
+}
+
 /// TargetGoal.canContinueToUse counts selector passes, including those from Mob.inactiveTick.
 fn retains_target_in_sight_memory(
     combat: &mut MobCombatTarget,
@@ -2715,13 +2759,6 @@ impl ServerLevel {
                     if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                         return false;
                     }
-                    if mob_kind == crate::entity::MobKind::Creeper
-                        && self
-                            .mob_kind(id)
-                            .is_some_and(|k| k.entity_type_name() == "minecraft:goat")
-                    {
-                        return false;
-                    }
                     let cache = dim_cache.for_dim(&dim_id);
                     if mob_kind == MobKind::Drowned
                         && is_daytime
@@ -2738,23 +2775,10 @@ impl ServerLevel {
                     })
                 };
                 // Stage 2: targetSelector (full pass on first tick & even id+age; live check on odd ticks).
-                let nearby = full_ai
-                    .then(|| perception.players.get(&dim_id))
-                    .flatten()
-                    .map(|grid| {
-                        grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
-                            can_target
-                                && (!neutral || angry_at == Some(id) || is_universally_angry)
-                                && (mob_kind != MobKind::Piglin || !gold)
-                                && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
-                                    || (mob_pos.y - pos.y).abs() <= 4.0)
-                                && eligible(id, pos, true)
-                        })
-                    })
-                    .unwrap_or_default();
                 if can_target || previous_target.is_some() {
-                    // Reduced ticks still validate the target and read its live position.
-                    let live_target = |id| {
+                    // HurtByTargetGoal.canUse uses HURT_BY_TARGETING (range = -1.0),
+                    // whereas TargetGoal.canContinueToUse enforces follow_range.
+                    let live_target_any_range = |id| {
                         let mut query = self.entities.query_one::<(
                             &EntityIdentity,
                             &Transform,
@@ -2769,13 +2793,16 @@ impl ServerLevel {
                             && self.mob_can_attack(mob_kind, id)
                             && ident.dimension == dim_id
                             && !living.dead
-                            && tf.position.distance_squared(mob_pos) <= range * range
                             && player.is_none_or(|p| {
                                 matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
                                     && (mob_kind != MobKind::Piglin
                                         || !player_wearing_gold_armor_data(p))
                             }))
                         .then_some((id, tf.position))
+                    };
+                    let live_target = |id| {
+                        live_target_any_range(id)
+                            .filter(|(_, pos)| within_follow_range(mob_pos, *pos, range))
                     };
                     nearest = previous_target
                         .and_then(live_target)
@@ -2801,6 +2828,7 @@ impl ServerLevel {
                         let combat = &mut *combat;
                         let mut owner_event = None;
                         let pending = combat.pending_retaliation;
+                        let mob_box = collider.bounding_box(mob_pos);
                         let changes = combat.target_selector.update(
                             definitions,
                             |def| {
@@ -2830,23 +2858,43 @@ impl ServerLevel {
                                             owner_event = Some((goal, tick));
                                             Some(pair)
                                         }),
-                                    TargetGoal::HurtBy => pending
-                                        .and(hurt_by_target)
-                                        .filter(|&id| {
-                                            !(self.level_data.universal_anger
-                                                && self.entities.player(id).is_some())
-                                        })
-                                        .and_then(live_target)
-                                        .filter(|(id, pos)| eligible(*id, *pos, false)),
+                                    TargetGoal::HurtBy => retaliation_target(
+                                        pending,
+                                        hurt_by_target,
+                                        self.level_data.universal_anger,
+                                        |id| self.entities.player(id).is_some(),
+                                    )
+                                    .and_then(live_target_any_range)
+                                    .filter(|(id, pos)| eligible(*id, *pos, false)),
                                     TargetGoal::Nearest(_) if spider_in_light => None,
                                     TargetGoal::Nearest(TargetClass::Player) => {
-                                        nearby.attackable.map(|(id, pos, _)| (id, pos))
+                                        perception.players.get(&dim_id).and_then(|grid| {
+                                            grid.nearest_attackable_player(
+                                                mob_kind,
+                                                mob_pos,
+                                                eye,
+                                                range,
+                                                |id, pos, gold| {
+                                                    (!neutral
+                                                        || angry_at == Some(id)
+                                                        || is_universally_angry)
+                                                        && (mob_kind != MobKind::Piglin || !gold)
+                                                        && (!matches!(
+                                                            mob_kind,
+                                                            MobKind::Ghast | MobKind::MagmaCube
+                                                        ) || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                        && eligible(id, pos, true)
+                                                },
+                                            )
+                                        })
                                     }
                                     TargetGoal::Nearest(class) => perception.nearest_mob(
                                         class,
                                         &self.entities,
                                         &dim_id,
+                                        mob_box,
                                         mob_pos,
+                                        eye,
                                         range,
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
@@ -2878,15 +2926,12 @@ impl ServerLevel {
                             },
                             |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
                         );
-                        if changes.started.iter().any(|&slot| {
-                            definitions
-                                .iter()
-                                .any(|d| d.slot == slot && d.goal == TargetGoal::HurtBy)
-                        }) && combat.pending_retaliation.take() == Some(Retaliation::Direct)
-                            && let Some(attacker) = hurt_by_target
-                        {
-                            alert_attacker = Some(attacker);
-                        }
+                        alert_attacker = consume_started_retaliation(
+                            combat,
+                            definitions,
+                            &changes.started,
+                            hurt_by_target,
+                        );
                         if changes.started.iter().any(|&slot| {
                             definitions.iter().any(|d| {
                                 d.slot == slot && d.goal == TargetGoal::ResetUniversalAnger
@@ -4955,22 +5000,29 @@ impl ServerLevel {
         else {
             return;
         };
-        for (ident, tf, core, living) in self
+        let alert_box = hurt_by_alert_box(pos, range);
+        for (ident, tf, other_collider, core, living) in self
             .entities
-            .query::<(&EntityIdentity, &Transform, &MobCore, &LivingStats)>()
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &MobCore,
+                &LivingStats,
+            )>()
             .iter()
         {
             let id = ident.id;
+            let same_alert_class = core.mob_kind == kind
+                || (kind == MobKind::Zombie
+                    && (matches!(core.mob_kind, MobKind::Drowned | MobKind::ZombieVillager)
+                        || core.mob_kind.entity_type_name() == "minecraft:husk"));
             if id == source
                 || id == attacker
                 || ident.dimension != dim
                 || living.dead
-                || !(core.mob_kind == kind
-                    || (kind == MobKind::Zombie
-                        && matches!(core.mob_kind, MobKind::Drowned | MobKind::ZombieVillager)))
-                || (tf.position.x - pos.x).abs() > range
-                || (tf.position.z - pos.z).abs() > range
-                || (tf.position.y - pos.y).abs() > 10.0
+                || !same_alert_class
+                || !alert_box.intersects(&other_collider.bounding_box(tf.position))
                 || (kind == MobKind::Wolf && self.tame_owner(id) != owner)
                 || self.ai_allies(id, attacker)
             {
@@ -5059,6 +5111,12 @@ impl ServerLevel {
             }
             // IronGolem.canAttack: `!target.is(EntityTypes.CREEPER)`.
             if mob_kind == MobKind::IronGolem && target_mob.mob_kind == MobKind::Creeper {
+                return false;
+            }
+            // Creeper.setTarget: `!(target instanceof Goat)`.
+            if mob_kind == MobKind::Creeper
+                && target_mob.mob_kind.entity_type_name() == "minecraft:goat"
+            {
                 return false;
             }
             // AbstractIllager.canAttack: `!(target instanceof AbstractVillager && target.isBaby())`.
@@ -6299,20 +6357,6 @@ impl ServerLevel {
                 }
                 !check_sight || mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, pos))
             };
-            let nearby = perception
-                .players
-                .get(&dim_id)
-                .map(|grid| {
-                    grid.nearest_with_range(mob_pos, mob_kind, range, |id, pos, gold| {
-                        can_target
-                            && (!neutral || angry_at == Some(id) || is_universally_angry)
-                            && (mob_kind != MobKind::Piglin || !gold)
-                            && (!matches!(mob_kind, MobKind::Ghast | MobKind::MagmaCube)
-                                || (mob_pos.y - pos.y).abs() <= 4.0)
-                            && eligible(id, pos, true)
-                    })
-                })
-                .unwrap_or_default();
 
             // Mob.inactiveTick runs goalSelector before targetSelector, unlike
             // serverAiStep. New targets can drive actions only on a later pass.
@@ -6369,7 +6413,7 @@ impl ServerLevel {
             }
 
             if target_due {
-                let live_target = |id| {
+                let live_target_any_range = |id| {
                     let mut query = self.entities.query_one::<(
                         &EntityIdentity,
                         &Transform,
@@ -6384,13 +6428,16 @@ impl ServerLevel {
                         && self.mob_can_attack(mob_kind, id)
                         && ident.dimension == dim_id
                         && !living.dead
-                        && tf.position.distance_squared(mob_pos) <= range * range
                         && player.is_none_or(|p| {
                             matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
                                 && (mob_kind != MobKind::Piglin
                                     || !player_wearing_gold_armor_data(p))
                         }))
                     .then_some((id, tf.position))
+                };
+                let live_target = |id| {
+                    live_target_any_range(id)
+                        .filter(|(_, pos)| within_follow_range(mob_pos, *pos, range))
                 };
                 let mut nearest = previous_target
                     .and_then(live_target)
@@ -6408,6 +6455,7 @@ impl ServerLevel {
                     let combat = &mut *combat;
                     let mut owner_event = None;
                     let pending = combat.pending_retaliation;
+                    let mob_box = collider.bounding_box(mob_pos);
                     let changes = combat.target_selector.update(
                         definitions,
                         |def| {
@@ -6437,22 +6485,42 @@ impl ServerLevel {
                                         Some(pair)
                                     })
                                 }
-                                TargetGoal::HurtBy => pending
-                                    .and(hurt_by_target)
-                                    .filter(|&id| {
-                                        !(self.level_data.universal_anger
-                                            && self.entities.player(id).is_some())
-                                    })
-                                    .and_then(live_target)
-                                    .filter(|(id, pos)| eligible(*id, *pos, false)),
+                                TargetGoal::HurtBy => retaliation_target(
+                                    pending,
+                                    hurt_by_target,
+                                    self.level_data.universal_anger,
+                                    |id| self.entities.player(id).is_some(),
+                                )
+                                .and_then(live_target_any_range)
+                                .filter(|(id, pos)| eligible(*id, *pos, false)),
                                 TargetGoal::Nearest(TargetClass::Player) => {
-                                    nearby.attackable.map(|(id, pos, _)| (id, pos))
+                                    perception.players.get(&dim_id).and_then(|grid| {
+                                        grid.nearest_attackable_player(
+                                            mob_kind,
+                                            mob_pos,
+                                            eye,
+                                            range,
+                                            |id, pos, gold| {
+                                                (!neutral
+                                                    || angry_at == Some(id)
+                                                    || is_universally_angry)
+                                                    && (mob_kind != MobKind::Piglin || !gold)
+                                                    && (!matches!(
+                                                        mob_kind,
+                                                        MobKind::Ghast | MobKind::MagmaCube
+                                                    ) || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                    && eligible(id, pos, true)
+                                            },
+                                        )
+                                    })
                                 }
                                 TargetGoal::Nearest(class) => perception.nearest_mob(
                                     class,
                                     &self.entities,
                                     &dim_id,
+                                    mob_box,
                                     mob_pos,
+                                    eye,
                                     range,
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
@@ -6484,15 +6552,12 @@ impl ServerLevel {
                         },
                         |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
                     );
-                    if changes.started.iter().any(|&slot| {
-                        definitions
-                            .iter()
-                            .any(|d| d.slot == slot && d.goal == TargetGoal::HurtBy)
-                    }) && combat.pending_retaliation.take() == Some(Retaliation::Direct)
-                        && let Some(attacker) = hurt_by_target
-                    {
-                        alert_attacker = Some(attacker);
-                    }
+                    alert_attacker = consume_started_retaliation(
+                        combat,
+                        definitions,
+                        &changes.started,
+                        hurt_by_target,
+                    );
                     if changes.started.iter().any(|&slot| {
                         definitions
                             .iter()
@@ -6643,6 +6708,242 @@ mod navigation_tests {
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3]), 5);
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3, 4]), 7);
         assert_eq!(select(MobKind::Skeleton, &[2, 1]), 4);
+    }
+
+    #[test]
+    fn targeting_replays_patched_paper() {
+        let mut store = crate::entity::EntityStore::new();
+        let spawn_villager = |store: &mut crate::entity::EntityStore, id: i32, pos: Vec3| {
+            let uuid = uuid::Uuid::new_v4();
+            let dim = DIM_OVERWORLD.to_string();
+            let core = MobCore::new(MobKind::Villager);
+            let collider = Collider::for_mob(MobKind::Villager, false);
+            store.spawn_bundle(
+                id,
+                uuid,
+                (
+                    EntityIdentity {
+                        id,
+                        uuid,
+                        kind: EntityKind::Mob,
+                        entity_type_id: 0,
+                        dimension: dim,
+                    },
+                    Transform {
+                        position: pos,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        on_ground: true,
+                        dirty: false,
+                    },
+                    collider,
+                    LivingStats::default(),
+                    ActivationState::default(),
+                    core,
+                ),
+            );
+        };
+        spawn_villager(&mut store, 1, Vec3::new(4.0, 0.0, 0.0));
+        spawn_villager(&mut store, 2, Vec3::new(4.2, 1.74, 0.0));
+
+        // Also spawn adult and baby turtles to verify Perception::collect + BABY_ON_LAND_SELECTOR.
+        let turtle_kind = MobKind::by_name("turtle").unwrap();
+        for (id, baby) in [(10, false), (11, true)] {
+            let uuid = uuid::Uuid::new_v4();
+            store.spawn_bundle(
+                id,
+                uuid,
+                (
+                    EntityIdentity {
+                        id,
+                        uuid,
+                        kind: EntityKind::Mob,
+                        entity_type_id: 0,
+                        dimension: DIM_OVERWORLD.to_string(),
+                    },
+                    Transform {
+                        position: Vec3::new(3.0, 0.0, 0.0),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        on_ground: true,
+                        dirty: false,
+                    },
+                    Collider::for_mob(turtle_kind, baby),
+                    LivingStats::default(),
+                    ActivationState::default(),
+                    MobCore::new(turtle_kind),
+                    Ageable {
+                        age_ticks: if baby { -24000 } else { 0 },
+                        is_baby: baby,
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+
+        let perception = Perception::collect(&store);
+        let mob_collider = Collider::for_mob(MobKind::Zombie, false);
+        let mob_box = mob_collider.bounding_box(Vec3::ZERO);
+        let mob_eye = Vec3::new(0.0, 1.74, 0.0);
+        let defs = TargetGoal::registrations(MobKind::Zombie);
+
+        for row in include_str!("../../../tests/fixtures/ai/targeting.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            match v[0] {
+                "villager_no_los_use" => {
+                    let picked = perception.nearest_mob(
+                        TargetClass::Villager,
+                        &store,
+                        DIM_OVERWORLD,
+                        mob_box,
+                        Vec3::ZERO,
+                        mob_eye,
+                        16.0,
+                        |_, _| false,
+                    );
+                    assert_eq!(picked.is_some(), v[1].parse::<bool>().unwrap(), "{row}");
+                }
+                "villager_eye_rank" => {
+                    let picked = perception.nearest_mob(
+                        TargetClass::Villager,
+                        &store,
+                        DIM_OVERWORLD,
+                        mob_box,
+                        Vec3::ZERO,
+                        mob_eye,
+                        16.0,
+                        |_, _| true,
+                    );
+                    assert_eq!(picked.is_some(), v[1].parse::<bool>().unwrap(), "{row}");
+                    let want_tag: i32 = v[2].strip_prefix("tag=").unwrap().parse().unwrap();
+                    assert_eq!(picked.unwrap().0, want_tag, "{row}");
+                }
+                "villager_unseen_200" => {
+                    let mut combat = MobCombatTarget::default();
+                    let _ = combat.target_selector.update(
+                        defs,
+                        |d| d.goal == TargetGoal::Nearest(TargetClass::Villager),
+                        |_| true,
+                    );
+                    let mut stayed = true;
+                    for _ in 0..200 {
+                        stayed &=
+                            retains_target_in_sight_memory(&mut combat, MobKind::Zombie, || false);
+                    }
+                    assert_eq!(stayed, v[1].parse::<bool>().unwrap(), "{row}");
+                }
+                "nearest_unseen_limit" => {
+                    let mut combat = MobCombatTarget::default();
+                    let _ = combat.target_selector.update(
+                        defs,
+                        |d| d.goal == TargetGoal::Nearest(TargetClass::IronGolem),
+                        |_| true,
+                    );
+                    let mut unseen = 0_usize;
+                    while unseen <= 300
+                        && retains_target_in_sight_memory(&mut combat, MobKind::Zombie, || false)
+                    {
+                        unseen += 1;
+                    }
+                    assert_eq!(unseen, v[1].parse::<usize>().unwrap(), "{row}");
+                }
+                "hurt_far" => {
+                    let want_use: bool = v[1].strip_prefix("use=").unwrap().parse().unwrap();
+                    let want_same_ts: bool =
+                        v[2].strip_prefix("same_ts=").unwrap().parse().unwrap();
+                    let want_cont: bool = v[3].strip_prefix("cont=").unwrap().parse().unwrap();
+                    let want_peer_in: bool =
+                        v[4].strip_prefix("peer_in=").unwrap().parse().unwrap();
+                    let want_peer_out: bool =
+                        v[5].strip_prefix("peer_out=").unwrap().parse().unwrap();
+                    let coords: Vec<f64> = v[6]
+                        .strip_prefix("alert=")
+                        .unwrap()
+                        .split(',')
+                        .map(|s| s.parse().unwrap())
+                        .collect();
+                    let mut combat = MobCombatTarget {
+                        pending_retaliation: Some(Retaliation::Direct),
+                        ..Default::default()
+                    };
+                    let defs = TargetGoal::registrations(MobKind::Zombie);
+                    let attacker = Some(42);
+                    let candidate =
+                        |pending| retaliation_target(pending, attacker, false, |_| false);
+                    let pending = combat.pending_retaliation;
+                    let changes = combat.target_selector.update(
+                        defs,
+                        |d| d.goal == TargetGoal::HurtBy && candidate(pending).is_some(),
+                        |_| true,
+                    );
+                    let alerted =
+                        consume_started_retaliation(&mut combat, defs, &changes.started, attacker);
+                    assert_eq!(alerted.is_some(), want_use, "{row}");
+                    assert_eq!(
+                        candidate(combat.pending_retaliation).is_some(),
+                        want_same_ts,
+                        "{row}"
+                    );
+                    assert_eq!(
+                        within_follow_range(Vec3::ZERO, Vec3::new(50.0, 0.0, 0.0), 16.0),
+                        want_cont,
+                        "{row}"
+                    );
+                    let alert = hurt_by_alert_box(Vec3::ZERO, 16.0);
+                    assert_eq!(
+                        [
+                            alert.min_x,
+                            alert.min_y,
+                            alert.min_z,
+                            alert.max_x,
+                            alert.max_y,
+                            alert.max_z
+                        ],
+                        [
+                            coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]
+                        ],
+                        "{row}"
+                    );
+                    let peer_in_box = mob_collider.bounding_box(Vec3::new(16.8, 10.5, 0.0));
+                    let peer_out_box = mob_collider.bounding_box(Vec3::new(17.4, 0.0, 0.0));
+                    assert_eq!(alert.intersects(&peer_in_box), want_peer_in, "{row}");
+                    assert_eq!(alert.intersects(&peer_out_box), want_peer_out, "{row}");
+                }
+                "hurt_unseen_limit" => {
+                    let mut combat = MobCombatTarget::default();
+                    let _ = combat.target_selector.update(
+                        defs,
+                        |d| d.goal == TargetGoal::HurtBy,
+                        |_| true,
+                    );
+                    let mut unseen = 0_usize;
+                    while unseen <= 300
+                        && retains_target_in_sight_memory(&mut combat, MobKind::Zombie, || false)
+                    {
+                        unseen += 1;
+                    }
+                    assert_eq!(unseen, v[1].parse::<usize>().unwrap(), "{row}");
+                }
+                "turtle" => {
+                    let baby: bool = v[1].strip_prefix("baby=").unwrap().parse().unwrap();
+                    let wet: bool = v[2].strip_prefix("wet=").unwrap().parse().unwrap();
+                    let want: bool = v[3].parse().unwrap();
+                    let tid = if baby { 11 } else { 10 };
+                    let picked = perception.nearest_mob(
+                        TargetClass::BabyTurtle,
+                        &store,
+                        DIM_OVERWORLD,
+                        mob_box,
+                        Vec3::ZERO,
+                        mob_eye,
+                        16.0,
+                        |id, _| id == tid && !wet,
+                    );
+                    assert_eq!(picked.is_some(), want, "{row}");
+                }
+                other => panic!("unexpected targeting trace row: {other}"),
+            }
+        }
     }
 
     #[test]
