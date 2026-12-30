@@ -283,6 +283,12 @@
 - 对齐水陆与昼夜细节：`okTarget` 仅按 `isBrightOutside`（雷暴亦视为暗）与目标入水状态约束玩家索敌与 `DrownedAttackGoal`，不阻断 `DrownedTridentAttackGoal` 或对村民/铁傀儡/美西螈索敌；补全 `STEP_HEIGHT = 1.0`、两栖基础寻路代价 `mob_base_path_malus`（使陆地漫步不受 `AmphibiousNodeEvaluator` 临时 `WALKABLE = 6.0` 惩罚阻塞），并修正陆地实体向低格水面寻路时 `water_landing` 仅在离地降落阶段生效。
 - [专服快照](../tests/fixtures/ai/a5_drowned.json)核验夜间三叉戟远程命中、水池索敌攻击美西螈、忽略溺尸反击、正午寻水入池、正午无武装近战不伤干陆目标及正午三叉戟命中干陆目标（[专服回归](../tests/phase6_smoke.rs#L10683)）。运行 `cargo test --locked --test phase6_smoke a5_drowned` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第七批　末影人
+
+- [末影人](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java)的 12 条目标与索敌注册全部升级为 `pass`，对齐 `EndermanFreezeWhenLookedAt`（优先级 1，`MOVE|JUMP`，距离 ≤256 且被注视时冻结）、`EndermanLeaveBlockGoal`（优先级 10，`mob_griefing` 与 1/2000 随机）、`EndermanTakeBlockGoal`（优先级 11，`mob_griefing`、`#minecraft:enderman_holdable` 与 1/20 随机）、`EndermanLookForPlayerGoal`（优先级 1，5 刻延迟激怒、注视触发、近距离瞬移与远程 30 刻逼近瞬移）、`NearestAttackableTargetGoal(Endermite)`、反击与通用愤怒重置，以及继承的近战、避水漫步、注视、环顾和浮水。
+- 对齐末影人专属交互与伤害规则：`carriedBlockState` NBT 持久化、携带方块时阻止自然清除并在死亡时掉落；`#minecraft:gaze_disguise_equipment`（雕刻南瓜）阻断对视；受水/雨 `Drown` 伤害与 90% 单次瞬移；箭矢/三叉戟/风弹免疫并最多 64 次尝试瞬移；瞬移落点需为已加载区块、`#minecraft:entities_can_teleport_to`、非水且非 `#minecraft:enderman_does_not_teleport_to`；水生溅射药水伤害与水敏感触发。
+- [专服快照](../tests/fixtures/ai/a5_enderman.json)核验水中受伤并瞬移、箭矢无伤并瞬移、索敌并攻击末影螨以及 `mob_griefing=true` 时拾取可携带泥土方块（[专服回归](../tests/phase6_smoke.rs#L11193)）。Rust 场景另覆盖互动目标、带/放方块、`mob_griefing=false` 负例、末影螨索敌、注视冻结、南瓜头伪装、近战与受水/箭矢瞬移。运行 `cargo test --locked --test phase6_smoke a5_enderman` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
