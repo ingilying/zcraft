@@ -348,6 +348,12 @@ pub fn entity_blocks_building(
     }
 }
 
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct EndermiteState {
+    pub lifetime: i32,
+    pub in_powder_snow: bool,
+}
+
 /// Slimes and magma cubes store their actual size minus one on disk.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CubeSize(pub u8);
@@ -958,6 +964,9 @@ pub fn build_mob_entity(
     match mob_kind {
         MobKind::Creeper => {
             builder.add(CreeperState::default());
+        }
+        MobKind::Endermite => {
+            builder.add(EndermiteState::default());
         }
         MobKind::Sheep => {
             builder.add(SheepState::default());

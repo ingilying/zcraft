@@ -1,4 +1,4 @@
-"""Sample A4 lifecycle transitions from a frozen, disposable Paper world."""
+"""Sample A4 and A5 lifecycle transitions from a frozen, disposable Paper world."""
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False):
+def scene(console, families=False, endermites=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False):
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if endermites:
+        return endermite_scene(console)
     if families:
         return family_scene(console, animals)
     console.command(
@@ -70,6 +72,35 @@ def scene(console, families=False):
     return frames
 
 
+def endermite_scene(console):
+    # NoAI suppresses goals but does not pause Endermite.aiStep.
+    console.command(
+        'summon endermite 4.5 80 4.5 {NoAI:1b,Lifetime:2398,Tags:["aging"]}',
+        'summon endermite 8.5 80 4.5 {NoAI:1b,Lifetime:2398,PersistenceRequired:1b,Tags:["paused"]}',
+        'summon endermite 12.5 80 4.5 {NoAI:1b,Lifetime:2400,PersistenceRequired:1b,Tags:["expired"]}',
+        'summon giant 28.5 80 4.5 {PersistenceRequired:1b,Tags:["giant_probe"]}',
+        'summon cow 34.5 80 4.5 {NoAI:1b,Tags:["attacker"]}',
+        "damage @e[tag=giant_probe,limit=1] 4 minecraft:generic by @e[tag=attacker,limit=1]")
+    frames = []
+    previous = 0
+    for tick in (0, 1, 2, 3, 30):
+        if tick:
+            console.step(tick - previous)
+        previous = tick
+        out = console.command(
+            "data modify storage zcraft:a5 life set value {aging:-1,paused:-1,expired:-1}",
+            *(f"execute if entity @e[tag={name}] store result storage zcraft:a5 life.{name} int 1 run data get entity "
+              f"@e[tag={name},limit=1] Lifetime" for name in ("aging", "paused", "expired")),
+            "execute store result storage zcraft:a5 life.health int 1 run data get entity @e[tag=giant_probe,limit=1] Health",
+            "data get storage zcraft:a5 life")
+        life = {name: int(value) for name, value in re.findall(r"\b(aging|paused|expired|health): (-?\d+)", out)}
+        if len(life) != 4:
+            raise RuntimeError(out)
+        x, _, z = probe_position(console, "giant_probe")
+        frames.append({"tick": tick, **life, "giant_stationary": abs(x - 28.5) + abs(z - 4.5) < 1e-6})
+    return frames
+
+
 def family_scene(console, animals):
     # Separate lanes keep all breeding pairs outside the parent search box.
     for i, kind in enumerate(animals):
@@ -107,4 +138,4 @@ if __name__ == "__main__":
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n")
         with paper_server(Path(sys.argv[1]), work, "server-port=0\n") as server:
-            print(json.dumps(scene(server, "--families" in sys.argv[2:]), indent=2))
+            print(json.dumps(scene(server, "--families" in sys.argv[2:], "--endermites" in sys.argv[2:]), indent=2))

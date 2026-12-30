@@ -1,0 +1,42 @@
+[
+  {
+    "tick": 0,
+    "expired": 2400,
+    "paused": 2398,
+    "health": 96,
+    "aging": 2398,
+    "giant_stationary": true
+  },
+  {
+    "tick": 1,
+    "expired": -1,
+    "paused": 2398,
+    "health": 96,
+    "aging": 2399,
+    "giant_stationary": true
+  },
+  {
+    "tick": 2,
+    "expired": -1,
+    "paused": 2398,
+    "health": 96,
+    "aging": -1,
+    "giant_stationary": true
+  },
+  {
+    "tick": 3,
+    "expired": -1,
+    "paused": 2398,
+    "health": 96,
+    "aging": -1,
+    "giant_stationary": true
+  },
+  {
+    "tick": 30,
+    "expired": -1,
+    "paused": 2398,
+    "health": 96,
+    "aging": -1,
+    "giant_stationary": true
+  }
+]

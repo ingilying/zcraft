@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::core::{BlockPos, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
-use super::components::{CubeSize, HeadEquipment};
+use super::components::{CubeSize, EndermiteState, HeadEquipment};
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
     ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -173,6 +173,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             NbtTag::Short(nav.repath_cooldown.min(i16::MAX as u16) as i16),
         );
     }
+    if let Some(mite) = entity.get::<&EndermiteState>() {
+        tag.insert("Lifetime", NbtTag::Int(mite.lifetime));
+    }
     if let Some(size) = entity.get::<&CubeSize>() {
         tag.insert("Size", NbtTag::Int(i32::from(size.0) - 1));
     }
@@ -304,6 +307,9 @@ pub fn entity_from_nbt_at(
     let mob_kind = MobKind::from_saved_name(type_name)?;
     build_mob_entity(out, id, uuid, dimension.to_owned(), mob_kind, pos);
 
+    if let Some(mite) = out.get_mut::<&mut EndermiteState>() {
+        mite.lifetime = tag.get_int("Lifetime").unwrap_or_default();
+    }
     if let Some(size) = out.get_mut::<&mut CubeSize>() {
         size.0 = (tag.get_int("Size").unwrap_or_default().clamp(0, 126) + 1) as u8;
         let scale = f64::from(size.0);

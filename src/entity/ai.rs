@@ -747,6 +747,7 @@ pub enum MobGoal {
     #[default]
     RandomStroll,
     Float,
+    ClimbPowderSnow,
     FollowParent,
     Panic,
     Breed,
@@ -778,6 +779,7 @@ impl MobGoal {
                 | Self::AttackTurtleEgg
                 | Self::RandomLookAround
                 | Self::Float
+                | Self::ClimbPowderSnow
                 | Self::MeleeChase
                 | Self::RangedBow
                 | Self::CreeperSwell
@@ -825,7 +827,7 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::LookAtPlayer => GOAL_LOOK,
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
-        MobGoal::Float => GOAL_JUMP,
+        MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
         | MobGoal::RandomStroll
@@ -884,6 +886,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => 7,
         MobGoal::EatBlock => 5,
         MobGoal::Float => 0,
+        MobGoal::ClimbPowderSnow => 1,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
         MobGoal::TemptFood | MobGoal::TemptStick => 3,
@@ -903,11 +906,14 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
     match (kind.entity_type_name(), goal) {
-        ("minecraft:pig" | "minecraft:sheep", MobGoal::LookAtPlayer) => 7,
-        ("minecraft:pig" | "minecraft:sheep", MobGoal::RandomLookAround) => 8,
+        ("minecraft:pig" | "minecraft:sheep" | "minecraft:endermite", MobGoal::LookAtPlayer) => 7,
+        (
+            "minecraft:pig" | "minecraft:sheep" | "minecraft:endermite",
+            MobGoal::RandomLookAround,
+        ) => 8,
         ("minecraft:creeper" | "minecraft:skeleton", MobGoal::RandomLookAround) => 6,
         ("minecraft:zombie", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 8,
-        ("minecraft:creeper", MobGoal::Float) => 1,
+        ("minecraft:creeper" | "minecraft:endermite", MobGoal::Float) => 1,
         ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
@@ -1224,6 +1230,8 @@ impl TargetGoal {
 
         const CREEPER_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
+        const ENDERMITE_TABLE: [GoalDefinition<TargetGoal>; 2] =
+            TargetGoal::with_slots([HURT, PLAYER]);
         const ENDERMAN_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT, ENDERMAN_RESET_ANGER]);
         const ZOMBIE_TURTLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
@@ -1278,6 +1286,7 @@ impl TargetGoal {
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
             MobKind::Creeper => &CREEPER_TABLE,
             MobKind::Enderman => &ENDERMAN_TABLE,
+            MobKind::Endermite => &ENDERMITE_TABLE,
             MobKind::Zombie => &ZOMBIE_TURTLE,
             MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
             MobKind::Skeleton => &SKELETON_TURTLE,
@@ -1607,9 +1616,16 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::BreakDoor,
         ],
+        MobKind::Endermite => &[
+            MobGoal::Float,
+            MobGoal::ClimbPowderSnow,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
         MobKind::ZombieVillager
         | MobKind::Spider
-        | MobKind::Endermite
         | MobKind::WitherSkeleton
         | MobKind::MagmaCube
         | MobKind::Drowned
@@ -3258,6 +3274,7 @@ mod tests {
             MobGoal::EatBlock => "EatBlock",
 
             MobGoal::Float => "Float",
+            MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
             MobGoal::Panic => "Panic",
@@ -3288,6 +3305,7 @@ mod tests {
             MobGoal::RandomLookAround,
             MobGoal::EatBlock,
             MobGoal::Float,
+            MobGoal::ClimbPowderSnow,
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
             MobGoal::Panic,

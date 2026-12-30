@@ -6313,7 +6313,7 @@ async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
     assert_eq!(out.get("equipment"), tag.get("equipment"));
 }
 
-fn a4_frames(snapshot: &str, args: &[&str]) -> Vec<serde_json::Value> {
+fn paper_ai_frames(snapshot: &str, args: &[&str]) -> Vec<serde_json::Value> {
     let frames: Vec<serde_json::Value> = serde_json::from_str(snapshot).unwrap();
     if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
         static SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -6377,7 +6377,7 @@ async fn a4_lifecycle_matches_dedicated_paper() {
         .block_state_id("minecraft:dirt")
         .unwrap();
     use zcraft::nbt::NbtTag;
-    let frames = a4_frames(include_str!("fixtures/ai/a4_server.json"), &[]);
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a4_server.json"), &[]);
     let (mut level, _rx) = a4_scene().await;
     let water = GameRegistries::global()
         .block_state_id("minecraft:water")
@@ -6809,7 +6809,7 @@ async fn zombie_spear_repositions_when_too_close_and_yields_on_swap() {
 #[tokio::test]
 async fn a4_families_match_dedicated_paper() {
     use zcraft::nbt::NbtTag;
-    let frames = a4_frames(
+    let frames = paper_ai_frames(
         include_str!("fixtures/ai/a4_families.json"),
         &["--families"],
     );
@@ -8186,5 +8186,202 @@ async fn a4_creeper_skeleton_zombie_target_priorities_golems_and_turtles() {
             .unwrap();
         level.set_mob_no_ai(golem, true);
         tick_until_target(&mut level, hunter, golem).await;
+    }
+}
+
+#[tokio::test]
+async fn a5_endermite_lifetime_survives_reload_and_persistence_pauses_only_aging() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    let id = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(6.5, -48., 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_int("Lifetime"), Some(0));
+    level.remove_entity(id);
+    tag.insert("Lifetime", NbtTag::Int(2398));
+    tag.insert("NoAI", NbtTag::Byte(1));
+    tag.insert("PersistenceRequired", NbtTag::Byte(1));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_int("Lifetime"), Some(2398));
+    level.remove_entity(id);
+    tag.insert("PersistenceRequired", NbtTag::Byte(0));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.tick().await;
+    tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_int("Lifetime"), Some(2399));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.tick().await;
+    assert!(!level.has_entity(id));
+    tag.insert("Lifetime", NbtTag::Int(2400));
+    tag.insert("PersistenceRequired", NbtTag::Byte(1));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.tick().await;
+    assert!(!level.has_entity(id));
+}
+
+#[tokio::test]
+async fn a5_endermite_combat() {
+    let (mut level, _rx) = zombie_scene("Guest").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48., 8.5), None, None, true);
+    let id = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(7.5, -48., 8.5))
+        .unwrap();
+    tick_until_target(&mut level, id, 1).await;
+    for _ in 0..60 {
+        level.tick().await;
+        if level.entity_health(1).unwrap() < 20. {
+            break;
+        }
+    }
+    assert_eq!(level.entity_health(1), Some(18.));
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    tick_until_no_target(&mut level, id).await;
+    let peer = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(10.5, -48., 8.5))
+        .unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(12.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(id, Some(cow), zcraft::api::DamageKind::Melee, 1.));
+    tick_until_target(&mut level, id, cow).await;
+    tick_until_target(&mut level, peer, cow).await;
+    level.remove_entity(cow);
+    tick_until_no_target(&mut level, id).await;
+    tick_until_no_target(&mut level, peer).await;
+}
+
+#[tokio::test]
+async fn a5_endermite_jump() {
+    for (block, roof, expected) in [
+        ("powder_snow", "air", Some(MobGoal::ClimbPowderSnow)),
+        ("powder_snow", "powder_snow", Some(MobGoal::ClimbPowderSnow)),
+        ("powder_snow", "stone", None),
+        ("water", "water", Some(MobGoal::Float)),
+    ] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        for (y, name) in [(-48, block), (-47, roof)] {
+            let state = GameRegistries::global()
+                .block_state_id(&format!("minecraft:{name}"))
+                .unwrap();
+            level.set_world_block(BlockPos::new(8, y, 8), state).await;
+        }
+        let pos = Vec3::new(8.5, -48., 8.5);
+        let id = level.spawn_mob(MobKind::Endermite, pos).unwrap();
+        level.set_entity_transform(id, pos, None, None, true);
+        level.tick().await;
+        for goal in [MobGoal::ClimbPowderSnow, MobGoal::Float] {
+            assert_eq!(
+                level.mob_is_goal_running(id, goal),
+                expected == Some(goal),
+                "{block} {roof} {goal:?}"
+            );
+        }
+        if expected == Some(MobGoal::ClimbPowderSnow) {
+            assert!(level.entity_position(id).unwrap().y > pos.y);
+        }
+        level.set_entity_transform(id, Vec3::new(3.5, -48., 8.5), None, None, true);
+        for _ in 0..6 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(id, MobGoal::ClimbPowderSnow));
+        assert!(!level.mob_is_goal_running(id, MobGoal::Float));
+    }
+}
+
+#[tokio::test]
+async fn a5_endermite_idle() {
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, -48., 8.5), None, None, true);
+    let id = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    for goal in [
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+        MobGoal::RandomStroll,
+    ] {
+        for _ in 0..1200 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+        assert!(level.remove_mob_goal(id, goal));
+        assert!(!level.mob_is_goal_running(id, goal));
+    }
+}
+
+#[tokio::test]
+async fn a5_endermite_and_giant_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a5_endermite.json"),
+        &["--endermites"],
+    );
+    let (mut level, _rx) = a4_scene().await;
+    let mut mites = Vec::new();
+    for (name, x, life, persistent) in [
+        ("aging", 4.5, 2398, 0),
+        ("paused", 8.5, 2398, 1),
+        ("expired", 12.5, 2400, 1),
+    ] {
+        let id = level
+            .spawn_mob(MobKind::Endermite, Vec3::new(x, 80., 4.5))
+            .unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        level.remove_entity(id);
+        tag.insert("NoAI", NbtTag::Byte(1));
+        tag.insert("Lifetime", NbtTag::Int(life));
+        tag.insert("PersistenceRequired", NbtTag::Byte(persistent));
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        mites.push((name, id));
+    }
+    let start = Vec3::new(28.5, 80., 4.5);
+    let giant = level.spawn_mob(MobKind::Giant, start).unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(34.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(giant, Some(cow), zcraft::api::DamageKind::Generic, 4.));
+    let mut tick = 0;
+    for frame in frames {
+        while tick < frame["tick"].as_u64().unwrap() {
+            level.tick().await;
+            tick += 1;
+            assert_eq!(level.mob_target(giant), Some(None));
+        }
+        for &(name, id) in &mites {
+            let life = level
+                .entity_to_nbt(id)
+                .map(|tag| tag.get_int("Lifetime").unwrap())
+                .unwrap_or(-1);
+            assert_eq!(frame[name], life, "{name} tick {tick}");
+        }
+        let pos = level.entity_position(giant).unwrap();
+        assert_eq!(
+            frame["giant_stationary"],
+            (pos.x - start.x).abs() + (pos.z - start.z).abs() < 1e-6,
+            "tick {tick}"
+        );
+        assert_eq!(
+            frame["health"].as_f64().unwrap(),
+            f64::from(level.entity_health(giant).unwrap())
+        );
     }
 }

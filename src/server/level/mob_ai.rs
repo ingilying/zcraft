@@ -15,7 +15,7 @@ use crate::entity::ai::{
     TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
-use crate::entity::components::Retaliation;
+use crate::entity::components::{EndermiteState, Retaliation};
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
@@ -197,6 +197,34 @@ fn tick_float(controls: &mut MobControls, rng: &mut LegacyRandomSource) {
     }
 }
 
+// ClimbOnTopOfPowderSnowGoal tests both the current and preceding contact.
+fn endermite_can_climb(
+    cache: &mut OwnedChunkReadCache,
+    pos: Vec3,
+    collider: Collider,
+    previous: &mut bool,
+) -> bool {
+    let is_snow = |state| {
+        GameRegistries::global().block_name_static_from_state(state)
+            == Some("minecraft:powder_snow")
+    };
+    let bb = collider.bounding_box(pos);
+    let mut inside = false;
+    for x in bb.min_x.floor() as i32..=(bb.max_x - 1e-7).floor() as i32 {
+        for y in bb.min_y.floor() as i32..=(bb.max_y - 1e-7).floor() as i32 {
+            for z in bb.min_z.floor() as i32..=(bb.max_z - 1e-7).floor() as i32 {
+                inside |= is_snow(cache.get_block(BlockPos::new(x, y, z)));
+            }
+        }
+    }
+    let was_inside = std::mem::replace(previous, inside);
+    if !was_inside && !inside {
+        return false;
+    }
+    let above = cache.get_block(pos.block_pos().offset(0, 1, 0));
+    is_snow(above) || BlockCollisionTable::global().boxes(above).is_empty()
+}
+
 struct ActionGoalInputs<'a> {
     zombie: super::zombie_ai::ZombieInputs,
     eye: Vec3,
@@ -210,6 +238,7 @@ struct ActionGoalInputs<'a> {
     is_sitting: bool,
     owner_distance: Option<f64>,
     can_float: bool,
+    can_climb_snow: bool,
     can_swell: bool,
     avoid_ocelot: Option<(EntityId, Vec3)>,
     avoid_cat: Option<(EntityId, Vec3)>,
@@ -228,6 +257,7 @@ struct ActionGoalState {
     eat_now: bool,
     parent: Option<EntityId>,
     floating: bool,
+    climbing_snow: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
     combat_goal: Option<MobGoal>,
@@ -1173,7 +1203,7 @@ impl ServerLevel {
                 }
             } else if stopped_any && matches!(goal, MobGoal::RestrictSun | MobGoal::BreakDoor) {
                 // These goals do not own movement.
-            } else if stopped_any && goal == MobGoal::Float {
+            } else if stopped_any && matches!(goal, MobGoal::Float | MobGoal::ClimbPowderSnow) {
                 intent.jump = false;
                 if let Some(controls) = controls {
                     controls.jump_control.clear();
@@ -1764,11 +1794,12 @@ impl ServerLevel {
                         true
                     }
                     MobGoal::Float => inputs.can_float,
+                    MobGoal::ClimbPowderSnow => inputs.can_climb_snow,
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
-                    MobGoal::MeleeChase if is_a4_melee(kind) => {
+                    MobGoal::MeleeChase if uses_melee_attack_goal(kind) => {
                         if running {
                             if !inputs.has_target || inputs.is_sitting {
                                 return false;
@@ -1960,7 +1991,7 @@ impl ServerLevel {
                     }
                 },
             );
-            if started_melee && is_a4_melee(kind) {
+            if started_melee && uses_melee_attack_goal(kind) {
                 core.attack_cooldown = 0;
                 core.attack_goal_ticks = 0;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) {
@@ -1968,7 +1999,7 @@ impl ServerLevel {
                     combat.melee.path_initialized = false;
                 }
             }
-            if stopped_melee && is_a4_melee(kind) {
+            if stopped_melee && uses_melee_attack_goal(kind) {
                 core.attack_goal_ticks = 0;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) {
                     combat.melee.path_initialized = false;
@@ -2195,6 +2226,9 @@ impl ServerLevel {
                 MobGoal::FollowParent => {
                     state.parent = age.as_ref().and_then(|a| a.follow_parent).map(|(id, _)| id)
                 }
+                MobGoal::ClimbPowderSnow if core.goal_selector.should_tick(def, full_ai) => {
+                    state.climbing_snow = true
+                }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
                 }
@@ -2371,6 +2405,7 @@ impl ServerLevel {
             perception.active_mobs.len(),
         );
 
+        let mut expired_mites = Vec::new();
         let mut melee_attacks = Vec::new();
         let mut spear_hits: Vec<(String, EntityId, super::zombie_ai::SpearHit)> = Vec::new();
         let mut melee_swings: Vec<(String, EntityId)> = Vec::new();
@@ -2452,7 +2487,7 @@ impl ServerLevel {
                     continue;
                 };
                 nav.repath_cooldown = nav.repath_cooldown.saturating_sub(1);
-                if !is_a4_melee(core.mob_kind)
+                if !uses_melee_attack_goal(core.mob_kind)
                     || !core
                         .goal_selector
                         .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::MeleeChase)
@@ -2532,6 +2567,26 @@ impl ServerLevel {
                     core.no_ai,
                 )
             };
+            let mut can_climb_snow = false;
+            if mob_kind == MobKind::Endermite
+                && let Some((mite, core)) = self
+                    .entities
+                    .query_handle_mut::<(&mut EndermiteState, &MobCore)>(mob_handle)
+            {
+                // Endermite.aiStep runs even with NoAI. Persistence pauses the counter only.
+                if !core.persistence_required {
+                    mite.lifetime = mite.lifetime.saturating_add(1);
+                }
+                if mite.lifetime >= 2400 {
+                    expired_mites.push((mob_id, dim_id.clone()));
+                }
+                can_climb_snow = endermite_can_climb(
+                    dim_cache.for_dim(&dim_id),
+                    mob_pos,
+                    collider,
+                    &mut mite.in_powder_snow,
+                );
+            }
             let body_spec = NavigationBody {
                 kind: mob_kind,
                 collider,
@@ -3135,6 +3190,7 @@ impl ServerLevel {
                         holds_bow,
                         is_sitting,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
+                        can_climb_snow,
                         can_float: float_can_use(fluid, eye.y - mob_pos.y),
                         can_swell,
                         avoid_ocelot,
@@ -3155,6 +3211,13 @@ impl ServerLevel {
                 if action_state.eat_start || action_state.eat_now {
                     self.sheep_graze(mob_id, &dim_id, mob_pos.block_pos(), action_state.eat_start)
                         .await;
+                }
+                if action_state.climbing_snow
+                    && let Some(controls) = self
+                        .entities
+                        .query_handle_mut::<&mut MobControls>(mob_handle)
+                {
+                    controls.jump_control.jump();
                 }
                 if action_state.floating
                     && let Some(controls) = self
@@ -3333,7 +3396,7 @@ impl ServerLevel {
                         skip_navigation = true;
                     } else if !using_spear
                         && combat_goal == Some(MobGoal::MeleeChase)
-                        && is_a4_melee(mob_kind)
+                        && uses_melee_attack_goal(mob_kind)
                     {
                         nav_speed_modifier = melee_speed(mob_kind);
                         let has_los = sensing.has_line_of_sight(target_id, || {
@@ -4771,6 +4834,11 @@ impl ServerLevel {
                 projectile.potion_name = Some("minecraft:poison".to_owned());
             }
         }
+        for (id, dim) in expired_mites {
+            if self.entities.despawn(id) {
+                self.untrack_and_notify_removed(&dim, &[id]);
+            }
+        }
         for (dim, creeper_id, pos, radius) in explosions {
             self.entities.despawn(creeper_id);
             self.untrack_and_notify_removed(&dim, &[creeper_id]);
@@ -4988,6 +5056,7 @@ impl ServerLevel {
                 | MobKind::Wolf
                 | MobKind::ZombifiedPiglin
                 | MobKind::Illusioner
+                | MobKind::Endermite
         ) || kind.entity_type_name() == "minecraft:bee")
         {
             return;
@@ -6341,6 +6410,19 @@ impl ServerLevel {
                     eye.y - mob_pos.y,
                 )
             };
+            let can_climb_snow = goal_due
+                && mob_kind == MobKind::Endermite
+                && self
+                    .entities
+                    .get_comp_mut::<EndermiteState>(mob_id)
+                    .is_some_and(|mut mite| {
+                        endermite_can_climb(
+                            dim_cache.for_dim(&dim_id),
+                            mob_pos,
+                            collider,
+                            &mut mite.in_powder_snow,
+                        )
+                    });
             let can_see_sky = goal_due
                 && mob_kind == MobKind::Skeleton
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
@@ -6386,6 +6468,7 @@ impl ServerLevel {
                         is_sitting,
                         owner_distance: None,
                         can_float,
+                        can_climb_snow,
                         can_swell: false,
                         avoid_ocelot: None,
                         avoid_cat: None,
@@ -7927,8 +8010,11 @@ fn skeleton_arrow_velocity(
     )
 }
 
-fn is_a4_melee(kind: MobKind) -> bool {
-    matches!(kind, MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie)
+fn uses_melee_attack_goal(kind: MobKind) -> bool {
+    matches!(
+        kind,
+        MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie | MobKind::Endermite
+    )
 }
 
 fn melee_attack_reach() -> f64 {
