@@ -26,7 +26,7 @@
 | `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | 待核 |
 | `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L922) |
 | `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | 待核 |
-| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [部分回归](../tests/phase6_smoke.rs#L1903) |
+| `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [无目标负例](../tests/phase6_smoke.rs#L1982)、[专服受击对照](../tests/phase6_smoke.rs#L8331) |
 | `bogged` | [Bogged](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java) | 通用 | 射毒箭、射击间隔和剪切状态 | 待核 |
 | `stray` | [Stray](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java) | 通用 | 远程减速与近战切换 | 待核 |
 | `parched` | [Parched](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Parched.java) | 通用 | 箭矢效果、射击节奏与日照 | 待核 |
@@ -34,7 +34,7 @@
 | `spider` | [Spider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/Spider.java) | 枚举 | 亮度影响索敌与脱战、攀墙扑击 | [部分回归](../tests/phase6_smoke.rs#L299) |
 | `cave_spider` | [CaveSpider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/CaveSpider.java) | 通用 | 继承蜘蛛行为、难度影响中毒 | 待核 |
 | `silverfish` | [Silverfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Silverfish.java) | 通用 | 钻入方块、受伤唤醒同类 | 待核 |
-| `endermite` | [Endermite](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Endermite.java) | 枚举 | 寻敌、脱战与寿命 | 待核 |
+| `endermite` | [Endermite](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Endermite.java) | 枚举 | 寻敌、脱战与寿命 | [战斗](../tests/phase6_smoke.rs#L8229)、[浮水与细雪](../tests/phase6_smoke.rs#L8266)、[空闲](../tests/phase6_smoke.rs#L8304)、[读档](../tests/phase6_smoke.rs#L8193)、[专服寿命对照](../tests/phase6_smoke.rs#L8331) |
 | `enderman` | [Enderman](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java) | 枚举 | 对视、南瓜头、受水伤害与瞬移落点 | [部分回归](../tests/phase6_smoke.rs#L2535) |
 | `slime` | [Slime](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/Slime.java) | 通用 | 尺寸限制攻击、转向跳跃、分裂 | 待核 |
 | `magma_cube` | [MagmaCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java) | 枚举 | 熔岩浮动、跳跃间隔、分裂 | 待核 |

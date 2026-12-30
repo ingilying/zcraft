@@ -58,7 +58,7 @@
 
 ### A1 第五批进度与复现
 
-- [x] [目标注册顺序](../src/entity/ai.rs#L3366) 与清单中已认领的目标行对照。凋灵骷髅先注册猪灵再调用父类。按实体 ID 遍历活跃与非激活列表，避免受伤增加 ECS 组件改变抽样顺序。ID 顺序对手动分配 ID 和跨维度迁移不保证等于 Paper 插入顺序。
+- [x] [目标注册顺序](../src/entity/ai.rs#L3384) 与清单中已认领的目标行对照。凋灵骷髅先注册猪灵再调用父类。按实体 ID 遍历活跃与非激活列表，避免受伤增加 ECS 组件改变抽样顺序。ID 顺序对手动分配 ID 和跨维度迁移不保证等于 Paper 插入顺序。
 - [x] 执行 `python3 tools/check_ai_parity.py` 和 `cargo test --lib shared_target_scans`。用 Paper 的 ThreadUnsafeRandom 生成[三组固定种子](../tests/fixtures/ai/target_scans.txt)，交错普通目标与铁傀儡目标，每组 48 次。Rust 按 canUse 调用顺序消费随机数。关卡从世界种子初始化选敌流，Paper 的全局流使用独立种子并与其他实体行为共享。真实专服的抽样顺序仍需逐刻采样。
 - [x] [非激活顺序](../src/server/level/mob_ai.rs#L3556) 按 Mob.inactiveTick 先执行动作再选敌。活跃路径先选敌再执行动作。两条路径均检查[主人、根主人与队伍](../src/server/level/entity_access.rs#L63)。
 - [x] [狼的目标竞争](../tests/phase6_smoke.rs#L2409) 覆盖保护主人、协助主人攻击和自身反击。启动时消费对应的伤害事件。主人相关目标需要初次视线，直接反击可隔墙启动。呼救延后至反击启动，[狼群](../tests/phase6_smoke.rs#L2500) 限同主人，已被呼叫者不继续转发。
@@ -93,9 +93,9 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 83 通过、191 近似、525 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 91 通过、188 近似、520 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
-- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3366)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L846) 和 [target_goal_flags](../src/entity/ai.rs#L1113) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
+- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
 
 ### A0　建立可核查清单与双端回放
@@ -173,7 +173,7 @@
 - [引诱](../tests/fixtures/ai/temptation.txt)核对四档移速、2.5 格停步边界和 50 次冷却检查。按 Paper [食物标签](../tests/fixtures/ai/farm_food.json)核对五种动物，哞菇复用牛的标签。[副手引诱](../tests/phase6_smoke.rs#L6868)覆盖 10 格范围和撤下食物后的停步。
 - [繁殖](../tests/fixtures/ai/breeding.txt)在五个距离下检查伴侣存活、求偶与恐慌状态。每次完整更新都请求一格到达范围的路径。第 30 次起距离严格小于 3 格才产仔，第 60 次结束本轮。
 - [专服回放](../tests/phase6_smoke.rs#L6810)在五条独立通道放置固定亲本、幼体和另一对求偶成体。[六帧采样](../tests/fixtures/ai/a4_families.json)记录每种动物数量。幼体初始相距 6 格，第 40 刻水平距离在 4 格内。每种动物第 57 刻仍为 4 只，第 60、80 刻为 5 只。未比较每刻坐标或精确出生刻。
-- 运行 `python3 tools/check_ai_parity.py` 和 `cargo test --locked --test phase6_smoke dedicated_paper`。提供 `ZCRAFT_PAPER_SERVER_JAR` 时串行启动两个临时专服，未提供时默认回放快照。清单的 `pass` 表示目标通过列出的场景，物种整体验收仍须核对其他目标和并发行为。
+- 运行 `python3 tools/check_ai_parity.py` 和 `cargo test --locked --test phase6_smoke dedicated_paper`。提供 `ZCRAFT_PAPER_SERVER_JAR` 时逐场景串行启动临时专服，未提供时默认回放快照。清单的 `pass` 表示目标通过列出的场景，物种整体验收仍须核对其他目标和并发行为。
 
 ### A4 第九批　苦力怕膨胀与引信时序
 
@@ -242,6 +242,13 @@
 - 苦力怕、骷髅和僵尸共 11 条索敌注册。按攻击者眼部位置排序候选目标，用实体位置判定跟随距离。村民和流浪商人首次入选需要视线，续追允许遮挡。普通索敌和受伤反击分别容忍 30 和 150 次连续失视检查，激活和非激活更新使用相同规则。
 - [十组 JAR 记录](../tests/fixtures/ai/targeting.txt)通过注入实体和视线条件核对候选排序、失视上限、海龟幼体筛选和反击。超出跟随范围的攻击者仍可触发一次反击，续追时检查距离。僵尸警戒范围以自身位置为单位立方体的下角，水平扩展跟随距离，垂直扩展 10 格。
 - [选敌与群体警戒](../tests/phase6_smoke.rs#L7804)覆盖眼高排序、村民和流浪商人的视线条件及警戒边界。[三种敌对生物的优先级](../tests/phase6_smoke.rs#L8003)覆盖玩家与反击目标竞争、苦力怕排除山羊、铁傀儡和陆地幼年海龟。
+
+### A5 第一批　末影螨与巨人
+
+- [末影螨](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Endermite.java)的 8 条注册接入固定场景。[战斗](../tests/phase6_smoke.rs#L8229)覆盖追击、近战伤害、玩家切换创造模式、同类反击与目标移除。[空闲行为](../tests/phase6_smoke.rs#L8304)覆盖注视、环顾、漫步和动态移除。[跳跃](../tests/phase6_smoke.rs#L8266)检查浮水、细雪上方空气或细雪允许起跳、实心顶阻断及离开后停止。
+- [读档回归](../tests/phase6_smoke.rs#L8193)检查 `Lifetime`。激活时即使开启 `NoAI` 仍计时，`PersistenceRequired` 暂停递增。达到 2400 刻直接移除，已达到上限的持久化个体也会移除。
+- [专服五帧](../tests/fixtures/ai/a5_endermite.json)记录第 0、1、2、3、30 刻的三只末影螨寿命（-1 表示已移除），以及巨人受到 4 点无击退伤害后的生命值和水平位置。[巨人负例](../tests/phase6_smoke.rs#L1982)另查生存玩家靠近及攻击后均不索敌。巨人保留 `absent` 表示没有目标注册。
+- 运行 `cargo test --locked --test phase6_smoke a5_endermite`。指定 `ZCRAFT_PAPER_SERVER_JAR` 后[测试](../tests/phase6_smoke.rs#L8331)会先用临时专服验证快照。末影螨战斗、细雪和空闲行为目前只有 Rust 场景，未逐刻对照专服运动轨迹。
 
 ### A4–A10　逐族接入
 
